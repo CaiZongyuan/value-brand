@@ -28,4 +28,36 @@
 
 ## 验证记录
 
-实施后按实际结果登记。
+### 2026-12-29 集成验证
+
+版本 `0.3.0-beta.1`，应用集成提交 `5bb5705`。Android 模拟器为 API 36，Windows 客户端为 Electron 45.7。使用独立实例、演示账号和 GLM-5.3-Flash Low 验证以下流程。测试实例中的时间与文件名只用于验收。
+
+| 场景 | 结果与边界 |
+| --- | --- |
+| 手机 Pi 循环 | 实际 Android WebView 内完成 Worker、IndexedDB、设备时钟和多轮工具结果回填。隔离测试的两次临时库均已清理 |
+| 混合工具 | 同一次私聊查询设备时区和加入的群组，记录 `device_time` 与 `list_my_groups`，两轮模型调用后回复 |
+| 设备私有备注 | Android 创建测试备注，允许本次读取，勾选并确认发送，模型正确返回茶会地点。取消、过期、撤权、迟到结果与不同账号隔离由用例验证 |
+| 手机委派电脑 | 两个登录会话，手机指定在线 Windows。测试选择器指向独立目录，桌面 Utility Process 驱动目录与文件两次确认，真实读取 `plan.txt`，原聊天收到展览名称和时间。模型共三轮 |
+| 离开前台 | 手机允许接续，首个推理请求发出后回到 Android 主屏。服务端记录 `handoff` 与一次 `web_search`，手机回到前台看到同一条回复。需要原设备的未确认步骤返回缺失提示 |
+| 身份、重复与限额 | 404 项 Vitest 含真实 Centrifugo 容器测试。Hono 24 步核心、18 步模型授权和 20 步设备流程。覆盖旧版消息、租约失效、重复完成、跨账号拒绝、重启与已计量轮次保护 |
+| Windows 发行构建 | 真正生成 NSIS、blockmap 和 beta 清单，解包后的程序执行 Pi SQLite、真实模型时钟查询和 GitHub 更新检查。尚无公开发行时返回 no-release |
+| Android 发行构建 | 24 项 JVM 测试通过，Debug lint 0 错误。模拟器覆盖安装后包内版本码 300001，原登录仍可用。测试签名与正式签名须分别管理 |
+| GitHub 发版演练 | [运行 52384830837](https://github.com/CaiZongyuan/value-brand/actions/runs/52384830837) 对 `3b80421` 完成 Windows、Linux、Android、macOS Intel 和 Apple Silicon 五个目标的构建，归并与 16 项 SHA-256 校验通过。发布作业按演练模式跳过 |
+
+### 复验入口
+
+~~~sh
+pnpm typecheck
+pnpm test
+pnpm exec hono --help
+pnpm exec hono batch tests/smoke.jsonl --compact
+pnpm exec hono batch tests/agent-controls.jsonl --compact
+pnpm exec hono batch tests/device-smoke.jsonl --compact
+pnpm build
+pnpm build:runtime
+node --test scripts/release/*.test.mjs
+~~~
+
+设备协议冒烟测试使用开发回显。真实模型验证需另启 `pnpm dev:pi` 或配置受支持的供应商。设备前台每 12 秒领取，通知可提前唤醒。每 6 秒续租，租约 20 秒，在线窗口 36 秒。无接管授权时断线后最多等待约 25 秒重新领取，本次派发上限 180 秒。设备主机一轮一个租约，重复步骤使用持久回执。只在服务端启用 QuickJS 代码工具。设备命令通过注册的原生能力执行。
+
+桌面目录允许 UTF-8 TXT、MD、CSV、JSON，单文件至多 64 KiB。目录列表和正文逐次预览，单次分享至多 12 KiB。文件授权随账号退出和宿主关闭清除。健康与日历的真实记录、断电耗电、iOS 真机和正式证书跨版本升级需要对应设备与证书。[性能记录](performance.md) · [发版操作](release.md)

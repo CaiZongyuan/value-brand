@@ -47,6 +47,18 @@ The setup script preserves existing settings in `.env`. A fresh installation use
 - **Standalone server** — Set `MODEL_PROVIDER` to `openai` or `anthropic`, then supply `MODEL_ID`, `MODEL_BASE_URL` and `MODEL_API_KEY` in `.env` and start `pnpm dev`. Image and PDF understanding requires a compatible public HTTPS model endpoint.
 - **Tools** — Web searches and page reads require public DNS resolution. For a read-only MCP connection, configure `MCP_URL`, `MCP_TOOLS` and optionally `MCP_TOKEN` on the server.
 
+## Choose where to run a task
+
+1. Sign in on the devices you want to use. On the receiving device, open **Profile → Device and privacy**. Name it and turn on **Run on this device**.
+2. In a personal chat or topic, open **Run on** in the header. Choose the server, this device or another online device on your account. The choice applies to new messages in that conversation for the current app session.
+3. Ask for the local time, a private note or an available slot. For example, send “Which times are busy on my phone tomorrow?” A desktop can also read an approved text file. Review the data on the receiving device and confirm what to send.
+
+The device runs the Pi loop. Model calls still require network access to the server, which enforces access, metering and message delivery. Web and Android use a Worker and temporary IndexedDB storage. Electron uses a short-lived utility process with SQLite. Device notes live separately in local storage. **Allow server handoff** lets the server continue eligible steps after the receiving app leaves the foreground. Unconfirmed private data requires the original device. Group chat, operations and scheduled work run on the server. [Execution plan and limits](docs/m3-plan.md)
+
+## Install and update
+
+[GitHub Releases](https://github.com/CaiZongyuan/value-brand/releases) distributes Windows x64 installers, macOS Intel and Apple Silicon disk images, Linux x64 AppImages and Android APKs. The [release workflow](https://github.com/CaiZongyuan/value-brand/actions/workflows/release.yml) can also produce test builds. Open **Profile → Software updates** in an installed release to check or enable automatic downloads. Installation requires confirmation. Portable desktop builds and Android debug builds use manual installation. [Tags, signing, channels and rollback](docs/release.md)
+
 ## Make the assistant yours
 
 Open **Profile** to pick a companion, or create a skill from **Morning brief**, **Source check** or **Weekend plans**. The optional [Bloub](https://github.com/meowsora/bloub) player loads on demand. With reduced motion, the companion uses a still portrait.
@@ -59,6 +71,7 @@ In **Admin → Model accounts**, set allowed models and a monthly token limit fo
 
 ~~~sh
 pnpm vivian status
+pnpm vivian devices --demo user1
 pnpm vivian groups --demo user1
 pnpm vivian tools --demo user1
 pnpm vivian ask "How many groups have I joined?" --demo user1
@@ -102,6 +115,7 @@ pnpm exec hono routes
 pnpm exec hono request /api/health --trace
 pnpm exec hono batch tests/smoke.jsonl --compact
 pnpm exec hono batch tests/agent-controls.jsonl --compact
+pnpm exec hono batch tests/device-smoke.jsonl --compact
 pnpm exec hono snapshot --status-only
 pnpm bench --samples 12 --desktop
 ~~~

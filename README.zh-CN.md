@@ -43,6 +43,18 @@ pnpm dev
 
 `MODULES=community` 加载示例社群。使用 `MODULES=empty` 和独立的 `DATA_DIR` 可验证空白模板。网页读取和检索要求 DNS 解析到可信的公网地址。只读 MCP 可通过 `MCP_URL`、`MCP_TOOLS` 和可选的 `MCP_TOKEN` 配置。
 
+## 选择执行位置
+
+1. 在接收任务的设备上登录，进入「我的 → 本机与隐私」，命名设备并开启「允许本机执行」。
+2. 打开主对话或独立话题，点顶部「执行位置」，选择服务器、本机或同账号在线设备。选择在本次应用会话内对该对话的新消息生效。
+3. 试问「这台手机明天哪些时段有安排？」或在手机选择在线电脑，要求汇总授权目录里的文本。目标设备先确认读取，预览后再决定发送哪些内容。
+
+Web、安卓使用 Worker 与临时 IndexedDB，桌面使用独立的 Electron Utility Process 与 SQLite。设备执行 Pi 循环，模型调用、计量和正式消息仍需连接 Server。开启「允许服务器接续」后，切到后台时可接续普通步骤，本机私有资料仍需原设备确认。群聊、运营和定时任务由 Server 执行。[执行计划与边界](docs/m3-plan.md)
+
+## 下载与升级
+
+[GitHub Releases](https://github.com/CaiZongyuan/value-brand/releases) 面向 Windows x64、macOS Intel 和 Apple Silicon、Linux x64 与 Android。也可以通过 [Actions](https://github.com/CaiZongyuan/value-brand/actions/workflows/release.yml) 构建测试包。在发行版「我的 → 软件更新」中手动检查或打开自动下载，安装前确认重启或进入系统安装器。桌面便携包和 Android 调试包手动安装。[标签、签名、更新与回滚](docs/release.md)
+
 ## 个性化与用量
 
 在「我的 → 偏好」选择助手宠物，或新建「晨间简报」「来源核查」「周末安排」技能。宠物按需载入，支持减少动效。[Bloub](https://github.com/meowsora/bloub)
@@ -55,6 +67,7 @@ pnpm dev
 
 ~~~sh
 pnpm vivian status
+pnpm vivian devices --demo user1
 pnpm vivian groups --demo user1
 pnpm vivian tools --demo user1
 pnpm vivian ask "我有几个群？" --demo user1
@@ -92,6 +105,7 @@ pnpm exec hono routes
 pnpm exec hono request /api/health --trace
 pnpm exec hono batch tests/smoke.jsonl --compact
 pnpm exec hono batch tests/agent-controls.jsonl --compact
+pnpm exec hono batch tests/device-smoke.jsonl --compact
 pnpm exec hono snapshot --status-only
 pnpm bench --samples 12 --desktop
 ~~~

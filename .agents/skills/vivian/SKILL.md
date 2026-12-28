@@ -15,6 +15,7 @@ Use the target instance in `VIVIAN_SERVER` and its `VIVIAN_TOKEN`. The CLI also 
 
 | Request | Command |
 | --- | --- |
+| Which devices can receive a task? | `pnpm vivian devices`. Choose an online target owned by the signed-in account. |
 | How many groups have I joined? | `pnpm vivian groups` and read `count`. The list contains joined groups and unread counts. |
 | What is scheduled? | `pnpm vivian tasks`. Use the plan time zone. |
 | Which methods can I reuse? | `pnpm vivian skills`. Check `enabled` before recommending a method. |
@@ -23,6 +24,8 @@ Use the target instance in `VIVIAN_SERVER` and its `VIVIAN_TOKEN`. The CLI also 
 | What happened in a run? | `pnpm vivian run RUN_ID`. Distinguish estimated context, actual token usage and unverified settlement. |
 
 ## Ask the assistant
+
+For a task on a specific device, use `pnpm vivian ask "What time is it on this device?" --device DEVICE_ID`. A user can allow server continuation with `--handoff`. The receiving device must approve private data reads and the exact text sent for the run. On retries keep the original device, handoff choice, text and request ID together.
 
 `pnpm vivian ask "What needs my attention today?"` and `pnpm vivian search "Node.js documentation"` send a message to the personal conversation. Use these when the user wants an assistant exchange or sourced web search. Form search queries from public terms. Return the source links and say when the tool reported a failure. Look for a completed `web_search` step before attributing an answer to live search.
 

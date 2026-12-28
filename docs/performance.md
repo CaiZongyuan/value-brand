@@ -1,5 +1,28 @@
 # Vivian performance measurements
 
+## M3 device execution
+
+Measured on 2026-12-29, Windows x64 and an Android 36 x86_64 emulator. The M3 production web build at `5bb5705` loads 208,187 gzip bytes of initial scripts and CSS. All JS and CSS chunks total 604,955 gzip bytes. The device Worker loads on demand and adds 108.93 kB gzip when used. The Electron worker bundle is 113.86 kB gzip. A local launch of the Android USB build with an existing session took 954 ms according to `am start -W`.
+
+An isolated WebView probe ran a two-turn Pi loop with a controlled provider, one call to the device clock and an IndexedDB cleanup. The first run took 726 ms and the second 245 ms. Both finished with zero temporary Pi databases. Two samples establish that the path runs. They provide limited latency coverage.
+
+| Real GLM run | First visible text | Completed | Model turns |
+| --- | ---: | ---: | ---: |
+| Android clock and group count | 3.03 s | 3.71 s | 2 |
+| Selected local note | 4.16 s | 4.51 s | 2 |
+| Phone to Windows folder and file | 5.08 s | 5.24 s | 3 |
+| Server took over web search | 2.87 s | 3.00 s | 2 |
+
+These are individual end-to-end runs with automated approval of synthetic data. The figures include model and device round trips. For the Windows case the test selected a temporary folder and read a real text file.
+
+~~~sh
+pnpm bench:android --serial emulator-5554 --seconds 8
+~~~
+
+The sampler uses ADB process statistics and `dumpsys meminfo`. With the app visible and registered, one eight-second idle window used 3.61% of a CPU core and ended at 111.67 MiB PSS. A separate eight-second window containing a device time query used 20.17% of one core and ended at 112.26 MiB PSS. These figures describe the Android host process. Isolated WebView rendering processes and the model server have separate footprints. Short samples from an emulator cannot predict phone battery life. The script reports whole-device charge change only on unplugged hardware that exposes a charge counter. Use a physical device with wireless ADB for that measurement.
+
+## M2 baseline
+
 Measured on Windows x64 with Node 24.18 on 2026-12-29. The integrated client and server are at `4a2b8d2`. The login comparison uses the UI release at `06ebaa1`. Run from the repository root after `pnpm build`.
 
 ~~~sh

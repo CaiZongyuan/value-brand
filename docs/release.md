@@ -4,6 +4,16 @@
 
 ## 先演练
 
+[首次完整演练](https://github.com/CaiZongyuan/value-brand/actions/runs/52384830837)于 2026-12-29 对 `3b80421` 执行，五个构建目标均通过。[整套测试产物](https://github.com/CaiZongyuan/value-brand/actions/runs/52384830837/artifacts/18087213065)保留至 2027-01-11 21:09 UTC。测试包使用演练身份。macOS 两种架构由 macOS 26 Intel 运行器分别打包，并用 `lipo` 和 `codesign` 检查。实际安装与自动更新仍需使用连续两个受信签名版本验证。
+
+使用 GitHub CLI 可重复演练。运行后把输出中的数字编号填入 `RUN_ID`，在完成后下载。
+
+~~~sh
+gh workflow run release.yml --ref main
+gh run view RUN_ID
+gh run download RUN_ID --name Vivian-TEST-v0.3.0-beta.1 --dir deliverables/Vivian-TEST-v0.3.0-beta.1
+~~~
+
 在 GitHub Actions 选择 **Vivian release → Run workflow**，选待测分支或标签后运行。手动入口只演练，所有作业使用只读仓库权限。构建不需要发行凭据，Windows 使用未签名 NSIS，macOS 使用 ad hoc 签名，Android 使用调试签名。请用独立测试环境安装，调试 APK 和正式 APK 具有相同包名，签名不同会导致 Android 拒绝覆盖安装。
 
 五个目标全部通过后，从本次运行的 Artifacts 下载 `Vivian-TEST-v<版本>`，保留 14 天。测试安装包带 `Vivian-TEST-` 前缀。解压后在目录内执行 `sha256sum --check --strict SHA256SUMS`，macOS 可用 `shasum -a 256 -c SHA256SUMS`。Linux 下载后给 AppImage 添加执行权限。单平台中间产物保留两天，两份 macOS 清单在最终包内合并。
@@ -26,6 +36,17 @@
 2. 在该提交上创建并推送同名版本标签。`0.3.0-beta.1` 对应 `v0.3.0-beta.1`，生成 GitHub 预发布与 `beta` 清单。`0.3.0` 对应 `v0.3.0`，生成最新正式发布与 `latest` 清单。手动选中标签依然只产出测试包。
 3. 标签工作流先检查来源与版本，执行发版测试、类型检查、Vitest、Hono 冒烟测试，构建 Web 和 Worker。构建矩阵检查应用包版本、架构、更新器依赖和平台签名，Windows 另从 ASAR 运行 SQLite Worker，Android 执行 JVM 测试。
 4. 汇总作业检查目标齐全、清单内的文件名、大小、SHA-512 和 APK 摘要，为全部附件生成 `SHA256SUMS`。只有发布作业有 `contents: write`，它从验证通过的 Actions artifact 创建草稿，逐项对照 GitHub 附件摘要并复核标签提交，全部一致后公开。
+
+以下命令以已完成演练并配置签名凭据的候选提交为例。`REVIEWED_SHA` 指向实际通过的提交。推送标签会触发公开预发布。
+
+~~~sh
+git tag -a v0.3.0-beta.1 REVIEWED_SHA -m "Vivian 0.3.0 beta 1"
+git push origin refs/tags/v0.3.0-beta.1
+~~~
+
+## 客户端更新行为
+
+桌面安装版启动约 30 秒后检查，以后每 6 小时检查。Android 发行版启动时对照上次检查时间，成功后间隔 6 小时，失败后间隔 15 分钟。可从「我的 → 软件更新」主动检查。自动下载默认关闭。Windows 通过 NSIS 和 Authenticode 校验，macOS 通过系统签名和 Squirrel 更新，Linux 使用 AppImage。Android 下载完成后复核摘要和已安装应用签名，由用户在系统界面完成安装。Android 调试包与未包含更新配置的桌面便携包提供手动安装。更新器只访问固定的项目发行源及 GitHub 授权的资产下载域名。应用服务器地址与更新源分开配置。
 
 | 目标 | 发行附件，以 `<tag>` 表示含 v 前缀的标签 | 更新清单 |
 | --- | --- | --- |
