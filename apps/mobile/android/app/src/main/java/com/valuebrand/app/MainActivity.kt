@@ -20,6 +20,7 @@ class MainActivity : BridgeActivity() {
         registerPlugin(CalendarPlugin::class.java)
         registerPlugin(HealthPlugin::class.java)
         registerPlugin(DocumentsPlugin::class.java)
+        registerPlugin(UpdatesPlugin::class.java)
         super.onCreate(savedInstanceState)
         if (bridge == null) return
 
