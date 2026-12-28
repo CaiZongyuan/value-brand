@@ -4,6 +4,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { Hono } from 'hono'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { AccountPolicy, AccountReport, ModelAccount, RunInsights } from '../contracts/agent.ts'
+import type { DeviceBroker, DeviceSession } from '../contracts/device-server.ts'
+import type { DeviceStep, LocalToolName } from '../contracts/device.ts'
 import type { ModelGateway, OpenGateway } from '../contracts/gateway.ts'
 import type { Message, User } from '../contracts/index.ts'
 import { type AppEnv, type Run, type Services, type ToolSpec, UserError } from '../contracts/server.ts'
@@ -704,4 +706,374 @@ it('releases an explicit refusal and never records unknown streaming usage as ze
   expect(await host.insight('unreported')).toMatchObject({ status: 'succeeded', totalTokens: null, errorCode: 'settlement_unknown' })
   await expect(host.ask(personal('overspend'))).rejects.toMatchObject({ code: 'quota_exhausted' })
   expect(request).toHaveBeenCalledTimes(2)
+})
+
+function deviceRun(id: string): Run {
+  return { ...personal(id), execution: { deviceId: 'desktop', allowHandoff: true } }
+}
+
+function devices(dispatch: DeviceBroker['dispatch'], tools: LocalToolName[] = ['device_time']) {
+  fixture.services.devices = { capabilities: () => tools, dispatch, close() {} }
+}
+
+function toolCall(index: number, id: string, name: string, args: object = {}) {
+  return { index, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }
+}
+
+it('accepts only issued calls, authenticated rounds and the authoritative server answer from a device session', async () => {
+  const remote = gateway()
+  const host = await api('new-api', () => remote)
+  await host.configure(policy)
+  await host.send(member, settingsPath, { model: 'reason', reasoning: 'high' })
+  const job = deviceRun('device')
+  job.history = [
+    { ...source, seq: 1, id: 'a', text: '可见历史' },
+    { ...source, seq: 2, id: 'b', conversationId: 'elsewhere', text: '越界' },
+    { ...source, seq: 3, id: 'c', status: 'failed', text: '失败内容' }, job.source,
+  ]
+  const steps: Message['toolSteps'] = []
+  fixture.services.chat.recordToolStep = (_run, _id, step) => steps.push(step)
+  const report = vi.fn()
+  fixture.services.communityModule!.recordUsage = report
+  request.mockResolvedValueOnce(metered({ reasoning_content: '隐藏思考', content: '查询中', tool_calls: [
+    toolCall(0, 'first', 'search', { name: '画展' }), toolCall(1, 'second', 'folder_read', { path: 'notes/today.txt' }),
+  ] }, 'tool_calls')).mockResolvedValueOnce(metered({ content: '私人答案', reasoning_content: '隐藏思考' }))
+  devices(async (run, { tools, step, answer }) => {
+    expect(run).toBe(job)
+    expect(tools.map(tool => tool.name)).toEqual(['remember', 'search', 'device_time', 'folder_read'])
+    expect(JSON.stringify(tools)).not.toMatch(/execute|secret|标记/)
+    expect(answer).toThrow(UserError)
+    await expect(step({ kind: 'finish', text: '伪造答案' } as DeviceStep)).rejects.toMatchObject({ status: 400 })
+    await expect(step({ kind: 'generate', round: 0, model: 'bypass', messages: [] } as DeviceStep)).rejects.toMatchObject({ status: 400 })
+    await expect(step({ kind: 'generate', round: 1 })).rejects.toMatchObject({ status: 409 })
+    expect(request).not.toHaveBeenCalled()
+    const [first, retry] = await Promise.all([step({ kind: 'generate', round: 0 }), step({ kind: 'generate', round: 0 })])
+    expect(first).toEqual({ kind: 'turn', turn: { text: '查询中', calls: [
+      { id: 'first', name: 'search', args: { name: '画展' } }, { id: 'second', name: 'folder_read', args: { path: 'notes/today.txt' } },
+    ] } })
+    expect(retry).toEqual(first)
+    if (first.kind !== 'turn') throw new Error('missing turn')
+    first.turn.calls[0].args.name = '伪造参数'
+    await expect(step({ kind: 'tool', callId: 'remember' })).rejects.toMatchObject({ status: 409 })
+    await expect(step({ kind: 'tool', callId: 'first', local: { text: '伪造结果' } })).rejects.toMatchObject({ status: 403 })
+    await expect(step({ kind: 'tool', callId: 'second' })).rejects.toMatchObject({ status: 409 })
+    await expect(step({ kind: 'tool', callId: 'second', local: { text: '长'.repeat(8001) } })).rejects.toMatchObject({ status: 400 })
+    const invoke = () => step({ kind: 'tool', callId: 'first' })
+    expect(await Promise.all([invoke(), invoke()])).toEqual(Array(2).fill({ kind: 'result', result: { text: '活动：画展' } }))
+    await expect(step({ kind: 'finish' })).rejects.toMatchObject({ status: 409 })
+    await expect(step({ kind: 'generate', round: 1 })).rejects.toMatchObject({ status: 409 })
+    const approved = { kind: 'tool', callId: 'second', local: { text: '已分享的内容' } } as const
+    expect(await step(approved)).toEqual(await step(approved))
+    await expect(step({ ...approved, local: { text: '篡改' } })).rejects.toMatchObject({ status: 409 })
+    expect(await step({ kind: 'generate', round: 1 })).toEqual({ kind: 'turn', turn: { text: '私人答案', calls: [] } })
+    await expect(step({ kind: 'generate', round: 2 })).rejects.toMatchObject({ status: 409 })
+    expect(answer).toThrow(UserError)
+    expect(await step({ kind: 'finish' })).toEqual({ kind: 'done' })
+    expect(await step({ kind: 'finish' })).toEqual({ kind: 'done' })
+    expect(answer()).toBe('查询中\n\n私人答案')
+    return '伪造答案'
+  }, ['folder_read', 'device_time'])
+  await expect(host.ask(job)).resolves.toBe('查询中\n\n私人答案')
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(remote.credentials).toHaveBeenCalledTimes(2)
+  expect(payload()).toMatchObject({ model: 'reason', reasoning_effort: 'high', messages: [
+    { role: 'system', content: expect.stringContaining('偏好标记') }, { role: 'user', content: expect.stringContaining('可见历史') },
+    { role: 'user', content: expect.stringContaining(job.source.text) },
+  ] })
+  expect(JSON.stringify(payload())).not.toMatch(/越界|失败内容|已分享的内容|health_today/)
+  expect(payload(1).messages.slice(-2)).toMatchObject([
+    { role: 'tool', tool_call_id: 'first', content: '活动：画展' }, { role: 'tool', tool_call_id: 'second', content: '已分享的内容' },
+  ])
+  expect(fixture.search.execute).toHaveBeenCalledExactlyOnceWith({ name: '画展' }, expect.any(AbortSignal))
+  expect(fixture.memory.execute).not.toHaveBeenCalled()
+  expect(fixture.observe).toHaveBeenCalledExactlyOnceWith(job, '查询中\n\n私人答案')
+  expect(fixture.onText.mock.calls).toEqual([['查询中'], ['查询中\n\n私人答案']])
+  expect(steps).toEqual([
+    { name: 'search', status: 'running' }, { name: 'folder_read', status: 'running' },
+    { name: 'search', status: 'done' }, { name: 'folder_read', status: 'done' },
+  ])
+  expect(await host.insight(job.id)).toMatchObject({ status: 'succeeded', totalTokens: 60,
+    tools: [{ name: 'search', status: 'done' }, { name: 'folder_read', status: 'done' }] })
+  expect(report).toHaveBeenCalledWith(expect.objectContaining({ status: 'succeeded', totalTokens: 60, model: 'openai/reason' }))
+  expect(JSON.stringify(fixture.services.db.prepare('SELECT * FROM agent_device_steps').all())).not.toMatch(/隐藏思考|secret|标记|伪造/)
+  const reopened = await api('new-api', () => remote)
+  await expect(reopened.ask(job)).resolves.toBe('查询中\n\n私人答案')
+  await expect(reopened.ask({ ...job, execution: undefined })).rejects.toMatchObject({ status: 409 })
+  expect(fixture.observe).toHaveBeenCalledOnce()
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('replays stored approvals and tool results after shutdown and hands off only the remaining server work', async () => {
+  const host = await api()
+  const job = deviceRun('device-resume')
+  request.mockResolvedValueOnce(metered({ tool_calls: [
+    toolCall(0, 'today', 'device_time'), toolCall(1, 'search', 'search', { name: '展览' }),
+  ] }, 'tool_calls')).mockResolvedValueOnce(metered({ tool_calls: [
+    toolCall(0, 'search', 'search', { name: '音乐' }),
+  ] }, 'tool_calls')).mockResolvedValueOnce(metered())
+  let interrupted: DeviceSession | undefined
+  devices(async (_run, session) => {
+    await session.step({ kind: 'generate', round: 0 })
+    await session.step({ kind: 'tool', callId: 'today', local: { text: '10:01' } })
+    await session.step({ kind: 'tool', callId: 'search' })
+    interrupted = session
+    return new Promise(() => {})
+  })
+  const pending = expect(host.ask(job)).rejects.toMatchObject({ name: 'AbortError' })
+  await vi.waitFor(() => expect(interrupted).toBeDefined())
+  await fixture.agent.close()
+  await pending
+  await expect(interrupted!.step({ kind: 'generate', round: 1 })).rejects.toMatchObject({ status: 409 })
+  const reopened = await api()
+  devices(async (_run, { step, handoff, answer }) => {
+    expect(await step({ kind: 'generate', round: 0 })).toMatchObject({ kind: 'turn', turn: { calls: [
+      { id: 'today', completed: true }, { id: 'search', completed: true },
+    ] } })
+    expect(await step({ kind: 'tool', callId: 'today' })).toEqual({ kind: 'result', result: { text: '10:01' } })
+    expect(await step({ kind: 'tool', callId: 'search' })).toEqual({ kind: 'result', result: { text: '活动：展览' } })
+    expect(await Promise.all([handoff(), handoff()])).toEqual(['私人答案', '私人答案'])
+    return answer()
+  })
+  await expect(reopened.ask(job)).resolves.toBe('私人答案')
+  expect(payload(1).messages.slice(-2)).toMatchObject([{ content: '10:01' }, { content: '活动：展览' }])
+  expect(JSON.stringify(payload(1).tools)).not.toContain('device_time')
+  expect(payload(2).messages.at(-1)).toMatchObject({ content: '活动：音乐' })
+  expect(fixture.search.execute).toHaveBeenCalledTimes(2)
+  expect(request).toHaveBeenCalledTimes(3)
+  expect(await reopened.insight(job.id)).toMatchObject({ status: 'succeeded', totalTokens: 90 })
+})
+
+it('fences late RPCs during takeover and waits for a running service tool to commit', async () => {
+  const host = await api()
+  let resolve!: (text: string) => void
+  fixture.search.execute = vi.fn(() => new Promise<string>(done => { resolve = done }))
+  request.mockResolvedValueOnce(invocation('search', { name: '活动' })).mockResolvedValueOnce(metered())
+  devices(async (_run, { step, handoff }) => {
+    await step({ kind: 'generate', round: 0 })
+    const effect = step({ kind: 'tool', callId: 'c-search' })
+    await vi.waitFor(() => expect(resolve).toBeDefined())
+    const takeover = handoff()
+    await expect(step({ kind: 'generate', round: 1 })).rejects.toMatchObject({ status: 409 })
+    expect(request).toHaveBeenCalledOnce()
+    resolve('核对成功')
+    await effect
+    return takeover
+  })
+  await expect(host.ask(deviceRun('takeover'))).resolves.toBe('私人答案')
+  expect(fixture.search.execute).toHaveBeenCalledOnce()
+  expect(payload(1).messages.at(-1)).toMatchObject({ content: '核对成功' })
+})
+
+it('rejects unavailable targets, non-personal runs, early completion and unapproved takeover', async () => {
+  const host = await api()
+  await expect(host.ask(deviceRun('unavailable'))).rejects.toMatchObject({ status: 503 })
+  const dispatch = vi.fn(async (_run: Run, session: DeviceSession) => {
+    await expect(session.handoff()).rejects.toMatchObject({ status: 403 })
+    return '伪造答案'
+  })
+  devices(dispatch)
+  await expect(host.ask({ ...deviceRun('group-device'), scope: 'group' })).rejects.toMatchObject({ status: 403 })
+  await expect(host.ask(deviceRun('plan:device'))).rejects.toMatchObject({ status: 403 })
+  await expect(host.ask({ ...personal('pretend'), execution: { deviceId: 'phone', allowHandoff: false } }))
+    .rejects.toMatchObject({ status: 409 })
+  expect(dispatch).toHaveBeenCalledOnce()
+  expect(fixture.observe).not.toHaveBeenCalled()
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('does not fabricate a missing local approval or forward rejected data', async () => {
+  const host = await api()
+  const tools: LocalToolName[] = ['health_today']
+  request.mockResolvedValueOnce(invocation('health_today', {}))
+    .mockResolvedValueOnce(invocation('health_today', {})).mockResolvedValueOnce(metered())
+  devices(async (_run, { step, handoff }) => {
+    await step({ kind: 'generate', round: 0 })
+    tools.pop()
+    await expect(step({ kind: 'generate', round: 0 })).rejects.toMatchObject({ status: 403 })
+    await expect(step({ kind: 'tool', callId: 'c-health_today', local: { text: '撤权数据' } })).rejects.toMatchObject({ status: 403 })
+    return handoff()
+  }, tools)
+  await expect(host.ask(deviceRun('no-approval'))).rejects.toMatchObject({ status: 409 })
+  expect(request).toHaveBeenCalledOnce()
+  devices(async (_run, { step, handoff }) => {
+    await step({ kind: 'generate', round: 0 })
+    await step({ kind: 'tool', callId: 'c-health_today', local: { text: '拒绝数据', error: true } })
+    return handoff()
+  }, ['health_today'])
+  await expect(host.ask(deviceRun('declined'))).resolves.toBe('私人答案')
+  expect(await host.insight('declined')).toMatchObject({ tools: [{ name: 'health_today', status: 'failed' }] })
+  expect(JSON.stringify(payload(2))).not.toMatch(/撤权数据|拒绝数据/)
+  expect(JSON.stringify(fixture.services.db.prepare('SELECT * FROM agent_device_steps').all())).not.toMatch(/撤权数据|拒绝数据/)
+})
+
+it.each([
+  ['folder_read', { path: '../outside' }], ['folder_read', { path: 'C:\\outside' }], ['folder_read', { path: 'a/../b' }],
+  ['calendar_busy', { date: '2026-02-29' }], ['device_time', { hidden: true }], ['report', {}], ['search', {}],
+] as const)('rejects unadvertised or malformed model call %s %j before the device can run it', async (name, args) => {
+  const host = await api()
+  request.mockResolvedValueOnce(invocation(name, args))
+  devices(async (_run, { step, answer }) => {
+    await step({ kind: 'generate', round: 0 })
+    return answer()
+  }, ['calendar_busy', 'device_time', 'folder_read'])
+  await expect(host.ask(deviceRun('invalid-call'))).rejects.toMatchObject({ status: name === 'report' ? 403 : 422 })
+  expect(fixture.search.execute).not.toHaveBeenCalled()
+  expect(fixture.report.execute).not.toHaveBeenCalled()
+  expect(fixture.observe).not.toHaveBeenCalled()
+})
+
+it.each(['model', 'tool'])('never retries an interrupted %s with an unknown result, even without a cap', async phase => {
+  const host = await api()
+  const job = deviceRun('unknown-' + phase)
+  let waiting!: AbortSignal
+  if (phase === 'model') {
+    request.mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
+      waiting = init!.signal!
+      waiting.addEventListener('abort', () => reject(waiting.reason))
+    }))
+  } else {
+    request.mockResolvedValueOnce(metered({ tool_calls: [toolCall(0, 'query', 'search', { name: '展览' })] }, 'tool_calls'))
+    fixture.search.execute = vi.fn((_input, signal) => new Promise<string>((_resolve, reject) => {
+      waiting = signal
+      signal.addEventListener('abort', () => reject(signal.reason))
+    }))
+  }
+  devices(async (_run, { handoff }) => handoff())
+  const pending = expect(host.ask(job)).rejects.toMatchObject({ name: 'AbortError' })
+  await vi.waitFor(() => expect(waiting).toBeDefined())
+  await fixture.agent.close()
+  await pending
+  expect(waiting.aborted).toBe(true)
+  const reopened = await api()
+  await expect(reopened.ask(job)).rejects.toMatchObject({ status: 409 })
+  const info = await reopened.insight(job.id)
+  if (phase === 'model') expect(info).toMatchObject({ status: 'failed', totalTokens: null, errorCode: 'settlement_unknown' })
+  else expect(info).toMatchObject({ status: 'failed', totalTokens: 30, tools: [{ name: 'search', status: 'failed' }] })
+  expect(request).toHaveBeenCalledOnce()
+  expect(fixture.search.execute).toHaveBeenCalledTimes(phase === 'model' ? 0 : 1)
+  expect(fixture.observe).not.toHaveBeenCalled()
+})
+
+it('makes user cancellation terminal during a local approval and rejects a late receipt', async () => {
+  const host = await api()
+  const job = deviceRun('stop-device')
+  const abort = new AbortController()
+  request.mockResolvedValueOnce(invocation('device_time', {}))
+  let late!: DeviceSession
+  devices(async (_run, session) => {
+    await session.step({ kind: 'generate', round: 0 })
+    late = session
+    return new Promise(() => {})
+  })
+  const pending = expect(host.ask(job, abort.signal)).rejects.toMatchObject({ name: 'AbortError' })
+  await vi.waitFor(() => expect(late).toBeDefined())
+  abort.abort()
+  await pending
+  await expect(late.step({ kind: 'tool', callId: 'c-device_time', local: { text: '迟到' } })).rejects.toMatchObject({ status: 409 })
+  const reopened = await api()
+  await expect(reopened.ask(job)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(await reopened.insight(job.id)).toMatchObject({ status: 'stopped' })
+  expect(request).toHaveBeenCalledOnce()
+})
+
+it('enforces the model budget and revocation on a device between RPCs', async () => {
+  const host = await api()
+  await host.configure({ ...policy, monthlyTokens: 0 })
+  devices(async (_run, { handoff }) => handoff())
+  await expect(host.ask(deviceRun('device-quota'))).rejects.toMatchObject({ code: 'quota_exhausted' })
+  expect(request).not.toHaveBeenCalled()
+  await host.configure({ ...policy, operationId: 'enable', version: 1 })
+  request.mockResolvedValueOnce(metered({ tool_calls: [toolCall(0, 'query', 'search', { name: '票' })] }, 'tool_calls'))
+  devices(async (_run, { step, handoff }) => {
+    await step({ kind: 'generate', round: 0 })
+    await host.configure({ ...policy, allowedModels: ['reason'], operationId: 'revoke', version: 2 })
+    await step({ kind: 'tool', callId: 'query' })
+    return handoff()
+  })
+  await expect(host.ask(deviceRun('revoked-device'))).rejects.toMatchObject({ code: 'model_not_allowed' })
+  expect(request).toHaveBeenCalledOnce()
+  expect(fixture.search.execute).not.toHaveBeenCalled()
+})
+
+it('stops when visible context changes and rejects calendar claims without a confirmed receipt', async () => {
+  const host = await api()
+  request.mockResolvedValueOnce(invocation('search', { name: '时间' })).mockResolvedValueOnce(response('日历卡片已生成'))
+  devices(async (_run, { step, handoff }) => {
+    await step({ kind: 'generate', round: 0 })
+    fixture.personal.mockReturnValue({ instructions: '已撤回记忆', tools: [fixture.memory] })
+    return handoff()
+  })
+  await expect(host.ask(deviceRun('memory-change'))).rejects.toMatchObject({ status: 409 })
+  expect(fixture.search.execute).not.toHaveBeenCalled()
+  fixture.personal.mockReturnValue({ instructions: '', tools: [tool('propose_calendar')] })
+  devices(async (_run, { handoff }) => handoff())
+  const calendar = deviceRun('calendar-device')
+  calendar.source.text = '把周六展览加进日历'
+  await expect(host.ask(calendar)).rejects.toThrow('日历工具回执')
+  expect(fixture.onText).not.toHaveBeenCalled()
+})
+
+it('bounds server handoff and the device loop to the same model round limit', async () => {
+  const host = await api()
+  request.mockImplementation(async () => metered({ tool_calls: [toolCall(0, 'reused', 'search', { name: '展览' })] }, 'tool_calls'))
+  devices(async (_run, { step, handoff }) => {
+    await step({ kind: 'generate', round: 0 })
+    return handoff()
+  })
+  await expect(host.ask(deviceRun('tool-limit'))).rejects.toThrow('轮次上限')
+  expect(request).toHaveBeenCalledTimes(6)
+  expect(fixture.search.execute).toHaveBeenCalledTimes(5)
+  expect(await host.insight('tool-limit')).toMatchObject({ status: 'failed', totalTokens: 180 })
+})
+
+it('recovers a lost tool acknowledgement with live insight totals and without repeating the effect', async () => {
+  const host = await api()
+  const job = deviceRun('lost-ack')
+  request.mockResolvedValueOnce(metered({ tool_calls: [toolCall(0, 'search', 'search', { name: '展览' })] }, 'tool_calls'))
+    .mockResolvedValueOnce(metered())
+  devices(async (_run, { step }) => {
+    await step({ kind: 'generate', round: 0 })
+    await step({ kind: 'tool', callId: 'search' })
+    throw new UserError('连接中断', 503)
+  })
+  await expect(host.ask(job)).rejects.toMatchObject({ status: 503 })
+  const reopened = await api()
+  devices(async (_run, { handoff }) => handoff())
+  await expect(reopened.ask(job)).resolves.toBe('私人答案')
+  expect(await reopened.insight(job.id)).toMatchObject({ status: 'succeeded', totalTokens: 60 })
+  expect(fixture.search.execute).toHaveBeenCalledOnce()
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('streams only public device text into the original reply before the final RPC resolves', async () => {
+  const host = await api()
+  const stream = new TransformStream<Uint8Array>()
+  const writer = stream.writable.getWriter()
+  request.mockResolvedValueOnce(new Response(stream.readable, { headers }))
+  devices(async (_run, { step, answer }) => {
+    await step({ kind: 'generate', round: 0 })
+    await step({ kind: 'finish' })
+    return answer()
+  })
+  const pending = host.ask(deviceRun('streaming'))
+  await writer.write(Buffer.from(chunk({ reasoning_content: '隐藏思考' }) + chunk({ content: '周六' })))
+  await vi.waitFor(() => expect(fixture.onText).toHaveBeenCalledWith('周六'))
+  await writer.write(Buffer.from(chunk({ content: '有票' }, 'stop') + 'data: [DONE]\n\n'))
+  await writer.close()
+  await expect(pending).resolves.toBe('周六有票')
+  expect(fixture.onText.mock.calls).toEqual([['周六'], ['周六有票']])
+})
+
+it('can retry a denied preflight after credit is granted without treating it as a missing provider receipt', async () => {
+  const host = await api()
+  const job = deviceRun('device-credit')
+  devices(async (_run, { handoff }) => handoff())
+  await host.configure({ ...policy, monthlyTokens: 0 })
+  await expect(host.ask(job)).rejects.toMatchObject({ code: 'quota_exhausted' })
+  expect(request).not.toHaveBeenCalled()
+  await host.configure({ ...policy, operationId: 'top-up', version: 1 })
+  request.mockResolvedValueOnce(metered())
+  await expect(host.ask(job)).resolves.toBe('私人答案')
+  expect(request).toHaveBeenCalledOnce()
+  expect(await host.insight(job.id)).toMatchObject({ status: 'succeeded', totalTokens: 30 })
 })

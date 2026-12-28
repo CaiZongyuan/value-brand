@@ -8,7 +8,9 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { type Respond, type Run, type Services, UserError } from '../contracts/server.ts'
 import type { OpenGateway } from '../contracts/gateway.ts'
 import { createAccounts } from '../model-gateway/accounts.ts'
-import { authorize, contextFor, digest, interruptible, messageText, personalRun, transcript } from './context.ts'
+import { authorize, calendarClaim, contextFor, digest, interruptible, maxTurns, personalRun, preparePrompt } from './context.ts'
+import { dispatchDevice } from './device.ts'
+import { deviceJournal } from './device-journal.ts'
 import { createInsights, type Insight } from './insights.ts'
 import { createModel, modelFailure } from './model.ts'
 import { createTools, RunDoc } from './tools.ts'
@@ -84,27 +86,40 @@ export function createAgent(services: Services, app?: import('../contracts/serve
       cancelled.throwIfAborted()
     }
     check()
-    const { model, models } = createModel(run.source.text, insight, check, error => stop.abort(error))
+    if (run.execution && (!personalRun(run) || run.id.startsWith('plan:'))) {
+      throw new UserError('仅本人的私人对话可使用设备执行。', 403)
+    }
+    if (run.execution && !services.devices) throw new UserError('设备执行服务不可用，请选择服务端。', 503)
+    const provider = createModel(run.source.text, insight, check, error => stop.abort(error),
+      () => journal?.begin('round:' + journal.turns.length))
+    const { model, models } = provider
     usage.model = model.provider + '/' + model.id
-    const context = contextFor(services, run, insight.readAttachment)
-    const calendarRequest = context.tools.some(t => t.name === 'propose_calendar') &&
-      /日历|日程/.test(run.source.text) && /创建|添加|加入|加到|加进|写[入进到]|安排|记[到进]|放[到进]/.test(run.source.text)
-    const { tools, registry, sandbox } = createTools(context.tools, () => contextFor(services, run, insight.readAttachment).tools, check,
-      (taskId, step) => {
-        insight.tool(taskId, step)
-        services.chat.recordToolStep?.(run, taskId, step)
-      })
-    const history = transcript(run, model)
-    const input = messageText(run.source)
-    const binding = digest([
-      run.id, run.scope, run.conversationId, run.audienceVersion, run.agent.id, run.requester.id,
-      run.requester.role, run.source.seq, input, history, context.tools.map(tool => tool.name),
-    ])
-    const material = digest([context, model.provider, model.id, model.baseUrl])
+    const prompt = preparePrompt(services, run, model, insight.readAttachment)
+    const { history, input, binding, material, calendarRequest, instructions } = prompt
+    const record: Insight['tool'] = (taskId, step) => {
+      insight.tool(taskId, step)
+      services.chat.recordToolStep?.(run, taskId, step)
+    }
+    const journal = run.execution && deviceJournal(services.db, run.id, binding, material)
+    let last = ''
+    function publish(text: string) {
+      check()
+      if (text.length > 32_768) throw new UserError('回复超过长度限制，请缩小问题范围后重试。', 422)
+      if (text && text !== last) {
+        onText(text)
+        last = text
+      }
+    }
     const timeout = setTimeout(() => stop.abort(new UserError('助手执行超时，请稍后重试。', 504)), 180_000)
     const recheck = setInterval(validate, 1000)
     let harness: Harness | undefined
+    let server: ReturnType<typeof createTools> | undefined
     try {
+      if (journal) {
+        return await dispatchDevice(services, run, { journal, provider, prompt, insight, usage, check, record, publish, signal: cancelled })
+      }
+      server = createTools(prompt.tools, () => contextFor(services, run, insight.readAttachment).tools, check, record)
+      const { registry, tools } = server
       // A Harness resumes every pending task in its storage. Open only this authorized request's database.
       const storage = await openNodeSqliteStorage(join(directory, digest(run.id) + '.sqlite'))
       harness = await Harness.open(storage, {
@@ -119,9 +134,7 @@ export function createAgent(services: Services, app?: import('../contracts/serve
       const root = await harness.root(background, {
         agent: {
           model: { provider: model.provider, modelId: model.id }, thinkingLevel: insight.reasoning,
-          instructions: context.instructions + (calendarRequest
-            ? '本轮有日历请求。时间地点明确时必须使用 propose_calendar 生成确认卡，缺少信息就追问。设备实际写入需要本人操作。'
-            : ''), tools, modelTools: tools, maxTurns: 6,
+          instructions, tools, modelTools: tools, maxTurns,
         },
         async init(tx, id) {
           const state = await tx.doc(RunDoc, id)
@@ -136,16 +149,7 @@ export function createAgent(services: Services, app?: import('../contracts/serve
       if (saved?.status !== 'done' && state.context !== material) {
         throw new UserError('上下文或工具权限已变更，请重新发送。', 409)
       }
-      let last = ''
       let prior: string[] = []
-      function publish(text: string) {
-        check()
-        if (text.length > 32_768) throw new UserError('回复超过长度限制，请缩小问题范围后重试。', 422)
-        if (text && text !== last) {
-          onText(text)
-          last = text
-        }
-      }
       const watch = await harness.watchDoc(LiveDoc, root.id, background)
       watch?.start(async event => {
         // Publish a calendar proposal only after the tool receipt has been checked.
@@ -173,15 +177,14 @@ export function createAgent(services: Services, app?: import('../contracts/serve
         }
         let messages = await replies(root)
         if (calendarRequest) {
-          const claimed = /已.{0,9}(?:生成|创建|添加|安排|写入|加入|准备|提交|做好|拟好)|确认卡|点击.{0,8}确认/
-          if (messages.some(item => claimed.test(contentText(item.content))) && await missingCalendarReceipt(root)) {
+          if (messages.some(item => calendarClaim.test(contentText(item.content))) && await missingCalendarReceipt(root)) {
             const correction = await root.submit({ type:'input', requestId:run.id + ':calendar-check',
               content:'系统核对结果：本次尚无日历确认卡。请现在调用 propose_calendar，缺少时间请直接提问。' }, background)
             const retry = await correction.wait(withAbortSignal(cancelled, background))
             check()
             if (retry.status !== 'done') throw new UserError('未能建立日历确认卡，请在「我的」中创建日程。')
             messages = await replies(root)
-            if (messages.some(item => claimed.test(contentText(item.content))) && await missingCalendarReceipt(root)) {
+            if (messages.some(item => calendarClaim.test(contentText(item.content))) && await missingCalendarReceipt(root)) {
               throw new UserError('没有取得日历工具回执，请在「我的」中创建日程。')
             }
           }
@@ -214,13 +217,13 @@ export function createAgent(services: Services, app?: import('../contracts/serve
       try {
         if (harness && !shutdown.signal.aborted) {
           await measure(harness, usage).catch(() => console.warn('未能读取模型用量'))
-          insight.reconcile(usage)
         }
+        if ((harness || journal) && !shutdown.signal.aborted) insight.reconcile(usage)
       } finally {
         try {
           await harness?.close(background)
         } finally {
-          await sandbox.close()
+          await server?.sandbox.close()
         }
       }
     }

@@ -7,8 +7,9 @@ import type { Message } from '../contracts/index.ts'
 import { type ToolSpec, UserError } from '../contracts/server.ts'
 import { digest, interruptible } from './context.ts'
 
-const maxCalls = 16
-const maxOutputBytes = 24_000
+export const maxCalls = 16
+export const maxOutputBytes = 24_000
+export const maxInputBytes = 32_768
 const maxScriptMs = 12_000
 
 type RunState = { binding: string; context: string; observed: boolean; calls: number[] }
@@ -48,6 +49,18 @@ function isInput(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+export async function executeTool(spec: ToolSpec, input: Record<string, unknown>, signal: AbortSignal, check: () => void) {
+  try {
+    const result = await interruptible(spec.execute(input, signal), signal)
+    signal.throwIfAborted()
+    check()
+    if (Buffer.byteLength(result) > maxOutputBytes) throw new UserError('工具返回内容过长，请缩小查询范围。')
+    return result
+  } catch (error) {
+    throw new Error(error instanceof UserError ? error.message : '工具执行失败，请检查参数或稍后重试。')
+  }
+}
+
 export function createTools(specs: ToolSpec[], refresh: () => ToolSpec[], check: () => void,
   record: (taskId: number, step: NonNullable<Message['toolSteps']>[number]) => void) {
   const registry = createRegistry()
@@ -80,13 +93,8 @@ export function createTools(specs: ToolSpec[], refresh: () => ToolSpec[], check:
       const spec = resolve(name)
       executing++
       try {
-        const result = await interruptible(spec.execute(input, signal), signal)
-        signal.throwIfAborted()
-        check()
-        if (Buffer.byteLength(result) > maxOutputBytes) throw new UserError('工具返回内容过长，请缩小查询范围。')
+        const result = await executeTool(spec, input, signal, check)
         return { output: [{ type: 'text', text: result }] }
-      } catch (error) {
-        throw new Error(error instanceof UserError ? error.message : '工具执行失败，请检查参数或稍后重试。')
       } finally {
         executing--
       }
@@ -105,7 +113,7 @@ export function createTools(specs: ToolSpec[], refresh: () => ToolSpec[], check:
     hooks: [hook(ToolTask, {
       beforeTool(call) {
         check()
-        if (Buffer.byteLength(JSON.stringify(call.arguments)) > 32_768) return { block: '工具输入过长' }
+        if (Buffer.byteLength(JSON.stringify(call.arguments)) > maxInputBytes) return { block: '工具输入过长' }
         if (call.name === CODEMODE_TOOL_NAME) {
           if (call.parent || typeof call.arguments.code !== 'string') return { block: '禁止脚本嵌套' }
           return { arguments: { code: boundedCode(call.arguments.code) } }

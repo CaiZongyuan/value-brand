@@ -54,7 +54,8 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
     const subject = { ...payer, role: payer.kind === 'user' ? run.requester.role : undefined }
     const catalog = accounts.catalog()
     const previous = db.prepare('SELECT * FROM agent_runs WHERE runId=?').get(run.id)
-    const binding = digest([run.requester.id, run.conversationId, run.scope, run.agent.id, run.audienceVersion, run.source])
+    const binding = digest([run.requester.id, run.conversationId, run.scope, run.agent.id, run.audienceVersion, run.source,
+      ...(run.execution ? [run.execution.deviceId, run.execution.allowHandoff] : [])])
     if (previous && (previous.binding !== binding || previous.subject !== subject.id)) {
       throw new UserError('请求与原对话范围或消息不一致，请重新发送。', 409)
     }
@@ -65,6 +66,13 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
       contextWindow: selected.model?.contextWindow ?? 0, context: { instructions: 0, history: 0, input: 0, tools: 0 },
       inputTokens: null, outputTokens: null, totalTokens: null, durationMs: 0, firstTokenMs: null,
       steps: {}, summary: '正在准备上下文',
+    }
+    if (run.execution && progress.status === 'stopped') throw new DOMException('已停止回复', 'AbortError')
+    const resuming = run.execution && progress.status === 'failed'
+    if (resuming) {
+      progress.status = 'running'
+      progress.summary = '正在恢复设备执行'
+      delete progress.errorCode
     }
     if (!previous) {
       db.prepare(`INSERT INTO agent_runs(runId,requester,subject,mode,startedAt,binding,progress) VALUES (?,?,?,?,?,?,?)`)
@@ -77,6 +85,7 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
       if (replay) return
       db.prepare('UPDATE agent_runs SET progress=? WHERE runId=?').run(JSON.stringify(progress), run.id)
     }
+    if (resuming) save()
     function check() {
       if (!catalog.models.length) throw new UserError('尚未配置助手模型，请管理员设置 MODEL_ID。', 503)
       if (!model?.levels.includes(progress.reasoning) || (previous && previous.mode !== catalog.mode)) throw denied()
@@ -135,14 +144,15 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
       return result
     }
     function reconcile(measured: RunUsage) {
-      usage.reconcile(measured)
+      if (!run.execution) usage.reconcile(measured)
       // Pi measures its own stream only. Include the separately metered attachment in the operations report.
       const totals = usage.totals()
-      if (!totals.attachments) return
+      // Device turns stream directly through the meter, without a second server-side Pi Harness.
+      if (!totals.attachments && !run.execution) return
       measured.inputTokens = totals.unknown ? null : totals.inputTokens
       measured.outputTokens = totals.unknown ? null : totals.outputTokens
       measured.totalTokens = totals.unknown ? null : totals.totalTokens
-      measured.cost = null
+      if (totals.attachments || totals.unknown) measured.cost = null
     }
     function token() {
       if (progress.firstTokenMs !== null) return
@@ -150,6 +160,7 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
       save()
     }
     function tool(taskId: number, step: ToolStep) {
+      if (run.execution && progress.steps[taskId]?.status === step.status) return
       const now = Date.now()
       const startedAt = progress.steps[taskId]?.startedAt ?? now
       const durationMs = step.status === 'running' ? undefined : Math.max(0, now - startedAt)
