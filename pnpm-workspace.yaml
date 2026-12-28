@@ -5,6 +5,7 @@ packages:
 allowBuilds:
   electron: true
   esbuild: true
+  protobufjs: false
   sharp: true
 minimumReleaseAgeExclude:
   - centrifuge@5.9.1

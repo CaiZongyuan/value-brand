@@ -31,6 +31,7 @@ import {
   type Session,
 } from '../../packages/client-runtime'
 import Directory from '../../packages/directory/view'
+import { Collaborate } from '../../packages/directory/Collaborate'
 import PersonalView from '../../packages/personal/view'
 import CommunityView from '../../modules/community/view'
 import { writeCalendar, onNotification, showNotification } from '../mobile/bridge'
@@ -76,7 +77,10 @@ export function Workspace({
   const [creating, setCreating] = useState(false)
   const expire = useRef(signOut)
   expire.current = signOut
-  const client = useMemo(() => createClient(session.server, session.token, () => expire.current()), [session])
+  const client = useMemo(
+    () => createClient(session.server, session.token, () => expire.current(), session.user.id),
+    [session],
+  )
   const { api } = client
   const main = rooms.find((r) => r.kind === 'main')
   const current = rooms.find((r) => r.id === roomId) ?? main
@@ -323,6 +327,7 @@ export function Workspace({
             <i title={statusText[status]} aria-label={statusText[status]} className={'vb-dot ' + status} />
           </div>
           <span className="vb-flex" />
+          {page === 'chat' && current?.kind === 'group' && <Collaborate view={view} room={current} />}
           {page === 'chat' && current?.kind === 'group' && (
             <button className="vb-action" onClick={() => setPanel('members')}>
               <UsersRound />
@@ -343,12 +348,6 @@ export function Workspace({
                 <SquarePen />
               </button>
             </>
-          )}
-          {page === 'messages' && (
-            <button className="vb-action" onClick={() => setPanel('create')}>
-              <Plus />
-              建群
-            </button>
           )}
           {page === 'me' && (
             <button className="vb-action" onClick={() => setPanel('leave')}>

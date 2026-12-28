@@ -1,0 +1,14 @@
+**
+!package.json
+!pnpm-*.yaml
+!tsconfig.json
+!apps/web/**
+!apps/mobile/bridge.ts
+!apps/server/**
+!packages/**
+!modules/**
+**/node_modules
+**/dist
+**/out
+**/*.test.*
+**/.env*

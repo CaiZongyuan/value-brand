@@ -7,7 +7,6 @@ import {
   ArrowUp,
   AtSign,
   Check,
-  ChevronDown,
   Compass,
   Copy,
   Download,
@@ -33,7 +32,8 @@ import {
 import { HttpError, type createClient } from '../../packages/client-runtime'
 import { PendingCards } from '../../packages/personal/view'
 import { Handoff } from '../../modules/community/view'
-import { Bloom, Modal, errorMessage } from './ui'
+import { GroupProposal } from '../../packages/directory/GroupProposal'
+import { Bloom, errorMessage } from './ui'
 import { saveAttachment } from '../mobile/bridge'
 
 type Props = {
@@ -49,6 +49,49 @@ const prompts = [
   ['旅行灵感', '帮我规划一次三天的京都旅行，每天只安排一两个地方。'],
   ['持续关注', '请每周一上午 9 点帮我关注新的艺术活动。'],
 ]
+const toolNames: Record<string, string> = {
+  list_contacts: '查找联系人',
+  propose_group: '准备建群邀请',
+  community_events: '查询社群活动',
+  community_knowledge: '查阅社群资料',
+  community_attendance: '核算活动到场率',
+  community_requests: '查询服务请求',
+  community_draft: '拟写顾问回复',
+  propose_calendar: '准备日历确认卡',
+  propose_plan: '拟定持续任务',
+  propose_skill: '整理个人技能',
+  propose_goal: '拟定分步目标',
+  personal_memory: '核对记忆',
+  personal_skill: '读取个人技能',
+  web_search: '搜索网页',
+  read_webpage: '阅读网页',
+  read_attachment: '读取附件',
+  create_document: '生成文档',
+  create_image: '生成图片',
+  mcp_query: '查询外部资料',
+  codemode: '处理数据',
+}
+
+function ToolSteps({ steps }: { steps: NonNullable<Message['toolSteps']> }) {
+  const latest = new Map(steps.map((step) => [step.name, step.status]))
+  return (
+    <div className="vb-steps">
+      {Array.from(latest, ([name, status]) => (
+        <span key={name} data-progress={status}>
+          {status === 'running' ? (
+            <LoaderCircle size={14} className="vb-spin" />
+          ) : status === 'done' ? (
+            <Check size={14} />
+          ) : (
+            <X size={14} />
+          )}
+          {toolNames[name] || name}
+          {status === 'failed' ? '未完成' : ''}
+        </span>
+      ))}
+    </div>
+  )
+}
 function readDraft(key: string): Partial<Draft> {
   try {
     return JSON.parse(localStorage.getItem(key) || '{}')
@@ -102,7 +145,7 @@ export function Chat({ view, client, room, server, instanceId, openGroup }: Prop
   const replyTarget = entries.find((m) => m.id === replyTo)
   const mentionables = room.members.filter((m) => m.id !== user.id)
   const sky = loaded && !entries.length && personal
-  const canSend = !!(text.trim() || files.length || mentionIds.length) && !pending && !uploading
+  const canSend = !!(text.trim() || files.length) && !pending && !uploading
   const refetch = useCallback(async () => {
     const cycle = ++attempt.current
     try {
@@ -130,11 +173,12 @@ export function Chat({ view, client, room, server, instanceId, openGroup }: Prop
     return () => clearInterval(timer)
   }, [refetch, working?.id])
   useEffect(() => {
-    if (!room.unread || !loaded || document.hidden) return
-    void api('/api/conversations/' + room.id + '/read', jsonPost({}))
+    const seq = entries.at(-1)?.seq
+    if (!room.unread || !seq || !loaded || document.hidden) return
+    void api('/api/conversations/' + room.id + '/read', jsonPost({ seq }))
       .then(refresh)
       .catch(() => {})
-  }, [loaded, room.unread, room.id, api, refresh])
+  }, [loaded, entries.at(-1)?.seq, room.unread, room.id, api, refresh])
   useEffect(() => {
     if (text || files.length || mentionIds.length || replyTo || sending)
       localStorage.setItem(
@@ -151,8 +195,16 @@ export function Chat({ view, client, room, server, instanceId, openGroup }: Prop
   }, [text, files, mentionIds, replyTo, sending, draftKey])
   useLayoutEffect(() => {
     const list = feed.current
-    if (list && follow) list.scrollTop = list.scrollHeight
-  }, [entries, follow, pending])
+    if (!list || !follow || !list.firstElementChild) return
+    const scroll = () => {
+      list.scrollTop = list.scrollHeight
+    }
+    const observer = new ResizeObserver(scroll)
+    observer.observe(list.firstElementChild)
+    observer.observe(list)
+    scroll()
+    return () => observer.disconnect()
+  }, [follow])
   function modify() {
     if (!pending) setSending(undefined)
   }
@@ -216,7 +268,10 @@ export function Chat({ view, client, room, server, instanceId, openGroup }: Prop
   }
   async function control(message: Message, action: 'stop' | 'retry') {
     try {
-      await api('/api/runs/' + message.runId + '/' + action, jsonPost({}))
+      await api(
+        '/api/runs/' + message.runId + '/' + action,
+        jsonPost(action === 'retry' ? { clientRequestId: crypto.randomUUID() } : {}),
+      )
       void refetch()
       refresh()
     } catch (e) {
@@ -246,7 +301,13 @@ export function Chat({ view, client, room, server, instanceId, openGroup }: Prop
           {mentionables.map((person) => (
             <button key={person.id} type="button" onClick={() => choosePerson(person)}>
               {senderName(person, view)}
-              <small>{person.kind === 'agent' ? 'AI 助手' : person.id.slice(-5)}</small>
+              <small>
+                {person.ownerId === user.id
+                  ? '我的助手'
+                  : person.kind === 'agent'
+                    ? 'AI 助手 · ' + person.id.slice(-5)
+                    : person.id.slice(-5)}
+              </small>
             </button>
           ))}
           {!mentionables.length && <span>还没有其他成员</span>}
@@ -464,7 +525,7 @@ export function Chat({ view, client, room, server, instanceId, openGroup }: Prop
                   </div>
                 )}
                 <div className={'vb-bubble' + (m.status === 'failed' ? ' vb-failure' : '')}>
-                  {quote && (
+                  {quote && (!agent || isGroup) && (
                     <blockquote>
                       {senderName(quote.sender, view)} · {quote.text.slice(0, 110)}
                     </blockquote>
@@ -487,6 +548,7 @@ export function Chat({ view, client, room, server, instanceId, openGroup }: Prop
                       <Download size={16} />
                     </button>
                   ))}
+                  {m.toolSteps?.length ? <ToolSteps steps={m.toolSteps} /> : null}
                   {agent ? (
                     <div className="vb-md">
                       <Markdown
@@ -556,6 +618,7 @@ export function Chat({ view, client, room, server, instanceId, openGroup }: Prop
               </article>
             )
           })}
+          {personal && <GroupProposal {...view} roomId={room.id} />}
           {personal && <PendingCards {...view} roomId={room.id} />}
         </div>
       </div>
@@ -569,11 +632,7 @@ export function Chat({ view, client, room, server, instanceId, openGroup }: Prop
           {composer}
         </div>
       )}
-      {handoff && (
-        <Modal wide title="联系专属顾问" onClose={() => setHandoff(false)}>
-          <Handoff {...view} roomId={room.id} messages={entries} onClose={() => setHandoff(false)} />
-        </Modal>
-      )}
+      {handoff && <Handoff {...view} roomId={room.id} messages={entries} onClose={() => setHandoff(false)} />}
     </div>
   )
 }

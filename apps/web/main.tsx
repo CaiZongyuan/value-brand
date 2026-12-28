@@ -10,7 +10,7 @@ import './styles.css'
 
 async function persist(value: Session | null) {
   if (platform === 'web') {
-    if (value) sessionStorage.setItem('vb-session', JSON.stringify(value))
+    if (value) sessionStorage.setItem('vb-session', JSON.stringify({ ...value, token: '' }))
     else sessionStorage.removeItem('vb-session')
   } else await saveSession(value ? JSON.stringify(value) : null)
 }
@@ -65,7 +65,13 @@ function App() {
         await persist(session)
         localStorage.setItem('vb-server', session.server)
         setOrigin(session.server)
-        setData({ session, info })
+        setData({
+          session: {
+            ...session,
+            token: platform === 'web' && session.server === location.origin ? '' : session.token,
+          },
+          info,
+        })
       }}
     />
   )

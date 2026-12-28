@@ -200,7 +200,7 @@ p {
 }
 .vb-login-photo {
   border-radius: 22px;
-  background-image: url(./lake.jpg);
+  background-image: url(/lake.jpg);
   background-position: 57% 56%;
   background-size: cover;
   min-height: 550px;
@@ -904,6 +904,25 @@ button.vb-primary:enabled:hover {
 }
 .vb-mentions {
   display: inline;
+  color: var(--accent);
+}
+.vb-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 2px 0 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.vb-steps span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.vb-steps svg {
+  color: #548068;
+}
+.vb-steps [data-progress='failed'] svg {
   color: var(--accent);
 }
 .vb-working {

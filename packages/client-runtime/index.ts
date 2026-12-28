@@ -44,21 +44,28 @@ export class HttpError extends Error {
     this.status = status
   }
 }
-export function createClient(server: string, token?: string, onExpire?: () => void) {
+export function createClient(server: string, token?: string, onExpire?: () => void, expectedUser?: string) {
   const request = async (path: string, init: RequestInit = {}) => {
     if (!path.startsWith('/api/')) throw new Error('无效的服务请求')
     const headers = new Headers(init.headers)
+    if (expectedUser) headers.set('X-Expected-User', expectedUser)
     if (token) headers.set('Authorization', 'Bearer ' + token)
     const signal = init.signal ?? AbortSignal.timeout(30000)
     let response: Response
     try {
-      response = await fetch(server + path, { ...init, headers, signal, credentials: 'omit', redirect: 'error' })
+      response = await fetch(server + path, {
+        ...init,
+        headers,
+        signal,
+        credentials: 'same-origin',
+        redirect: 'error',
+      })
     } catch (error) {
       if (init.signal?.aborted) throw error
       throw new HttpError('暂时无法连接服务，请检查网络后重试', 0)
     }
     if (!response.ok) {
-      if (response.status === 401 && token) onExpire?.()
+      if (response.status === 401) onExpire?.()
       const body = await response.json().catch(() => null)
       const message = body?.error?.message || body?.error || body?.message
       throw new HttpError(typeof message === 'string' ? message : '操作未完成，请重试', response.status)
@@ -80,14 +87,15 @@ export function follow(
   onChange: (kinds: Set<string>) => void,
   onStatus: (status: Connection) => void,
 ) {
+  const cursorKey = ['vb.sync', session.server, info.id, session.user.id].join(':')
   let stopped = false,
     busy = false,
     dirty = false,
     connected = false,
-    cursor = 0
+    cursor = Number(localStorage.getItem(cursorKey)) || 0
   let pending: ReturnType<typeof setTimeout> | undefined
   const url = new URL(info.realtime || '/connection/websocket', session.server)
-  if (!info.realtime && ['4310', '5173'].includes(url.port)) url.port = '8000'
+  if (info.development && !info.realtime && ['4310', '5173'].includes(url.port)) url.port = '8000'
   url.protocol = ['https:', 'wss:'].includes(url.protocol) ? 'wss:' : 'ws:'
   const centrifuge = new Centrifuge(url.href, {
     getToken: async () => (await api<{ token: string }>('/api/realtime/token')).token,
@@ -104,19 +112,24 @@ export function follow(
     try {
       const changes = new Set<string>()
       let more = true
+      let next = cursor
       while (more && !stopped) {
-        const page = await api<SyncPage>('/api/sync?after=' + cursor)
+        const page = await api<SyncPage>('/api/sync?after=' + next)
         for (const change of page.changes) changes.add(change.kind)
-        more = page.more && page.cursor > cursor
-        cursor = page.cursor
+        more = page.more && page.cursor > next
+        next = page.cursor
       }
       if (!stopped) {
         if (changes.size) onChange(changes)
+        if (next !== cursor) localStorage.setItem(cursorKey, String(next))
+        cursor = next
         onStatus(connected ? 'online' : 'sync')
       }
     } catch (error) {
       if (error instanceof HttpError && error.status === 409 && cursor > 0) {
         cursor = 0
+        localStorage.removeItem(cursorKey)
+        onChange(new Set())
         dirty = true
       }
       if (!stopped) onStatus('offline')

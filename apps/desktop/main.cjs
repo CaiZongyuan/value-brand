@@ -4,6 +4,7 @@ const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 
 const entry = 'app://localhost/index.html'
+const allowLoopback = !app.isPackaged || app.commandLine.hasSwitch('local-server')
 const web = app.isPackaged ? path.join(__dirname, 'web')
   : path.resolve(process.env.VALUE_BRAND_WEB_DIST || path.join(__dirname, '../web/dist'))
 const notices = new Map()
@@ -30,7 +31,7 @@ async function loadAsset(request) {
     return new Response(null, { status: 403 })
   }
   const response = await net.fetch(pathToFileURL(path.join(web, ...parts)).href)
-  const dev = app.isPackaged ? '' : ' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*'
+  const dev = allowLoopback ? ' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*' : ''
   const headers = new Headers(response.headers)
   headers.set('Content-Security-Policy', [
     "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob: https:",
@@ -102,7 +103,7 @@ function installBridge() {
   const file = path.join(app.getPath('userData'), 'session.bin')
   let queue = Promise.resolve()
   ipcMain.on('host:config', event => {
-    event.returnValue = !trusted(event) || app.isPackaged ? '' : process.env.VITE_SERVER_URL || 'http://127.0.0.1:4310'
+    event.returnValue = !trusted(event) || !allowLoopback ? '' : process.env.VITE_SERVER_URL || 'http://127.0.0.1:4310'
   })
   function handle(channel, operation) {
     ipcMain.handle(channel, (event, value) => {
@@ -142,7 +143,7 @@ function installBridge() {
 app.whenReady().then(() => {
   protocol.handle('app', loadAsset)
   const allowed = new Set(['clipboard-sanitized-write'])
-  if (!app.isPackaged) {
+  if (allowLoopback) {
     allowed.add('local-network-access')
     allowed.add('loopback-network')
   }

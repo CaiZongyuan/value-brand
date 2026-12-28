@@ -1,0 +1,28 @@
+FROM node:24-bookworm-slim AS base
+WORKDIR /app
+RUN npm install -g pnpm@11.22.0 --ignore-scripts
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+
+FROM base AS frontend
+RUN --mount=type=cache,id=value-brand-npm,target=/pnpm/store pnpm install --store-dir=/pnpm/store --frozen-lockfile --ignore-scripts --fetch-timeout=240000
+COPY tsconfig.json ./
+COPY apps/ ./apps/
+COPY packages/ ./packages/
+COPY modules/ ./modules/
+RUN node_modules/.bin/vite build apps/web --logLevel error
+
+FROM base AS backend
+RUN --mount=type=cache,id=value-brand-npm,target=/pnpm/store pnpm install --store-dir=/pnpm/store --prod --frozen-lockfile --ignore-scripts --prefer-offline --fetch-timeout=240000
+
+FROM node:24-bookworm-slim
+WORKDIR /app
+COPY --from=backend /app/ ./
+COPY apps/server/ ./apps/server/
+COPY packages/ ./packages/
+COPY modules/ ./modules/
+COPY --from=frontend /app/apps/web/dist/ ./apps/web/dist/
+RUN mkdir /data && chown node:node /data
+USER node
+ENV NODE_ENV=production DATA_DIR=/data PORT=4310 HOST=0.0.0.0
+EXPOSE 4310
+CMD ["node", "--import", "tsx", "apps/server/start.ts"]

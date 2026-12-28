@@ -15,7 +15,7 @@ export function Login({
 }) {
   const [server, setServer] = useState(initial)
   const [info, setInfo] = useState<ServerInfo>()
-  const [expanded, expand] = useState(false)
+  const [expanded, expand] = useState(!initial)
   const [visible, reveal] = useState(false)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -28,6 +28,10 @@ export function Login({
     check(true)
     setInfo(undefined)
     setError('')
+    if(!server.trim()){
+      check(false)
+      return
+    }
     const timer = setTimeout(async () => {
       try {
         const data = await createClient(serverUrl(server)).api<ServerInfo>('/api/server-info', {

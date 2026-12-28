@@ -27,8 +27,9 @@ export async function createApplication(dir: string, startWorkers = true) {
   const allowed = new Set([
     'app://localhost',
     'https://localhost',
-    process.env.BETTER_AUTH_URL,
-    ...(process.env.TRUSTED_ORIGINS || '').split(',').filter(Boolean),
+    ...[process.env.BETTER_AUTH_URL, ...(process.env.TRUSTED_ORIGINS || '').split(',')]
+      .filter((item): item is string => !!item?.trim())
+      .map((value) => new URL(value.trim()).origin),
   ])
   if (process.env.NODE_ENV === 'development') {
     for (const host of ['127.0.0.1', 'localhost']) {
@@ -43,9 +44,16 @@ export async function createApplication(dir: string, startWorkers = true) {
       origin: (origin) => (allowed.has(origin) ? origin : null),
       credentials: true,
       allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowHeaders: ['Content-Type', 'Authorization'],
+      allowHeaders: ['Content-Type', 'Authorization', 'X-Expected-User'],
     }),
   )
+  app.use('/api/*', async (c, next) => {
+    c.header('Cache-Control', 'no-store')
+    const origin = c.req.header('origin')
+    if (origin && !allowed.has(origin) && c.req.method !== 'GET')
+      throw new UserError('请使用本实例的客户端访问', 403)
+    await next()
+  })
   app.onError((err, c) => {
     if (err instanceof UserError) return Response.json({ error: err.message }, { status: err.status })
     if (err instanceof HTTPException) return c.json({ error: err.message }, err.status)
@@ -69,9 +77,15 @@ export async function createApplication(dir: string, startWorkers = true) {
   const base: Base = { db, dir, community, notify: createNotify(db), users: () => auth.users() }
   const auth = await createAuth(app, base)
   app.use('/api/*', auth.authenticate)
+  app.use('/api/*', async (c, next) => {
+    const expected = c.req.header('X-Expected-User')
+    if (expected && expected !== c.get('user').id) throw new UserError('当前账号已变更，请重新登录', 401)
+    await next()
+  })
   mountRealtime(app, base)
   const services = { ...base } as Services
-  services.personal = createPersonal(app, services)
+  const personal = createPersonal(app, services)
+  services.personal = personal
   services.files = createFiles(app, services)
   if (community) {
     const { createCommunity } = await import('../../modules/community/index.ts')
@@ -81,11 +95,7 @@ export async function createApplication(dir: string, startWorkers = true) {
   services.respond = agent.respond
   services.chat = createChat(app, services)
   const valid = services.chat.valid.bind(services.chat)
-  services.chat.valid = (run) => {
-    if (!run.id.startsWith('plan:')) return valid(run)
-    const personal = services.personal as typeof services.personal & { valid?: (input: typeof run) => boolean }
-    return personal.valid?.(run) ?? false
-  }
+  services.chat.valid = (run) => (run.id.startsWith('plan:') ? personal.valid(run) : valid(run))
   app.all('/api/*', (c) => c.json({ error: '请求的接口不存在' }, 404))
   if (existsSync(resolve('apps/web/dist/index.html'))) {
     app.use('*', serveStatic({ root: './apps/web/dist' }))

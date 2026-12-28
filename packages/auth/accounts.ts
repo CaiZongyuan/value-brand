@@ -63,7 +63,8 @@ export async function openAccounts(db: DatabaseSync) {
     secret: authSecret(db, development),
     trustedOrigins: [
       'http://localhost', 'https://localhost', 'app://localhost',
-      'http://127.0.0.1:4310', 'http://localhost:4310',
+      ...(development ? ['http://127.0.0.1:4310', 'http://localhost:4310', 'http://127.0.0.1:5173', 'http://localhost:5173'] : []),
+      ...(process.env.TRUSTED_ORIGINS || '').split(',').map(origin => origin.trim()).filter(Boolean),
     ],
     advanced: { disableOriginCheck: false },
     plugins: [bearer()],
