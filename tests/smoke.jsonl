@@ -1,0 +1,8 @@
+{"path":"/api/health","expect":{"status":200,"body":{"ok":true}}}
+{"path":"/api/server-info","expect":{"status":200,"body":{"version":1}}}
+{"path":"/api/me","expect":{"status":401}}
+{"method":"POST","path":"/api/login","body":{"email":"user1@example.test","password":"123qwe"},"expect":{"status":200,"body":{"user":{"role":"user"}}}}
+{"path":"/api/me","expect":{"status":200,"body":{"role":"user"}}}
+{"path":"/api/conversations","expect":{"status":200}}
+{"method":"POST","path":"/api/logout","headers":{"origin":"http://localhost:4310"},"expect":{"status":200}}
+{"path":"/api/me","expect":{"status":401}}

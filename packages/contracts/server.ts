@@ -37,7 +37,10 @@ export interface ToolSpec {
   parameters: Record<string, unknown>
   execute: (input: Record<string, unknown>, signal: AbortSignal) => Promise<string>
 }
-export interface AgentContext { instructions: string; tools: ToolSpec[] }
+export interface AgentContext {
+  instructions: string
+  tools: ToolSpec[]
+}
 export type Respond = (run: Run, onText: (fullText: string) => void, signal: AbortSignal) => Promise<string>
 export interface Personal {
   profile: (user: User) => Profile

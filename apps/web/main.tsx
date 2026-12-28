@@ -1,0 +1,93 @@
+import { createRoot } from 'react-dom/client'
+import { Component, useEffect, useState, type ReactNode } from 'react'
+import { defaultServerUrl, platform, readSession, saveSession } from '../mobile/bridge'
+import { createClient, serverUrl, type ServerInfo, type Session } from '../../packages/client-runtime'
+import type { User } from '../../packages/contracts'
+import { Login } from './Login'
+import { Workspace } from './Workspace'
+import { Bloom } from './ui'
+import './styles.css'
+
+async function persist(value: Session | null) {
+  if (platform === 'web') {
+    if (value) sessionStorage.setItem('vb-session', JSON.stringify(value))
+    else sessionStorage.removeItem('vb-session')
+  } else await saveSession(value ? JSON.stringify(value) : null)
+}
+function App() {
+  const [restoring, setRestoring] = useState(true)
+  const [data, setData] = useState<{ session: Session; info: ServerInfo }>()
+  const [origin, setOrigin] = useState(
+    localStorage.getItem('vb-server') || defaultServerUrl || (platform === 'web' ? window.location.origin : ''),
+  )
+  useEffect(() => {
+    async function restore() {
+      try {
+        const raw = platform === 'web' ? sessionStorage.getItem('vb-session') : await readSession()
+        if (!raw) return
+        const s: Session = JSON.parse(raw)
+        const target = serverUrl(s.server)
+        const info = await createClient(target).api<ServerInfo>('/api/server-info')
+        if (info.id !== s.serverId || info.version !== 1) {
+          await persist(null)
+          return
+        }
+        const user = await createClient(target, s.token).api<User>('/api/me')
+        if (user.id === s.user.id) setData({ session: { ...s, user }, info })
+      } catch {
+        /* The login view can reconnect when the server returns. */
+      } finally {
+        setRestoring(false)
+      }
+    }
+    void restore()
+  }, [])
+  if (restoring)
+    return (
+      <main className="vb-loading">
+        <Bloom />
+      </main>
+    )
+  if (data)
+    return (
+      <Workspace
+        {...data}
+        signOut={() => {
+          setData(undefined)
+          void persist(null)
+        }}
+      />
+    )
+  return (
+    <Login
+      initial={origin}
+      onLogin={async (session, info) => {
+        await persist(session)
+        localStorage.setItem('vb-server', session.server)
+        setOrigin(session.server)
+        setData({ session, info })
+      }}
+    />
+  )
+}
+class Fallback extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+  render() {
+    return this.state.failed ? (
+      <main className="vb-loading">
+        <p>页面加载遇到问题</p>
+        <button onClick={() => location.reload()}>重新打开</button>
+      </main>
+    ) : (
+      this.props.children
+    )
+  }
+}
+createRoot(document.getElementById('root')!).render(
+  <Fallback>
+    <App />
+  </Fallback>,
+)

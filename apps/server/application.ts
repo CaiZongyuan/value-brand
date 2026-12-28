@@ -1,0 +1,109 @@
+import { DatabaseSync } from 'node:sqlite'
+import { existsSync, mkdirSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { Hono } from 'hono'
+import { cors } from 'hono/cors'
+import { HTTPException } from 'hono/http-exception'
+import { secureHeaders } from 'hono/secure-headers'
+import { serveStatic } from '@hono/node-server/serve-static'
+import { UserError, type AppEnv, type Services, type Base } from '../../packages/contracts/server.ts'
+import { createAuth, createNotify, mountRealtime } from '../../packages/auth/index.ts'
+import { createChat } from '../../packages/messaging/index.ts'
+import { createPersonal } from '../../packages/personal/index.ts'
+import { createFiles } from '../../packages/files/index.ts'
+import { createAgent } from '../../packages/agent/index.ts'
+
+export async function createApplication(dir: string, startWorkers = true) {
+  mkdirSync(dir, { recursive: true })
+  const db = new DatabaseSync(join(dir, 'app.sqlite'))
+  db.exec(
+    'PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS instance(id TEXT PRIMARY KEY)',
+  )
+  db.prepare('INSERT INTO instance SELECT ? WHERE NOT EXISTS (SELECT 1 FROM instance)').run(randomUUID())
+  const id = db.prepare('SELECT id FROM instance').get()!.id
+  const app = new Hono<AppEnv>()
+  const community = process.env.MODULES !== 'empty'
+  const allowed = new Set([
+    'app://localhost',
+    'https://localhost',
+    process.env.BETTER_AUTH_URL,
+    ...(process.env.TRUSTED_ORIGINS || '').split(',').filter(Boolean),
+  ])
+  if (process.env.NODE_ENV === 'development') {
+    for (const host of ['127.0.0.1', 'localhost']) {
+      for (const port of [4310, 5173]) allowed.add(`http://${host}:${port}`)
+    }
+    allowed.add('http://localhost')
+  }
+  app.use('*', secureHeaders({ crossOriginResourcePolicy: false }))
+  app.use(
+    '/api/*',
+    cors({
+      origin: (origin) => (allowed.has(origin) ? origin : null),
+      credentials: true,
+      allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowHeaders: ['Content-Type', 'Authorization'],
+    }),
+  )
+  app.onError((err, c) => {
+    if (err instanceof UserError) return Response.json({ error: err.message }, { status: err.status })
+    if (err instanceof HTTPException) return c.json({ error: err.message }, err.status)
+    if (err instanceof SyntaxError && c.req.header('content-type')?.includes('json'))
+      return c.json({ error: '请求数据格式有误' }, 400)
+    console.error('Request failed', c.req.method, c.req.path.split('/').slice(0, 3).join('/'), err.name)
+    return c.json({ error: '服务暂时无法完成请求，请稍后重试' }, 500)
+  })
+  app.get('/api/health', (c) => c.json({ ok: true }))
+  app.get('/api/server-info', (c) =>
+    c.json({
+      id,
+      name: process.env.APP_NAME || 'Vivian',
+      version: 1,
+      community,
+      development: process.env.NODE_ENV === 'development',
+      realtime: process.env.REALTIME_URL || null,
+      model: process.env.MODEL_ID || null,
+    }),
+  )
+  const base: Base = { db, dir, community, notify: createNotify(db), users: () => auth.users() }
+  const auth = await createAuth(app, base)
+  app.use('/api/*', auth.authenticate)
+  mountRealtime(app, base)
+  const services = { ...base } as Services
+  services.personal = createPersonal(app, services)
+  services.files = createFiles(app, services)
+  if (community) {
+    const { createCommunity } = await import('../../modules/community/index.ts')
+    services.communityModule = createCommunity(app, services)
+  }
+  const agent = createAgent(services)
+  services.respond = agent.respond
+  services.chat = createChat(app, services)
+  const valid = services.chat.valid.bind(services.chat)
+  services.chat.valid = (run) => {
+    if (!run.id.startsWith('plan:')) return valid(run)
+    const personal = services.personal as typeof services.personal & { valid?: (input: typeof run) => boolean }
+    return personal.valid?.(run) ?? false
+  }
+  app.all('/api/*', (c) => c.json({ error: '请求的接口不存在' }, 404))
+  if (existsSync(resolve('apps/web/dist/index.html'))) {
+    app.use('*', serveStatic({ root: './apps/web/dist' }))
+    app.get('*', serveStatic({ path: './apps/web/dist/index.html' }))
+  }
+  if (startWorkers) {
+    auth.start()
+    services.chat.pump()
+    services.personal.start()
+  }
+  async function close() {
+    services.personal.close()
+    services.chat.close()
+    await agent.close()
+    services.files.close()
+    services.communityModule?.close()
+    auth.close()
+    db.close()
+  }
+  return { app, services, close }
+}

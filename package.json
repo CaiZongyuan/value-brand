@@ -8,7 +8,8 @@
     "node": ">=24.18.0"
   },
   "scripts": {
-    "dev": "tsx apps/server/start.ts",
+    "dev": "tsx apps/server/start.ts --dev",
+    "dev:pi": "tsx apps/server/start.ts --dev --pi",
     "web": "vite apps/web --host 127.0.0.1",
     "build": "vite build apps/web",
     "start": "tsx apps/server/start.ts",
@@ -16,7 +17,8 @@
     "test": "vitest run",
     "routes": "hono routes apps/server/index.ts",
     "smoke": "hono batch tests/smoke.jsonl apps/server/index.ts --compact",
-    "desktop": "electron apps/desktop/main.cjs"
+    "desktop": "node scripts/desktop.mjs",
+    "android": "node apps/mobile/build.mjs debug"
   },
   "dependencies": {
     "@earendil-works/chord": "1.12.0",
