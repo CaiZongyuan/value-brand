@@ -1,49 +1,38 @@
-# 独立 Server 的连接与认证
+# 连接与认证联调记录
 
-首期建议用一个稳定的 HTTPS 域名同时承载 Web、认证、API 和实时连接。Web 默认连接当前站点，Electron 和 Android 可使用预设地址、输入地址或扫码。三端主动向 Server 发起连接，个人助手运行在 Server，用户手机与电脑都可以处于家庭路由器或移动网络后面。
+产品范围见[账号和入口](PRODUCT.md#p2-账号和入口)，实现契约见[客户端通信](ARCHITECHTURE.md#a4-客户端通信)。本文保留开发环境配置、已执行的实验及后续区域接入资料。
 
-## 连接拓扑
+## 开发阶段用邮箱和密码
 
-| 部署 | 从客户端到 Server 的路径 | 适用条件 |
+Hono 5 挂载 Better Auth，开启 `emailAndPassword`。开发数据初始化时创建三个测试账号，三端共用。
+
+| 开发账号 | 角色 | 主要验证场景 |
 | --- | --- | --- |
-| 中国大陆公网 | 客户端 → 境内域名 443 → Caddy 或 Nginx → Hono 5 | 优先采用。境内云主机提供公网入口，反向代理终止 TLS，转发 HTTP 和 WebSocket 升级请求。 |
-| 海外公网 | 客户端 → 当地区域域名 443 → 同一套 Server | 复用相同协议，按区域选择短信、模型和推送服务。 |
-| 机构内网 | 机构设备 → 可达的内网域名 → 同一套 Server | 适合内部试点，设备须信任 TLS 证书。需要远程访问时可用机构现有 VPN。 |
-| 私有主机需要公网访问 | 客户端 → 运营方控制的公网 HTTPS 入口 → 私有主机主动建立的受认证反向隧道 | 只在主机没有公网入口时引入。可用自管反向隧道服务，用户继续使用同一个域名。 |
+| `user1@example.test` | 用户 | 个人助手、多端登录、发起群聊 |
+| `user2@example.test` | 用户 | 接受邀请、收发消息、验证账号隔离 |
+| `admin@example.test` | 管理员 | 个人助手、管理面板、分析业务数据 |
 
-按需把特定设备接入私网时可以选 Tailscale。首期公网模式只要求客户端能够访问指定域名。数据库、模型密钥、内部管理端口保留在服务侧。对外提供中国大陆网站和 App 时，按部署资源、服务类型及发行渠道安排相应备案和接入手续。[大陆云资源备案说明](https://help.aliyun.com/zh/icp-filing/basic-icp-service/product-overview/what-is-an-icp-filing)
+开发密码统一为 `123qwe`。Better Auth 1.7.32 默认最短密码为 8 位，开发实例设 `emailAndPassword.minPasswordLength = 6`。通过 Better Auth 初始化账号，按邮箱跳过已存在的账号。生产配置使用独立的密码策略，测试账号初始化只在开发环境启用。[密码配置源码](https://github.com/better-auth/better-auth/blob/v1.7.32/packages/better-auth/src/context/create-context.ts)
 
-### 为什么与参考产品的路径不同
+## 实时通信联调
 
-- T3 Code 需要从外面连回运行 Agent 的主机。它可以使用 LAN、Tailscale、SSH 和直接配对，T3 Connect 另用云端发现与 Cloudflare Tunnel 提供托管接入。[远程连接](https://github.com/pingdotgg/t3code/blob/b663429d68987eb28ce7d2f5d7f2ee5f43da65d4/docs/user/remote-access.md) · [托管隧道](https://github.com/pingdotgg/t3code/blob/b663429d68987eb28ce7d2f5d7f2ee5f43da65d4/docs/internals/06_t3-connect.md)
-- Lody 的公开客户端用工作区和机器身份路由消息，Loro Streams 支持 WebSocket 与 HTTP。加密工作区还可选择 iroh 直连或中继。公开源码能确认客户端路径，线上中继部署和覆盖率待实际验证。[Streams 通信](https://github.com/lodyai/lody/blob/0d56d49f67965f257aa5511ef5998f928108767b/apps/cli/src/platform/README.md) · [iroh 路由](https://github.com/lodyai/lody/blob/0d56d49f67965f257aa5511ef5998f928108767b/specs/e2ee-foundations.zh.md#L370)
+开发机上使用一个 Centrifugo 进程和默认内存引擎。配置 `client.subscribe_to_user_personal_channel.enabled = true`、`personal_channel_namespace = personal`，保留多设备连接。验证用的服务端 API Key 与 JWT 签名密钥分开生成。[内存引擎](https://centrifugal.dev/docs/server/engines) · [服务端订阅](https://centrifugal.dev/docs/server/server_subs)
 
-## 建议的 v1 连接契约
+### 从登录到收到新消息
 
-Node 部署使用 `@hono/node-server` 和 `ws`，将 HTTP 路由与 WebSocket 升级放在同一个服务监听器上。反向代理只需一个公网入口。把发送和落库放在 HTTPS 请求中，实时通道断开时，客户端还能用相同的消息 ID 查询投递结果。[Hono Node.js WebSocket 文档](https://hono.dev/docs/getting-started/nodejs#websocket)
+1. 用两个用户和管理员分别登录，再给第一位用户添加第二个会话。请求各自的连接令牌，并尝试用匿名会话和另一实例的 Cookie 获取令牌。
+2. 用官方 SDK 连接四个会话，观察 `publication`。从服务端向第一位用户的个人频道发布测试事件，分别记录四个会话的收件数。[JS SDK](https://github.com/centrifugal/centrifuge-js) · [发布接口](https://centrifugal.dev/docs/server/server_api)
+3. 尝试从客户端直接发布和订阅其他账号的频道。重启 Centrifugo，等连接恢复后发布第二个事件，核对事件归属。
 
-1. **识别服务。** 客户端规范化 HTTPS 地址，请求 `GET /api/server-info` 获取实例 ID、显示名、协议版本、登录方式和公开品牌信息。首次连接展示实际域名。连接二维码只带地址与预期实例 ID，邀请凭据另用有期限、单次兑换的邀请链接。
-2. **登录。** 在选定实例下登录，读取 `GET /api/me` 得到账号、角色和启用模块。每台设备建立自己的会话。账号 ID、缓存和待发队列都按实例区分。切换实例或退出时断开旧连接，清理当前身份的私有视图，阻止跨实例投递。
-3. **发送。** HTTPS 负责命令、消息、附件和历史。`POST /api/conversations/:id/messages` 接收客户端消息 ID，服务端先验证成员与权限，落库后返回消息 ID 和会话顺序号。响应丢失时重用同一客户端消息 ID。
-4. **订阅。** 每个前台客户端维持一条 `WSS /api/events`，复用它推送群消息、Agent 文本增量、任务、设备请求和未读变化。Web 用同源会话和 Origin 校验。原生宿主可用已认证的 HTTPS 请求换取短期单次票据，在首帧验证。授权通过后才接受订阅，服务端还要校验具体会话的读取权。
-5. **恢复。** 断线后带抖动退避重连。重新登录或恢复已有会话后，按各会话最后确认的顺序号补历史，按消息版本更新流式快照。游标过期时取当前可见范围的新快照。WebSocket 不可达时，用相同游标走 HTTPS 增量拉取。设备回到前台也执行补拉。
-6. **后台。** 服务端在客户端离线时继续执行。Android 可接入适用机型的厂商推送或聚合通道，海外发行版可接 FCM。推送只携带最少的唤醒信息。打开后重新鉴权拉取实际内容。等待手机执行的操作保存为待办，凭操作 ID 和回执处理重复投递。
+### 已验证的部分
 
-反向代理应支持 WebSocket 升级，空闲超时长于心跳间隔。网络切换、服务重启、授权撤回和客户端版本不兼容都要给出明确的连接状态。撤销会话或角色后，服务端同步收回存量连接的相关订阅和工具权限。
+2026-12-28 在临时目录使用 Node 24.18、Hono 5.0.6、Better Auth 1.7.32、内存 SQLite、Centrifugo 6.10.6 和 `centrifuge` 5.9.1 做了本机联调。Hono 进程内请求验证了开发密码登录、令牌签发、匿名和跨实例会话拒绝。三个账号共建立四条 Node SDK 连接。目标账号的两个连接都收到事件，其他两个账号收到零条。客户端主动发布和订阅别人的频道都被拒绝。实时服务重启后，客户端自动重连并收到下一条事件。
 
-### 最先验证的故障场景
+正式客户端仍需验证 SQLite 离线补拉、流式回复合并、群成员退出、Android 真机前后台切换及部署域名下的连接。
 
-| 故障 | 通过条件 |
-| --- | --- |
-| 反向代理未开启 WebSocket 升级 | 自动进入 HTTPS 拉取模式，消息仍可送达。升级恢复后从游标续接。 |
-| 消息已保存，手机没收到确认 | 客户端用同一消息 ID 重试，另一台设备仅收到一条消息，Agent 仅执行一次。 |
-| Wi-Fi 切到蜂窝网络时 Agent 正在回复 | 连接恢复后按快照版本补齐回复，既有文本不重复追加。 |
-| 账号退出或群成员被移除 | 同步终止对应订阅，旧票据无法重新获取该范围的消息。 |
-| 同一个客户端连接两个独立部署 | 两个实例即使存在同名账号，令牌、缓存、草稿和待发消息也按实例隔离。 |
+## 后续接入参考
 
-## 账号与国内登录
-
-Hono 5 挂载 Better Auth 的 `/api/auth/*`，业务接口和实时连接都从同一套会话解析账号。国内首选邀请码与手机号验证码，用户登录后可主动绑定微信。海外可配邮箱登录。首个管理员在部署初始化时创建，此后由管理员邀请或授权，外部身份登录默认没有管理权限。[Hono 集成](https://better-auth.com/docs/integrations/hono) · [手机号插件](https://better-auth.com/docs/plugins/phone-number)
+Hono 5 挂载 Better Auth 的 `/api/auth/*`，业务接口和实时连接都从同一套会话解析账号。正式开放注册时可以按部署选择手机号、微信或邮箱。首个管理员由部署方初始化，外部身份登录默认只授予用户角色。[Hono 集成](https://better-auth.com/docs/integrations/hono) · [手机号插件](https://better-auth.com/docs/plugins/phone-number)
 
 | 入口 | 建议方案 | 依赖与工作量 |
 | --- | --- | --- |
@@ -60,8 +49,15 @@ Hono 5 挂载 Better Auth 的 `/api/auth/*`，业务接口和实时连接都从�
 - 每个独立部署配置自己的外部域名、回调地址和登录提供方，客户端按 Server 公布的能力展示入口。移动端原生微信身份与已注册的 AppID、包名和签名关联。自建 Server 默认可走手机或邮箱，启用微信须配置匹配的应用。通用安装包连接到不同实例时，实例间的登录会话相互独立。
 - Web 使用安全的 HttpOnly 会话 Cookie。桌面与手机通过受信任的宿主集成保护本机会话，长期凭据留在系统安全存储。认证回跳校验发起实例和请求状态，二维码、URL 和日志中均不放长期令牌。
 
-### 已验证与待验证
+### 早期手机号与微信验证
 
 2026-12-28 用 Hono 5.0.6、Better Auth 1.7.32 和内存 SQLite 做了临时进程内验证。模拟短信投递后，验证码注册、同一号码两个会话、不同号码独立账号、单设备退出和匿名访问拒绝均通过。微信网站 Provider 生成了指向官方扫码入口的授权 URL。该版本内置支持范围为 `WebsiteApp`。[Provider 源码](https://github.com/better-auth/better-auth/blob/v1.7.32/packages/core/src/social-providers/wechat.ts)
 
 正式接入仍需在真实域名上验证运营商送达、微信回调、手机号与各微信端身份绑定、Electron 和 Android 回跳、境内网络切换及推送到达。测试期间未发送真实短信或使用真实微信凭据。
+
+### 部署扩展
+
+首期先验证单地址直连。正式上线时按部署资源与渠道安排备案和系统推送。遇到私有主机需要从公网访问时，再考虑反向隧道、设备发现与扫码配对。[大陆云资源备案说明](https://help.aliyun.com/zh/icp-filing/basic-icp-service/product-overview/what-is-an-icp-filing)
+
+- T3 Code 需要从外面连回运行 Agent 的主机。它可以使用 LAN、Tailscale、SSH 和直接配对，T3 Connect 另用云端发现与 Cloudflare Tunnel 提供托管接入。[远程连接](https://github.com/pingdotgg/t3code/blob/b663429d68987eb28ce7d2f5d7f2ee5f43da65d4/docs/user/remote-access.md) · [托管隧道](https://github.com/pingdotgg/t3code/blob/b663429d68987eb28ce7d2f5d7f2ee5f43da65d4/docs/internals/06_t3-connect.md)
+- Lody 的公开客户端用工作区和机器身份路由消息，Loro Streams 支持 WebSocket 与 HTTP。加密工作区还可选择 iroh 直连或中继。公开源码能确认客户端路径，线上中继部署和覆盖率待实际验证。[Streams 通信](https://github.com/lodyai/lody/blob/0d56d49f67965f257aa5511ef5998f928108767b/apps/cli/src/platform/README.md) · [iroh 路由](https://github.com/lodyai/lody/blob/0d56d49f67965f257aa5511ef5998f928108767b/specs/e2ee-foundations.zh.md#L370)
