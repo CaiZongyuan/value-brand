@@ -1,5 +1,11 @@
 apply plugin: 'com.android.application'
 
+def releaseJson = providers.exec {
+    workingDir rootProject.file('../../..')
+    commandLine 'node', 'scripts/release/version.mjs'
+}.standardOutput.asText.get()
+def appVersion = new groovy.json.JsonSlurper().parseText(releaseJson)
+
 android {
     namespace = 'com.valuebrand.app'
     compileSdk = 37
@@ -8,8 +14,8 @@ android {
         applicationId = 'com.valuebrand.app'
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = '0.1.0'
+        versionCode = appVersion.versionCode
+        versionName = appVersion.version
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
