@@ -1,0 +1,70 @@
+package com.valuebrand.app
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.view.View
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import com.getcapacitor.BridgeActivity
+import com.getcapacitor.CapConfig
+import org.json.JSONObject
+
+class MainActivity : BridgeActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        registerPlugin(HostPlugin::class.java)
+        registerPlugin(CalendarPlugin::class.java)
+        registerPlugin(DocumentsPlugin::class.java)
+        super.onCreate(savedInstanceState)
+        if (bridge == null) return
+
+        if (BuildConfig.DEBUG && Build.VERSION.SDK_INT >= 37 &&
+            checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {
+            registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+                .launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        }
+
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val content = findViewById<View>(android.R.id.content)
+        ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
+            val types = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or
+                WindowInsetsCompat.Type.ime()
+            val safe = insets.getInsets(types)
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+        ViewCompat.requestApplyInsets(content)
+        val web = bridge.webView
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (ViewCompat.getRootWindowInsets(content)?.isVisible(WindowInsetsCompat.Type.ime()) == true) {
+                    WindowCompat.getInsetsController(window, web).hide(WindowInsetsCompat.Type.ime())
+                    return
+                }
+                web.evaluateJavascript("window.dispatchEvent(new Event('value-brand-back', {cancelable:true}))") { proceed ->
+                    if (proceed != "true" || isFinishing || isDestroyed) return@evaluateJavascript
+                    if (web.canGoBack()) web.goBack() else moveTaskToBack(true)
+                }
+            }
+        })
+    }
+
+    override fun load() {
+        val plugins = JSONObject()
+        for (name in listOf("SystemBars", "CapacitorHttp", "CapacitorCookies")) {
+            plugins.put(name, JSONObject().put("disabled", true))
+        }
+        config = CapConfig.Builder(this)
+            .setAndroidScheme(if (BuildConfig.DEBUG) "http" else "https")
+            .setPluginsConfiguration(plugins)
+            .setBackgroundColor("#faf9f6")
+            .setLoggingEnabled(false)
+            .setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
+            .create()
+        super.load()
+    }
+}

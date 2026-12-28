@@ -1,0 +1,37 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace = 'com.valuebrand.app'
+    compileSdk = 37
+    buildFeatures { buildConfig = true }
+    defaultConfig {
+        applicationId = 'com.valuebrand.app'
+        minSdk = 26
+        targetSdk = 37
+        versionCode = 1
+        versionName = '0.1.0'
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
+    }
+    sourceSets.main.assets.srcDir(layout.buildDirectory.dir('webAssets').get().asFile)
+}
+
+dependencies {
+    implementation project(':capacitor-android')
+    implementation 'androidx.appcompat:appcompat:1.8.0'
+    testImplementation 'junit:junit:4.13.2'
+}
+
+def webDist = rootProject.file(findProperty('webDist') ?: '../../web/dist')
+def syncWeb = tasks.register('syncWeb', Sync) {
+    from webDist
+    into layout.buildDirectory.dir('webAssets/public')
+}
+tasks.named('preBuild') {
+    dependsOn syncWeb
+    doFirst {
+        if (!new File(webDist, 'index.html').isFile()) throw new GradleException('Run pnpm build first')
+    }
+}
