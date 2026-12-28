@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { jsonPost, type Api, type ViewProps } from '../../contracts/index.ts'
+import { createChat } from '../../messaging/index.ts'
 import type { Dashboard, Ref } from '../types.ts'
 import PersonalView, { PendingCards } from '../view.tsx'
 import { alice, host } from './host.ts'
@@ -50,6 +51,7 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   h.personal.close()
+  h.services.chat.close()
   h.db.close()
   localStorage.clear()
 })
@@ -161,6 +163,105 @@ test('manual skill and scheduled task work without model tools', async () => {
   await user.click(button('暂停'))
   await screen.findByText('恢复')
   expect((await dashboard()).plans[0].status).toBe('paused')
+})
+
+test('a private assistant proposal appears in its own topic and starts only after the user accepts the steps', async () => {
+  const chat = createChat(h.app, h.services)
+  h.services.chat = chat
+  const topic = await view.api<{ id: string }>('/api/conversations', jsonPost({ kind: 'topic', title: '京都' }))
+  h.services.respond = async (run, _, signal) => {
+    const tool = h.personal.context(run).tools.find(t => t.name === 'propose_goal')!
+    return tool.execute({
+      text: '京都旅行', steps: ['确认同行日期', '安排住宿'], start: '2099-01-01T10:00', zone: 'Asia/Tokyo', repeat: 'daily',
+    }, signal)
+  }
+  const source = chat.send(alice, topic.id, { clientMessageId: 'kyoto', text: '帮我安排这趟京都旅行' })
+  await waitFor(async () => expect((await dashboard()).cards).toHaveLength(1))
+  expect(await view.api('/api/personal/pending?roomId=' + chat.main(alice))).toEqual([])
+  render(<PendingCards {...view} roomId={topic.id} />)
+  await screen.findByText('确认同行日期')
+  expect(screen.getByText('安排住宿')).toBeTruthy()
+  const accept = () => agent.act({ steps: [{ ref: '接受目标', action: 'press' }] })
+  expect((await accept()).ok).toBe(false)
+  expect((await dashboard()).plans).toEqual([])
+  allow = true
+  expect((await accept()).ok).toBe(true)
+  await waitFor(async () => expect((await dashboard()).plans).toMatchObject([{
+    mode: 'goal', source: { roomId: topic.id, messageId: source.id },
+  }]))
+})
+
+test('an agent can draft a goal, while saving and progressing it require the user', async () => {
+  render(<PersonalView {...view} section="tasks" />)
+  await screen.findByText('新建分步目标')
+  expect((await agent.act({ steps: [{ ref: '新建分步目标', action: 'press' }] })).ok).toBe(true)
+  const components = agent.snapshot().filter(c => !c.offPage && !['closed', 'more'].includes(c.component))
+  for (const c of components) expect(c.label, c.component).toBeTruthy()
+  expect(components.map(c => c.label)).toEqual(expect.arrayContaining([
+    '目标名称', '目标步骤（每行一步，至少两步）', '跟进频率', '下次跟进', '执行时区', '使用技能', '依赖记忆', '保存分步目标',
+  ]))
+  await user.click(button('保存分步目标'))
+  expect((await dashboard()).plans).toEqual([])
+  const result = await agent.act({ steps: [
+    { ref: '目标名称', action: 'setValue', args: ['安排京都旅行'] },
+    { ref: '目标步骤（每行一步，至少两步）', action: 'setValue', args: ['确认出行日期\n挑选酒店'] },
+    { ref: '跟进频率', action: 'setValue', args: ['每周'] },
+  ] })
+  expect(result.ok, result.error?.message).toBe(true)
+  const press = (ref: string) => agent.act({ steps: [{ ref, action: 'press' }] })
+  expect((await press('保存分步目标')).ok).toBe(false)
+  allow = true
+  expect((await press('保存分步目标')).ok).toBe(true)
+  await screen.findByText('已完成 0 / 2 步')
+  expect((await dashboard()).plans[0]).toMatchObject({ mode: 'goal', repeat: 'weekly' })
+  expect(screen.getByText(/下次跟进 ·/)).toBeTruthy()
+  allow = false
+  expect((await press('完成这一步')).ok).toBe(false)
+  expect((await press('标记阻塞')).ok).toBe(true)
+  await user.click(button('确认阻塞'))
+  expect(screen.getByLabelText<HTMLInputElement>('阻塞原因').required).toBe(true)
+  await user.click(button('取消'))
+  await user.click(button('标记阻塞'))
+  expect((await agent.act({ steps: [{ ref: '阻塞原因', action: 'setValue', args: ['等待假期批复'] }] })).ok).toBe(true)
+  expect((await press('确认阻塞')).ok).toBe(false)
+  allow = true
+  expect((await press('确认阻塞')).ok).toBe(true)
+  await screen.findByText('阻塞 · 等待假期批复')
+  expect((await press('解除阻塞')).ok).toBe(true)
+  await screen.findByText('完成这一步')
+  expect((await press('完成这一步')).ok).toBe(true)
+  await screen.findByText('已完成 1 / 2 步')
+  button('完成这一步').focus()
+  await user.keyboard('{Enter}')
+  await screen.findByText('分步目标 · 已完成')
+  expect(screen.queryByText('修改剩余计划')).toBeNull()
+})
+
+test('goal changes show a review card in the original room and keep completed steps after consent', async () => {
+  const goal = { text: '京都旅行', steps: ['确认日期', '选择住宿'], repeat: 'daily', start: '2099-01-01T18:00', zone: 'Asia/Shanghai' }
+  const target = await view.api<Ref>('/api/personal', jsonPost({ requestId: 'new', action: 'goal', goal }))
+  await view.api('/api/personal', jsonPost({ requestId: 'step', action: 'goalStep', target, op: 'complete' }))
+  const page = render(<PersonalView {...view} section="tasks" />)
+  await user.click(await screen.findByText('修改剩余计划'))
+  const remaining = screen.getByLabelText<HTMLTextAreaElement>('剩余步骤（每行一步）')
+  expect(remaining.value).toBe('选择住宿')
+  await user.clear(remaining)
+  await user.type(remaining, '比较民宿{Enter}确认车次')
+  await user.click(button('预览修改'))
+  await screen.findByText('当前剩余步骤 · 选择住宿')
+  expect((await dashboard()).plans[0]).toMatchObject({ steps: [{ text: '确认日期' }, { text: '选择住宿' }] })
+  page.unmount()
+  render(<PendingCards {...view} roomId="main:alice" />)
+  await screen.findByText('保留已完成的步骤 · 确认日期')
+  expect(screen.getByText('比较民宿')).toBeTruthy()
+  const confirm = () => agent.act({ steps: [{ ref: '确认修改', action: 'press' }] })
+  expect((await confirm()).ok).toBe(false)
+  allow = true
+  expect((await confirm()).ok).toBe(true)
+  await waitFor(() => expect(screen.queryByText('确认修改')).toBeNull())
+  expect((await dashboard()).plans).toMatchObject([{
+    id: target.id, steps: [{ text: '确认日期', completedAt: expect.any(Number) }, { text: '比较民宿' }, { text: '确认车次' }],
+  }])
 })
 
 test('calendar card uses room filter, approved event and expiry, native receipt and a single write', async () => {

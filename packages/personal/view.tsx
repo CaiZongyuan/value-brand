@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { Capacitor } from '@capacitor/core'
 import { Button } from '@ui-sdk/react/button'
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
-import { ArrowUpRight, Bell, BookOpen, CalendarPlus, Check, Clock3, ListPlus, PencilLine, Plus, Smartphone } from 'lucide-react'
+import { ArrowUpRight, Bell, BookOpen, CalendarPlus, Check, Clock3, ListChecks, ListPlus, PencilLine, Plus, Smartphone } from 'lucide-react'
 import { jsonPost, type ViewProps } from '../contracts/index.ts'
 import { Confirm, deviceZone, EditorForm, editorNames, ProfileForm, refOf, stamp, type Action, type Editor, type Send } from './forms.tsx'
-import { activeRun, frequencies, modes, openCard, receiptTimeout, type Card, type Dashboard, type Entry, type Execution, type Plan, type Ref } from './types.ts'
+import { GoalPreview, GoalSteps } from './goals.tsx'
+import { activeRun, frequencies, modes, openCard, receiptTimeout, type Card, type Dashboard, type Entry, type Execution, type PendingCard, type Plan, type Ref } from './types.ts'
 import './personal.css'
 
 const stateNames = {
@@ -138,10 +139,11 @@ function CalendarDevice({ card, view, send }: { card: Card; view: ViewProps; sen
 }
 
 function Approval({ card, view, send, edit, data }: {
-  card: Card; view: ViewProps; send: Send; edit?: (edit: Editor) => void; data?: Dashboard
+  card: PendingCard; view: ViewProps; send: Send; edit?: (edit: Editor) => void; data?: Dashboard
 }) {
   const target = refOf(card)
   const previous = card.kind === 'memory' && data?.memories.find(m => m.id === card.previous?.id)
+  const decision = card.kind === 'goal' ? (card.previous ? '确认修改' : '接受目标') : undefined
   return <article className="personal-card">
     <div className="personal-row personal-between">
       <h3>{editorNames[card.kind]} · {stateNames[card.state]}</h3>
@@ -161,6 +163,7 @@ function Approval({ card, view, send, edit, data }: {
         <p>{card.previous ? '确认后替换原记忆' : '允许助手在今后的私人对话中使用这条记忆吗？'}</p>}
     </>}
     {card.kind === 'skill' && <><strong>{card.skill.name}</strong><p>{card.skill.instructions}</p></>}
+    {card.kind === 'goal' && <GoalPreview card={card} />}
     {card.kind === 'plan' && <>
       <strong>{card.plan.text}</strong>
       <p>{modes[card.plan.mode]} · {frequencies[card.plan.repeat]} · {card.plan.start.replace('T', ' ')} · {card.plan.zone}</p>
@@ -171,9 +174,9 @@ function Approval({ card, view, send, edit, data }: {
     {card.state === 'pending' && <>
       <p>请于 {stamp(card.expires)} 前决定</p>
       <div className="personal-row">
-        <Button className="personal-primary" data-agent-confirm={'同意' + editorNames[card.kind]}
+        <Button className="personal-primary" data-agent-confirm={decision ?? '同意' + editorNames[card.kind]}
           onClick={() => send({ action: 'approve', target }, card.kind === 'calendar' ? '已确认，等待手机写入' : '已确认')}>
-          <Check size={16} />{card.kind === 'calendar' ? '确认日程' : '确认保存'}
+          <Check size={16} />{decision ?? (card.kind === 'calendar' ? '确认日程' : '确认保存')}
         </Button>
         <Button onClick={() => send({ action: 'reject', target }, '已拒绝')}>拒绝</Button>
       </div>
@@ -182,7 +185,7 @@ function Approval({ card, view, send, edit, data }: {
 }
 
 function RoomCards({ view, roomId }: { view: ViewProps; roomId: string }) {
-  const { result, send, error, retry } = usePersonal<Card[]>(view, '/api/personal/pending?roomId=' + encodeURIComponent(roomId))
+  const { result, send, error, retry } = usePersonal<PendingCard[]>(view, '/api/personal/pending?roomId=' + encodeURIComponent(roomId))
   if (error) return <div className="personal-ui"><Button onClick={retry}>重试加载确认卡</Button></div>
   if (!result?.length) return null
   return <div className="personal-ui personal-pending">
@@ -217,10 +220,11 @@ function PlanRow({ plan, data, view, edit, send }: {
   const memory = data.memories.find(m => m.id === plan.memoryId)
   const control = (op: 'pause' | 'resume' | 'run' | 'stop' | 'cancel' | 'delete') => send({ action: 'control', target, op })
   return <article className="personal-item">
-    <p className="personal-label">{modes[plan.mode]} · {active ? stateNames[active.status] : stateNames[plan.status]}</p>
+    <p className="personal-label">{plan.mode === 'goal' ? editorNames.goal : modes[plan.mode]} · {active ? stateNames[active.status] : stateNames[plan.status]}</p>
     <h3>{plan.text}</h3>
     <p>{frequencies[plan.repeat]} · {plan.zone} · {plan.source.messageId ? '原私人话题' : '助手主对话'}</p>
-    {plan.next !== null && <p>下次执行 · {stamp(plan.next, plan.zone)}{plan.status === 'paused' ? '（已暂停）' : ''}</p>}
+    {plan.next !== null && <p>{plan.mode === 'goal' ? '下次跟进' : '下次执行'} · {stamp(plan.next, plan.zone)}{plan.status === 'paused' ? '（已暂停）' : ''}</p>}
+    {plan.mode === 'goal' && <GoalSteps goal={plan} ended={ended} send={send} />}
     {plan.condition && <p>首次满足时通知 · {plan.condition}</p>}
     {plan.end && <p>截止 · {plan.end.replace('T', ' ')}</p>}
     {plan.skillId && <p>使用技能 · {skill?.name ?? '已删除'}</p>}
@@ -234,7 +238,8 @@ function PlanRow({ plan, data, view, edit, send }: {
         {plan.status === 'active' ? <Button onClick={() => control('pause')}>暂停</Button> :
           <Button onClick={() => control('resume')}>恢复</Button>}
       </>}
-      {plan.status !== 'cancelled' && <Button onClick={() => edit({ type: 'plan', item: plan })}>修改计划</Button>}
+      {plan.mode === 'goal' ? !ended && <Button onClick={() => edit({ type: 'goal', item: plan })}>修改剩余计划</Button> :
+        plan.status !== 'cancelled' && <Button onClick={() => edit({ type: 'plan', item: plan })}>修改计划</Button>}
       {ended ? <Confirm label="删除" title={'删除任务「' + plan.text + '」'} description="删除计划和执行记录，已发送的消息保留。" submit={() => control('delete')} /> :
         <Confirm label="取消任务" title={'取消任务「' + plan.text + '」'} description="停止本次执行与后续提醒，已送达的结果保留。" submit={() => control('cancel')} />}
     </div>
@@ -249,7 +254,7 @@ function Workspace({ view, section }: { view: ViewProps; section: 'me' | 'tasks'
   const { result: data, error, retry, send } = usePersonal<Dashboard>(view, '/api/personal')
   const [tab, setTab] = useState<string>(section === 'tasks' ? 'plan' : 'profile')
   const [editor, edit] = useState<Editor>()
-  const launch = (e: Editor) => { edit(e); setTab(e.type) }
+  const launch = (e: Editor) => { edit(e); setTab(e.type === 'goal' ? 'plan' : e.type) }
   const pending = data?.cards.filter(openCard) ?? []
   return <div className="personal-ui personal-view">
     <div className="personal-inner">
@@ -308,6 +313,7 @@ function Workspace({ view, section }: { view: ViewProps; section: 'me' | 'tasks'
             })}
           </TabsPanel>
           <TabsPanel value="plan">
+            <Button className="personal-new-goal" onClick={() => launch({ type: 'goal' })}><ListChecks size={18} />新建分步目标</Button>
             {!data.plans.length && <p>新建任务后，可以在这里查看下次执行时间和每次结果。</p>}
             {data.plans.map(plan => <PlanRow key={plan.id} {...{ plan, view, data, send }} edit={launch} />)}
           </TabsPanel>

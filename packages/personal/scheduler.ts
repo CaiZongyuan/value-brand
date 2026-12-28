@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto'
 import type { User } from '../contracts/index.ts'
 import { UserError, type Run } from '../contracts/server.ts'
 import { conflict, newEntry, revision, Store } from './store.ts'
-import { instant, nextAfter, quietUntil } from './time.ts'
-import { activeRun, receiptTimeout, type Execution, type Plan, type PlanInput, type Source } from './types.ts'
+import { instant, localAt, nextAfter, quietUntil } from './time.ts'
+import { activeRun, receiptTimeout, type Execution, type Goal, type GoalInput, type Plan, type PlanInput, type Ref, type Source } from './types.ts'
 
 const retries = [5_000, 30_000, 120_000]
 const terminal = (plan: Plan) => ['cancelled', 'expired', 'completed'].includes(plan.status)
@@ -13,6 +13,14 @@ const sameInputs = (plan: Plan, run: Execution) => plan.id === run.planId &&
 const running = `json_extract(data,'$.status') IN ('queued','running')`
 const pending = `json_extract(data,'$.delivery')='pending'`
 const overdue = (plan: Plan) => plan.deadline !== undefined && plan.deadline <= Date.now()
+
+function goalSchedule(input: GoalInput, old?: Goal) {
+  const completed = old?.steps.filter(step => step.completedAt !== undefined) ?? []
+  if (completed.length + input.steps.length < 2) throw new UserError('请至少列出两个具体步骤')
+  if (completed.some(step => input.steps.includes(step.text))) throw new UserError('已完成的步骤会保留，请只填写剩余步骤')
+  const remaining = input.steps.map(text => old?.steps.find(step => step.text === text) ?? { text })
+  return { ...input, mode: 'goal' as const, steps: [...completed, ...remaining] }
+}
 
 function watchResult(answer: string): { matched: boolean; result: string } {
   try {
@@ -30,7 +38,7 @@ export class Scheduler {
 
   constructor(private store: Store, private review: () => void) {}
 
-  private validateLinks(owner: string, input: PlanInput) {
+  private validateLinks(owner: string, input: Pick<PlanInput, 'memoryId' | 'skillId'>) {
     if (input.memoryId) this.store.require(owner, 'memory', input.memoryId)
     if (!input.skillId) return
     const skill = this.store.require(owner, 'skill', input.skillId)
@@ -38,7 +46,13 @@ export class Scheduler {
     return skill.version
   }
 
-  save(owner: string, input: PlanInput, source: Source, old?: Plan) {
+  prepare(owner: string, input: PlanInput | GoalInput, source: Source, previous?: Ref): Plan {
+    const old = previous && this.store.require(owner, 'plan', previous.id, previous.version)
+    if (old && (old.mode === 'goal') !== ('steps' in input)) throw conflict('分步目标需单独确认修改')
+    if (old?.mode === 'goal') {
+      if (terminal(old) || overdue(old)) throw conflict('这项目标已结束')
+      if (source.via === 'chat' && old.source.roomId !== source.roomId) throw conflict('请在原私人对话中调整目标')
+    }
     if (!this.store.privateRoom(owner, old?.source ?? source)) throw conflict('原私人对话已失效')
     const skillVersion = this.validateLinks(owner, input)
     const deadline = input.end ? instant(input.end, input.zone) : undefined
@@ -54,18 +68,40 @@ export class Scheduler {
       next = later
     }
     if (deadline && deadline <= Math.max(now, next)) throw new UserError('截止时间应晚于下次执行时间')
-    if (old) {
-      if (old.status === 'cancelled') throw conflict('已取消的计划无法修改')
-      this.stop(owner, old, '计划已修改', true)
-    }
-    const version = (old?.version ?? 0) + 1
-    const plan: Plan = {
-      ...input, ...newEntry(old?.source ?? source), version, inputVersion: version,
+    if (old?.status === 'cancelled') throw conflict('已取消的计划无法修改')
+    const schedule = 'steps' in input ? goalSchedule(input, old?.mode === 'goal' ? old : undefined) : input
+    const entry = old ? { id: old.id, version: old.version + 1, source: old.source, updated: now } : newEntry(source)
+    return {
+      ...schedule, ...entry, inputVersion: entry.version,
       status: old?.status === 'paused' ? 'paused' : 'active', next, deadline, skillVersion,
     }
-    if (old) plan.id = old.id
+  }
+
+  save(owner: string, input: PlanInput | GoalInput, source: Source, previous?: Ref) {
+    const plan = this.prepare(owner, input, source, previous)
+    if (plan.version > 1) this.stop(owner, plan, '计划已修改', true)
     this.store.put(owner, 'plan', plan)
     return plan
+  }
+
+  goalStep(owner: string, plan: Plan, op: 'complete' | 'block' | 'unblock', reason?: string) {
+    if (plan.mode !== 'goal' || terminal(plan) || !this.authorized(owner, plan)) throw conflict('目标已结束或授权已变更')
+    const updated = revision(plan)
+    const current = plan.steps.find(step => step.completedAt === undefined)
+    if (!current) throw conflict('这项目标已结束')
+    if (current.blocker && op !== 'unblock') throw conflict('请先解除这一步的阻塞')
+    if (!current.blocker && op === 'unblock') throw conflict('当前步骤未阻塞')
+    const change = op === 'complete' ? { completedAt: updated.updated } : { blocker: reason }
+    updated.steps = plan.steps.map(step => step === current ? { ...step, ...change } : step)
+    if (op === 'complete' && current === plan.steps.at(-1)) {
+      updated.status = 'completed'
+      updated.next = null
+      updated.reason = undefined
+    }
+    updated.inputVersion = updated.version
+    this.stop(owner, plan, '目标进度已更新', true)
+    this.store.put(owner, 'plan', updated)
+    return updated
   }
 
   private unfinished(owner: string, plan: Plan) {
@@ -218,6 +254,9 @@ export class Scheduler {
       plan.text,
       skill && '指定做法：' + skill.instructions,
       memory && '指定偏好：' + memory.text,
+      plan.mode === 'goal' && '按以下本人记录跟进目标，简述已完成事项、当前阻塞和下一步建议。只提供建议，计划变更须由本人确认。' + JSON.stringify({
+        steps: plan.steps, next: plan.next && localAt(plan.next, plan.zone), zone: plan.zone, end: plan.end,
+      }),
       plan.condition && '需要核实的条件：' + plan.condition,
       plan.mode === 'watch' && '请只返回 JSON 对象 {"matched":true或false,"result":"有依据的检查结果与来源"}。资料不足或查询失败请将 matched 设为 null。',
     ].filter(Boolean).join('\n')

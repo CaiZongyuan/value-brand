@@ -4,13 +4,17 @@ import { jsonPost } from '../../contracts/index.ts'
 import type { Run } from '../../contracts/server.ts'
 import { createChat } from '../../messaging/index.ts'
 import { instant, localAt, nextAfter } from '../time.ts'
-import type { Dashboard, PlanInput, Ref } from '../types.ts'
+import type { Dashboard, GoalInput, PlanInput, Ref } from '../types.ts'
 import { alice, host } from './host.ts'
 
 let h: ReturnType<typeof host>
 const now = Date.parse('2026-11-04T14:00:00Z')
 const clock = (offset: number) => localAt(now + offset, 'Asia/Shanghai')
 const plan: PlanInput = { text: '给顾问回电话 📞', start: clock(0), zone: 'Asia/Shanghai', repeat: 'once', mode: 'reminder' }
+const goal: GoalInput = {
+  text: '安排京都旅行', steps: ['确认日期和预算', '挑选酒店', '规划交通'],
+  start: clock(3600000), zone: 'Asia/Shanghai', repeat: 'daily',
+}
 const event = { title: '去看展', start: new Date(now + 3600000).toISOString(), end: new Date(now + 7200000).toISOString() }
 const restart = () => {
   h.personal.close()
@@ -215,6 +219,143 @@ test('group, ops, forged actor and revoked private access cannot read or change 
   await expect(proposal.execute(plan, signal)).rejects.toThrow(/授权/)
   expect((await get()).memories).toEqual([])
   expect(h.events.every(e => e.startsWith('alice:personal:'))).toBe(true)
+})
+
+test('private goal proposals need consent, bind to their source and only expose progress in the original topic', async () => {
+  const request = run('帮我安排这趟京都旅行')
+  const suggest = (r: Run) => h.personal.context(r).tools.find(t => t.name === 'propose_goal')!
+  const tool = suggest(request)
+  const signal = new AbortController().signal
+  await expect(tool.execute({ ...goal, steps: ['订房'] }, signal)).rejects.toThrow(/两个/)
+  await expect(tool.execute({ ...goal, steps: ['订房', ' 订房 '] }, signal)).rejects.toThrow(/重复/)
+  await expect(tool.execute({ ...goal, roomId: 'other' }, signal)).rejects.toThrow()
+  await tool.execute(goal, signal)
+  await tool.execute(goal, signal)
+  const pending = await get()
+  expect(pending.cards).toHaveLength(1)
+  expect(pending.cards[0]).toMatchObject({ kind: 'goal', goal, state: 'pending' })
+  expect(pending.plans).toEqual([])
+  const approve = { action: 'approve', target: target(pending.cards[0]), requestId: 'accept' }
+  await post(approve, 404, 'admin')
+  const accepted = await post(approve)
+  expect(await post(approve)).toEqual(accepted)
+  const [saved] = (await get()).plans
+  expect(saved).toMatchObject({ mode: 'goal', source: { messageId: request.source.id, roomId: 'topic:one' }, next: now + 3600000 })
+  const previous = await post({ action: 'goalStep', target: target(saved), op: 'complete' })
+  const update = { ...goal, previous, steps: ['比较京都站附近的住宿'] }
+  const other = run('如何安排')
+  other.conversationId = other.source.conversationId = 'topic:other'
+  expect(h.personal.context(other).instructions).not.toContain(goal.text)
+  await expect(suggest(other).execute(update, signal)).rejects.toThrow(/原私人对话/)
+  const followUp = run('只需要确认住宿了')
+  expect(h.personal.context(followUp).instructions).toContain(previous.id)
+  await suggest(followUp).execute(update, signal)
+  const [edit] = (await get()).cards.filter(c => c.state === 'pending')
+  expect(edit.currentGoal?.steps[0]).toEqual({ text: goal.steps[0], completedAt: now })
+  await post({ action: 'approve', target: target(edit) })
+  expect((await get()).plans).toMatchObject([{
+    id: saved.id, source: saved.source, steps: [{ text: goal.steps[0], completedAt: now }, { text: update.steps[0] }],
+  }])
+  h.services.chat.valid = () => false
+  await expect(tool.execute(goal, signal)).rejects.toThrow(/授权/)
+})
+
+test('step progress survives restart, invalidates old previews and cannot be bypassed by a normal plan edit', async () => {
+  const created = await post({ action: 'goal', goal })
+  const first = { action: 'goalStep', target: created, op: 'complete', requestId: 'first-step' }
+  await post(first, 404, 'admin')
+  const next = await post(first)
+  expect(await post(first)).toEqual(next)
+  await post({ ...first, requestId: 'late' }, 409)
+  await post({ action: 'plan', plan, previous: next }, 409)
+  await post({ action: 'goal', goal, previous: next }, 400)
+  await post({ action: 'goalStep', op: 'block', target: next, reason: ' ' }, 400)
+  const revised = { ...goal, steps: ['挑选酒店', '制定步行路线'], start: clock(7200000) }
+  const stale = await post({ action: 'goal', previous: next, goal: revised })
+  const blocked = await post({ action: 'goalStep', op: 'block', target: next, reason: '等待同伴回复' })
+  await post({ action: 'approve', target: stale }, 409)
+  await post({ action: 'goalStep', op: 'complete', target: blocked }, 409)
+  const edit = { action: 'goal', previous: blocked, goal: revised }
+  await post({ action: 'reject', target: await post(edit) })
+  const preview = await post(edit)
+  restart()
+  expect((await get()).plans[0]).toMatchObject({ ...blocked, next: now + 3600000, steps: [
+    { text: goal.steps[0], completedAt: now }, { text: goal.steps[1], blocker: '等待同伴回复' }, { text: goal.steps[2] },
+  ] })
+  await post({ action: 'approve', target: preview })
+  const [changed] = (await get()).plans
+  expect(changed).toMatchObject({ id: created.id, next: now + 7200000, steps: [
+    { text: goal.steps[0], completedAt: now }, { text: goal.steps[1], blocker: '等待同伴回复' }, { text: revised.steps[1] },
+  ] })
+  const ready = await post({ action: 'goalStep', op: 'unblock', target: target(changed) })
+  const last = await post({ action: 'goalStep', op: 'complete', target: ready })
+  const done = await post({ action: 'goalStep', op: 'complete', target: last })
+  await post({ action: 'goal', previous: done, goal: revised }, 409)
+  await post({ action: 'control', op: 'run', target: done }, 409)
+  vi.setSystemTime(now + 86400000)
+  h.personal.start()
+  expect((await get()).plans[0]).toMatchObject({ status: 'completed', next: null })
+  expect((await get()).runs).toEqual([])
+})
+
+test('correcting a memory or changing a skill invalidates an unaccepted goal and withdraws its preview', async () => {
+  const skill = await post({ action: 'skill', skill: { name: '选酒店', instructions: '比较交通' } })
+  const memory = await post({ action: 'memory', text: '喜欢安静' })
+  const propose = async () => {
+    const tool = h.personal.context(run('帮我安排京都旅行')).tools.find(t => t.name === 'propose_goal')!
+    await tool.execute({ ...goal, skillId: skill.id, memoryId: memory.id }, new AbortController().signal)
+    const [card] = (await get()).cards.filter(c => c.state === 'pending')
+    return target(card)
+  }
+  const first = await propose()
+  await post({ action: 'memory', previous: memory, text: '偏好热闹的市集' })
+  await post({ action: 'approve', target: first }, 409)
+  const second = await propose()
+  await post({ action: 'skill', previous: skill, skill: { name: '选酒店', instructions: '只看评分' } })
+  restart()
+  await post({ action: 'approve', target: second }, 409)
+  expect(await (await h.app.request('/api/personal/pending?roomId=topic:one')).json()).toEqual([])
+  expect((await get()).plans).toEqual([])
+})
+
+test('scheduled follow-ups are read-only and use real progress, progress and revocations cancel stale work', async () => {
+  const skill = await post({ action: 'skill', skill: { name: '交通', instructions: '优先公共交通' } })
+  const input = { ...goal, skillId: skill.id }
+  const created = await post({ action: 'goal', goal: input })
+  const first = await post({ action: 'goalStep', op: 'complete', target: created })
+  const blocked = await post({ action: 'goalStep', op: 'block', reason: '等待出价', target: first })
+  const preview = await post({ action: 'goal', goal: { ...input, steps: ['调整预算'] }, previous: blocked })
+  vi.setSystemTime(now + 3600000)
+  restart()
+  let request!: Run
+  h.services.respond = async r => { request = r; return '请确认酒店报价' }
+  h.personal.start()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(request.source.text).toContain('优先公共交通')
+  expect(request.source.text).toContain('等待出价')
+  expect(request.source.text).toContain('completedAt')
+  expect([...h.messages.values()].map(m => m.text)).toEqual(['请确认酒店报价'])
+  const [active] = (await get()).plans
+  expect(active).toMatchObject({ status: 'active', next: now + 3600000 + 86400000 })
+  let signal!: AbortSignal
+  h.services.respond = async (r, _, s) => { request = r; signal = s; return new Promise(() => {}) }
+  const running = await post({ action: 'control', op: 'run', target: target(active) })
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(h.personal.valid(request)).toBe(true)
+  expect(h.personal.context(request).tools).toEqual([])
+  await post({ action: 'goalStep', op: 'unblock', target: running })
+  expect(signal.aborted).toBe(true)
+  expect(h.personal.valid(request)).toBe(false)
+  await post({ action: 'approve', target: preview }, 409)
+  const [current] = (await get()).plans
+  const newPreview = await post({ action: 'goal', goal: { ...input, steps: ['调整预算'] }, previous: target(current) })
+  await post({ action: 'toggleSkill', target: skill })
+  await post({ action: 'approve', target: newPreview }, 409)
+  const [paused] = (await get()).plans
+  expect(paused.status).toBe('paused')
+  await post({ action: 'goalStep', op: 'complete', target: target(paused) }, 409)
+  await post({ action: 'control', op: 'cancel', target: target(paused) })
+  expect((await get()).plans[0]).toMatchObject({ status: 'cancelled', next: null })
 })
 
 test('one calendar grant, offline receipt replay, stale decisions, rejected and expired operations', async () => {

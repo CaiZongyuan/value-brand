@@ -9,13 +9,13 @@ import { Textarea } from '@ui-sdk/react/textarea'
 import { ChevronDown, X } from 'lucide-react'
 import type { Command } from './input.ts'
 import { localAt } from './time.ts'
-import { frequencies, modes, type Card, type Dashboard, type Memory, type Plan, type PlanInput, type Ref, type Settings, type Skill } from './types.ts'
+import { frequencies, modes, type Card, type Dashboard, type Goal, type Memory, type Plan, type PlanInput, type Ref, type Settings, type Skill } from './types.ts'
 
 type WithoutId<T> = T extends unknown ? Omit<T, 'requestId'> : never
 export type Action = WithoutId<Command>
 export type Send = (cmd: Action, success?: string, requestId?: string) => Promise<Ref | undefined>
 export type Editor = { type: 'memory'; item?: Memory } | { type: 'skill'; item?: Skill }
-  | { type: 'plan'; item?: Plan } | { type: 'calendar'; item?: Card }
+  | { type: 'plan'; item?: Exclude<Plan, Goal> } | { type: 'goal'; item?: Goal } | { type: 'calendar'; item?: Card }
 export const refOf = ({ id, version }: Ref) => ({ id, version })
 export const deviceZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'
 export const stamp = (at: number | string, zone?: string) => new Date(at).toLocaleString('zh-CN', {
@@ -41,7 +41,7 @@ export function Confirm({ label, description, submit, title }: {
   </AlertDialog>
 }
 
-function Line({ label, name, value, type = 'text', placeholder, optional, length, change }: {
+export function Line({ label, name, value, type = 'text', placeholder, optional, length, change }: {
   label: string; name: string; value?: string; type?: 'text' | 'datetime-local' | 'time' | 'area';
   placeholder?: string; optional?: boolean; length?: number; change?: (v: string) => void
 }) {
@@ -150,36 +150,47 @@ function Fields({ edit, data, mode, setMode, repeat, setRepeat, skill, setSkill,
     </>
   }
   const plan = edit.item
+  const goal = edit.type === 'goal'
   const { once, ...recurring } = frequencies
+  const completed = goal && edit.item?.steps.filter(step => step.completedAt !== undefined)
   return <>
+    {goal && <>
+      <Line name="text" label="目标名称" value={plan?.text} length={200} placeholder="安排京都旅行" />
+      {completed && completed.length > 0 && <p>保留已完成的步骤 · {completed.map(step => step.text).join('、')}</p>}
+      <Line name="steps" label={plan ? '剩余步骤（每行一步）' : '目标步骤（每行一步，至少两步）'} type="area"
+        value={edit.item?.steps.filter(step => step.completedAt === undefined).map(step => step.text).join('\n')}
+        placeholder={'确认日期和预算\n比较京都站附近的住宿\n排好每天的路线'} />
+    </>}
     <div className="personal-pair">
-      <Choice label="任务类型" options={modes} value={mode} change={value => {
+      {!goal && <Choice label="任务类型" options={modes} value={mode} change={value => {
         setMode(value as PlanInput['mode'])
         if (value === 'watch' && repeat === 'once') setRepeat('daily')
-      }} />
-      <Choice label="执行频率" options={mode === 'watch' ? recurring : frequencies} value={repeat} change={v => setRepeat(v as PlanInput['repeat'])} />
+      }} />}
+      <Choice label={goal ? '跟进频率' : '执行频率'} options={goal || mode === 'watch' ? recurring : frequencies} value={repeat} change={v => setRepeat(v as PlanInput['repeat'])} />
     </div>
-    <Line name="text" label={mode === 'reminder' ? '提醒内容' : '要助手做什么'} value={plan?.text} type="area" length={2000}
-      placeholder={mode === 'reminder' ? '给顾问回电话' : '查看本周的展览和余票，列出来源'} />
+    {!goal && <Line name="text" label={mode === 'reminder' ? '提醒内容' : '要助手做什么'} value={plan?.text} type="area" length={2000}
+      placeholder={mode === 'reminder' ? '给顾问回电话' : '查看本周的展览和余票，列出来源'} />}
     {mode === 'watch' && <Line name="condition" label="首次满足时通知我" value={plan?.condition} length={600} placeholder="至少还有三张余票" />}
     <div className="personal-pair">
-      <Line name="start" label="首次执行" type="datetime-local" value={plan?.start ?? localAt(now + 3600000, zone)} />
+      <Line name="start" label={goal ? '下次跟进' : '首次执行'} type="datetime-local"
+        value={goal && plan?.next ? localAt(plan.next, plan.zone) : plan?.start ?? localAt(now + 3600000, zone)} />
       <Line name="end" label={mode === 'watch' ? '截止时间' : '截止时间（选填）'} type="datetime-local" value={plan?.end} optional={mode !== 'watch'} />
     </div>
     <Line name="zone" label="执行时区" value={plan?.zone ?? zone} />
-    {mode !== 'reminder' && <>
+    {(goal || mode !== 'reminder') && <>
       <Choice label="使用技能" options={{ none: '不指定', ...Object.fromEntries(data.skills.filter(s => s.enabled).map(s => [s.id, s.name])) }} value={skill} change={setSkill} />
       <Choice label="依赖记忆" options={{ none: '不指定', ...Object.fromEntries(data.memories.map(m => [m.id, m.text])) }} value={memory} change={setMemory} />
     </>}
-    <p>结果送到{plan?.source.messageId ? '原私人话题' : '助手主对话'}。{plan && '保存后将停止当前执行。'}</p>
+    <p>结果送到{plan?.source.messageId ? '原私人话题' : '助手主对话'}。{plan && (goal ? '确认修改后将停止当前跟进。' : '保存后将停止当前执行。')}</p>
   </>
 }
 
-export const editorNames = { memory: '记忆', skill: '技能', plan: '任务', calendar: '日历' }
+export const editorNames = { memory: '记忆', skill: '技能', plan: '任务', goal: '分步目标', calendar: '日历' }
 export function EditorForm({ edit, data, send, close }: { edit: Editor; data: Dashboard; send: Send; close: () => void }) {
-  const plan = edit.type === 'plan' ? edit.item : undefined
-  const [mode, setMode] = useState<PlanInput['mode']>(plan?.mode ?? 'reminder')
-  const [repeat, setRepeat] = useState<PlanInput['repeat']>(plan?.repeat ?? 'once')
+  const plan = edit.type === 'plan' || edit.type === 'goal' ? edit.item : undefined
+  const preview = edit.type === 'goal' && edit.item
+  const [mode, setMode] = useState<PlanInput['mode']>(edit.type === 'plan' && edit.item ? edit.item.mode : 'reminder')
+  const [repeat, setRepeat] = useState<PlanInput['repeat']>(plan?.repeat ?? (edit.type === 'goal' ? 'daily' : 'once'))
   const [skill, setSkill] = useState(data.skills.find(s => s.enabled && s.id === plan?.skillId)?.id ?? 'none')
   const [memory, setMemory] = useState(data.memories.find(m => m.id === plan?.memoryId)?.id ?? 'none')
   const [saving, setSaving] = useState(false)
@@ -192,17 +203,23 @@ export function EditorForm({ edit, data, send, close }: { edit: Editor; data: Da
     const get = (key: string) => String(f.get(key) ?? '').trim()
     const previous = edit.item && refOf(edit.item)
     const text = get('text')
+    const linked = edit.type === 'goal' || mode !== 'reminder'
+    const schedule = {
+      text, start: get('start'), zone: get('zone'), end: get('end') || undefined,
+      skillId: linked && skill !== 'none' ? skill : undefined,
+      memoryId: linked && memory !== 'none' ? memory : undefined,
+    }
     switch (edit.type) {
       case 'memory': return { action: 'memory', text, previous }
       case 'skill': return { action: 'skill', previous, skill: { name: get('name'), instructions: get('instructions') } }
       case 'calendar': return { action: 'calendar', previous, event: {
         title: get('title'), start: new Date(get('start')).toISOString(), end: new Date(get('end')).toISOString(), location: get('location') || undefined,
       } }
+      case 'goal': return { action: 'goal', previous, goal: {
+        ...schedule, repeat: repeat === 'once' ? 'daily' : repeat, steps: get('steps').split('\n').map(step => step.trim()).filter(Boolean),
+      } }
       case 'plan': return { action: 'plan', previous, plan: {
-        text, mode, repeat, start: get('start'), zone: get('zone'), end: get('end') || undefined,
-        condition: mode === 'watch' ? get('condition') : undefined,
-        skillId: mode !== 'reminder' && skill !== 'none' ? skill : undefined,
-        memoryId: mode !== 'reminder' && memory !== 'none' ? memory : undefined,
+        ...schedule, mode, repeat, condition: mode === 'watch' ? get('condition') : undefined,
       } }
     }
   }
@@ -212,7 +229,7 @@ export function EditorForm({ edit, data, send, close }: { edit: Editor; data: Da
     if (saving) return
     const cmd = build(new FormData(e.currentTarget))
     setSaving(true)
-    const outcome = await send(cmd, edit.type === 'calendar' ? '请核对日程并确认' : '已提交')
+    const outcome = await send(cmd, preview ? '请核对剩余计划并确认' : edit.type === 'calendar' ? '请核对日程并确认' : '已提交')
     setSaving(false)
     if (outcome) close()
   }}>
@@ -222,8 +239,8 @@ export function EditorForm({ edit, data, send, close }: { edit: Editor; data: Da
     </div>
     <Fields {...{ edit, data, mode, setMode, repeat, setRepeat, skill, setSkill, memory, setMemory }} />
     <div className="personal-row">
-      <Button className="personal-primary" type="submit" disabled={saving} data-agent-confirm={label}>
-        {edit.type === 'calendar' ? '生成日历确认卡' : '保存' + editorNames[edit.type]}
+      <Button className="personal-primary" type="submit" disabled={saving} data-agent-confirm={preview ? undefined : label}>
+        {preview ? '预览修改' : edit.type === 'calendar' ? '生成日历确认卡' : '保存' + editorNames[edit.type]}
       </Button>
       <Button onClick={close}>取消</Button>
     </div>

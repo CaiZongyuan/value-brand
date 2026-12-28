@@ -32,7 +32,7 @@ export function instant(local: string, zone: string) {
   throw new RangeError('时区无法解析')
 }
 
-export function nextAfter(plan: PlanInput, now: number) {
+export function nextAfter(plan: Pick<PlanInput, 'repeat' | 'start' | 'zone'>, now: number) {
   if (plan.repeat === 'once') return null
   const step = { hourly: 60 * minute, daily: day, weekly: 7 * day }[plan.repeat]
   const anchor = wall(plan.start)

@@ -25,9 +25,11 @@ export const profileInput = z.strictObject({
 const preferences = z.strictObject({ proactive: z.boolean(), quiet: z.boolean(), from: time, until: time, zone })
   .refine(p => !p.quiet || p.from !== p.until, '免打扰开始和结束时间需要不同')
 export const skillInput = z.strictObject({ name: text(60), instructions: text(3000) })
+const schedule = { start: date, zone, end: date.optional() }
+const links = { skillId: id.optional(), memoryId: id.optional() }
 export const planInput = z.strictObject({
   text: text(2000), mode: z.enum(['reminder', 'report', 'watch']), repeat: z.enum(['once', 'hourly', 'daily', 'weekly']),
-  start: date, zone, end: date.optional(), condition: text(600).optional(), skillId: id.optional(), memoryId: id.optional(),
+  ...schedule, condition: text(600).optional(), ...links,
 }).refine(p => p.mode !== 'watch' || (p.condition && p.end && p.repeat !== 'once'), '条件巡检需要检查条件、重复频率和截止时间')
   .refine(p => p.mode !== 'reminder' || (!p.skillId && !p.memoryId), '定时提醒只发送提醒文字')
   .refine(p => p.mode === 'watch' || !p.condition, '请选择条件巡检')
@@ -35,11 +37,20 @@ export const eventInput = z.strictObject({
   title: text(200), start: z.iso.datetime({ offset: true }), end: z.iso.datetime({ offset: true }), location: text(300).optional(),
 }).refine(e => Date.parse(e.start) < Date.parse(e.end), '日程结束时间应晚于开始时间')
 const edit = { previous: ref.optional() }
+const goalInput = z.strictObject({
+  text: text(200), ...schedule, ...links, repeat: z.enum(['hourly', 'daily', 'weekly']),
+  steps: z.array(text(180).regex(/^.+$/, '每个步骤请写在一行内')).min(1).max(24)
+    .refine(steps => new Set(steps).size === steps.length, '请区分重复的步骤'),
+})
+export const goalProposal = goalInput.extend(edit)
 export const command = z.intersection(z.object({ requestId: id }), z.discriminatedUnion('action', [
   z.object({ action: z.literal('settings'), profile: profileInput, notifications: preferences, version: z.int().nonnegative() }),
   z.object({ action: z.literal('memory'), text: text(600), ...edit }),
   z.object({ action: z.literal('skill'), skill: skillInput, ...edit }),
   z.object({ action: z.literal('plan'), plan: planInput, ...edit }),
+  z.object({ action: z.literal('goal'), goal: goalInput, ...edit }),
+  z.object({ action: z.literal('goalStep'), target: ref, op: z.enum(['complete', 'block', 'unblock']), reason: text(300).optional() })
+    .refine(cmd => (cmd.op === 'block') === !!cmd.reason, '标记阻塞时请填写原因'),
   z.object({ action: z.literal('calendar'), event: eventInput, ...edit }),
   z.object({ action: z.enum(['forget', 'deleteSkill', 'toggleSkill', 'approve', 'reject', 'cancelCard']), target: ref }),
   z.object({ action: z.literal('control'), target: ref, op: z.enum(['pause', 'resume', 'cancel', 'delete', 'run', 'stop']) }),
