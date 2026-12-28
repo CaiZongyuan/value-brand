@@ -75,6 +75,56 @@ export const openNewApi: OpenGateway = db => {
 
   const active = writes.get(db) ?? new Map<string, Pending>()
   writes.set(db, active)
+  const complete = db.prepare("UPDATE new_api_operations SET phase='done', completed_at=? WHERE operation_id=?")
+  const reset = db.prepare("UPDATE new_api_operations SET phase='pending' WHERE operation_id=?")
+
+  async function setToken(id: string, auth: string, userId: number, models: string, recovering: boolean) {
+    let token = await api.token(auth, userId)
+    if (recovering) {
+      if (!token) throw unknownReceipt()
+      reset.run(id)
+    }
+    if (!models) {
+      if (token) {
+        await api.revoke(auth, token.id)
+        if (await api.token(auth, userId)) throw unavailable()
+      }
+      return null
+    }
+    if (!token || token.model_limits !== models || !token.model_limits_enabled) {
+      // Only POST can create a second key. PUT replaces the same token's model list.
+      if (!token) {
+        const claim = db.prepare("UPDATE new_api_operations SET phase='issuing' WHERE operation_id=? AND phase='pending'")
+        if (!claim.run(id).changes) throw unknownReceipt()
+      }
+      try {
+        await api.saveToken(auth, models, token?.id)
+      } catch (error) {
+        if (error instanceof Rejected) reset.run(id)
+        throw error
+      }
+      token = await api.token(auth, userId)
+      if (token) reset.run(id)
+    }
+    if (!token || token.status !== 1 || !token.unlimited_quota || token.expired_time !== -1 ||
+      !token.model_limits_enabled || token.model_limits !== models) throw unavailable()
+    return token.id
+  }
+
+  async function changeQuota(id: string, userId: number, before: number, delta: number) {
+    const intent = db.prepare(`UPDATE new_api_operations SET phase='adjusting', quota_before=?, request_id=NULL
+      WHERE operation_id=? AND phase='pending' AND EXISTS (SELECT 1 FROM new_api_accounts WHERE current_operation=?)`)
+    if (!intent.run(before, id, id).changes) throw unknownReceipt()
+    try {
+      await api.adjust(userId, delta, requestId => {
+        db.prepare('UPDATE new_api_operations SET request_id=? WHERE operation_id=?').run(requestId, id)
+      })
+    } catch (error) {
+      if (!(error instanceof Rejected)) throw unknownReceipt()
+      reset.run(id)
+      throw error
+    }
+  }
 
   async function apply(subject: string, id: string, policy: string, models: string, delta: number) {
     if (db.isTransaction) throw unavailable()
@@ -83,13 +133,26 @@ export const openNewApi: OpenGateway = db => {
       throw new UserError('操作编号已用于其他模型配置。', 409)
     }
     if (previous?.phase === 'done') return
+    let row = account(subject)
+    // Only an exact match in the account's own adjustment log can settle a torn response.
+    if (previous?.phase === 'adjusting') {
+      if (!row?.user_id || typeof previous.request_id !== 'string') throw unknownReceipt()
+      try {
+        const { password } = vault(keys, origin, subject, row.username).open(row.secrets)
+        const auth = await api.login(row.username, password, row.user_id)
+        await api.confirmAdjustment(auth.access_token, row.user_id, previous.request_id, delta)
+        complete.run(Date.now(), id)
+        return
+      } catch {
+        throw unknownReceipt()
+      }
+    }
     const uncertain = db.prepare(`SELECT phase, operation_id FROM new_api_operations
       WHERE subject=? AND phase IN ('issuing','adjusting')`).get(subject)
     // A lost quota receipt must not be replayed. Revocation remains available.
-    if (uncertain?.phase === 'adjusting' && (models || delta || uncertain.operation_id === id)) throw unknownReceipt()
+    if (uncertain?.phase === 'adjusting' && (models || delta)) throw unknownReceipt()
     if (uncertain?.phase === 'issuing' && uncertain.operation_id !== id) throw unknownReceipt()
 
-    let row = account(subject)
     if (previous && row?.current_operation !== id) throw new UserError('此模型配置已被替换。', 409)
     if (!row) {
       const username = 'vb' + randomBytes(9).toString('hex')
@@ -111,50 +174,18 @@ export const openNewApi: OpenGateway = db => {
     }
     const box = vault(keys, origin, subject, row.username)
     const secrets = box.open(row.secrets)
+    if (row.user_id) await api.account(row.user_id, row.username)
     const { access_token: auth, user } = await api.login(row.username, secrets.password, row.user_id)
     db.prepare('UPDATE new_api_accounts SET user_id=? WHERE subject=?').run(user.id, subject)
-    let token = await api.token(auth, user.id)
-    const phase = db.prepare('UPDATE new_api_operations SET phase=? WHERE operation_id=?')
-    if (previous?.phase === 'issuing') {
-      if (!token) throw unknownReceipt()
-      phase.run('pending', id)
-    }
-    if (!models && token) {
-      await api.revoke(auth, token.id)
-      token = await api.token(auth, user.id)
-      if (token) throw unavailable()
-    }
-    if (models && (!token || token.model_limits !== models || !token.model_limits_enabled)) {
-      if (!token) phase.run('issuing', id)
-      try {
-        await api.saveToken(auth, models, token?.id)
-      } catch (error) {
-        if (error instanceof Rejected) phase.run('pending', id)
-        throw error
-      }
-      token = await api.token(auth, user.id)
-      if (token) phase.run('pending', id)
-    }
-    if (models && (!token || token.status !== 1 || !token.unlimited_quota || token.expired_time !== -1 ||
-      !token.model_limits_enabled || token.model_limits !== models)) throw unavailable()
-    const apiKey = token && (row.token_id === token.id ? secrets.apiKey : await api.apiKey(auth, token.id))
+    const tokenId = await setToken(id, auth, user.id, models, previous?.phase === 'issuing')
+    let apiKey: string | undefined
+    if (tokenId) apiKey = row.token_id === tokenId ? secrets.apiKey : await api.apiKey(auth, tokenId)
     if (models && !apiKey) throw unavailable()
     db.prepare('UPDATE new_api_accounts SET models=?, token_id=?, secrets=? WHERE subject=?')
-      .run(models, token?.id ?? null, box.seal({ password: secrets.password, apiKey }), subject)
+      .run(models, tokenId, box.seal({ password: secrets.password, apiKey }), subject)
 
-    let receipt = null
-    if (delta) {
-      db.prepare(`UPDATE new_api_operations SET phase='adjusting', quota_before=? WHERE operation_id=?`).run(user.quota, id)
-      try {
-        receipt = (await api.adjust(user.id, delta)).requestId
-      } catch (error) {
-        if (!(error instanceof Rejected)) throw unknownReceipt()
-        phase.run('pending', id)
-        throw error
-      }
-    }
-    db.prepare(`UPDATE new_api_operations SET phase='done', request_id=?, completed_at=? WHERE operation_id=?`)
-      .run(receipt, Date.now(), id)
+    if (delta) await changeQuota(id, user.id, user.quota, delta)
+    complete.run(Date.now(), id)
   }
 
   return {
