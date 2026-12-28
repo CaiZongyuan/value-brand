@@ -1,74 +1,100 @@
-import { createModels, createProvider, type Model, type Provider } from '@earendil-works/pi-ai'
+import { createModels, createProvider, lazyStream, type Model, type Provider } from '@earendil-works/pi-ai'
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy'
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy'
+import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy'
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import { UserError } from '../contracts/server.ts'
+import type { Insight } from './insights.ts'
 
-function endpoint(provider: string, configured: string | undefined) {
-  const base = configured || (provider === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1')
-  if (!URL.canParse(base)) throw new UserError('模型服务地址配置有误，请联系管理员。', 503)
-  const url = new URL(base)
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-    throw new UserError('模型服务地址配置有误，请联系管理员。', 503)
-  }
-  if (provider === 'openai' && url.pathname === '/') url.pathname = '/v1'
-  const baseUrl = url.href.replace(/\/+$/, '')
-  return provider === 'anthropic' ? baseUrl.replace(/\/v1$/, '') : baseUrl
-}
-
-function configuredProvider(input: string): Provider {
-  const id = process.env.MODEL_PROVIDER?.trim() || 'openai'
-  const modelId = process.env.MODEL_ID?.trim()
-  if (id === 'development' && !modelId) {
+function configuredProvider(input: string, run: Insight, refuse: (error: unknown) => void): Provider {
+  const choice = run.check()
+  const { mode, apiKey, disableThinking } = run.catalog
+  if (mode === 'mock') {
     const dev = fauxProvider({ provider: 'development', tokensPerSecond: 60 })
     dev.setResponses([fauxAssistantMessage('【开发模式 · 回显】' + input.slice(0, 500))])
     return dev.provider
   }
-  if (id !== 'openai' && id !== 'anthropic') {
-    throw new UserError('模型供应商配置有误，请联系管理员。', 503)
-  }
-  if (!modelId) throw new UserError('尚未配置助手模型，请管理员设置 MODEL_ID。', 503)
-  const baseUrl = endpoint(id, process.env.MODEL_BASE_URL?.trim())
-  const key = process.env.MODEL_API_KEY?.trim()
+  const { api, id } = choice
+  const anthropic = api === 'anthropic-messages'
+  const provider = anthropic ? 'anthropic' : 'openai'
+  // Pi replaces this placeholder with the current subject's endpoint in its per-request auth resolver.
+  const baseUrl = choice.baseUrl ?? 'https://gateway.invalid'
   const host = new URL(baseUrl).hostname
-  if (!key && (id === 'anthropic' || host === 'api.openai.com')) {
+  if (mode === 'direct' && !apiKey && (anthropic || host === 'api.openai.com')) {
     throw new UserError('尚未配置模型服务密钥，请联系管理员。', 503)
   }
-
-  // Register the actual server alias verbatim. Local GGUF names need not exist in Pi's catalog.
-  const anthropic = id === 'anthropic'
-  const disableThinking = process.env.MODEL_DISABLE_THINKING
-  const glm = !anthropic && /glm[-_.0-9]/i.test(modelId)
-  const useTemplate = !anthropic && !glm && (disableThinking === '1' || disableThinking === 'true' ||
-    (!disableThinking && (/qwen/i.test(modelId) || ['localhost', '127.0.0.1', '[::1]'].includes(host))))
-  const model: Model<'openai-completions' | 'anthropic-messages'> = {
-    id: modelId, name: modelId, provider: id, baseUrl,
-    api: anthropic ? 'anthropic-messages' : 'openai-completions',
-    reasoning: glm || useTemplate, input: ['text'], contextWindow: 32_768, maxTokens: 2048,
+  const thinking = choice.levels.some(level => level !== 'off')
+  const glm = api === 'openai-completions' && /glm[-_.0-9]/i.test(id)
+  const useTemplate = api === 'openai-completions' && !glm && !thinking && (disableThinking === '1' || disableThinking === 'true' ||
+    (!disableThinking && (/qwen/i.test(id) || ['localhost', '127.0.0.1', '[::1]'].includes(host))))
+  const model: Model<typeof api> = {
+    id, name: choice.label, provider, baseUrl, api, reasoning: thinking || glm || useTemplate,
+    input: ['text'], contextWindow: choice.contextWindow, maxTokens: choice.maxTokens,
+    thinkingLevelMap: thinking && choice.levels.includes('off')
+      ? { off: 'none', ...choice.thinkingLevelMap } : choice.thinkingLevelMap,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    compat: anthropic ? { supportsMessageThreads: false } : {
-      supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: false,
-      maxTokensField: host === 'api.openai.com' ? 'max_completion_tokens' : 'max_tokens',
-      ...(glm && { thinkingFormat: 'zai' }),
-      ...(useTemplate && { thinkingFormat: 'chat-template', chatTemplateKwargs: { enable_thinking: false } }),
-    },
+    compat: anthropic ? { supportsMessageThreads: false, forceAdaptiveThinking: choice.compat?.forceAdaptiveThinking }
+      : api === 'openai-responses' ? { supportsStore: false } : {
+        supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: thinking,
+        maxTokensField: choice.compat?.maxTokensField ?? (host === 'api.openai.com' ? 'max_completion_tokens' : 'max_tokens'),
+        ...(glm && { thinkingFormat: 'zai' }),
+        ...(useTemplate && { thinkingFormat: 'chat-template', chatTemplateKwargs: { enable_thinking: false } }),
+      },
+  }
+  const streams = {
+    'anthropic-messages': anthropicMessagesApi,
+    'openai-completions': openAICompletionsApi,
+    'openai-responses': openAIResponsesApi,
   }
   return createProvider({
-    id, baseUrl, models: [model],
-    auth: { apiKey: { name: id, resolve: async () => ({ auth: { apiKey: key || 'local' } }) } },
-    api: anthropic ? anthropicMessagesApi() : openAICompletionsApi(),
+    id: provider, baseUrl, models: [model], api: streams[api](),
+    auth: { apiKey: { name: provider, async resolve() {
+      if (mode === 'direct') return { auth: { apiKey: apiKey || 'local' } }
+      try {
+        return { auth: await run.credentials() }
+      } catch (error) {
+        refuse(error)
+        throw error
+      }
+    } } },
   })
 }
 
-export function createModel(input: string, authorize: () => void) {
-  const provider = configuredProvider(input)
+export function createModel(input: string, run: Insight, authorize: () => void, refuse: (error: unknown) => void) {
+  const provider = configuredProvider(input, run, refuse)
   const models = createModels()
-  // Exceptions from generation hooks are advisory. Gate the provider itself on every attempt.
+  // Gate the actual provider stream. Pi's extension hooks alone are advisory.
   models.setProvider({
     ...provider,
     streamSimple(model, transcript, options) {
-      authorize()
-      return provider.streamSimple(model, transcript, options)
+      let attempt: ReturnType<Insight['attempt']> | undefined
+      let status: number | undefined
+      return lazyStream(model, async () => {
+        try {
+          authorize()
+          options?.signal?.throwIfAborted()
+          const outputLimit = Math.min(model.maxTokens, run.reasoning === 'off' ? 2048 : 20480)
+          attempt = run.attempt(transcript, outputLimit)
+          return provider.streamSimple({ ...model, maxTokens: attempt.maxTokens }, transcript, {
+            ...options, maxTokens: attempt.maxTokens, maxRetries: 0,
+            onResponse(response, selected) {
+              status = response.status
+              return options?.onResponse?.(response, selected)
+            },
+          })
+        } catch (error) {
+          refuse(error)
+          throw error
+        }
+      }, {
+        onEvent(event) {
+          if (event.type === 'text_delta' && event.delta) run.token()
+          if (attempt && (event.type === 'done' || event.type === 'error')) {
+            const message = event.type === 'done' ? event.message : event.error
+            run.settle(attempt.id, message.usage, status)
+          }
+        },
+      }, options?.signal)
     },
   })
   return { models, model: provider.getModels()[0] }

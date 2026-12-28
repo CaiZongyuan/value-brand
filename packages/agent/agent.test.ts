@@ -1,8 +1,12 @@
 import { mkdtempDisposableSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { Hono } from 'hono'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { AccountPolicy, AccountReport, ModelAccount, RunInsights } from '../contracts/agent.ts'
+import type { ModelGateway, OpenGateway } from '../contracts/gateway.ts'
 import type { Message, User } from '../contracts/index.ts'
-import { type Run, type Services, type ToolSpec, UserError } from '../contracts/server.ts'
+import { type AppEnv, type Run, type Services, type ToolSpec, UserError } from '../contracts/server.ts'
 import { fixture as messaging } from '../messaging/tests/fixture.ts'
 import { createAgent } from './index.ts'
 
@@ -35,7 +39,7 @@ function setup() {
     ? { instructions: '内部标记', tools: [report] }
     : { instructions: '公开标记', tools: [search] })
   const services = {
-    dir: dir.path, community: true, users: () => [user], chat: { valid },
+    db: new DatabaseSync(':memory:'), dir: dir.path, community: true, users: () => [user], chat: { valid },
     personal: { context: personal, observe }, communityModule: { context: community },
     files: { context: () => ({ instructions: '附件标记', tools: [] }) },
   } as unknown as Services
@@ -47,20 +51,29 @@ function setup() {
 let fixture: ReturnType<typeof setup>
 const request = vi.fn<typeof fetch>()
 beforeEach(() => {
-  fixture = setup()
+  vi.stubEnv('MODEL_GATEWAY', '')
+  vi.stubEnv('MODEL_CATALOG', '')
   vi.stubEnv('MODEL_PROVIDER', 'openai')
   vi.stubEnv('MODEL_BASE_URL', 'http://127.0.0.1:9999/v1/')
   vi.stubEnv('MODEL_ID', 'Qwen-local-v2.Q4_K_M.gguf')
   vi.stubEnv('MODEL_API_KEY', '')
   vi.stubEnv('MODEL_DISABLE_THINKING', '')
   vi.stubGlobal('fetch', request.mockReset())
+  fixture = setup()
 })
 afterEach(async () => {
   await fixture.agent.close()
+  fixture.services.db.close()
   fixture.dir.remove()
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
 })
+
+async function restart() {
+  await fixture.agent.close()
+  fixture.agent = createAgent(fixture.services)
+  return fixture.agent
+}
 
 const headers = { 'Content-Type': 'text/event-stream' }
 function chunk(delta: object, finish_reason: string | null = null) {
@@ -168,13 +181,14 @@ it('streams cumulative Qwen text, binds visible history once, and replays a comm
 })
 
 it('uses GLM without thinking and executes scoped direct and nested calls through Pi and QuickJS', async () => {
-  const { agent, services, search, memory, report, personal, observe, onText } = fixture
+  const { services, search, memory, report, personal, observe, onText } = fixture
   const contacts = vi.fn(() => ({ instructions: '通讯录标记', tools: [tool('list_contacts'), tool('propose_group')] }))
   services.chat.context = contacts
   const steps: Message['toolSteps'] = []
   services.chat.recordToolStep = (_, _id, step) => { steps.push(step) }
   vi.stubEnv('MODEL_ID', 'zhipu/glm-5.3-flash')
   vi.stubEnv('MODEL_API_KEY', 'test-secret')
+  const agent = await restart()
   request.mockResolvedValueOnce(invocation('remember', { name: '私人' }))
     .mockResolvedValueOnce(invocation('search', { name: '画展' }))
     .mockResolvedValueOnce(invocation('codemode', { code: [
@@ -292,11 +306,12 @@ it('resumes the interrupted model turn on shutdown without repeating a committed
 })
 
 it('streams Anthropic messages with a custom alias and the empty template', async () => {
-  const { agent, services, community, onText } = fixture
+  const { services, community, onText } = fixture
   services.community = false
   vi.stubEnv('MODEL_PROVIDER', 'anthropic')
   vi.stubEnv('MODEL_ID', 'claude-local')
   vi.stubEnv('MODEL_API_KEY', 'test-key')
+  const agent = await restart()
   const events = [
     { type: 'message_start', message: { id: 'a', model: 'claude-local', usage: { input_tokens: 1 } } },
     { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
@@ -323,9 +338,9 @@ it('reports public errors without echoing provider secrets or falling back to a 
   expect(onText).not.toHaveBeenCalled()
   expect(observe).not.toHaveBeenCalled()
   vi.stubEnv('MODEL_ID', '')
-  await expect(agent.respond(run, onText, signal)).rejects.toMatchObject({ status: 503 })
+  await expect((await restart()).respond(run, onText, signal)).rejects.toMatchObject({ status: 503 })
   vi.stubEnv('MODEL_PROVIDER', 'development')
-  await expect(agent.respond({ ...run, id: 'dev' }, onText, signal)).resolves.toMatch(/^【开发模式 · 回显】/)
+  await expect((await restart()).respond({ ...run, id: 'dev' }, onText, signal)).resolves.toMatch(/^【开发模式 · 回显】/)
   expect(request).toHaveBeenCalledOnce()
 })
 
@@ -350,4 +365,265 @@ it('shares one persisted tool call budget between direct calls and scripts', asy
   await expect(agent.respond(run, onText, signal)).resolves.toBe('达到上限')
   expect(search.execute).toHaveBeenCalledTimes(15)
   expect(payload(2).messages.at(-1).content).toContain('调用次数已达上限')
+})
+
+const member: User = { ...user, id: 'member', role: 'user', name: '用户' }
+const peer: User = { ...member, id: 'peer' }
+const settingsPath = '/api/agent/settings'
+const accountsPath = '/api/admin/model-accounts'
+const policy: AccountPolicy = {
+  enabled: true, allowedModels: ['fast', 'reason'], version: 0, operationId: 'grant', monthlyTokens: 100_000,
+}
+
+function personal(id: string, requester = member): Run {
+  return { ...run, id, requester, agent: { ...run.agent, id: 'agent:' + requester.id, ownerId: requester.id },
+    source: { ...source, id: 'source:' + id, sender: { kind: 'human', id: requester.id, name: requester.name } } }
+}
+
+function metered(delta: object = { content: '私人答案' }, finish_reason = 'stop') {
+  const usage = { prompt_tokens: 21, completion_tokens: 9, total_tokens: 30,
+    prompt_tokens_details: { cached_tokens: 6 }, completion_tokens_details: { reasoning_tokens: 3 } }
+  return new Response(chunk(delta, finish_reason) + 'data: ' + JSON.stringify({ choices: [], usage }) + '\n\ndata: [DONE]\n\n', { headers })
+}
+
+async function api(mode: 'direct' | 'new-api' = 'direct', openGateway?: OpenGateway) {
+  await fixture.agent.close()
+  vi.stubEnv('MODEL_GATEWAY', mode)
+  vi.stubEnv('MODEL_ID', 'fast')
+  vi.stubEnv('MODEL_API_KEY', 'direct-secret')
+  vi.stubEnv('MODEL_CATALOG', JSON.stringify([
+    { id: 'fast', levels: ['off'] },
+    { id: 'reason', label: '智能', contextWindow: 65536, levels: ['off', 'low', 'high'], thinkingLevelMap: { high: 'high' } },
+  ]))
+  const app = new Hono<AppEnv>()
+  const { services } = fixture
+  services.users = () => [user, member, peer]
+  app.use('*', async (c, next) => {
+    c.set('user', services.users().find(item => item.id === c.req.header('user'))!)
+    await next()
+  })
+  app.onError((error, c) => {
+    if (!(error instanceof UserError)) throw error
+    return c.json({ error: error.message }, error.status as 400)
+  })
+  fixture.agent = createAgent(services, app, openGateway)
+  async function send<T>(actor: User, path: string, body?: object, status = 200) {
+    const result = await app.request(path, { headers: { user: actor.id, 'Content-Type': 'application/json' },
+      method: body ? 'POST' : 'GET', body: JSON.stringify(body) })
+    expect(result.status).toBe(status)
+    const text = await result.text()
+    expect(text).not.toMatch(/private-|secret|https?:|私人答案|私人查询|隐藏思考|偏好标记|附件标记/)
+    return JSON.parse(text) as T
+  }
+  return {
+    send,
+    configure: (body: AccountPolicy, status = 200, id = member.id) => send<ModelAccount>(user, accountsPath + '/' + id, body, status),
+    report: () => send<AccountReport>(user, accountsPath),
+    insight: (id: string, actor = member, status = 200) => send<RunInsights>(actor, '/api/agent/runs/' + encodeURIComponent(id), undefined, status),
+    ask: (run: Run, abort = signal) => fixture.agent.respond(run, fixture.onText, abort),
+  }
+}
+
+it('enforces assignments and optimistic versions, pins a run to the real Pi model, and persists requester-only insights', async () => {
+  const host = await api()
+  const choice = { model: 'reason', reasoning: 'high' }
+  await host.send(member, accountsPath, undefined, 403)
+  await host.send(member, accountsPath + '/' + peer.id, policy, 403)
+  await host.send(member, settingsPath, choice, 403)
+  await host.send(member, settingsPath, { ...choice, apiKey: 'private-key', baseUrl: 'https://private.test' }, 400)
+  const granted = await host.configure(policy)
+  expect(granted).toMatchObject({ version: 1, monthlyTokens: 100_000, usedTokens: 0, remainingQuota: null })
+  expect(await host.configure(policy)).toEqual(granted)
+  await host.configure({ ...policy, operationId: 'stale' }, 409)
+  await host.configure({ ...policy, enabled: false }, 409)
+  await host.configure({ ...policy, operationId: 'quota', version: 1, quotaDelta: 1 }, 400)
+  await host.send(member, settingsPath, { ...choice, reasoning: 'medium' }, 403)
+  expect(await host.send(member, settingsPath, choice)).toMatchObject(choice)
+  const input = personal('run/raw')
+  request.mockResolvedValueOnce(metered({ reasoning_content: '隐藏思考', content: '私人答案' }))
+  await expect(host.ask(input)).resolves.toBe('私人答案')
+  expect(payload()).toMatchObject({ model: 'reason', reasoning_effort: 'high' })
+  const info = await host.insight(input.id)
+  expect(info).toMatchObject({ ...choice, runId: input.id, contextWindow: 65536, status: 'succeeded',
+    inputTokens: 21, outputTokens: 9, totalTokens: 30, firstTokenMs: expect.any(Number) })
+  expect(info.context.input).toBeGreaterThan(0)
+  expect(info.context.instructions).toBeGreaterThan(0)
+  expect(info.context.tools).toBeGreaterThan(0)
+  await host.insight(input.id, peer, 404)
+  await host.insight(input.id, user, 404)
+  const reopened = await api()
+  expect(await reopened.send(member, settingsPath)).toMatchObject({ ...choice, usedTokens: 30 })
+  expect(await reopened.insight(input.id)).toEqual(info)
+  await reopened.send(member, settingsPath, { model: 'fast', reasoning: 'off' })
+  expect(await reopened.ask(input)).toBe('私人答案')
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(await reopened.send(member, settingsPath)).toMatchObject({ usedTokens: 30 })
+  expect(await reopened.send(peer, settingsPath)).toMatchObject({ usedTokens: 0, models: [{ id: 'fast' }] })
+})
+
+it('reserves before dispatch, rejects concurrent overspend, and accounts by UTC month across restart', async () => {
+  const host = await api()
+  await host.configure({ ...policy, monthlyTokens: 0 })
+  await expect(host.ask(personal('plan:empty'))).rejects.toMatchObject({ code: 'quota_exhausted' })
+  expect(request).not.toHaveBeenCalled()
+  expect(await host.insight('plan:empty')).toMatchObject({ status: 'failed', errorCode: 'quota_exhausted' })
+  await host.configure({ ...policy, operationId: 'restore', version: 1, monthlyTokens: 5000 })
+  let finish!: (value: Response) => void
+  request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const pending = host.ask(personal('plan:pending'))
+  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce())
+  expect(payload().max_tokens).toBeLessThanOrEqual(2048)
+  await expect(host.ask(personal('concurrent'))).rejects.toMatchObject({ code: 'quota_exhausted' })
+  expect(request).toHaveBeenCalledOnce()
+  finish(metered())
+  await pending
+  expect(await host.send(member, settingsPath)).toMatchObject({ usedTokens: 30 })
+  const original = await host.insight('plan:pending')
+  fixture.services.db.prepare("UPDATE agent_model_calls SET period='2000-01'").run()
+  const reopened = await api()
+  expect(await reopened.send(member, settingsPath)).toMatchObject({ usedTokens: 0, monthlyTokens: 5000 })
+  expect(await reopened.insight('plan:pending')).toEqual(original)
+})
+
+it('tracks safe tool timings live and halts a second model call when the assignment is revoked', async () => {
+  const host = await api()
+  let finish!: (value: string) => void
+  fixture.search.execute = () => new Promise(resolve => { finish = resolve })
+  request.mockResolvedValueOnce(metered({ tool_calls: [{ index: 0, type: 'function', id: 'call',
+    function: { name: 'search', arguments: JSON.stringify({ name: '私人查询' }) } }] }, 'tool_calls'))
+  const pending = host.ask(personal('tool'))
+  await vi.waitFor(() => expect(finish).toBeDefined())
+  expect(await host.insight('tool')).toMatchObject({ status: 'running', totalTokens: 30,
+    tools: [{ name: 'search', status: 'running', durationMs: expect.any(Number) }] })
+  await host.configure({ ...policy, allowedModels: ['reason'] })
+  finish('私人答案')
+  await expect(pending).rejects.toMatchObject({ status: 403 })
+  expect(await host.insight('tool')).toMatchObject({ status: 'failed', errorCode: 'model_not_allowed',
+    tools: [{ name: 'search', status: 'failed', durationMs: expect.any(Number) }] })
+  expect(request).toHaveBeenCalledOnce()
+})
+
+it('separates public assistants, operations and personal group delegations from the owner of a mentioned agent', async () => {
+  const host = await api()
+  request.mockImplementation(async () => metered())
+  const owner = personal('group')
+  await host.ask({ ...owner, scope: 'group', agent: personal('other', peer).agent })
+  await host.ask({ ...personal('public'), scope: 'group', agent: { id: 'agent:events', kind: 'agent', name: '活动' } })
+  await host.ask({ ...personal('ops', user), scope: 'ops', agent: { id: 'agent:ops', kind: 'agent', name: '运营' } })
+  const { accounts } = await host.report()
+  expect(Object.fromEntries(accounts.map(account => [account.id, account.usedTokens])))
+    .toEqual({ u: 0, member: 30, peer: 0, community: 30, operations: 30 })
+  await host.configure({ ...policy, enabled: false }, 200, 'community')
+  await expect(host.ask({ ...personal('again'), scope: 'group', agent: { id: 'agent:events', kind: 'agent', name: '活动' } }))
+    .rejects.toMatchObject({ status: 403 })
+  expect(request).toHaveBeenCalledTimes(3)
+})
+
+function gateway() {
+  return {
+    balance: vi.fn(async () => 91 as number | null), configure: vi.fn(async () => {}),
+    credentials: vi.fn(async () => ({ apiKey: 'gateway-secret', baseUrl: 'https://private-gateway.test/v1' })),
+  } satisfies ModelGateway
+}
+
+it('routes only through the gateway with per-subject credentials and idempotent policy changes', async () => {
+  const remote = gateway()
+  const host = await api('new-api', () => remote)
+  const grant = { ...policy, quotaDelta: 150 }
+  const [result, duplicate] = await Promise.all([host.configure(grant), host.configure(grant)])
+  expect(duplicate).toEqual(result)
+  expect(result.remainingQuota).toBe(91)
+  expect(await host.configure(grant)).toEqual(result)
+  expect(remote.configure).toHaveBeenCalledExactlyOnceWith({ id: member.id, kind: 'user' },
+    { enabled: true, allowedModels: policy.allowedModels, operationId: 'grant', quotaDelta: 150 })
+  request.mockResolvedValueOnce(metered())
+  expect(await host.ask(personal('remote'))).toBe('私人答案')
+  expect(remote.credentials).toHaveBeenCalledExactlyOnceWith({ id: member.id, kind: 'user' }, 'fast')
+  expect(String(request.mock.calls[0][0])).toBe('https://private-gateway.test/v1/chat/completions')
+  expect(new Headers(request.mock.calls[0][1]?.headers).get('authorization')).toBe('Bearer gateway-secret')
+  expect(await host.send(member, settingsPath)).toMatchObject({ remainingQuota: 91, usedTokens: 30 })
+  remote.balance.mockResolvedValueOnce(0)
+  await expect(host.ask(personal('empty'))).rejects.toMatchObject({ code: 'quota_exhausted' })
+  remote.credentials.mockRejectedValueOnce(new Error('private-secret'))
+  await expect(host.ask(personal('unreachable'))).rejects.toMatchObject({ code: 'gateway_unavailable' })
+  expect(request).toHaveBeenCalledOnce()
+})
+
+it('fails closed for missing, broken and uncertain gateway operations and never falls back to direct', async () => {
+  for (const open of [undefined, () => { throw new Error('private-secret') }]) {
+    const host = await api('new-api', open)
+    await host.configure(policy, 503)
+    expect(await host.send(member, settingsPath)).toMatchObject({ mode: 'new-api', remainingQuota: null })
+    await expect(host.ask(personal(crypto.randomUUID()))).rejects.toMatchObject({ code: 'gateway_unavailable' })
+  }
+  const remote = gateway()
+  remote.configure.mockRejectedValueOnce(new Error('private-secret'))
+  const host = await api('new-api', () => remote)
+  await host.configure(policy, 503)
+  const reopened = await api('new-api', () => remote)
+  await reopened.configure({ ...policy, operationId: 'different' }, 409)
+  await expect(reopened.ask(personal('uncertain'))).rejects.toMatchObject({ code: 'account_not_ready' })
+  await reopened.configure(policy)
+  remote.balance.mockResolvedValueOnce(null)
+  await expect(reopened.ask(personal('unknown'))).rejects.toMatchObject({ code: 'gateway_unavailable' })
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('retains an uncertain capped call across shutdown and does not dispatch the same Pi turn twice', async () => {
+  const host = await api()
+  await host.configure({ ...policy, monthlyTokens: 5000 })
+  request.mockImplementation((_url, init) => new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => reject(new DOMException('stopped', 'AbortError')))
+  }))
+  const job = personal('plan:restart')
+  const pending = expect(host.ask(job)).rejects.toMatchObject({ name: 'AbortError' })
+  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce())
+  await fixture.agent.close()
+  await pending
+  const reopened = await api()
+  await expect(reopened.ask(job)).rejects.toMatchObject({ code: 'settlement_unknown' })
+  expect(await reopened.insight(job.id)).toMatchObject({ status: 'failed', totalTokens: null, errorCode: 'settlement_unknown' })
+  await expect(reopened.ask(personal('later'))).rejects.toMatchObject({ code: 'quota_exhausted' })
+  expect(request).toHaveBeenCalledOnce()
+})
+
+it('settles all rounds once, records only public events and applies a preference change on the next run', async () => {
+  const host = await api()
+  await host.configure(policy)
+  fixture.search.execute = async () => {
+    await host.send(member, settingsPath, { model: 'reason', reasoning: 'low' })
+    return '私人查询'
+  }
+  request.mockResolvedValueOnce(metered({ tool_calls: [{ index: 0, type: 'function', id: 'call',
+    function: { name: 'search', arguments: JSON.stringify({ name: '私人查询' }) } }] }, 'tool_calls'))
+    .mockResolvedValueOnce(metered()).mockResolvedValueOnce(metered())
+  const input = personal('steps')
+  await Promise.all([host.ask(input), host.ask(input)])
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(payload(1)).toMatchObject({ model: 'fast' })
+  expect(await host.insight(input.id)).toMatchObject({ model: 'fast', reasoning: 'off', totalTokens: 60,
+    tools: [{ name: 'search', status: 'done', durationMs: expect.any(Number) }] })
+  await host.ask(personal('next'))
+  expect(payload(2)).toMatchObject({ model: 'reason', reasoning_effort: 'low' })
+  expect(await host.send(member, settingsPath)).toMatchObject({ usedTokens: 90 })
+  await host.send(member, settingsPath, { model: 'reason', reasoning: 'off' })
+  request.mockResolvedValueOnce(metered())
+  await host.ask(personal('off'))
+  expect(payload(3)).toMatchObject({ model: 'reason', reasoning_effort: 'none' })
+  for (const table of ['agent_runs', 'agent_model_calls', 'agent_policy_changes']) {
+    const data = fixture.services.db.prepare('SELECT * FROM ' + table).all()
+    expect(JSON.stringify(data)).not.toMatch(/私人|隐藏思考|偏好标记|https?:|secret/)
+  }
+})
+
+it('releases an explicit refusal and never records unknown streaming usage as zero', async () => {
+  const host = await api()
+  await host.configure({ ...policy, monthlyTokens: 5000 })
+  request.mockResolvedValueOnce(new Response('private-secret', { status: 401 }))
+    .mockResolvedValueOnce(response('私人答案'))
+  await expect(host.ask(personal('denied'))).rejects.toMatchObject({ status: 502 })
+  expect(await host.ask(personal('unreported'))).toBe('私人答案')
+  expect(await host.insight('unreported')).toMatchObject({ status: 'succeeded', totalTokens: null, errorCode: 'settlement_unknown' })
+  await expect(host.ask(personal('overspend'))).rejects.toMatchObject({ code: 'quota_exhausted' })
+  expect(request).toHaveBeenCalledTimes(2)
 })

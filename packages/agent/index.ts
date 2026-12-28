@@ -6,7 +6,10 @@ import { replyBody } from '../contracts/reply.ts'
 import { type Conversation, Harness, LiveDoc } from '@earendil-works/pi-durable'
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node'
 import { type Respond, type Run, type Services, UserError } from '../contracts/server.ts'
+import type { OpenGateway } from '../contracts/gateway.ts'
+import { createAccounts } from '../model-gateway/accounts.ts'
 import { authorize, contextFor, digest, interruptible, messageText, personalRun, transcript } from './context.ts'
+import { createInsights, type Insight } from './insights.ts'
 import { createModel, modelFailure } from './model.ts'
 import { createTools, RunDoc } from './tools.ts'
 
@@ -57,18 +60,21 @@ async function missingCalendarReceipt(root: Conversation) {
   return !messages.some(item => item.role === 'toolResult' && item.toolName === 'propose_calendar' && !item.isError)
 }
 
-export function createAgent(services: Services, app?: import('../contracts/server.ts').App) {
+export function createAgent(services: Services, app?: import('../contracts/server.ts').App, openGateway?: OpenGateway) {
+  const accounts = createAccounts(services, app, openGateway)
+  const start = createInsights(services, accounts, app)
   const directory = join(services.dir, 'agent')
   mkdirSync(directory, { recursive: true })
   const active = new Map<string, Promise<string>>()
   const shutdown = new AbortController()
 
-  async function execute(run: Run, onText: (text: string) => void, signal: AbortSignal, usage?: RunUsage) {
+  async function execute(run: Run, onText: (text: string) => void, signal: AbortSignal, insight: Insight, usage: RunUsage) {
     const stop = new AbortController()
     const cancelled = AbortSignal.any([signal, stop.signal, shutdown.signal])
     const validate = () => {
       try {
         authorize(services, run)
+        insight.check()
       } catch (error) {
         stop.abort(error)
       }
@@ -78,13 +84,16 @@ export function createAgent(services: Services, app?: import('../contracts/serve
       cancelled.throwIfAborted()
     }
     check()
-    const { model, models } = createModel(run.source.text, check)
-    if (usage) usage.model = model.provider + '/' + model.id
+    const { model, models } = createModel(run.source.text, insight, check, error => stop.abort(error))
+    usage.model = model.provider + '/' + model.id
     const context = contextFor(services, run)
     const calendarRequest = context.tools.some(t => t.name === 'propose_calendar') &&
       /日历|日程/.test(run.source.text) && /创建|添加|加入|加到|加进|写[入进到]|安排|记[到进]|放[到进]/.test(run.source.text)
     const { tools, registry, sandbox } = createTools(context.tools, () => contextFor(services, run).tools, check,
-      (taskId, step) => services.chat.recordToolStep?.(run, taskId, step))
+      (taskId, step) => {
+        insight.tool(taskId, step)
+        services.chat.recordToolStep?.(run, taskId, step)
+      })
     const history = transcript(run, model)
     const input = messageText(run.source)
     const binding = digest([
@@ -109,7 +118,7 @@ export function createAgent(services: Services, app?: import('../contracts/serve
       }, background)
       const root = await harness.root(background, {
         agent: {
-          model: { provider: model.provider, modelId: model.id }, thinkingLevel: 'off',
+          model: { provider: model.provider, modelId: model.id }, thinkingLevel: insight.reasoning,
           instructions: context.instructions + (calendarRequest
             ? '本轮有日历请求。时间地点明确时必须使用 propose_calendar 生成确认卡，缺少信息就追问。设备实际写入需要本人操作。'
             : ''), tools, modelTools: tools, maxTurns: 6,
@@ -202,13 +211,17 @@ export function createAgent(services: Services, app?: import('../contracts/serve
     } finally {
       clearTimeout(timeout)
       clearInterval(recheck)
-      if (usage && harness && !shutdown.signal.aborted) {
-        await measure(harness, usage).catch(() => console.warn('未能读取模型用量'))
-      }
       try {
-        await harness?.close(background)
+        if (harness && !shutdown.signal.aborted) {
+          await measure(harness, usage).catch(() => console.warn('未能读取模型用量'))
+          insight.reconcile(usage)
+        }
       } finally {
-        await sandbox.close()
+        try {
+          await harness?.close(background)
+        } finally {
+          await sandbox.close()
+        }
       }
     }
   }
@@ -223,22 +236,28 @@ export function createAgent(services: Services, app?: import('../contracts/serve
     }
     shutdown.signal.throwIfAborted()
     const record = services.community ? services.communityModule?.recordUsage : undefined
-    const usage: RunUsage | undefined = record && {
+    const usage: RunUsage = {
       runId: digest(run.id), status: 'failed', model: '',
       inputTokens: null, outputTokens: null, totalTokens: null, cost: null,
     }
-    const work = execute(run, onText, signal, usage)
+    signal.throwIfAborted()
+    authorize(services, run)
+    const insight = start(run)
+    const work = execute(run, onText, signal, insight, usage)
     active.set(run.id, work)
     try {
       const answer = await work
-      if (usage) usage.status = 'succeeded'
+      insight.finish('succeeded')
+      usage.status = 'succeeded'
       return answer
     } catch (error) {
-      if (usage && (signal.aborted || (error instanceof Error && error.name === 'AbortError'))) usage.status = 'stopped'
+      const stopped = signal.aborted || (error instanceof Error && error.name === 'AbortError')
+      if (!shutdown.signal.aborted) insight.finish(stopped ? 'stopped' : 'failed', error)
+      if (stopped) usage.status = 'stopped'
       throw error
     } finally {
       active.delete(run.id)
-      if (usage && record && !shutdown.signal.aborted) {
+      if (record && !shutdown.signal.aborted) {
         try {
           record(usage)
         } catch {
