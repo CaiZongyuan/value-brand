@@ -103,13 +103,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        if: matrix.target == 'android'
+        with:
+          packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0'
       - name: Build APK
         if: matrix.target == 'android'
         env:
           VARIANT: ${{ github.event_name == 'push' && 'release' || 'debug' }}
-        run: |
-          sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
-          node apps/mobile/build.mjs "$VARIANT" :app:testDebugUnitTest :app:lintDebug --no-daemon
+        run: node apps/mobile/build.mjs "$VARIANT" :app:testDebugUnitTest :app:lintDebug --no-daemon
       - name: Verify APK package, version and signature
         if: matrix.target == 'android'
         env:
