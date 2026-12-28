@@ -3,4 +3,6 @@
     <string name="notifications">消息和任务</string>
     <string name="notification_body">你有新的消息，点击查看</string>
     <string name="local_calendar">Vivian 本机日历</string>
+    <string name="health_privacy_title">Vivian 如何使用健康数据</string>
+    <string name="health_privacy_message">点按读取时，Vivian 从 Health Connect 获取你授权的今日步数、距离和睡眠时长。只在前台读取，摘要默认仅在本机显示。\n\n你可以勾选项目，预览并确认加入私人对话草稿。点按发送后，所选内容将作为聊天消息传给当前服务实例和个人助手。\n\n你可以随时在 Health Connect 的应用权限中撤销授权。</string>
 </resources>

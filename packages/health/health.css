@@ -1,0 +1,30 @@
+.health-panel {
+  display: grid;
+  gap: var(--s3);
+  min-width: 0;
+  color: var(--fg);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.health-panel h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+.health-panel h3 svg { flex: none; color: var(--accent) }
+.health-panel > [data-ui-button] { justify-self: start }
+.health-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: var(--s11);
+  cursor: pointer;
+}
+.health-row + .health-row { border-top: 1px solid var(--line) }
+.health-row strong { margin-inline-start: auto; font-variant-numeric: tabular-nums; font-weight: 600 }
+.health-preview { border-radius: var(--r-md); background: var(--wash); padding: var(--s3) }
+.health-preview h4 { font-weight: 600; margin-bottom: var(--s1) }
+.health-preview p { white-space: pre-line; font-variant-numeric: tabular-nums }
+.health-actions { display: flex; flex-wrap: wrap; gap: var(--s2); justify-content: flex-end }

@@ -18,6 +18,7 @@ class MainActivity : BridgeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         registerPlugin(HostPlugin::class.java)
         registerPlugin(CalendarPlugin::class.java)
+        registerPlugin(HealthPlugin::class.java)
         registerPlugin(DocumentsPlugin::class.java)
         super.onCreate(savedInstanceState)
         if (bridge == null) return
