@@ -55,7 +55,8 @@ function configuredProvider(input: string, run: Insight): Provider {
   })
 }
 
-export function createModel(input: string, run: Insight, authorize: () => void, refuse: (error: unknown) => void) {
+export function createModel(input: string, run: Insight, authorize: () => void, refuse: (error: unknown) => void,
+  beforeStream?: () => void) {
   const provider = configuredProvider(input, run)
   const models = createModels()
   // Gate the actual provider stream. Pi's extension hooks alone are advisory.
@@ -81,6 +82,8 @@ export function createModel(input: string, run: Insight, authorize: () => void, 
             baseUrl = credentials.baseUrl
             apiKey = credentials.apiKey
           }
+          // A denied reservation or credential lookup never started a billable provider request.
+          beforeStream?.()
           return provider.streamSimple({ ...model, baseUrl, maxTokens: attempt.maxTokens }, transcript, {
             ...options, apiKey, maxTokens: attempt.maxTokens, maxRetries: 0,
             onResponse(response, selected) {

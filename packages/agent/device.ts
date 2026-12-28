@@ -4,7 +4,7 @@ import type { DeviceSession } from '../contracts/device-server.ts'
 import type { DeviceOutcome, DeviceStep, DeviceStepResult, DeviceTurn } from '../contracts/device.ts'
 import { type Run, type Services, UserError } from '../contracts/server.ts'
 import { calendarClaim, digest, interruptible, maxTurns, preparePrompt } from './context.ts'
-import { deviceJournal } from './device-journal.ts'
+import type { deviceJournal } from './device-journal.ts'
 import { calls, deviceTools, local, streamTurn } from './device-model.ts'
 import type { RunUsage } from './index.ts'
 import type { Insight } from './insights.ts'
@@ -20,6 +20,7 @@ const request = z.discriminatedUnion('kind', [
 ])
 
 type Execution = {
+  journal: ReturnType<typeof deviceJournal>
   provider: ReturnType<typeof createModel>
   prompt: ReturnType<typeof preparePrompt>
   insight: Insight
@@ -35,15 +36,17 @@ const needsDevice = () => new UserError('该步骤需要原设备确认并返回
 
 export async function dispatchDevice(services: Services, run: Run, execution: Execution) {
   const broker = services.devices!
-  const { prompt, provider, insight, publish, record } = execution
-  const journal = deviceJournal(services.db, run.id, prompt.binding, prompt.material)
+  const { journal, prompt, provider, insight, publish, record } = execution
   const { turns, receipts } = journal
   const closed = new AbortController()
   const signal = AbortSignal.any([execution.signal, closed.signal])
-  const tools = deviceTools(prompt.tools, broker.capabilities(run))
+  const tools = journal.finished ? [] : deviceTools(prompt.tools, broker.capabilities(run))
   function check() {
     signal.throwIfAborted()
     execution.check()
+  }
+  function requireCapability(name: string) {
+    if (local(name) && !broker.capabilities(run).includes(name)) throw new UserError('设备工具权限已失效。', 403)
   }
   function refresh() {
     check()
@@ -59,6 +62,12 @@ export async function dispatchDevice(services: Services, run: Run, execution: Ex
   function final() {
     const last = turns.at(-1)
     return last && !calls(last).length && last.stopReason === 'stop'
+  }
+  function hasCalendarReceipt() {
+    return turns.flatMap(calls).some(call => {
+      const receipt = receipts.get(call.id)
+      return call.name === 'propose_calendar' && receipt && !receipt.result.error
+    })
   }
   function answer() {
     check()
@@ -88,33 +97,36 @@ export async function dispatchDevice(services: Services, run: Run, execution: Ex
       const available = tools.filter(tool => !local(tool.name) || capabilities.includes(tool.name))
       const instructions = prompt.instructions + (handoff
         ? '\n原设备已离线。仅使用已确认的结果和当前工具，依赖本机的新步骤请本人回到原设备处理。'
-        : '\n本机资料仅在本人确认后可用，拒绝或无法取得时说明缺口。')
-      journal.begin('round:' + round)
+        : '\n查询本机时间、备注、健康、日历忙闲或文件时使用对应的本机工具。仅依据本人确认的结果，拒绝或无法取得时说明缺口。')
+      journal.ready()
       const turn = await streamTurn(provider, insight.reasoning, instructions, history, available, turns, signal, partial => {
         if (!prompt.calendarRequest) publish(text(partial))
       })
       refresh()
       const requested = calls(turn)
       if (requested.length && round + 1 === maxTurns) throw modelFailure('turn_limit', undefined)
-      if (prompt.calendarRequest && !requested.length && calendarClaim.test(text(contentText(turn.content))) &&
-          !turns.flatMap(calls).some(call => call.name === 'propose_calendar' && receipts.get(call.id)?.result.error !== true)) {
+      if (prompt.calendarRequest && !requested.length && calendarClaim.test(text(contentText(turn.content))) && !hasCalendarReceipt()) {
         throw new UserError('没有取得日历工具回执，请在「我的」中创建日程。')
       }
       journal.commit(turn)
       turns.push(turn)
       if (!prompt.calendarRequest) publish(text())
-      for (const call of requested) {
-        if (local(call.name)) record(taskId(call.id), { name: call.name, status: 'running' })
-      }
+      // Chat orders steps by first insertion. Register mixed local/server calls in the model's order.
+      for (const call of requested) recordTool(call)
     }
     const saved = turns[round]
-    return { text: contentText(saved.content), calls: calls(saved).map(({ id, name, arguments: args }) => ({
-      id, name, args: structuredClone(args), ...(receipts.has(id) && { completed: true }),
-    })) }
+    const requested = calls(saved).map(({ id, name, arguments: args }) => {
+      const completed = receipts.has(id)
+      if (!completed) requireCapability(name)
+      return { id, name, args: structuredClone(args), ...(completed && { completed: true }) }
+    })
+    return { text: contentText(saved.content), calls: requested }
   }
 
-  function taskId(callId: string) {
-    return turns.flatMap(calls).findIndex(call => call.id === callId) + 1
+  function recordTool({ id, name }: { id: string; name: string }) {
+    const taskId = turns.flatMap(calls).findIndex(call => call.id === id) + 1
+    const receipt = receipts.get(id)
+    record(taskId, { name, status: !receipt ? 'running' : receipt.result.error ? 'failed' : 'done' })
   }
   async function tool(callId: string, supplied?: DeviceOutcome) {
     const saved = receipts.get(callId)
@@ -127,18 +139,16 @@ export async function dispatchDevice(services: Services, run: Run, execution: Ex
     const call = last && calls(last).find(item => item.id === callId)
     if (!call || journal.finished) throw outOfOrder()
     const { name } = call
-    const id = taskId(callId)
     let result: DeviceOutcome
     if (local(name)) {
       if (!supplied) throw needsDevice()
-      if (!broker.capabilities(run).includes(name)) throw new UserError('设备工具权限已失效。', 403)
+      requireCapability(name)
       journal.begin('tool:' + callId)
       result = supplied.error ? { text: '本人未分享或设备无法提供该资料。', error: true } : supplied
     } else {
       if (supplied) throw new UserError('服务端工具不能由设备回填。', 403)
       const spec = refresh().find(item => item.name === name)
       if (!spec) throw new UserError('工具权限已失效。', 403)
-      record(id, { name, status: 'running' })
       journal.begin('tool:' + callId)
       try {
         result = { text: await executeTool(spec, structuredClone(call.arguments), signal, check) }
@@ -151,7 +161,7 @@ export async function dispatchDevice(services: Services, run: Run, execution: Ex
     const receipt = { result, localDigest }
     journal.commit(receipt)
     receipts.set(callId, receipt)
-    record(id, { name, status: result.error ? 'failed' : 'done' })
+    recordTool(call)
     return { ...result }
   }
 
@@ -205,7 +215,11 @@ export async function dispatchDevice(services: Services, run: Run, execution: Ex
   }
   try {
     journal.ready()
-    if (!journal.finished) await interruptible(broker.dispatch(run, session, signal), signal)
+    if (!journal.finished) {
+      // A shutdown may have interrupted the chat/insight update after SQLite committed a receipt.
+      for (const call of turns.flatMap(calls)) recordTool(call)
+      await interruptible(broker.dispatch(run, session, signal), signal)
+    }
     const result = answer()
     publish(result)
     check()

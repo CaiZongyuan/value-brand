@@ -67,18 +67,25 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
       inputTokens: null, outputTokens: null, totalTokens: null, durationMs: 0, firstTokenMs: null,
       steps: {}, summary: '正在准备上下文',
     }
+    if (run.execution && progress.status === 'stopped') throw new DOMException('已停止回复', 'AbortError')
+    const resuming = run.execution && progress.status === 'failed'
+    if (resuming) {
+      progress.status = 'running'
+      progress.summary = '正在恢复设备执行'
+      delete progress.errorCode
+    }
     if (!previous) {
       db.prepare(`INSERT INTO agent_runs(runId,requester,subject,mode,startedAt,binding,progress) VALUES (?,?,?,?,?,?,?)`)
         .run(run.id, run.requester.id, subject.id, catalog.mode, startedAt, binding, JSON.stringify(progress))
     }
     const usage = meter(db, accounts, run.id, subject)
-    if (run.execution && progress.status === 'stopped') throw new DOMException('已停止回复', 'AbortError')
     const replay = progress.status !== 'running'
     const model = catalog.models.find(item => item.id === progress.model)
     function save() {
       if (replay) return
       db.prepare('UPDATE agent_runs SET progress=? WHERE runId=?').run(JSON.stringify(progress), run.id)
     }
+    if (resuming) save()
     function check() {
       if (!catalog.models.length) throw new UserError('尚未配置助手模型，请管理员设置 MODEL_ID。', 503)
       if (!model?.levels.includes(progress.reasoning) || (previous && previous.mode !== catalog.mode)) throw denied()
@@ -153,6 +160,7 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
       save()
     }
     function tool(taskId: number, step: ToolStep) {
+      if (run.execution && progress.steps[taskId]?.status === step.status) return
       const now = Date.now()
       const startedAt = progress.steps[taskId]?.startedAt ?? now
       const durationMs = step.status === 'running' ? undefined : Math.max(0, now - startedAt)

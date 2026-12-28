@@ -788,8 +788,10 @@ it('accepts only issued calls, authenticated rounds and the authoritative server
   expect(fixture.memory.execute).not.toHaveBeenCalled()
   expect(fixture.observe).toHaveBeenCalledExactlyOnceWith(job, '查询中\n\n私人答案')
   expect(fixture.onText.mock.calls).toEqual([['查询中'], ['查询中\n\n私人答案']])
-  expect(steps).toContainEqual({ name: 'folder_read', status: 'done' })
-  expect(steps).toContainEqual({ name: 'search', status: 'done' })
+  expect(steps).toEqual([
+    { name: 'search', status: 'running' }, { name: 'folder_read', status: 'running' },
+    { name: 'search', status: 'done' }, { name: 'folder_read', status: 'done' },
+  ])
   expect(await host.insight(job.id)).toMatchObject({ status: 'succeeded', totalTokens: 60,
     tools: [{ name: 'search', status: 'done' }, { name: 'folder_read', status: 'done' }] })
   expect(report).toHaveBeenCalledWith(expect.objectContaining({ status: 'succeeded', totalTokens: 60, model: 'openai/reason' }))
@@ -887,6 +889,7 @@ it('does not fabricate a missing local approval or forward rejected data', async
   devices(async (_run, { step, handoff }) => {
     await step({ kind: 'generate', round: 0 })
     tools.pop()
+    await expect(step({ kind: 'generate', round: 0 })).rejects.toMatchObject({ status: 403 })
     await expect(step({ kind: 'tool', callId: 'c-health_today', local: { text: '撤权数据' } })).rejects.toMatchObject({ status: 403 })
     return handoff()
   }, tools)
@@ -1021,4 +1024,56 @@ it('bounds server handoff and the device loop to the same model round limit', as
   expect(request).toHaveBeenCalledTimes(6)
   expect(fixture.search.execute).toHaveBeenCalledTimes(5)
   expect(await host.insight('tool-limit')).toMatchObject({ status: 'failed', totalTokens: 180 })
+})
+
+it('recovers a lost tool acknowledgement with live insight totals and without repeating the effect', async () => {
+  const host = await api()
+  const job = deviceRun('lost-ack')
+  request.mockResolvedValueOnce(metered({ tool_calls: [toolCall(0, 'search', 'search', { name: '展览' })] }, 'tool_calls'))
+    .mockResolvedValueOnce(metered())
+  devices(async (_run, { step }) => {
+    await step({ kind: 'generate', round: 0 })
+    await step({ kind: 'tool', callId: 'search' })
+    throw new UserError('连接中断', 503)
+  })
+  await expect(host.ask(job)).rejects.toMatchObject({ status: 503 })
+  const reopened = await api()
+  devices(async (_run, { handoff }) => handoff())
+  await expect(reopened.ask(job)).resolves.toBe('私人答案')
+  expect(await reopened.insight(job.id)).toMatchObject({ status: 'succeeded', totalTokens: 60 })
+  expect(fixture.search.execute).toHaveBeenCalledOnce()
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('streams only public device text into the original reply before the final RPC resolves', async () => {
+  const host = await api()
+  const stream = new TransformStream<Uint8Array>()
+  const writer = stream.writable.getWriter()
+  request.mockResolvedValueOnce(new Response(stream.readable, { headers }))
+  devices(async (_run, { step, answer }) => {
+    await step({ kind: 'generate', round: 0 })
+    await step({ kind: 'finish' })
+    return answer()
+  })
+  const pending = host.ask(deviceRun('streaming'))
+  await writer.write(Buffer.from(chunk({ reasoning_content: '隐藏思考' }) + chunk({ content: '周六' })))
+  await vi.waitFor(() => expect(fixture.onText).toHaveBeenCalledWith('周六'))
+  await writer.write(Buffer.from(chunk({ content: '有票' }, 'stop') + 'data: [DONE]\n\n'))
+  await writer.close()
+  await expect(pending).resolves.toBe('周六有票')
+  expect(fixture.onText.mock.calls).toEqual([['周六'], ['周六有票']])
+})
+
+it('can retry a denied preflight after credit is granted without treating it as a missing provider receipt', async () => {
+  const host = await api()
+  const job = deviceRun('device-credit')
+  devices(async (_run, { handoff }) => handoff())
+  await host.configure({ ...policy, monthlyTokens: 0 })
+  await expect(host.ask(job)).rejects.toMatchObject({ code: 'quota_exhausted' })
+  expect(request).not.toHaveBeenCalled()
+  await host.configure({ ...policy, operationId: 'top-up', version: 1 })
+  request.mockResolvedValueOnce(metered())
+  await expect(host.ask(job)).resolves.toBe('私人答案')
+  expect(request).toHaveBeenCalledOnce()
+  expect(await host.insight(job.id)).toMatchObject({ status: 'succeeded', totalTokens: 30 })
 })

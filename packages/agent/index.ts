@@ -10,6 +10,7 @@ import type { OpenGateway } from '../contracts/gateway.ts'
 import { createAccounts } from '../model-gateway/accounts.ts'
 import { authorize, calendarClaim, contextFor, digest, interruptible, maxTurns, personalRun, preparePrompt } from './context.ts'
 import { dispatchDevice } from './device.ts'
+import { deviceJournal } from './device-journal.ts'
 import { createInsights, type Insight } from './insights.ts'
 import { createModel, modelFailure } from './model.ts'
 import { createTools, RunDoc } from './tools.ts'
@@ -89,7 +90,8 @@ export function createAgent(services: Services, app?: import('../contracts/serve
       throw new UserError('仅本人的私人对话可使用设备执行。', 403)
     }
     if (run.execution && !services.devices) throw new UserError('设备执行服务不可用，请选择服务端。', 503)
-    const provider = createModel(run.source.text, insight, check, error => stop.abort(error))
+    const provider = createModel(run.source.text, insight, check, error => stop.abort(error),
+      () => journal?.begin('round:' + journal.turns.length))
     const { model, models } = provider
     usage.model = model.provider + '/' + model.id
     const prompt = preparePrompt(services, run, model, insight.readAttachment)
@@ -98,8 +100,7 @@ export function createAgent(services: Services, app?: import('../contracts/serve
       insight.tool(taskId, step)
       services.chat.recordToolStep?.(run, taskId, step)
     }
-    const server = run.execution ? undefined : createTools(prompt.tools,
-      () => contextFor(services, run, insight.readAttachment).tools, check, record)
+    const journal = run.execution && deviceJournal(services.db, run.id, binding, material)
     let last = ''
     function publish(text: string) {
       check()
@@ -112,10 +113,12 @@ export function createAgent(services: Services, app?: import('../contracts/serve
     const timeout = setTimeout(() => stop.abort(new UserError('助手执行超时，请稍后重试。', 504)), 180_000)
     const recheck = setInterval(validate, 1000)
     let harness: Harness | undefined
+    let server: ReturnType<typeof createTools> | undefined
     try {
-      if (!server) {
-        return await dispatchDevice(services, run, { provider, prompt, insight, usage, check, record, publish, signal: cancelled })
+      if (journal) {
+        return await dispatchDevice(services, run, { journal, provider, prompt, insight, usage, check, record, publish, signal: cancelled })
       }
+      server = createTools(prompt.tools, () => contextFor(services, run, insight.readAttachment).tools, check, record)
       const { registry, tools } = server
       // A Harness resumes every pending task in its storage. Open only this authorized request's database.
       const storage = await openNodeSqliteStorage(join(directory, digest(run.id) + '.sqlite'))
@@ -215,7 +218,7 @@ export function createAgent(services: Services, app?: import('../contracts/serve
         if (harness && !shutdown.signal.aborted) {
           await measure(harness, usage).catch(() => console.warn('未能读取模型用量'))
         }
-        if ((harness || !server) && !shutdown.signal.aborted) insight.reconcile(usage)
+        if ((harness || journal) && !shutdown.signal.aborted) insight.reconcile(usage)
       } finally {
         try {
           await harness?.close(background)

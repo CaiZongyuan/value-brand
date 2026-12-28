@@ -71,7 +71,7 @@ function publicTurn(message: AssistantMessage, tools: DeviceToolSpec[], previous
   for (const item of requested) {
     const call = validateCall(item, tools)
     // Some compatible providers restart IDs at zero in every turn. RPC IDs are unique for the whole run.
-    if (!call.id || call.id.length > 512 || ids.has(call.id)) {
+    if (!call.id || call.id.length > 512 || call.id.includes('\0') || ids.has(call.id)) {
       call.id = 'call_' + digest([previous.length, content.length, item.id]).slice(0, 32)
     }
     if (ids.has(call.id)) throw new UserError('模型返回的工具调用编号重复。', 502)
