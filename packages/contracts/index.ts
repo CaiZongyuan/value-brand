@@ -14,6 +14,7 @@ export type Conversation = {
 }
 export type Attachment = { id: string; name: string; mime: string; size: number }
 export type Message = {
+  execution?: import('./device.ts').ExecutionTarget
   id: string
   conversationId: string
   seq: number
@@ -29,6 +30,7 @@ export type Message = {
   toolSteps?: { name: string; status: 'running' | 'done' | 'failed' }[]
 }
 export type Draft = {
+  execution?: import('./device.ts').ExecutionTarget
   text: string
   clientMessageId: string
   mentions?: string[]

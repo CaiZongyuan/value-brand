@@ -1,4 +1,6 @@
-# M1 并行开发与交付计划
+# 并行开发与交付计划
+
+[M3 混合执行与客户端发版计划](m3-plan.md)列出本轮接口、工作树范围与验收顺序。
 
 [PRODUCT.md](PRODUCT.md) 是唯一产品依据，[ARCHITECHTURE.md](ARCHITECHTURE.md) 定义模块与接口。M1.5 的实现及交付证据见[验收记录](#验收记录)。[客户端实验](client-feasibility.md)与[登录和通信实验](connection-and-auth.md#已验证的部分)记录早期技术选型。
 

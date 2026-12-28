@@ -15,7 +15,7 @@ export type Room = {
 }
 export type Seat = { participantId: string; startSeq: number; readSeq: number; kind: Participant['kind'] }
 
-type StoredMessage = Omit<Message, 'sender' | 'attachments' | 'mentions' | 'runId' | 'replyTo' | 'toolSteps'> & {
+type StoredMessage = Omit<Message, 'sender' | 'attachments' | 'mentions' | 'runId' | 'replyTo' | 'toolSteps' | 'execution'> & {
   sender: string
   attachments: string
   mentions: string

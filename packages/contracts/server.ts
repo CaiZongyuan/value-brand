@@ -13,6 +13,7 @@ export interface Base {
   users: () => User[]
 }
 export interface Run {
+  execution?: import('./device.ts').ExecutionTarget
   id: string
   conversationId: string
   requester: User
@@ -61,6 +62,7 @@ export interface Files {
   close: () => void
 }
 export interface Services extends Base {
+  devices?: import('./device-server.ts').DeviceBroker
   chat: Chat
   personal: Personal
   communityModule?: Community

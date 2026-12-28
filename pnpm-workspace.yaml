@@ -4,6 +4,7 @@ packages:
   - modules/*
 allowBuilds:
   electron: true
+  electron-winstaller: false
   esbuild: true
   protobufjs: false
   sharp: true
