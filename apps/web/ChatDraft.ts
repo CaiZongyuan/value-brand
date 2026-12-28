@@ -1,0 +1,121 @@
+import { useSyncExternalStore } from 'react'
+import { jsonPost, type Api, type Attachment, type Draft, type Message } from '../../packages/contracts'
+
+type Contents = {
+  text: string
+  mentions: string[]
+  attachments: Attachment[]
+  replyTo?: string
+}
+type Snapshot = Contents & {
+  clientMessageId?: string
+  pending?: boolean
+  sendError?: unknown
+  uploading?: string
+  uploadError?: { files: File[]; reason: unknown }
+}
+
+function empty(): Contents {
+  return { text: '', mentions: [], attachments: [] }
+}
+
+function restore(key: string): Snapshot {
+  try {
+    const draft: Partial<Draft> = JSON.parse(localStorage.getItem(key) || '{}')
+    return {
+      text: typeof draft.text === 'string' ? draft.text : '',
+      attachments: Array.isArray(draft.attachments) ? draft.attachments.filter(file => file?.id && file.name) : [],
+      mentions: Array.isArray(draft.mentions) ? draft.mentions.filter(id => typeof id === 'string') : [],
+      replyTo: draft.replyTo,
+      clientMessageId: draft.clientMessageId,
+    }
+  } catch {
+    return empty()
+  }
+}
+
+// An upload or receipt can arrive after switching away from this room and back.
+const sessions = new WeakMap<Api, Map<string, ReturnType<typeof createDraft>>>()
+
+function createDraft(api: Api, key: string) {
+  let state = restore(key)
+  const listeners = new Set<() => void>()
+  function update(next: Snapshot) {
+    state = next
+    listeners.forEach(listener => listener())
+  }
+  function save(next: Snapshot) {
+    const { text, mentions, replyTo, attachments, clientMessageId } = next
+    try {
+      if (text || mentions.length || replyTo || attachments.length) {
+        localStorage.setItem(key, JSON.stringify({ text, mentions, replyTo, attachments, clientMessageId }))
+      } else if (!state.pending || restore(key).clientMessageId === state.clientMessageId) {
+        localStorage.removeItem(key)
+      }
+    } catch {
+      // Storage can be blocked or full. Keep the draft in this session.
+    }
+    update(next)
+  }
+  function edit(changes: Partial<Contents>) {
+    if (state.pending) return
+    save({ ...state, ...changes, clientMessageId: undefined, sendError: undefined })
+  }
+  async function send(path: string) {
+    if (state.pending || state.uploading || state.uploadError) return
+    const { text, mentions, attachments, replyTo } = state
+    if (!text.trim() && !attachments.length) return
+    const draft = {
+      text: text.trim(), mentions, attachments, replyTo,
+      clientMessageId: state.clientMessageId || crypto.randomUUID(),
+    }
+    save({ ...draft, pending: true })
+    try {
+      const message = await api<Message>(path, jsonPost(draft))
+      save(empty())
+      return message
+    } catch (sendError) {
+      update({ ...state, pending: false, sendError })
+    }
+  }
+  async function upload(files: File[]) {
+    if (state.pending || state.uploading) return
+    for (const [index, item] of files.entries()) {
+      update({ ...state, uploading: item.name, uploadError: undefined })
+      try {
+        const body = new FormData()
+        body.append('file', item)
+        const file = await api<Attachment>('/api/files', { method: 'POST', body })
+        edit({ attachments: [...state.attachments, file] })
+      } catch (reason) {
+        update({ ...state, uploading: undefined, uploadError: { files: files.slice(index), reason } })
+        return
+      }
+    }
+    update({ ...state, uploading: undefined })
+  }
+  return {
+    edit, send, upload,
+    dismissUpload: () => update({ ...state, uploadError: undefined }),
+    snapshot: () => state,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+  }
+}
+
+export function useChatDraft(api: Api, key: string) {
+  let drafts = sessions.get(api)
+  if (!drafts) {
+    drafts = new Map()
+    sessions.set(api, drafts)
+  }
+  let store = drafts.get(key)
+  if (!store) {
+    store = createDraft(api, key)
+    drafts.set(key, store)
+  }
+  const state = useSyncExternalStore(store.subscribe, store.snapshot)
+  return { ...store, state }
+}

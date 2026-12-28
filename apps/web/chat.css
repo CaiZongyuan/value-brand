@@ -1,324 +1,430 @@
 .vb-chat {
-  min-height: 0;
-  height: 100%;
+  container: conversation / size;
   display: flex;
   flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  color: var(--fg);
+  isolation: isolate;
+}
+.vb-chat-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .vb-feed {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  scrollbar-gutter: stable both-edges;
+  overflow: hidden auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable both-edges;
+  outline-offset: -2px;
 }
 .vb-flow,
 .vb-dock {
-  width: min(100%, 798px);
-  margin: auto;
-  padding: 0 28px;
+  width: min(100%, 800px);
+  margin-inline: auto;
+  padding-inline: var(--gutter);
 }
 .vb-flow {
-  padding-top: 18px;
-  padding-bottom: 10px;
+  padding-block: var(--s6) var(--s2);
 }
-.vb-empty .vb-flow {
+.vb-flow > .vb-loading {
+  min-height: 40cqh;
+}
+.vb-dock {
+  position: relative;
+  flex: none;
+  padding-block: var(--s2) var(--s6);
+}
+.vb-empty .vb-feed:has(.vb-flow:empty) {
+  display: none;
+}
+.vb-empty .vb-dock {
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  min-height: 100%;
-  padding-bottom: min(17vh, 180px);
+  gap: var(--s5);
+  margin-block: auto;
+  padding-bottom: min(16cqh, 144px);
+}
+.vb-welcome,
+.vb-conversation-empty h2 {
+  font: 500 clamp(28px, 5.5cqi, 44px)/1.25 var(--serif);
+  text-align: center;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
 }
 .vb-welcome {
-  display: grid;
-  gap: 24px;
-}
-.vb-welcome h1,
-.vb-conversation-empty h2 {
-  font: 500 clamp(32px, 3.4vw, 45px)/1.32 var(--serif);
-  text-align: center;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 15px;
-  overflow-wrap: anywhere;
-  margin-bottom: 11px;
+  gap: var(--s4);
+  margin-block: 0 var(--s3);
 }
-.vb-welcome .vb-bloom {
-  font-size: 41px;
+.vb-welcome > span:last-child {
+  max-height: 3.75em;
+  overflow: auto;
 }
 .vb-prompts {
   display: flex;
   flex-wrap: wrap;
-  gap: 9px;
+  gap: var(--s2);
   justify-content: center;
 }
+.vb-prompts[inert] {
+  visibility: hidden;
+}
 .vb-prompts button,
-.vb-consult,
-.vb-file,
-.vb-chips button {
+.vb-chat .vb-latest {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-}
-.vb-prompts button {
-  border: 1px solid #d9d6cc;
-  padding: 8px 14px;
-  border-radius: 30px;
+  gap: var(--s2);
+  min-height: var(--hit);
+  padding: var(--s1) var(--s4);
+  color: var(--muted);
   background: transparent;
-  font-size: 13px;
-  color: #565149;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  font-size: var(--text-sm);
+  line-height: 1.4;
 }
-.vb-prompts button:hover {
-  background: white;
-  border-color: #b5a99b;
-}
-.vb-prompts button svg {
+.vb-prompts svg,
+.vb-chat .vb-latest svg,
+.vb-mentions,
+.vb-steps [data-progress='running'] svg {
   color: var(--accent);
-}
-.vb-prompts button:nth-child(2) svg {
-  transform: rotate(42deg);
 }
 .vb-conversation-empty {
-  padding: 13vh 0 30px;
+  padding-block: min(16cqh, 128px) var(--s6);
   text-align: center;
   color: var(--muted);
+  overflow-wrap: anywhere;
 }
 .vb-conversation-empty h2 {
-  font-size: 28px;
   color: var(--fg);
-  margin: 14px auto 8px;
+  font-size: var(--s7);
+  margin: var(--s4) auto var(--s2);
 }
 .vb-conversation-empty .vb-bloom {
-  font-size: 32px;
-}
-.vb-dock {
-  position: relative;
-  padding: 9px 28px 26px;
-  flex: none;
+  font-size: var(--s8);
 }
 .vb-compose {
-  position: relative;
+  --inset: var(--s3);
+  --radius: calc(var(--r-md) + var(--inset));
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: var(--shadow), inset 0 0 0 1px var(--edge);
+  transition: box-shadow var(--fast) var(--ease);
+}
+.vb-compose:focus-within,
+.vb-compose:has([data-dragging]) {
+  box-shadow: var(--shadow), inset 0 0 0 1px var(--accent), 0 0 0 var(--s1) var(--focus);
+}
+.vb-compose-box {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  background: #fffefa;
-  border-radius: 24px;
-  border: 1px solid #c7c2b7;
-  padding: 18px 14px 12px;
-  box-shadow:
-    0 5px 20px #3b312009,
-    0 2px 5px #3b312005;
-  transition:
-    border-color 0.15s,
-    box-shadow 0.15s;
+  gap: var(--s2);
+  padding: var(--inset);
+  border-radius: var(--radius);
 }
-.vb-compose:focus-within {
-  border-color: #a1998c;
-  box-shadow: 0 6px 22px #3d2b120f;
+.vb-compose-box[data-dragging] {
+  background: var(--peach);
 }
 .vb-compose textarea {
+  display: block;
   width: 100%;
-  border: 0;
+  min-height: var(--s8);
+  max-height: clamp(var(--s8), 24cqh, 240px);
+  padding: var(--s1) var(--s2);
+  font: var(--text-base)/1.5 var(--sans);
+  color: var(--fg);
   background: transparent;
   outline: none;
+  border: none;
+  box-shadow: none;
   resize: none;
-  line-height: 1.68;
-  max-height: min(26dvh, 255px);
-  font-size: 16px;
-  padding: 0 6px;
-  color: var(--fg);
   overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
 }
-.vb-compose textarea::placeholder,
-.vb-login input::placeholder,
-.vb-field::placeholder {
-  color: #807d76;
+.vb-empty textarea {
+  min-height: min(56px, max(var(--s8), 16cqh));
 }
-.vb-composer-actions {
-  display: flex;
-  gap: 3px;
-  align-items: center;
-}
-.vb-submit {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  background: var(--accent);
-  color: white;
-  border-radius: 50%;
-}
-.vb-submit:disabled {
-  background: #dad7cf;
-  color: #6b665d;
-}
-.vb-consult {
+.vb-compose textarea::placeholder {
   color: var(--muted);
-  font-size: 13px;
-  margin-right: 11px;
+  opacity: 1;
 }
-.vb-consult:hover {
-  color: var(--accent);
+.vb-composer-actions,
+.vb-message-actions,
+.vb-delivery,
+.vb-byline,
+.vb-steps li,
+.vb-reply,
+.vb-compose-note {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.5;
 }
-.vb-retry {
-  color: var(--accent);
-  font-size: 13px;
-  margin: 0 9px;
+.vb-chat [data-ui-icon] {
+  display: inline-grid;
+  place-items: center;
+  width: var(--hit);
+  height: var(--hit);
+  min-height: var(--hit);
+  padding: 0;
+  flex: none;
+  border-radius: var(--r-md);
+}
+.vb-chat .vb-submit {
+  background: var(--accent);
+  color: var(--on-accent);
+  margin-inline-start: auto;
+  border-radius: var(--r-pill);
+}
+.vb-chat .vb-submit:disabled {
+  background: var(--wash);
+  color: var(--muted);
+  opacity: 1;
+}
+.vb-chat .vb-consult {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  padding-inline: var(--s3);
+  min-height: var(--hit);
+  font-size: var(--text-sm);
+  border-radius: var(--r-md);
+  margin-inline-start: auto;
+}
+.vb-consult + .vb-submit {
+  margin-inline-start: var(--s2);
+}
+.vb-compose-context:empty,
+.vb-chat-status:empty,
+.vb-bubble:empty {
+  display: none;
+}
+.vb-compose-context {
+  display: grid;
+  gap: var(--s1);
+  grid-auto-rows: max-content;
+  grid-template-columns: minmax(0, 1fr);
+  max-height: clamp(var(--hit), 22cqh, 160px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--r-md);
+}
+.vb-reply,
+.vb-compose-note {
+  gap: var(--s2);
+  padding-inline: var(--s3) var(--s1);
+  overflow-wrap: anywhere;
 }
 .vb-reply {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  line-height: 1.6;
-  font-size: 13px;
   background: var(--wash);
-  padding: 6px 12px;
-  border-radius: 8px;
+  border-radius: var(--r-md);
 }
-.vb-chips {
+.vb-reply [data-ui-icon] {
+  border-radius: var(--r-sm);
+}
+.vb-reply > span,
+.vb-compose-note > span {
+  flex: 1;
+  min-width: 0;
+}
+.vb-reply > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vb-reply > svg,
+.vb-compose-note button {
+  flex: none;
+}
+.vb-chips,
+.vb-mentions,
+.vb-steps {
   display: flex;
-  gap: 6px;
   flex-wrap: wrap;
+  gap: var(--s1) var(--s2);
 }
 .vb-chips button,
-.vb-file {
-  background: var(--wash);
+.vb-chat .vb-file {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: var(--hit);
+  min-width: 0;
+  max-width: 100%;
+  padding: var(--s1) var(--s3);
   color: var(--accent);
-  border-radius: 8px;
-  font-size: 13px;
-  padding: 4px 10px;
+  border-radius: var(--r-md);
+  background: var(--wash);
+  font-size: var(--text-sm);
+  text-align: start;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.vb-chat .vb-file {
+  display: flex;
+  width: fit-content;
+  margin-block-end: var(--s1);
+}
+.vb-owner .vb-file {
+  background: var(--panel);
+}
+.vb-chat .vb-chat-warning,
+.vb-chat [data-missing='true'],
+.vb-compose-note[role='alert'],
+.vb-steps [data-progress='failed'],
+.vb-chat-status[data-state='failed'] {
+  color: var(--danger);
+}
+.vb-chat .vb-chat-warning {
+  display: flex;
+  margin: var(--s2) auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .vb-chooser {
-  position: absolute;
-  bottom: calc(100% + 6px);
   background: var(--panel);
-  border-radius: 12px;
+  color: var(--fg);
+  border-radius: var(--r-lg);
   border: 1px solid var(--line);
-  box-shadow: 0 8px 32px #3d2e161c;
-  padding: 6px;
-  min-width: 195px;
-  max-height: 30vh;
+  box-shadow: var(--shadow-lg);
+  padding: var(--s2);
+  width: min(360px, var(--available-width, 90vw));
+  max-height: min(36dvh, var(--available-height, 36dvh));
   overflow: auto;
-  z-index: 2;
+  overscroll-behavior: contain;
 }
-.vb-chooser button {
+.vb-chooser :is([data-slot='trigger-menu-item'], [data-slot='trigger-menu-empty']) {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  gap: 12px;
-  padding: 9px;
-  border-radius: 8px;
+  min-height: var(--hit);
+  padding: var(--s2) var(--s3);
+  border-radius: var(--r-sm);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  cursor: pointer;
 }
-.vb-chooser small {
-  color: var(--muted);
-}
-.vb-chooser button:hover {
-  background: var(--wash);
+.vb-chooser [data-highlighted] {
+  background: var(--peach);
+  color: var(--accent);
 }
 .vb-message {
   max-width: 100%;
-  margin: 0 0 16px;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 7px;
-  position: relative;
+  gap: var(--s2);
+  margin-block-end: var(--s5);
+  border-radius: var(--r-md);
   overflow-wrap: anywhere;
 }
 .vb-owner {
   align-items: flex-end;
 }
-.vb-byline,
-.vb-message-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
+.vb-byline {
+  max-width: 100%;
+  gap: var(--s2);
 }
 .vb-byline .vb-bloom {
-  font-size: 21px;
+  font-size: var(--s6);
 }
 .vb-byline strong {
   font-weight: 600;
+  color: var(--fg);
 }
 .vb-byline small {
-  font-size: 10px;
-  letter-spacing: 0.015em;
-  border-radius: 4px;
-  color: #93523a;
+  font-size: var(--text-xs);
+  border-radius: var(--r-xs);
+  color: var(--accent);
   background: var(--peach);
-  padding: 0 4px;
+  padding-inline: var(--s1);
 }
 .vb-byline .vb-initial {
-  width: 25px;
-  height: 25px;
-  font-size: 13px;
+  width: var(--s7);
+  height: var(--s7);
+  font-size: var(--text-sm);
 }
-.vb-message time {
-  font-size: 11px;
+.vb-message time,
+.vb-delivery {
   color: var(--muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
 }
 .vb-bubble {
   width: 100%;
-  max-width: 100%;
-  line-height: 1.85;
-  font-size: 16px;
+  line-height: 1.75;
+  font-size: var(--text-base);
 }
 .vb-owner .vb-bubble {
-  background: #efede6;
-  padding: 11px 19px;
-  border-radius: 18px;
   width: auto;
-  max-width: 87%;
+  max-width: 88%;
+  padding: var(--s3) var(--s4);
+  border-radius: var(--r-xl);
+  background: var(--wash);
+}
+.vb-owner .vb-bubble:has(.vb-file) {
+  padding-inline: var(--s3);
 }
 .vb-plain {
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
-.vb-bubble blockquote {
-  font-size: 14px;
+.vb-md blockquote,
+.vb-chat .vb-quote {
+  display: block;
+  border-inline-start: 2px solid var(--edge);
+  border-radius: 0;
   color: var(--muted);
-  margin: 9px 0;
-  border-left: 2px solid #ac9982;
-  padding: 2px 13px;
+  margin-block-end: var(--s2);
+  padding: var(--s1) var(--s3);
+  font-size: var(--text-sm);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
 }
-.vb-failure {
-  color: #a24128;
+.vb-chat .vb-quote {
+  min-height: var(--hit);
+  max-width: 100%;
+}
+.vb-quote span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .vb-message-actions {
-  height: 23px;
-  gap: 3px;
-  opacity: 0.75;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  max-width: 100%;
 }
 .vb-owner .vb-message-actions {
-  flex-direction: row-reverse;
-}
-.vb-message-actions .vb-icon {
-  height: 28px;
-  width: 28px;
-}
-.vb-message-actions svg {
-  width: 15px;
-  height: 15px;
+  justify-content: flex-end;
 }
 .vb-md > * + * {
-  margin-top: 0.8em;
+  margin-block-start: var(--s3);
 }
 .vb-md li + li {
-  margin-top: 0.38em;
+  margin-block-start: var(--s1);
 }
 .vb-md :is(h1, h2, h3, h4) {
-  font-size: 1.12em;
+  font-size: 1.125em;
   font-weight: 600;
   line-height: 1.5;
 }
-.vb-md ul,
-.vb-md ol {
-  padding-left: 1.6em;
+.vb-md :is(ul, ol) {
+  padding-inline-start: var(--s6);
 }
 .vb-md ul {
   list-style: disc;
@@ -330,168 +436,198 @@
   border-color: var(--line);
 }
 .vb-md pre {
-  border-radius: 12px;
-  white-space: pre-wrap;
+  overflow: auto;
+  max-width: 100%;
+  border-radius: var(--r-md);
   background: var(--wash);
-  padding: 17px;
+  padding: var(--s4);
 }
 .vb-md code {
-  font: 14px/1.6 var(--font-mono);
+  font: var(--text-sm)/1.6 var(--font-mono, monospace);
   background: var(--wash);
-  padding: 1px 4px;
-  border-radius: 4px;
+  padding-inline: var(--s1);
+  border-radius: var(--r-xs);
+}
+.vb-md pre code {
+  padding: 0;
 }
 .vb-md table {
-  font-size: 14px;
+  font-size: var(--text-sm);
   display: block;
   max-width: 100%;
   overflow: auto;
   border-spacing: 0;
 }
-.vb-md th,
-.vb-md td {
-  padding: 8px 12px;
+.vb-md :is(th, td) {
+  padding: var(--s2) var(--s3);
   border: 1px solid var(--line);
-  text-align: left;
-  min-width: 82px;
+  text-align: start;
+  min-width: 88px;
 }
 .vb-md th {
   background: var(--wash);
 }
 .vb-md a {
-  text-decoration: underline;
-}
-.vb-mentions {
-  display: inline;
   color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 .vb-steps {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 14px;
-  margin: 2px 0 8px;
-  font-size: 13px;
-  color: var(--muted);
+  margin-block-end: var(--s2);
 }
-.vb-steps span {
-  display: flex;
-  align-items: center;
-  gap: 4px;
+.vb-steps li {
+  background: var(--wash);
+  padding: var(--s1) var(--s2);
+  border-radius: var(--r-sm);
+  gap: var(--s2);
 }
-.vb-steps svg {
-  color: #548068;
+.vb-steps li span {
+  font-size: var(--text-xs);
+  flex: none;
 }
-.vb-steps [data-progress='failed'] svg {
-  color: var(--accent);
+.vb-steps [data-progress='done'] svg {
+  color: var(--success);
 }
 .vb-working {
   display: inline-flex;
-  margin-top: 8px;
-  gap: 4px;
+  align-items: center;
+  min-height: var(--hit);
+  gap: var(--s2);
 }
-.vb-working i {
-  width: 6px;
-  height: 6px;
+.vb-working::before {
+  content: '';
+  width: var(--s2);
+  height: var(--s2);
+  border-radius: var(--r-pill);
   background: var(--accent);
-  border-radius: 50%;
-  animation: vb-pulse 1.15s infinite;
+  corner-shape: round;
 }
-.vb-working i:nth-child(2) {
-  animation-delay: 0.15s;
-}
-.vb-working i:nth-child(3) {
-  animation-delay: 0.3s;
-}
-@keyframes vb-pulse {
-  50% {
-    transform: translateY(-4px);
-    opacity: 0.25;
-  }
-}
-.vb-latest {
+.vb-chat .vb-latest {
   position: absolute;
-  top: -40px;
-  left: calc(50% - 17px);
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  background: white;
-  border: 1px solid var(--line);
-  box-shadow: 0 3px 9px #0001;
-  border-radius: 50%;
+  inset-block-end: calc(100% + var(--s2));
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  background: var(--panel);
+  color: var(--fg);
+  box-shadow: var(--shadow);
+  white-space: nowrap;
 }
-@media (max-width: 800px) {
-  .vb-flow,
-  .vb-dock {
-    padding-inline: 16px;
+@media (hover: hover) {
+  .vb-prompts button:enabled:hover,
+  .vb-chat .vb-latest:enabled:hover,
+  .vb-chat .vb-quote:enabled:hover {
+    background: var(--panel);
+    color: var(--accent);
+    border-color: var(--edge);
   }
+  .vb-chat .vb-submit:enabled:hover {
+    color: var(--on-accent);
+    background: var(--accent-hover);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .vb-working::before {
+    animation: vb-thinking 1.6s var(--ease) infinite alternate;
+  }
+  @keyframes vb-thinking {
+    to { opacity: 0.4 }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vb-compose {
+    transition: none;
+  }
+  .vb-chat :is(.vb-spin, .vb-loading .vb-bloom) {
+    animation: none;
+  }
+}
+@container conversation (max-width: 600px) {
   .vb-feed {
     scrollbar-gutter: auto;
   }
+  .vb-flow,
   .vb-dock {
-    padding-block: 7px 12px;
+    padding-inline: var(--s3);
   }
-  .vb-composer-actions {
-    gap: 0;
+  .vb-dock {
+    padding-block: var(--s2) var(--s3);
   }
   .vb-compose {
-    border-radius: 20px;
-    padding: 12px 10px 9px;
-    gap: 7px;
+    --inset: var(--s2);
   }
-  .vb-compose textarea {
-    font-size: 16px;
-  }
-  .vb-bubble {
-    font-size: 16px;
-    line-height: 1.75;
-  }
-  .vb-owner .vb-bubble {
-    max-width: 93%;
-    padding: 10px 15px;
-  }
-  .vb-message {
-    margin: 0 0 13px;
-  }
-  .vb-message-actions {
-    opacity: 1;
-  }
-  .vb-empty .vb-flow {
-    padding-bottom: 9vh;
-  }
-  .vb-welcome h1 {
-    font-size: 31px;
-    gap: 10px;
-    margin-bottom: 4px;
-  }
-  .vb-welcome .vb-bloom {
-    font-size: 32px;
+  .vb-empty .vb-dock {
+    gap: var(--s4);
+    padding-bottom: min(8cqh, var(--s16));
   }
   .vb-welcome {
-    gap: 19px;
-  }
-  .vb-prompts {
-    gap: 7px;
+    gap: var(--s3);
+    margin-bottom: var(--s1);
   }
   .vb-prompts button {
-    padding: 7px 10px;
-    gap: 5px;
-    font-size: 12px;
+    padding-inline: var(--s3);
   }
-  .vb-consult {
-    margin-right: 8px;
-    font-size: 12px;
+  .vb-owner .vb-bubble {
+    max-width: 94%;
+  }
+  .vb-message {
+    margin-block-end: var(--s3);
+    gap: var(--s1);
   }
 }
-@media (max-height: 550px) and (max-width: 800px) {
-  .vb-empty .vb-flow {
-    padding-block: 10px;
+@container conversation (max-width: 359px) {
+  .vb-prompts button {
+    gap: var(--s1);
+    padding-inline: var(--s2);
+    font-size: var(--text-xs);
   }
-  .vb-welcome h1 {
-    font-size: 24px;
+  .vb-chat .vb-consult {
+    padding-inline: var(--s2);
+    gap: var(--s1);
   }
-  .vb-welcome .vb-bloom {
-    font-size: 24px;
+  .vb-chat .vb-composer-actions {
+    gap: 0;
+  }
+  .vb-welcome {
+    flex-direction: column;
+    gap: var(--s2);
+  }
+}
+@container conversation (max-height: 620px) {
+  .vb-prompts[inert] {
+    display: none;
+  }
+}
+@container conversation (max-height: 440px) {
+  .vb-empty .vb-dock {
+    gap: var(--s3);
+    padding-block: var(--s2);
+  }
+  .vb-welcome {
+    font-size: var(--s6);
+  }
+  .vb-welcome > span:last-child {
+    max-height: 2.5em;
+  }
+  .vb-prompts {
+    display: none;
+  }
+  .vb-dock {
+    padding-block: var(--s1) var(--s2);
+  }
+  .vb-compose-box {
+    gap: var(--s1);
+  }
+}
+@container conversation (max-height: 320px) {
+  .vb-welcome {
+    display: none;
+  }
+  .vb-empty .vb-dock {
+    margin-top: auto;
+    margin-bottom: 0;
+  }
+  .vb-compose textarea {
+    min-height: var(--s8);
+    max-height: max(var(--s8), 16cqh);
   }
 }
