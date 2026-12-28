@@ -1,0 +1,38 @@
+.vb-updates {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s2);
+  padding-block: var(--s1);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.vb-update-row, .vb-update-buttons {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--s1) var(--s3);
+}
+.vb-update-row h3 { font-size: var(--text-base); font-weight: 500 }
+.vb-update-row h3 + span { color: var(--muted); font-variant-numeric: tabular-nums }
+.vb-updates label { min-height: var(--s11); cursor: pointer; flex-wrap: nowrap }
+.vb-updates [data-slot='progress-track'] {
+  height: var(--s2);
+  margin-block-start: var(--s1);
+  border-radius: var(--r-xs);
+  overflow: hidden;
+  background: var(--wash);
+}
+.vb-updates [data-slot='progress-indicator'] { height: 100%; background: var(--accent) }
+.vb-updates [data-slot='progress-track'][data-indeterminate] { display: none }
+.vb-update-notes {
+  white-space: pre-wrap;
+  max-height: calc(var(--s10) * 4);
+  overflow: auto;
+}
+.vb-update-buttons { justify-content: flex-end; gap: var(--s2) }
+.vb-update-buttons button { flex: 1 1 auto }
+:is(.vb-updates, .vb-update-confirm) [data-ui-button='outline'] { border-color: var(--edge) }
+.vb-update-confirm { overflow-wrap: anywhere }
+.vb-update-confirm [data-slot='alert-dialog-title'] { font-size: var(--text-lg); font-weight: 600 }
+.vb-update-confirm [data-slot='alert-dialog-description'] { margin-top: var(--s2); color: var(--muted) }
