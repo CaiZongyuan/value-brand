@@ -16,6 +16,12 @@ type Invitation = {
   expiresAt: number
 }
 const invitationLifetime = 7 * 24 * 60 * 60 * 1000
+const inbox = `FROM chat_rooms r JOIN chat_members m ON m.roomId=r.id
+  WHERE m.participantId=? AND m.kind='human' AND m.endSeq IS NULL AND r.closed=0`
+const unreadCount = `(SELECT count(*) FROM chat_messages
+  WHERE conversationId=m.roomId AND seq>=m.startSeq AND seq>m.readSeq AND senderId<>m.participantId)`
+const pendingInvite = `i.recipientId=? AND i.status='pending' AND i.expiresAt>? AND r.closed=0`
+const pageSize = 12
 
 export function createRooms(store: Store, audienceChanged: (roomId: string) => void) {
   const { db, services } = store
@@ -30,8 +36,8 @@ export function createRooms(store: Store, audienceChanged: (roomId: string) => v
     const { room, members, seat } = store.access(id, userId)
     const roster = members.map(m => store.participant(m.participantId))
     const last = store.list(id, seat.startSeq, room.lastSeq + 1, 1)[0]
-    const unread = db.prepare(`SELECT count(*) AS count FROM chat_messages
-      WHERE conversationId=? AND seq>? AND senderId<>?`).get(id, seat.readSeq, userId)
+    const unread = db.prepare(`SELECT ${unreadCount} AS count FROM chat_members m
+      WHERE m.roomId=? AND m.participantId=? AND m.endSeq IS NULL`).get(id, userId)
     const peer = roster.find(member => member.id !== userId)
     const title = room.kind === 'main' || room.kind === 'direct' ? peer!.name : room.title
     return {
@@ -43,11 +49,51 @@ export function createRooms(store: Store, audienceChanged: (roomId: string) => v
   function list(userId: string) {
     const user = store.user(userId)
     create(user.id, { kind: 'main' })
-    const rows = db.prepare(`SELECT r.id FROM chat_rooms r JOIN chat_members m ON m.roomId=r.id
-      WHERE m.participantId=? AND m.kind='human' AND m.endSeq IS NULL AND r.closed=0
+    const rows = db.prepare(`SELECT r.id ${inbox}
       AND (r.kind<>'ops' OR ?=1) ORDER BY r.updatedAt DESC,r.rowid DESC`)
       .all(user.id, Number(user.role === 'admin' && services.community))
     return rows.map(row => view(String(row.id), userId))
+  }
+
+  // Private assistant queries never create a main room, read message bodies or advance receipts.
+  function myGroups(userId: string, { view, query = '', offset = 0 }: {
+    view?: 'count' | 'list' | 'unread'; query?: string; offset?: number
+  }) {
+    const groups = `${inbox} AND r.kind='group' AND instr(lower(r.title),lower(?))>0`
+    if (view === 'count') return db.prepare(`SELECT count(*) AS total ${groups}`).get(userId, query)
+    const rows = db.prepare(`SELECT r.id,r.title,r.ownerId,${unreadCount} AS unread ${groups}
+      ORDER BY r.updatedAt DESC,r.rowid DESC`).all(userId, query)
+    const unread = rows.filter(row => Number(row.unread) > 0)
+    const selected = view === 'unread' ? unread : rows
+    return {
+      total: rows.length, unreadGroups: unread.length,
+      unreadMessages: unread.reduce((sum, row) => sum + Number(row.unread), 0),
+      groups: selected.slice(offset, offset + pageSize).map(row => {
+        const members = store.members(String(row.id))
+        return {
+          id: row.id, title: row.title, unread: row.unread, isOwner: row.ownerId === userId,
+          memberCount: members.length, assistantCount: members.filter(m => m.kind === 'agent').length,
+          hasMyAssistant: members.some(m => m.participantId === 'agent:' + userId),
+        }
+      }),
+      nextOffset: offset + pageSize < selected.length ? offset + pageSize : undefined,
+    }
+  }
+
+  function groupMembers(userId: string, { groupId, kind, offset = 0 }: {
+    groupId: string; kind?: 'human' | 'agent'; offset?: number
+  }) {
+    const room = db.prepare(`SELECT r.title,r.ownerId ${inbox} AND r.kind='group' AND r.id=?`).get(userId, groupId)
+    if (!room) throw new UserError('请选择已加入的群聊', 403)
+    const selected = store.members(groupId).filter(member => !kind || member.kind === kind)
+    return {
+      title: room.title, total: selected.length,
+      members: selected.slice(offset, offset + pageSize).map(({ participantId, kind }) => ({
+        name: store.participant(participantId).name, kind, isOwner: participantId === room.ownerId,
+        isMe: participantId === userId, isMyAssistant: participantId === 'agent:' + userId,
+      })),
+      nextOffset: offset + pageSize < selected.length ? offset + pageSize : undefined,
+    }
   }
 
   function join(roomId: string, participant: Participant) {
@@ -157,8 +203,23 @@ export function createRooms(store: Store, audienceChanged: (roomId: string) => v
     return db.prepare(`SELECT i.id,i.conversationId,r.title,i.participantId,i.inviter,i.inviterId,i.status,
         i.expiresAt,CASE WHEN i.inviterId<>i.actorId THEN i.actorId END AS onBehalfOf
       FROM chat_invitations i JOIN chat_rooms r ON r.id=i.conversationId
-      WHERE (i.recipientId=? AND i.status='pending') OR (?=1 AND (i.recipientId=? OR i.actorId=?))
-      ORDER BY i.rowid DESC`).all(userId, Number(all), userId, userId)
+      WHERE (${pendingInvite}) OR (?=1 AND (i.recipientId=? OR i.actorId=?))
+      ORDER BY i.rowid DESC`).all(userId, Date.now(), Number(all), userId, userId)
+  }
+
+  function pendingInvitations(userId: string, offset = 0) {
+    // Filter by time without running expire(), which writes statuses and sends notifications.
+    const rows = db.prepare(`SELECT r.title,i.inviter,i.participantId,i.expiresAt
+      FROM chat_invitations i JOIN chat_rooms r ON r.id=i.conversationId
+      WHERE ${pendingInvite} ORDER BY i.rowid DESC`).all(userId, Date.now())
+    return {
+      total: rows.length,
+      invitations: rows.slice(offset, offset + pageSize).map(row => ({
+        title: row.title, inviter: row.inviter, recipient: row.participantId === userId ? 'me' : 'my_assistant',
+        expiresAt: new Date(Number(row.expiresAt)).toISOString(),
+      })),
+      nextOffset: offset + pageSize < rows.length ? offset + pageSize : undefined,
+    }
   }
 
   function decide(id: string, userId: string, status: 'accepted' | 'declined' | 'cancelled') {
@@ -217,5 +278,8 @@ export function createRooms(store: Store, audienceChanged: (roomId: string) => v
     return { ok: true }
   }
 
-  return { participants, view, list, create, invite, invitations, decide, remove, closeGroup }
+  return {
+    participants, view, list, create, invite, invitations, decide, remove, closeGroup,
+    myGroups, groupMembers, pendingInvitations,
+  }
 }
