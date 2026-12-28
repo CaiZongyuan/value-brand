@@ -54,7 +54,8 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
     const subject = { ...payer, role: payer.kind === 'user' ? run.requester.role : undefined }
     const catalog = accounts.catalog()
     const previous = db.prepare('SELECT * FROM agent_runs WHERE runId=?').get(run.id)
-    const binding = digest([run.requester.id, run.conversationId, run.scope, run.agent.id, run.audienceVersion, run.source])
+    const binding = digest([run.requester.id, run.conversationId, run.scope, run.agent.id, run.audienceVersion, run.source,
+      ...(run.execution ? [run.execution.deviceId, run.execution.allowHandoff] : [])])
     if (previous && (previous.binding !== binding || previous.subject !== subject.id)) {
       throw new UserError('请求与原对话范围或消息不一致，请重新发送。', 409)
     }
@@ -71,6 +72,7 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
         .run(run.id, run.requester.id, subject.id, catalog.mode, startedAt, binding, JSON.stringify(progress))
     }
     const usage = meter(db, accounts, run.id, subject)
+    if (run.execution && progress.status === 'stopped') throw new DOMException('已停止回复', 'AbortError')
     const replay = progress.status !== 'running'
     const model = catalog.models.find(item => item.id === progress.model)
     function save() {
@@ -135,14 +137,15 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
       return result
     }
     function reconcile(measured: RunUsage) {
-      usage.reconcile(measured)
+      if (!run.execution) usage.reconcile(measured)
       // Pi measures its own stream only. Include the separately metered attachment in the operations report.
       const totals = usage.totals()
-      if (!totals.attachments) return
+      // Device turns stream directly through the meter, without a second server-side Pi Harness.
+      if (!totals.attachments && !run.execution) return
       measured.inputTokens = totals.unknown ? null : totals.inputTokens
       measured.outputTokens = totals.unknown ? null : totals.outputTokens
       measured.totalTokens = totals.unknown ? null : totals.totalTokens
-      measured.cost = null
+      if (totals.attachments || totals.unknown) measured.cost = null
     }
     function token() {
       if (progress.firstTokenMs !== null) return
