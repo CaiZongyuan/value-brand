@@ -9,6 +9,7 @@ import { jsonPost, type ViewProps } from '../../packages/contracts/index.ts'
 import { dateLabel, percentage, type Entry, type Evidence, type Member, type Report, type Ticket, type Workspace } from './model.ts'
 import { Choice, Loading, Modal, Quantity, SaveForm, TextField, chat, uid, usePage } from './controls.tsx'
 import { SharedContent } from './handoff.tsx'
+import { Assistants, Usage } from './operations.tsx'
 
 function Analysis({ view, report, month }: { view: ViewProps; report: Report; month: (value: string) => void }) {
   const [record, setRecord] = useState<Evidence>()
@@ -210,16 +211,20 @@ export function Admin({ view }: { view: ViewProps }) {
       <Button className="cm-btn cm-primary" onClick={() => chat(view)}><MessageCircle size={16} />运营助手</Button>
     </div>
     <Tabs defaultValue="analysis">
-      <TabsList aria-label="管理面板">
+      <TabsList aria-label="管理面板" className="cm-admin-tabs">
         <TabsTab value="analysis">活动报表</TabsTab>
         <TabsTab value="inbox">服务请求</TabsTab>
         <TabsTab value="members">会员管理</TabsTab>
         <TabsTab value="content">内容配置</TabsTab>
+        <TabsTab value="assistants">助手配置</TabsTab>
+        <TabsTab value="usage">运行与用量</TabsTab>
       </TabsList>
       <TabsPanel value="analysis"><Analysis view={view} report={data.report} month={setMonth} /></TabsPanel>
       <TabsPanel value="inbox"><Inbox view={view} tickets={data.tickets} /></TabsPanel>
       <TabsPanel value="members"><Members view={view} data={data} /></TabsPanel>
       <TabsPanel value="content"><Content view={view} data={data} /></TabsPanel>
+      <TabsPanel value="assistants"><Assistants view={view} /></TabsPanel>
+      <TabsPanel value="usage"><Usage view={view} /></TabsPanel>
     </Tabs>
   </>
 }

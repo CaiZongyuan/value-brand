@@ -156,7 +156,22 @@
 .cm-report th:first-child { text-align: left; max-width: 15ch; }
 .cm-report thead th { font-size: 13px; color: var(--cm-soft); }
 .cm-footnote { margin: 10px 0 32px; line-height: 1.8; }
+.cm-template { padding-bottom: 22px; border-bottom: 1px solid var(--cm-edge); gap: 12px; }
+.cm-template .cm-field { max-width: 390px; }
+.cm-template .cm-field button { flex-wrap: nowrap; text-align: start; }
+.cm-sources > div { display: grid; grid-template-columns: 6em minmax(0, 1fr) minmax(7em, 24%); gap: 12px; padding: 7px 0; }
+.cm-sources dt, .cm-usage dt { font-size: 14px; color: var(--cm-soft); }
+.cm-sources dd { white-space: pre-wrap; }
+.cm-sources .cm-accent { text-align: end; }
+.cm-scope .cm-usage { margin-top: 14px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.cm-usage dd { font-size: 18px; font-variant-numeric: tabular-nums; }
 @container community (max-width: 650px) {
+  .cm-scope .cm-admin-tabs[data-slot="tabs-list"] {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 8px;
+  }
+  .cm-sources > div { grid-template-columns: auto minmax(0, 1fr); gap: 3px 10px; }
+  .cm-sources dd:first-of-type { grid-column: 1 / -1; grid-row: 2; }
+  .cm-scope .cm-usage { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cm-cover { grid-template-columns: minmax(0, 1fr); }
   .cm-cover img { height: clamp(148px, 44cqi, 230px); }
   .cm-cover .cm-event-body { padding: 19px; }

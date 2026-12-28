@@ -1,7 +1,32 @@
-import type { Attachment, User } from '../../packages/contracts/index.ts'
+import type { Attachment, Profile, User } from '../../packages/contracts/index.ts'
+import type { AssistantField } from '../../packages/personal/store.ts'
 
 export type Person = Pick<User, 'id' | 'name'>
 export type Member = Person & { groupName: string; advisor: Person | null; version: number }
+export type AssistantTemplate = Pick<Profile, AssistantField> & {
+  scope: 'default' | 'group' | 'user'
+  target: string
+  groups: string[]
+  version: number
+}
+export type AssistantOverview = {
+  label: string
+  template: AssistantTemplate
+  primaryGroup?: string
+  sources: Record<AssistantField, string>
+  effective: Partial<Pick<Profile, AssistantField>>
+}
+export type ModelUsage = {
+  model: string
+  succeeded: number
+  failed: number
+  stopped: number
+  metered: number
+  inputTokens: number | null
+  outputTokens: number | null
+  totalTokens: number | null
+  cost: number | null
+}
 export type Entry = {
   id: string
   kind: 'benefit' | 'guide'
