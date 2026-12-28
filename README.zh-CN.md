@@ -16,6 +16,12 @@ M1.5 提供可部署的 Hono Server、Web、Electron 和 Android 客户端。示
 | 消息 | 把朋友和活动助手拉进一个群。分享你选定的条件，点名助手时它才回答。 |
 | 我的 | 切换中英文与外观。管理员进入管理面板后可核对报名、签到与数据缺失，并在发送顾问回复前审阅。 |
 
+<p align="center">
+  <img width="31%" src="docs/images/ux-m2-profile.png" alt="助手宠物和高级控制" />
+  <img width="31%" src="docs/images/ux-m2-result.png" alt="私聊查询本人群组" />
+  <img width="31%" src="docs/images/ux-m2-insight.png" alt="单次运行的上下文、用量和耗时" />
+</p>
+
 ## 本地运行
 
 使用 Node.js 24.18 或更高版本、pnpm 11 和 Docker Compose。在仓库根目录执行以下命令。
@@ -37,12 +43,36 @@ pnpm dev
 
 `MODULES=community` 加载示例社群。使用 `MODULES=empty` 和独立的 `DATA_DIR` 可验证空白模板。网页读取和检索要求 DNS 解析到可信的公网地址。只读 MCP 可通过 `MCP_URL`、`MCP_TOOLS` 和可选的 `MCP_TOKEN` 配置。
 
+## 个性化与用量
+
+在「我的 → 偏好」选择助手宠物，或新建「晨间简报」「来源核查」「周末安排」技能。宠物按需载入，支持减少动效。[Bloub](https://github.com/meowsora/bloub)
+
+管理员可直接切换「高级控制」。普通账号在「偏好」连续点七次版本号，在本机为该账号解锁。可切换已分配模型和思考强度，在聊天里查看上次调用、工具步骤、用量、公开进度与上下文估算，也可以在「工具连接」核对检索来源和 MCP 状态。
+
+在「管理面板 → 模型账户」设置个人、公共助手与运营账户的模型范围、启停和月度 Token 限额，设为 0 可阻止新调用。New API 的加权余额独立统计。按实际渠道定价设置准入门槛，单次费用仍可能超过剩余余额。[模型与权限](packages/model-gateway/README.md) · [网关配置和结算验证](packages/new-api/README.md)
+
+### 命令行
+
+~~~sh
+pnpm vivian status
+pnpm vivian groups --demo user1
+pnpm vivian tools --demo user1
+pnpm vivian ask "我有几个群？" --demo user1
+pnpm vivian search "Node.js 官方文档" --demo user1
+~~~
+
+后两条命令会向个人助手发消息，需接入真实模型。访问独立实例可设置 `VIVIAN_SERVER` 和 `VIVIAN_TOKEN`。搜索默认使用 Bing 和 DuckDuckGo。按需配置 HTTPS MCP 服务和只读工具名单。[命令行技能](.agents/skills/vivian/SKILL.md) · [搜索和 MCP](packages/files/README.md)
+
 ## 客户端与部署
 
 - **Web** 使用 `pnpm build` 生成静态资源，由 Server 提供。开发时也可在另一个终端运行 `pnpm web`。
 - **Electron** 使用 `pnpm desktop` 启动。Windows 打包命令为 `node apps/desktop/package.mjs`，输出 `apps/desktop/out/Vivian/Vivian.exe`。用 `Vivian.exe --local-server` 连接本机开发服务，正常启动时可填写独立部署的 HTTPS 地址。
 - **Android** 使用 JDK 21 或 Android Studio JBR、Android SDK 37，设置 `JAVA_HOME` 与 `ANDROID_HOME`，在 Web 构建完成后运行 `pnpm android`。调试包输出至 `apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk`，模拟器默认连接 `http://10.0.2.2:4310`。正式构建运行 `node apps/mobile/build.mjs release` 并使用自己的发布证书签名。
 - **独立部署** 在已有 `.env` 的主机运行 `docker compose up --build -d --wait`。使用 Compose 自带的应用进程时，请先释放 4310 端口。容器内连接模型需要容器可以访问的独立模型端点。生产环境使用独立数据卷，配置 `NODE_ENV=production`、公开 HTTPS 域名、可信来源和首个管理员，参见[账号与实时服务](packages/auth/README.md)。
+
+- **iOS 验证版** 在 Web 构建后执行 `node apps/mobile/ios.mjs`，使用 Mac 打开 [Xcode 工程](apps/mobile/ios/Vivian.xcodeproj)。待验证编译、签名和真机能力。[iOS 指南](apps/mobile/ios/README.md)
+
+手机端从「我的 → 健康摘要」主动选择授权项目，按需读取步数、步行距离或睡眠，确认勾选项后加入私聊草稿，由本人决定是否发送。Android 使用 Health Connect，iOS 使用 HealthKit。
 
 ### 用 USB 连接安卓真机
 
@@ -61,12 +91,16 @@ pnpm test
 pnpm exec hono routes
 pnpm exec hono request /api/health --trace
 pnpm exec hono batch tests/smoke.jsonl --compact
+pnpm exec hono batch tests/agent-controls.jsonl --compact
 pnpm exec hono snapshot --status-only
+pnpm bench --samples 12 --desktop
 ~~~
 
 设置 `CENTRIFUGO_TEST_DOCKER=1` 运行完整容器测试。Hono CLI 默认加载 `src/index.ts`，每次创建单独的联调数据库。批量断言在一次运行中共享登录态与数据。构建 Web 后可以用 `pnpm exec hono browse / --fill email=user1@example.test` 检查登录页交互。命令与验证步骤详见 [Hono CLI](https://hono.dev/docs/agents/cli)。
 
 ## 从这里开始
+
+运行 `pnpm bench --samples 10 --pi` 在一次性账号上测试本机 Pi 供应商，会产生真实模型调用。[性能结果和测量口径](docs/performance.md)
 
 - [PRODUCT.md](docs/PRODUCT.md) 是唯一产品依据，包含用户流程、角色、群聊、记忆、持续任务及 M1.0 至 M1.5 验收场景。
 - [ARCHITECHTURE.md](docs/ARCHITECHTURE.md) 规定运行拓扑、模块接口、消息处理、授权与恢复行为。

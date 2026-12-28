@@ -19,6 +19,12 @@ Vivian is the included community concierge. She can help a member choose an exhi
 | Services | Preview the summary, quotes and files an advisor will receive. Review the request before sending it. |
 | Profile | Choose English or Simplified Chinese and a light, dark or system theme. Administrators also get attendance reports and a service inbox. |
 
+<p align="center">
+  <img width="31%" src="docs/images/ux-m2-profile.png" alt="Personal assistant and companion settings" />
+  <img width="31%" src="docs/images/ux-m2-result.png" alt="Looking up group membership in a private chat" />
+  <img width="31%" src="docs/images/ux-m2-insight.png" alt="Run details with context composition, usage and tool latency" />
+</p>
+
 ## Quick start
 
 Install Node.js 24.18+, pnpm 11 and Docker Compose. Run these commands from the repository root.
@@ -41,6 +47,26 @@ The setup script preserves existing settings in `.env`. A fresh installation use
 - **Standalone server** — Set `MODEL_PROVIDER` to `openai` or `anthropic`, then supply `MODEL_ID`, `MODEL_BASE_URL` and `MODEL_API_KEY` in `.env` and start `pnpm dev`. Image and PDF understanding requires a compatible public HTTPS model endpoint.
 - **Tools** — Web searches and page reads require public DNS resolution. For a read-only MCP connection, configure `MCP_URL`, `MCP_TOOLS` and optionally `MCP_TOKEN` on the server.
 
+## Make the assistant yours
+
+Open **Profile** to pick a companion, or create a skill from **Morning brief**, **Source check** or **Weekend plans**. The optional [Bloub](https://github.com/meowsora/bloub) player loads on demand. With reduced motion, the companion uses a still portrait.
+
+Administrators can turn on **Advanced controls** directly. On a personal account, tap the version seven times in Profile. Choose an assigned model and reasoning effort for the next run, inspect the latest tool steps and estimated context, or check **Tool connections**. Unlocking the controls applies to that account on this device. The server enforces model access.
+
+In **Admin → Model accounts**, set allowed models and a monthly token limit for each person, the community or operations. A limit of zero stops new calls. The optional New API gateway reports its own weighted balance. Configure an admission threshold for the deployed channel. The gateway can charge more than a low remaining balance. [Model access](packages/model-gateway/README.md) · [Gateway integration and settlement tests](packages/new-api/README.md)
+
+### Use the CLI
+
+~~~sh
+pnpm vivian status
+pnpm vivian groups --demo user1
+pnpm vivian tools --demo user1
+pnpm vivian ask "How many groups have I joined?" --demo user1
+pnpm vivian search "Node.js documentation" --demo user1
+~~~
+
+Use a real model for assistant queries. The last two commands write messages to the account’s personal chat. Use `VIVIAN_SERVER` and `VIVIAN_TOKEN` for an existing remote session. Search uses Bing and DuckDuckGo. MCP is opt-in and restricted to allowlisted read-only tools. [CLI skill](.agents/skills/vivian/SKILL.md) · [Search and MCP](packages/files/README.md)
+
 ## Run a client
 
 | Platform | Build and connect |
@@ -48,6 +74,9 @@ The setup script preserves existing settings in `.env`. A fresh installation use
 | Web | `pnpm build` creates the static client served by Hono. For hot reload, run `pnpm web` in a second terminal. |
 | Electron | After the web build, run `pnpm desktop`. Package with `node apps/desktop/package.mjs`. On Windows, launch `apps/desktop/out/Vivian/Vivian.exe --local-server` for local testing or enter a remote HTTPS address on the sign-in page. |
 | Android | Set `JAVA_HOME` to JDK 21 or Android Studio JBR and `ANDROID_HOME` to an Android SDK with API 37. After the web build, run `pnpm android`. The emulator uses `http://10.0.2.2:4310` by default. For release builds, run `node apps/mobile/build.mjs release` and sign with your own certificate. |
+| iOS preview | Run `node apps/mobile/ios.mjs` after the web build and open the [Xcode project](apps/mobile/ios/Vivian.xcodeproj) on a Mac. Compilation, signing and device testing are pending. [iOS guide](apps/mobile/ios/README.md) |
+
+On supported phones, open **Profile → Health summary** to select steps, walking distance or sleep. Review the selected fields, add them to a private draft and send when ready. Android uses Health Connect and iOS uses HealthKit.
 
 For a USB-connected phone, replace `SERIAL` with the device ID from `adb devices`. Enter `http://127.0.0.1:4310` on the debug sign-in screen. Restore the two reverse ports after reconnecting the cable.
 
@@ -72,12 +101,16 @@ pnpm exec hono --help
 pnpm exec hono routes
 pnpm exec hono request /api/health --trace
 pnpm exec hono batch tests/smoke.jsonl --compact
+pnpm exec hono batch tests/agent-controls.jsonl --compact
 pnpm exec hono snapshot --status-only
+pnpm bench --samples 12 --desktop
 ~~~
 
 Set `CENTRIFUGO_TEST_DOCKER=1` for container tests. Each Hono CLI invocation starts with a disposable database. Batch steps share one session and dataset. [Hono CLI](https://hono.dev/docs/agents/cli)
 
 ## Project guide
+
+Run `pnpm bench --samples 10 --pi` to measure the configured local provider on a disposable account. This sends real, billable short prompts. [Benchmark results and method](docs/performance.md)
 
 - [Product rules](docs/PRODUCT.md) · [Architecture](docs/ARCHITECHTURE.md) · [Decisions](docs/adr/) · [Glossary](GLOSSARY.md)
 - [Milestones and acceptance](docs/development-plan.md) · [Client validation](docs/client-feasibility.md) · [Group chat regressions](docs/group-chat.md)
