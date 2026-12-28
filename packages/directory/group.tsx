@@ -1,104 +1,128 @@
 "use client"
 
-import {
-  AlertDialog, AlertDialogBackdrop, AlertDialogClose, AlertDialogContent,
-  AlertDialogDescription, AlertDialogTitle, AlertDialogTrigger,
-} from '@ui-sdk/react/alert-dialog'
-import { Button } from '@ui-sdk/react/button'
 import { Checkbox, CheckboxGroup, CheckboxIndicator } from '@ui-sdk/react/checkbox'
 import { Field, FieldLabel } from '@ui-sdk/react/field'
-import { Input } from '@ui-sdk/react/input'
 import { Radio, RadioGroup, RadioIndicator } from '@ui-sdk/react/radio'
-import { Textarea } from '@ui-sdk/react/textarea'
-import { Check, UserRoundPlus } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { Conversation } from '../contracts/index.ts'
-import { Person, identity, isMine, usePost, type DirectoryProps } from './shared.tsx'
+import { Button, IconButton, Input, Textarea } from '../ui/controls.tsx'
+import { getLocale, t } from '../ui/i18n.ts'
+import { ArrowLeft, Check, UserRoundPlus, X } from '../ui/icons.tsx'
+import { Confirm, useDirectoryBack } from './Confirm.tsx'
+import { pending, type Invitation } from './Invitations.tsx'
+import {
+  ActionError, LoadNotice, Person, SearchField, focusOnMount, identity, isMine, matches, memberCount,
+  usePost, useRequestId, useResource, type DirectoryProps,
+} from './shared.tsx'
 
 function roomPath(room: Conversation, action: string) {
   return '/api/conversations/' + encodeURIComponent(room.id) + '/' + action
 }
 
-export function GroupForm(props: DirectoryProps & { room?: Conversation }) {
-  const { user, people, room, onClose } = props
+export function GroupForm(props: DirectoryProps & { room?: Conversation; heading?: string }) {
+  const { user, people, room, onClose, heading } = props
   const [title, setTitle] = useState('')
   const [firstMessage, setFirstMessage] = useState('')
   const [memberIds, setMemberIds] = useState<string[]>([])
   const [delegateId, setDelegateId] = useState('')
-  const [requestId, setRequestId] = useState('')
+  const [query, setQuery] = useState('')
+  const [reviewing, setReviewing] = useState(false)
+  const composing = useRef(false)
   const { busy, error, post, clearError } = usePost(props)
-  const candidates = people.filter(person => person.id !== user.id && !room?.members.some(member => member.id === person.id))
+  const { requestId } = useRequestId()
+  const invitations = useResource<Invitation[]>(props, room ? '/api/invitations?all=1' : null)
+  const invited = new Set(invitations.data?.filter(item => item.conversationId === room?.id && pending(item))
+    .map(item => item.participantId))
   const delegates = (room?.members ?? people).filter(person => isMine(person, user.id))
   const delegate = delegates.find(person => person.id === delegateId)
-  const selected = candidates.filter(person => memberIds.includes(person.id))
+  const candidates = people.filter(person => person.id !== user.id && person.id !== delegate?.id &&
+    !room?.members.some(member => member.id === person.id))
+  const visible = candidates.filter(person => matches(identity(person, props), query))
+  const selected = candidates.filter(person => memberIds.includes(person.id) && !invited.has(person.id))
+  const selectedCount = selected.length.toLocaleString(getLocale())
   const stale = selected.length !== memberIds.length || (!!delegateId && !delegate)
   const groupName = room?.title ?? title.trim()
-  const action = room ? '邀请' : '建群'
+  const message = firstMessage.trim()
+  const action = room ? t('邀请', 'invite') : t('建群', 'create')
+  const checkingInvites = room && !invitations.data && !invitations.failure
+  const valid = !!groupName && selected.length > 0 && selected.length <= 256 && !stale && !checkingInvites
 
-  function review() {
-    if (!selected.length || !groupName) return
+  function edit() {
+    clearError()
+    setReviewing(false)
     setMemberIds(selected.map(person => person.id))
     if (!delegate) setDelegateId('')
-    setRequestId(crypto.getRandomValues(new Uint32Array(4)).join('-'))
+    if (stale) setQuery('')
   }
 
+  function back() {
+    if (busy) return
+    if (reviewing) edit()
+    else onClose()
+  }
+  useDirectoryBack(true, back)
+
   function submit() {
-    if (!requestId || busy || stale) return
-    const invitation = { memberIds, delegateId: delegateId || undefined, clientRequestId: requestId }
+    if (!reviewing || !valid || busy) return
+    const invitation = { memberIds, delegateId: delegateId || undefined }
     if (room) {
-      return post(roomPath(room, 'invite'), invitation, () => {
-        props.toast('已提交邀请')
+      return post(roomPath(room, 'invite'), { ...invitation, clientRequestId: requestId(invitation) }, () => {
+        props.toast(t('已提交邀请', 'Invitations sent'))
         onClose()
       })
     }
-    return post<Conversation>('/api/conversations', {
-      kind: 'group', title: groupName, ...invitation, firstMessage: firstMessage.trim() || undefined,
-    }, created => {
+    const group = { kind: 'group', title: groupName, ...invitation, firstMessage: message || undefined }
+    return post<Conversation>('/api/conversations', { ...group, clientRequestId: requestId(group) }, created => {
       onClose()
       props.openRoom(created.id)
     })
   }
 
-  if (requestId) {
-    const names = selected.map(person => identity(person, props)).join('、')
-    const initiator = delegate ? '委托 ' + delegate.name + ' ' : ''
-    const description = initiator + (room ? '邀请' : '建群并邀请') + names + '加入「' + groupName + '」'
-    const message = firstMessage.trim()
+  if (reviewing) {
+    const names = selected.map(person => identity(person, props)).join(t('、', ', '))
+    const initiator = delegate ? t('委托 ' + delegate.name + ' ', 'Ask ' + delegate.name + ' to ') : ''
+    const description = initiator + t(
+      (room ? '邀请' : '建群并邀请') + names + '加入「' + groupName + '」' + (message ? '，并发送「' + message + '」' : ''),
+      (room ? 'invite ' : 'create a group and invite ') + names + ' to “' + groupName + '”' + (message ? ' and send “' + message + '”' : ''),
+    ) + (!room && delegate ? t('。' + delegate.name + ' 将自动入群。', '. ' + delegate.name + ' will join automatically.') : '')
+    const sender = delegate ? delegate.name + t('（AI）代你' + action, ' (AI) will ' + action + ' on your behalf')
+      : t('由你' + action, room ? 'You will send the invitations' : 'You will create the group')
     return (
-      <section className="dir-form" aria-label={action + '预览'}>
+      <section className="dir-form" aria-label={room ? t('邀请预览', 'Review invitations') : t('建群预览', 'Review group')}
+        onKeyDown={event => {
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            back()
+          }
+        }}>
         <div className="dir-plan" tabIndex={-1} ref={focusOnMount}>
           <h2>{groupName}</h2>
-          <p>{delegate ? delegate.name + '（AI）代你' + action : '由你' + action}{!room && '，你是群主'}</p>
+          <p>{sender}{!room && t('，你是群主', '. You’ll be the group owner.')}</p>
+          {!room && delegate && <p>{t(delegate.name + ' 将自动入群。', delegate.name + ' will join automatically.')}</p>}
         </div>
         <div>
-          <strong>邀请名单</strong>
+          <strong>{t('邀请名单', 'Invitees')}</strong>
           {selected.map(person => (
             <div className="dir-row" key={person.id}>
               <Person person={person} directory={props} />
-              <span className="dir-note">{person.id === 'agent:events' ? '直接加入' : '待确认'}</span>
+              <span className="dir-note">{person.id === 'agent:events' ? t('直接加入', 'Joins right away') : t('待确认', 'Needs approval')}</span>
             </div>
           ))}
         </div>
         {!room && (
           <div>
-            <strong>首条消息</strong>
-            <p className="dir-message">{message || '建群时不发送消息'}</p>
-            {message && <span className="dir-note">成员从加入时开始查看群消息。</span>}
+            <strong>{t('首条消息', 'First message')}</strong>
+            <p className="dir-message">{message || t('建群时不发送消息', 'No message will be sent.')}</p>
+            {message && <span className="dir-note">{t('成员从加入时开始查看群消息。', 'Members can only see messages sent after they join.')}</span>}
           </div>
         )}
-        {stale && <p className="dir-error" role="alert">成员已变化，请返回核对名单。</p>}
-        {error && <p className="dir-error" role="alert">{error}</p>}
-        <div className="dir-actions">
-          <Button className="dir-btn" disabled={busy} onClick={onClose}>取消</Button>
-          <Button className="dir-btn" disabled={busy} onClick={() => {
-            clearError()
-            setRequestId('')
-            setMemberIds(selected.map(person => person.id))
-            if (!delegate) setDelegateId('')
-          }}>返回修改</Button>
-          <Button className="dir-btn dir-primary" data-agent-confirm={message ? description + '，并发送「' + message + '」' : description}
-            onClick={submit} disabled={busy || stale} focusableWhenDisabled>
-            {busy ? '提交中…' : error ? '重试' : '确认' + action}
+        {stale && <p className="dir-error" role="alert">{t('成员已变化，请返回核对名单。', 'Membership changed. Go back to review the list.')}</p>}
+        <ActionError error={error} />
+        <div className="dir-actions dir-footer">
+          <Button variant="ghost" disabled={busy} onClick={onClose}>{t('取消', 'Cancel')}</Button>
+          <Button disabled={busy} onClick={edit}>{t('返回修改', 'Edit')}</Button>
+          <Button variant="primary" data-agent-confirm={description} onClick={submit} disabled={busy || !valid} focusableWhenDisabled>
+            {busy ? t('提交中…', 'Sending…') : error ? t('重试', 'Retry') : room ? t('确认邀请', 'Invite') : t('确认建群', 'Create')}
           </Button>
         </div>
       </section>
@@ -106,137 +130,157 @@ export function GroupForm(props: DirectoryProps & { room?: Conversation }) {
   }
 
   return (
-    <form className="dir-form" onSubmit={event => {
-      event.preventDefault()
-      review()
-    }}>
-      {room ? <h2 tabIndex={-1} ref={focusOnMount}>邀请加入「{room.title}」</h2> : (
+    <form className="dir-form" onCompositionStart={() => { composing.current = true }}
+      onCompositionEnd={() => { composing.current = false }} onSubmit={event => {
+        event.preventDefault()
+        if (!valid || composing.current) return
+        setMemberIds(selected.map(person => person.id))
+        setReviewing(true)
+      }}>
+      {(heading || room) && (
+        <div className="dir-back">
+          <IconButton aria-label={t('返回', 'Back')} onClick={back}><ArrowLeft aria-hidden="true" /></IconButton>
+          {room ? <h2 tabIndex={-1} ref={focusOnMount}>{t('邀请加入「' + room.title + '」', 'Invite to “' + room.title + '”')}</h2>
+            : <h1>{heading}</h1>}
+        </div>
+      )}
+      {!room && (
         <Field name="title">
-          <FieldLabel>群名</FieldLabel>
-          <Input required value={title} placeholder="例如，周六看展" onValueChange={setTitle} />
+          <FieldLabel>{t('群名', 'Group name')}</FieldLabel>
+          <Input required autoFocus maxLength={200} value={title} placeholder={t('例如，周六看展', 'Saturday at the gallery')}
+            onValueChange={setTitle} />
         </Field>
       )}
       {delegates.length > 0 && (
         <Field>
-          <FieldLabel>发起人</FieldLabel>
-          <RadioGroup value={delegate?.id ?? user.id} onValueChange={id => setDelegateId(id && id !== user.id ? id : '')}>
-            <label><Radio value={user.id}><RadioIndicator /></Radio>我自己</label>
+          <FieldLabel>{t('发起人', 'Organizer')}</FieldLabel>
+          <RadioGroup value={delegate?.id ?? user.id} onValueChange={id => {
+            setDelegateId(id && id !== user.id ? id : '')
+            setMemberIds(current => current.filter(member => member !== id))
+          }}>
+            <label><Radio value={user.id}><RadioIndicator /></Radio>{t('我自己', 'Me')}</label>
             {delegates.map(person => (
               <label key={person.id}>
-                <Radio value={person.id}><RadioIndicator /></Radio>请 {person.name} {room ? '代邀' : '代建'}
+                <Radio value={person.id}><RadioIndicator /></Radio>
+                {t('请 ' + person.name + (room ? ' 代邀' : ' 代建'), person.name + ' on my behalf')}
               </label>
             ))}
           </RadioGroup>
+          {!room && delegate && <p className="dir-note">{t(delegate.name + ' 将自动入群。', delegate.name + ' will join automatically.')}</p>}
         </Field>
       )}
-      <Field>
-        <FieldLabel>邀请成员{selected.length > 0 && ' · 已选 ' + selected.length + ' 位'}</FieldLabel>
-        <CheckboxGroup value={selected.map(person => person.id)} onValueChange={setMemberIds}>
-          {candidates.map(person => (
+      <div className="dir-picker">
+        <strong>{t('邀请成员', 'Invite members')}{selected.length > 0 && t(' · 已选 ' + selectedCount + ' 位', ' · ' + selectedCount + ' selected')}</strong>
+        {room && <LoadNotice {...invitations} />}
+        {candidates.length > 0 && <SearchField label={t('搜索可邀请成员', 'Search invitees')} value={query} onChange={setQuery} />}
+        {selected.length > 0 && (
+          <div className="dir-selected">
+            {selected.map(person => {
+              const name = identity(person, props)
+              return (
+                <Button variant="ghost" key={person.id} aria-label={t('取消选择', 'Deselect ') + name}
+                  onClick={() => setMemberIds(current => current.filter(id => id !== person.id))}>
+                  <span>{name}</span><X size={16} aria-hidden="true" />
+                </Button>
+              )
+            })}
+          </div>
+        )}
+        <CheckboxGroup aria-label={t('邀请成员', 'Invite members')} value={selected.map(person => person.id)} onValueChange={setMemberIds}>
+          {visible.map(person => (
             <label key={person.id} className="dir-row">
               <Person person={person} directory={props} />
-              <Checkbox value={person.id} aria-label={'邀请' + identity(person, props)}>
-                <CheckboxIndicator><Check size={15} strokeWidth={3} /></CheckboxIndicator>
+              {invited.has(person.id) && <span className="dir-note">{t('已邀请', 'Invited')}</span>}
+              <Checkbox value={person.id} aria-label={t('邀请', 'Invite ') + identity(person, props)}
+                disabled={invited.has(person.id) || (selected.length >= 256 && !memberIds.includes(person.id))}>
+                <CheckboxIndicator><Check size={16} strokeWidth={3} /></CheckboxIndicator>
               </Checkbox>
             </label>
           ))}
         </CheckboxGroup>
-        {!candidates.length && <p className="dir-note">暂无可邀请的联系人</p>}
-      </Field>
-      {stale && <p className="dir-error" role="alert">成员已变化，请核对发起人和名单。</p>}
+        {!visible.length && <p className="dir-note" role="status">{candidates.length ? t('没有匹配的联系人', 'No matching contacts.') : t('暂无可邀请的联系人', 'No contacts to invite.')}</p>}
+        {selected.length >= 256 && <p className="dir-note" role="status">{t('每次最多邀请 256 位成员。', 'You can invite up to 256 members at once.')}</p>}
+      </div>
+      {stale && (
+        <div className="dir-error" role="alert">
+          {t('成员已变化，请核对发起人和名单。', 'Membership changed. Review the organizer and invitees.')}
+          <Button onClick={edit}>{t('更新名单', 'Update list')}</Button>
+        </div>
+      )}
       {!room && (
         <Field name="firstMessage">
-          <FieldLabel>首条消息</FieldLabel>
-          <Textarea rows={3} placeholder="选填，确认建群后发送" value={firstMessage} onValueChange={setFirstMessage} />
+          <FieldLabel>{t('首条消息', 'First message')}</FieldLabel>
+          <Textarea rows={3} maxLength={100000} placeholder={t('选填，确认建群后发送', 'Optional. Sent when the group is created.')}
+            value={firstMessage} onValueChange={setFirstMessage} />
         </Field>
       )}
-      <div className="dir-actions">
-        <Button className="dir-btn" onClick={onClose}>取消</Button>
-        <Button type="submit" className="dir-btn dir-primary" disabled={!selected.length || !groupName}>预览{action}</Button>
+      <div className="dir-actions dir-footer">
+        <Button onClick={onClose}>{t('取消', 'Cancel')}</Button>
+        <Button type="submit" variant="primary" disabled={!valid}>{room ? t('预览邀请', 'Review invites') : t('预览建群', 'Review group')}</Button>
       </div>
     </form>
   )
 }
 
-function focusOnMount(element: HTMLElement | null) {
-  element?.focus()
-}
-
 export function Members(props: DirectoryProps & { room: Conversation }) {
   const { room, user } = props
   const [inviting, setInviting] = useState(false)
-  const { busy, error, post } = usePost(props)
+  const [returning, setReturning] = useState(false)
+  const [query, setQuery] = useState('')
+  const { busy, error, post, clearError } = usePost(props)
   const group = room.kind === 'group'
   const owner = user.id === room.ownerId
-  const exit = owner ? '关闭群聊' : '退出群聊'
+  const exit = owner ? t('关闭群聊', 'Close group') : t('退出群聊', 'Leave group')
+  const members = room.members.filter(person => matches(identity(person, props), query))
 
-  if (inviting) return <GroupForm {...props} onClose={() => setInviting(false)} />
+  if (inviting && group) return <GroupForm {...props} onClose={() => { setInviting(false); setReturning(true) }} />
   return (
-    <section className="dir-members">
+    <section className="dir-members" aria-busy={busy}>
       <div className="dir-heading">
-        <strong>{room.members.length} 位成员</strong>
+        <strong>{memberCount(room.members.length)}</strong>
         {group && (
-          <Button className="dir-btn" disabled={busy} onClick={() => setInviting(true)}>
-            <UserRoundPlus size={16} />邀请成员
+          <Button autoFocus={returning} disabled={busy} onClick={() => { clearError(); setInviting(true) }}>
+            <UserRoundPlus aria-hidden="true" size={16} />{t('邀请成员', 'Invite members')}
           </Button>
         )}
       </div>
-      {room.members.map(person => {
+      {group && (room.members.length > 6 || query) && (
+        <SearchField label={t('搜索群成员', 'Search members')} value={query} onChange={setQuery} />
+      )}
+      {!members.length && <p className="dir-note" role="status">{t('没有匹配的成员', 'No matching members.')}</p>}
+      {members.map(person => {
         const me = person.id === user.id
         const ownAgent = isMine(person, user.id)
-        const verb = ownAgent ? '撤回' : '移除'
+        const verb = ownAgent ? t('撤回', 'Withdraw') : t('移除', 'Remove')
         const target = identity(person, props)
         return (
           <div className="dir-row" key={person.id}>
             <Person person={person} directory={props} />
-            {me && <span className="dir-note">我</span>}
-            {group && person.id === room.ownerId && <span className="dir-note">群主</span>}
+            {me && <span className="dir-note">{t('我', 'You')}</span>}
+            {group && person.id === room.ownerId && <span className="dir-note">{t('群主', 'Owner')}</span>}
             {group && !me && (owner || ownAgent) && (
-              <Confirm label={verb} title={verb + target} disabled={busy}
-                detail={target + '将离开「' + room.title + '」，并停止接收群消息。'}
-                onConfirm={() => post(roomPath(room, 'remove'), { participantId: person.id }, () => props.toast('已' + verb + target))} />
+              <Confirm label={verb} title={verb + t('', ' ') + target} disabled={busy}
+                detail={t(target + '将离开「' + room.title + '」，并停止接收群消息。', target + ' will leave “' + room.title + '” and stop receiving messages.')}
+                onConfirm={() => post(roomPath(room, 'remove'), { participantId: person.id }, () => {
+                  props.toast(t('已' + verb + target, target + ' left the group.'))
+                })} />
             )}
           </div>
         )
       })}
-      {error && <p className="dir-error" role="alert">{error}</p>}
+      {busy && <p className="dir-note" role="status">{t('正在更新成员…', 'Updating membership…')}</p>}
+      <ActionError error={error} />
       {group && (
-        <div className="dir-actions">
+        <div className="dir-actions dir-footer">
           <Confirm label={exit} title={exit} disabled={busy}
-            detail={owner ? '「' + room.title + '」将对所有成员关闭。' : '你将离开「' + room.title + '」，并停止接收群消息。'}
+            detail={owner ? t('「' + room.title + '」将对所有成员关闭。', '“' + room.title + '” will close for everyone.')
+              : t('你将离开「' + room.title + '」，并停止接收群消息。', 'You’ll leave “' + room.title + '” and stop receiving messages.')}
             onConfirm={() => post(roomPath(room, owner ? 'close' : 'leave'), {}, () => {
-              props.toast(owner ? '群聊已关闭' : '已退出群聊')
+              props.toast(owner ? t('群聊已关闭', 'Group closed') : t('已退出群聊', 'You left the group'))
               props.onClose()
             })} />
         </div>
       )}
     </section>
-  )
-}
-
-type Confirmation = {
-  label: string
-  title: string
-  detail: string
-  disabled: boolean
-  onConfirm: () => Promise<void>
-}
-
-function Confirm({ label, title, detail, disabled, onConfirm }: Confirmation) {
-  return (
-    <AlertDialog onOpenChange={(open, details) => {
-      if (!open && details.returnValue === 'confirm') void onConfirm()
-    }}>
-      <AlertDialogTrigger className="dir-btn dir-danger" disabled={disabled} aria-label={title}>{label}</AlertDialogTrigger>
-      <AlertDialogBackdrop className="dir-shade" />
-      <AlertDialogContent className="dir-confirm">
-        <AlertDialogTitle>{title}？</AlertDialogTitle>
-        <AlertDialogDescription>{detail}</AlertDialogDescription>
-        <div className="dir-actions">
-          <AlertDialogClose className="dir-btn">取消</AlertDialogClose>
-          <AlertDialogClose value="confirm" data-agent-confirm={detail} className="dir-btn dir-primary">确认{label}</AlertDialogClose>
-        </div>
-      </AlertDialogContent>
-    </AlertDialog>
   )
 }

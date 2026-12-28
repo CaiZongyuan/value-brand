@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { Conversation, Participant, ViewProps } from '../contracts/index.ts'
+import { setLocale } from '../ui/i18n.ts'
 import { Collaborate } from './Collaborate.tsx'
 
 Object.assign(globalThis, { __UI_SDK_STRICT__: true })
@@ -29,6 +30,7 @@ const agent = createAgent({ allow: step => !step.confirm || approved })
 afterEach(() => {
   approved = false
   cleanup()
+  setLocale('zh-CN')
 })
 
 const mine: Participant = { id: 'agent:alice', kind: 'agent', ownerId: 'alice', name: 'Vivian' }
@@ -143,9 +145,10 @@ test('ui-sdk 可以按身份指定步骤，提交和停止协作都要求本人�
   ] })
   expect(filled.ok, filled.error?.message).toBe(true)
   const confirm = { steps: [{ ref: '确认协作', action: 'press' }] }
-  const cancel = { steps: [{ ref: '停止协作', action: 'press' }] }
+  const cancel = { steps: [{ ref: '停止协作', action: 'press' }, { ref: '确认停止', action: 'press' }] }
   expect((await agent.act(confirm)).ok).toBe(false)
   expect((await agent.act(cancel)).ok).toBe(false)
+  expect((await agent.act({ steps: [{ ref: '继续协作', action: 'press' }] })).ok).toBe(true)
   expect(posts).not.toHaveBeenCalled()
   approved = true
   expect((await agent.act(confirm)).ok).toBe(true)
@@ -156,4 +159,53 @@ test('ui-sdk 可以按身份指定步骤，提交和停止协作都要求本人�
   await screen.findByText('比较展览')
   expect((await agent.act(cancel)).ok).toBe(true)
   expect(posts).toHaveBeenCalledWith('/api/runs/first/stop', {})
+})
+
+test('协作列表内联重试，停止前可回退，关闭重开及切换语言保留任务草稿', async () => {
+  const { view, user, posts } = setup([{ rootId: 'one', text: '比较展览' }])
+  let failed = false
+  const api: ViewProps['api'] = async (path, init) => {
+    if (!failed) {
+      failed = true
+      throw new Error('连接中断')
+    }
+    return view.api(path, init)
+  }
+  const page = render(<Collaborate view={{ ...view, api }} room={room} />)
+  await user.click(button('协作'))
+  await screen.findByRole('alert')
+  await user.type(screen.getByRole('textbox'), '为三个人规划路线')
+  await user.click(button('重新加载'))
+  await user.click(await screen.findByRole('button', { name: '停止协作「比较展览」' }))
+  expect(document.activeElement).toBe(button('继续协作'))
+  await user.keyboard('{Escape}')
+  expect(screen.getByDisplayValue('为三个人规划路线')).toBeTruthy()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(document.activeElement).toBe(button('协作')))
+  setLocale('en')
+  page.rerender(<Collaborate view={{ ...view, api }} room={room} />)
+  await user.click(button('Collaborate'))
+  expect(await screen.findByDisplayValue('为三个人规划路线')).toBeTruthy()
+  expect(screen.getByRole('dialog', { name: 'Assistant collaboration' })).toBeTruthy()
+  await user.click(button('Stop collaboration “比较展览”'))
+  expect(posts).not.toHaveBeenCalled()
+  await user.click(button('Confirm stop'))
+  expect(posts).toHaveBeenCalledExactlyOnceWith('/api/runs/one/stop', {})
+})
+
+test('核对停止期间任务已结束时需主动返回，不会误发草稿', async () => {
+  const tasks = [{ rootId: 'one', text: '比较展览' }]
+  const { view, user, posts } = setup(tasks)
+  const page = render(<Collaborate view={view} room={room} />)
+  await user.click(button('协作'))
+  await user.type(await screen.findByRole('textbox'), '接着规划路线')
+  await user.click(button('停止协作「比较展览」'))
+  tasks.pop()
+  page.rerender(<Collaborate view={{ ...view, revision: 1 }} room={room} />)
+  await screen.findByText('这项协作已结束或不可用。')
+  expect(screen.queryByRole('button', { name: '确认协作' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '确认停止' })).toBeNull()
+  await user.click(button('返回'))
+  expect(screen.getByDisplayValue('接着规划路线')).toBeTruthy()
+  expect(posts).not.toHaveBeenCalled()
 })

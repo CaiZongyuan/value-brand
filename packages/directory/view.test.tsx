@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { Conversation, Participant, ViewProps } from '../contracts/index.ts'
+import { setLocale } from '../ui/i18n.ts'
+import { GroupProposal } from './GroupProposal.tsx'
 import Directory from './view.tsx'
 
 Object.assign(globalThis, { __UI_SDK_STRICT__: true })
@@ -29,6 +31,7 @@ const agent = createAgent({ allow: step => !step.confirm || approved })
 afterEach(() => {
   approved = false
   cleanup()
+  setLocale('zh-CN')
 })
 
 const me: Participant = { id: 'alice', kind: 'human', name: '小林' }
@@ -47,7 +50,11 @@ const invite = {
 }
 
 function setup() {
-  const posts = vi.fn(async (_path: string, _body: unknown): Promise<unknown> => room)
+  const posts = vi.fn(async (path: string, body: unknown): Promise<unknown> => {
+    if (path.endsWith('/cancel')) return { status: 'cancelled' }
+    if (path.startsWith('/api/invitations/')) return { status: (body as { accept: boolean }).accept ? 'accepted' : 'declined' }
+    return room
+  })
   const data: Record<string, unknown> = {
     '/api/participants': [me, friend, advisor, mine, other, events, { kind: 'agent', name: '运营助手', id: 'agent:ops' }],
     '/api/conversations': [
@@ -126,12 +133,14 @@ test('邀请只允许本人和自己的助手响应，区分代邀、等待、�
   expect(screen.getByText('等待接受')).toBeTruthy()
   expect(screen.getAllByRole('button', { name: /^接受/ })).toHaveLength(2)
   expect(screen.getAllByText(/Vivian（AI） 代表小夏/).length).toBeGreaterThan(0)
-  await user.click(button(/拒绝Vivian/))
+  await confirmAction(user, /拒绝Vivian/, '取消')
+  expect(posts).not.toHaveBeenCalled()
+  await confirmAction(user, /拒绝Vivian/, '确认拒绝')
   expect(posts).toHaveBeenCalledWith('/api/invitations/assistant', { accept: false })
   expect(props.toast).toHaveBeenCalledWith('已拒绝邀请')
   expect(screen.queryByRole('button', { name: /接受Vivian/ })).toBeNull()
   expect(screen.getByText('已拒绝')).toBeTruthy()
-  await user.click(button(/接受你/))
+  await confirmAction(user, /接受你/, '确认接受')
   expect(posts).toHaveBeenCalledWith('/api/invitations/first', { accept: true })
   expect(props.openRoom).toHaveBeenCalledWith(invite.conversationId)
 })
@@ -140,7 +149,7 @@ test('代助手接受邀请不会把主人带入群聊', async () => {
   const { props, user, posts } = setup()
   render(<Directory {...props} mode="messages" />)
   await user.click(await screen.findByRole('tab', { name: /群邀请/ }))
-  await user.click(button(/接受Vivian/))
+  await confirmAction(user, /接受Vivian/, '确认接受')
   expect(posts).toHaveBeenCalledWith('/api/invitations/assistant', { accept: true })
   expect(props.openRoom).not.toHaveBeenCalled()
 })
@@ -171,6 +180,7 @@ test('同名助手按身份选择，代建支持预览、修改、保留草稿�
   posts.mockRejectedValueOnce(new Error('连接中断'))
   await user.click(button('确认建群'))
   expect((await screen.findByRole('alert')).textContent).toContain('连接中断')
+  expect(document.activeElement).toBe(screen.getByRole('alert'))
   await user.click(button('重试'))
   expect(posts).toHaveBeenCalledTimes(2)
   expect(posts.mock.calls[0]).toEqual(posts.mock.calls[1])
@@ -283,7 +293,7 @@ test('建群提交中防止重复点击，关闭后才到达的响应不会抢�
   expect(props.onClose).not.toHaveBeenCalled()
 })
 
-async function confirmAction(user: ReturnType<typeof userEvent.setup>, trigger: string, confirm: string) {
+async function confirmAction(user: ReturnType<typeof userEvent.setup>, trigger: string | RegExp, confirm: string) {
   await user.click(button(trigger))
   const dialog = await screen.findByRole('alertdialog')
   await user.click(within(dialog).getByRole('button', { name: confirm }))
@@ -316,4 +326,176 @@ test('普通成员只能撤回自己的助手或退出群聊，私聊仅查看�
   expect(posts).toHaveBeenCalledWith('/api/conversations/exhibit/leave', {})
   view.rerender(<Directory {...props} mode="members" room={{ ...room, kind: 'direct' }} />)
   expect(screen.queryByRole('button')).toBeNull()
+})
+
+test('未读筛选与近期内容搜索可以叠加，刷新清空未读后可回到全部会话', async () => {
+  const { props, data, user } = setup()
+  const page = render(<Directory {...props} mode="messages" />)
+  await screen.findByText(room.preview)
+  checkNames('搜索会话或近期消息', '仅未读')
+  await user.click(button('仅未读'))
+  expect(screen.queryByText('你好')).toBeNull()
+  const search = screen.getByRole('searchbox')
+  await user.type(search, '三点')
+  expect(screen.getByText(room.title)).toBeTruthy()
+  await user.type(search, '前')
+  expect(screen.getByText('没有匹配的会话')).toBeTruthy()
+  await user.click(button('清空搜索'))
+  expect(document.activeElement).toBe(search)
+  data['/api/conversations'] = [{ ...room, unread: 0 }]
+  page.rerender(<Directory {...props} mode="messages" revision={1} />)
+  await user.click(await screen.findByRole('button', { name: '查看全部会话' }))
+  expect(screen.getByText(room.title)).toBeTruthy()
+  expect(button('仅未读').getAttribute('aria-pressed')).toBe('false')
+})
+
+test('从空会话进入联系人，按类型及助手主人筛选，建群返回时保留筛选及焦点', async () => {
+  const { props, data, user } = setup()
+  data['/api/conversations'] = []
+  setLocale('en')
+  const page = render(<Directory {...props} mode="messages" />)
+  await user.click(await screen.findByRole('button', { name: 'View contacts' }))
+  expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Contacts' }))
+  checkNames('Search contacts', 'Contact type')
+  await user.click(button('Assistants'))
+  expect(screen.queryByRole('button', { name: /Chat/ })).toBeNull()
+  const result = await agent.act({ steps: [{ ref: 'Search contacts', action: 'setValue', args: ['小夏'] }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  expect(screen.getByText('Vivian · 小夏’s assistant')).toBeTruthy()
+  expect(screen.queryByText(/My assistant/)).toBeNull()
+  await user.click(button('New group'))
+  expect(document.activeElement).toBe(screen.getByLabelText('Group name'))
+  await user.click(button('Back'))
+  expect(document.activeElement).toBe(button('New group'))
+  setLocale('zh-CN')
+  page.rerender(<Directory {...props} mode="messages" />)
+  expect(screen.getByDisplayValue('小夏')).toBeTruthy()
+  expect(screen.getByText('Vivian · 小夏的助手')).toBeTruthy()
+})
+
+test('邀请加载失败不会阻断会话，接受时以服务器过期结果为准', async () => {
+  const { props, data, user, posts } = setup()
+  delete data['/api/invitations?all=1']
+  render(<Directory {...props} mode="messages" />)
+  await screen.findByText(room.preview)
+  await user.click(screen.getByRole('tab', { name: '群邀请' }))
+  await screen.findByRole('alert')
+  data['/api/invitations?all=1'] = [invite]
+  await user.click(button('重新加载'))
+  await screen.findByRole('button', { name: /接受你/ })
+  posts.mockResolvedValueOnce({ status: 'expired' })
+  await confirmAction(user, /接受你/, '确认接受')
+  expect(screen.getByText('已过期')).toBeTruthy()
+  expect(props.toast).toHaveBeenCalledWith('已过期')
+  expect(props.openRoom).not.toHaveBeenCalled()
+  expect(screen.queryByRole('button', { name: /接受你/ })).toBeNull()
+})
+
+test('仅可撤销本人或助手代本人发出的待处理邀请', async () => {
+  const { props, data, user, posts } = setup()
+  data['/api/invitations?all=1'] = [
+    { ...invite, id: 'sent', participantId: advisor.id, onBehalfOf: me.id, inviterId: mine.id },
+    { ...invite, id: 'other', participantId: advisor.id },
+    { ...invite, id: 'expired', participantId: advisor.id, inviterId: me.id, onBehalfOf: null, expiresAt: 1 },
+  ]
+  render(<Directory {...props} mode="messages" />)
+  await user.click(await screen.findByRole('tab', { name: '群邀请' }))
+  await screen.findByText('已过期')
+  expect(screen.getAllByRole('button', { name: /撤销/ })).toHaveLength(1)
+  await confirmAction(user, /撤销顾问/, '确认撤销邀请')
+  expect(posts).toHaveBeenCalledExactlyOnceWith('/api/invitations/sent/cancel', {})
+  expect(screen.getByText('已取消')).toBeTruthy()
+})
+
+test('筛选邀请名单保留隐藏选择，委托人自动加入，预览返回后原载荷重试复用请求 ID', async () => {
+  const { props, posts, user } = setup()
+  const page = render(<Directory {...props} mode="create" />)
+  const title = await screen.findByLabelText('群名')
+  await user.type(title, '看展')
+  await user.click(screen.getByRole('checkbox', { name: '邀请Vivian · 我的助手' }))
+  await user.click(screen.getByRole('radio', { name: '请 Vivian 代建' }))
+  expect(screen.queryByRole('checkbox', { name: '邀请Vivian · 我的助手' })).toBeNull()
+  const search = screen.getByRole('searchbox')
+  await user.type(search, '小夏')
+  await user.click(screen.getByRole('checkbox', { name: '邀请小夏' }))
+  await user.clear(search)
+  await user.type(search, '顾问{Enter}')
+  await user.click(screen.getByRole('checkbox', { name: '邀请顾问' }))
+  expect(button('取消选择小夏')).toBeTruthy()
+  setLocale('en')
+  page.rerender(<Directory {...props} mode="create" />)
+  expect(screen.getByDisplayValue('看展')).toBeTruthy()
+  await user.click(button('Review group'))
+  expect(screen.getByText('Vivian will join automatically.')).toBeTruthy()
+  posts.mockRejectedValueOnce(new Error('连接中断'))
+  await user.click(button('Create'))
+  expect((await screen.findByRole('alert')).textContent).toContain('Try again')
+  act(() => { window.dispatchEvent(new Event('value-brand-back', { cancelable: true })) })
+  expect(document.activeElement).toBe(screen.getByLabelText('Group name'))
+  await user.click(button('Review group'))
+  await user.click(button('Create'))
+  expect(posts.mock.calls[0]).toEqual(posts.mock.calls[1])
+  expect(posts.mock.calls[1][1]).toMatchObject({ memberIds: [friend.id, advisor.id], delegateId: mine.id })
+})
+
+test('已提交且待接受的成员不可重复选择，返回时聚焦邀请入口', async () => {
+  const { props, data, user, posts } = setup()
+  data['/api/invitations?all=1'] = [{ ...invite, conversationId: room.id, participantId: advisor.id, inviterId: me.id }]
+  render(<Directory {...props} mode="members" room={room} />)
+  await user.click(await screen.findByRole('button', { name: '邀请成员' }))
+  await screen.findByText('已邀请')
+  await user.click(screen.getByRole('checkbox', { name: '邀请顾问' }))
+  expect(button('预览邀请').hasAttribute('disabled')).toBe(true)
+  await user.click(button('返回'))
+  expect(document.activeElement).toBe(button('邀请成员'))
+  expect(posts).not.toHaveBeenCalled()
+})
+
+test('中文选词期间不会误提交，提交失败后修改首条消息会分配新请求 ID', async () => {
+  const { props, user, posts } = setup()
+  render(<Directory {...props} mode="create" />)
+  const title = await screen.findByLabelText('群名')
+  await user.type(title, '看展')
+  await user.click(screen.getByRole('checkbox', { name: '邀请小夏' }))
+  fireEvent.compositionStart(title)
+  fireEvent.submit(title.closest('form')!)
+  expect(button('预览建群')).toBeTruthy()
+  fireEvent.compositionEnd(title)
+  await user.click(button('预览建群'))
+  posts.mockRejectedValueOnce(new Error('连接中断'))
+  await user.click(button('确认建群'))
+  await user.click(button('返回修改'))
+  await user.type(screen.getByLabelText('首条消息'), '请带伞')
+  await user.click(button('预览建群'))
+  await user.click(button('确认建群'))
+  const requests = posts.mock.calls.map(([, body]) => (body as { clientRequestId: string }).clientRequestId)
+  expect(new Set(requests).size).toBe(2)
+})
+
+test('ui-sdk 接受助手邀请时须批准具体群聊与助手，拒绝授权不写入', async () => {
+  const { props, posts, user } = setup()
+  render(<Directory {...props} mode="messages" />)
+  await user.click(await screen.findByRole('tab', { name: /群邀请/ }))
+  const trigger = await screen.findByRole('button', { name: /接受Vivian/ })
+  await user.click(trigger)
+  const confirm = button('确认接受').getAttribute('data-agent-confirm')
+  expect(confirm).toContain('Vivian · 我的助手')
+  expect(confirm).toContain(invite.title)
+  expect((await agent.act({ steps: [{ ref: '确认接受', action: 'press' }] })).ok).toBe(false)
+  expect(posts).not.toHaveBeenCalled()
+})
+
+test('英文建群提案保留原始内容、同名身份和确认权限', async () => {
+  const { props, data, posts } = setup()
+  setLocale('en')
+  data['/api/conversations/main/group-proposal'] = {
+    id: 'proposal', status: 'pending', title: room.title, firstMessage: room.preview,
+    members: [{ ...friend, sameName: true }, events], expiresAt: Date.now() + 60000,
+  }
+  render(<GroupProposal {...props} roomId="main" />)
+  await screen.findByText(room.preview)
+  checkNames('Cancel', 'Create group')
+  expect(button('Create group').getAttribute('data-agent-confirm')).toContain('小夏 (summer)')
+  expect((await agent.act({ steps: [{ ref: 'Create group', action: 'press' }] })).ok).toBe(false)
+  expect(posts).not.toHaveBeenCalled()
 })
