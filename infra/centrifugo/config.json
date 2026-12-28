@@ -1,0 +1,32 @@
+{
+  "client": {
+    "allowed_origins": [
+      "http://localhost",
+      "https://localhost",
+      "app://localhost",
+      "http://127.0.0.1:4310",
+      "http://localhost:4310"
+    ],
+    "subscribe_to_user_personal_channel": {
+      "enabled": true,
+      "personal_channel_namespace": "personal",
+      "single_connection": false
+    }
+  },
+  "channel": {
+    "namespaces": [
+      {
+        "name": "personal",
+        "presence": true,
+        "allow_presence_for_client": false,
+        "allow_presence_for_subscriber": false,
+        "allow_subscribe_for_client": false,
+        "allow_user_limited_channels": false,
+        "allow_publish_for_client": false,
+        "allow_publish_for_subscriber": false
+      }
+    ]
+  },
+  "http_api": { "insecure": false },
+  "admin": { "enabled": false }
+}
