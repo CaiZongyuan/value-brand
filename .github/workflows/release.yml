@@ -37,6 +37,9 @@ jobs:
       - run: pnpm test
       - run: pnpm smoke
       - run: pnpm exec hono batch tests/agent-controls.jsonl --compact
+      - run: pnpm exec hono batch tests/device-smoke.jsonl --compact
+        env:
+          MODEL_GATEWAY: mock
       - run: pnpm build
       - run: node apps/desktop/build-runtime.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -56,8 +59,8 @@ jobs:
       matrix:
         include:
           - { target: win32-x64, runner: windows-2025, arch: x64 }
-          - { target: darwin-x64, runner: macos-15, arch: x64 }
-          - { target: darwin-arm64, runner: macos-15, arch: arm64 }
+          - { target: darwin-x64, runner: macos-26-intel, arch: x64 }
+          - { target: darwin-arm64, runner: macos-26, arch: arm64 }
           - { target: linux-x64, runner: ubuntu-24.04, arch: x64 }
           - { target: android, runner: ubuntu-24.04 }
     name: ${{ needs.test.outputs.prefix }} ${{ matrix.target }}

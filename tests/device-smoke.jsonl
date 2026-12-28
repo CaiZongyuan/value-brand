@@ -1,0 +1,20 @@
+{"path":"/api/devices","expect":{"status":401}}
+{"path":"/api/login","method":"POST","body":{"email":"user1@example.test","password":"123qwe"},"headers":{"origin":"http://localhost"},"expect":{"status":200}}
+{"path":"/api/devices/register","method":"POST","body":{"platform":"android","name":"Phone","tools":["device_time"]},"headers":{"origin":"http://localhost"},"expect":{"status":200,"body":{"online":true}},"save":{"device":".id"}}
+{"path":"/api/conversations","method":"POST","body":{"kind":"main"},"headers":{"origin":"http://localhost"},"expect":{"status":200,"body":{"kind":"main"}},"save":{"room":".id"}}
+{"path":"/api/conversations/{{room}}/messages","method":"POST","body":{"text":"Test the device loop","clientMessageId":"device-proof","execution":{"deviceId":"{{device}}","allowHandoff":false}},"headers":{"origin":"http://localhost"},"expect":{"status":200,"body":{"status":"sent"}},"save":{"source":".id"}}
+{"path":"/api/conversations/{{room}}/messages","method":"POST","body":{"text":"Test the device loop","clientMessageId":"device-proof","execution":{"deviceId":"{{device}}","allowHandoff":false}},"headers":{"origin":"http://localhost"},"expect":{"status":200,"body":{"id":"{{source}}"}}}
+{"path":"/api/devices/{{device}}/claim","method":"POST","body":{},"headers":{"origin":"http://localhost"},"expect":{"status":200},"save":{"lease":".job.lease","run":".job.runId"}}
+{"path":"/api/device-runs/{{run}}/ping","method":"POST","body":{"deviceId":"{{device}}","lease":"{{lease}}"},"headers":{"origin":"http://localhost"},"expect":{"status":200,"body":{"ok":true}}}
+{"path":"/api/device-runs/{{run}}/step","method":"POST","body":{"deviceId":"{{device}}","lease":"{{lease}}","step":{"kind":"generate","round":0}},"headers":{"origin":"http://localhost"},"expect":{"status":200,"body":{"kind":"turn"}}}
+{"path":"/api/device-runs/{{run}}/step","method":"POST","body":{"deviceId":"{{device}}","lease":"{{lease}}","step":{"kind":"generate","round":0}},"headers":{"origin":"http://localhost"},"expect":{"status":200,"body":{"kind":"turn"}}}
+{"path":"/api/device-runs/{{run}}/step","method":"POST","body":{"deviceId":"{{device}}","lease":"{{lease}}","step":{"kind":"finish"}},"headers":{"origin":"http://localhost"},"expect":{"status":200,"body":{"kind":"done"}}}
+{"path":"/api/device-runs/{{run}}/step","method":"POST","body":{"deviceId":"{{device}}","lease":"{{lease}}","step":{"kind":"finish"}},"headers":{"origin":"http://localhost"},"expect":{"status":200,"body":{"kind":"done"}}}
+{"path":"/api/agent/runs/{{run}}","expect":{"status":200,"body":{"status":"succeeded","runtime":"device"}}}
+{"path":"/api/devices/{{device}}/offline","method":"POST","body":{},"headers":{"origin":"http://localhost"},"expect":{"status":200,"body":{"ok":true}}}
+{"path":"/api/conversations/{{room}}/messages","method":"POST","body":{"text":"Test the device loop","clientMessageId":"offline","execution":{"deviceId":"{{device}}","allowHandoff":false}},"headers":{"origin":"http://localhost"},"expect":{"status":409}}
+{"path":"/api/logout","method":"POST","body":{},"headers":{"origin":"http://localhost"},"expect":{"status":200}}
+{"path":"/api/login","method":"POST","body":{"email":"user2@example.test","password":"123qwe"},"headers":{"origin":"http://localhost"},"expect":{"status":200}}
+{"path":"/api/agent/runs/{{run}}","expect":{"status":404}}
+{"path":"/api/devices/{{device}}/claim","method":"POST","body":{},"headers":{"origin":"http://localhost"},"expect":{"status":403}}
+{"path":"/api/logout","method":"POST","body":{},"headers":{"origin":"http://localhost"},"expect":{"status":200}}
