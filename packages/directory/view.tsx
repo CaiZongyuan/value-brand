@@ -1,12 +1,17 @@
 "use client"
 
-import { Button } from '@ui-sdk/react/button'
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
-import { MessageCircle, Plus } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { Toggle, ToggleGroup } from '@ui-sdk/react/toggle'
+import { useRef, useState } from 'react'
 import type { Conversation, Participant, ViewProps } from '../contracts/index.ts'
+import { Button } from '../ui/controls.tsx'
+import { getLocale, t } from '../ui/i18n.ts'
+import { MessageCircle, Plus } from '../ui/icons.tsx'
 import { GroupForm, Members } from './group.tsx'
-import { Avatar, Person, errorMessage, identity, isMine, usePost, type DirectoryProps } from './shared.tsx'
+import { Invitations, useInvitations, type Invitation } from './Invitations.tsx'
+import {
+  ActionError, Avatar, LoadNotice, Person, SearchField, identity, matches, memberCount, usePost, useResource, type DirectoryProps,
+} from './shared.tsx'
 import './directory.css'
 
 type Props = ViewProps & {
@@ -15,202 +20,207 @@ type Props = ViewProps & {
   onClose: () => void
 }
 
-type Invitation = {
-  id: string
-  conversationId: string
-  title: string
-  inviter: string
-  inviterId?: string
-  onBehalfOf?: string
-  participantId: string
-  status?: string
-}
-
-type Data = { people: Participant[]; rooms: Conversation[]; invitations: Invitation[] }
-
 export default function Directory(props: Props) {
   const roomId = props.mode === 'members' ? props.room?.id : ''
   return <Content key={[props.user.id, props.mode, roomId].join('/')} {...props} />
 }
 
 function Content(props: Props) {
-  const { api, revision, mode, room } = props
-  const [data, setData] = useState<Data>()
-  const [error, setError] = useState('')
-  const [retry, setRetry] = useState(0)
-
-  useEffect(() => {
-    const controller = new AbortController()
-    const { signal } = controller
-    setError('')
-    Promise.all([
-      api<Participant[]>('/api/participants', { signal }),
-      mode === 'messages' ? api<Conversation[]>('/api/conversations', { signal }) : [],
-      mode === 'messages' ? api<Invitation[]>('/api/invitations?all=1', { signal }) : [],
-    ]).then(([participants, rooms, invitations]) => {
-      if (signal.aborted) return
-      const people = participants.filter(person => person.id !== 'agent:ops')
-      setData({ people, rooms, invitations })
-    }).catch(error => {
-      if (!signal.aborted) setError(errorMessage(error))
-    })
-    return () => controller.abort()
-  }, [api, mode, revision, retry])
-
+  const { mode, room } = props
+  const contacts = useResource<Participant[]>(props, '/api/participants')
+  const people = contacts.data?.filter(person => person.id !== 'agent:ops' && (props.community || person.id !== 'agent:events'))
+  const directory = { ...props, people: people ?? [] }
   return (
     <div className="dir-root" data-mode={mode}>
-      {error && (
-        <div className="dir-error" role="alert">
-          {error}
-          <Button className="dir-btn" onClick={() => setRetry(value => value + 1)}>重新加载</Button>
-        </div>
+      {mode === 'messages' ? (
+        <Messages {...directory} contacts={contacts} />
+      ) : (
+        <>
+          <LoadNotice {...contacts} />
+          {people && mode === 'create' && <GroupForm {...directory} room={undefined} />}
+          {people && mode === 'members' && (room
+            ? <Members {...directory} room={room} />
+            : <p className="dir-note">{t('当前对话不可用。', 'This chat is unavailable.')}</p>)}
+        </>
       )}
-      {!data && !error && <p className="dir-note" role="status">正在加载…</p>}
-      {data && mode === 'messages' && <Messages {...props} {...data} />}
-      {data && mode === 'create' && <GroupForm {...props} room={undefined} people={data.people} />}
-      {data && mode === 'members' && (room
-        ? <Members {...props} people={data.people} room={room} />
-        : <p className="dir-note">当前对话不可用。</p>)}
     </div>
   )
 }
 
-function Messages(props: DirectoryProps & Data) {
-  const { people, user } = props
-  const [creating, setCreating] = useState(false)
+function Count({ count, label }: { count: number; label: string }) {
+  if (!count) return null
+  return <span className="dir-count" data-ui-round="" aria-label={label}>{count > 99 ? '99+' : count.toLocaleString(getLocale())}</span>
+}
+
+function unreadLabel(count: number) {
+  const number = count.toLocaleString(getLocale())
+  return t(number + ' 条未读', number + ' unread')
+}
+
+function Messages({ contacts, ...props }: DirectoryProps & { contacts: ReturnType<typeof useResource<Participant[]>> }) {
+  const [creation, setCreation] = useState<'initial' | 'open' | 'closed'>('initial')
   const [tab, setTab] = useState('rooms')
-  const [decisions, setDecisions] = useState<Record<string, string>>({})
-  const { post, busy, error, clearError } = usePost(props)
-  const contacts = people.filter(person => person.id !== user.id && person.kind === 'human')
-  const rooms = props.rooms.filter(room => room.kind === 'direct' || room.kind === 'group')
+  const [roomQuery, setRoomQuery] = useState('')
+  const [unreadOnly, setUnreadOnly] = useState(false)
+  const [query, setQuery] = useState('')
+  const [kind, setKind] = useState('all')
+  const contactTab = useRef<HTMLButtonElement>(null)
+  const conversations = useResource<Conversation[]>(props, '/api/conversations')
+  const invitations = useResource<Invitation[]>(props, '/api/invitations?all=1')
+  const list = useInvitations(props, invitations.data ?? [])
+  const rooms = (conversations.data ?? []).filter(room => room.kind === 'direct' || room.kind === 'group')
     .sort((first, second) => second.updatedAt - first.updatedAt)
   const unread = rooms.reduce((total, room) => total + room.unread, 0)
+  const count = list.incoming.length.toLocaleString(getLocale())
+  const visible = rooms.filter(room => (!unreadOnly || room.unread) && matches(room.title + ' ' + room.preview, roomQuery))
 
-  const invitations = props.invitations.map(invite => {
-    const target = people.find(person => person.id === invite.participantId)
-    const personal = invite.participantId === user.id
-    const owner = target && isMine(target, user.id)
-    const status = !invite.status || invite.status === 'pending' ? decisions[invite.id] ?? 'pending' : invite.status
-    const recipient = target ? identity(target, props) : invite.participantId
-    return {
-      ...invite, status, recipient: personal ? '你' : recipient,
-      canAnswer: status === 'pending' && (personal || owner),
-    }
-  })
-  const incoming = invitations.filter(invite => invite.canAnswer)
-  const history = invitations.filter(invite => !invite.canAnswer)
-
-  function direct(peerId: string) {
-    const existing = rooms.find(room => room.kind === 'direct' && room.members.some(person => person.id === peerId))
-    if (existing) return props.openRoom(existing.id)
-    return post<Conversation>('/api/conversations', { kind: 'direct', peerId }, room => props.openRoom(room.id))
-  }
-
-  function answer(invite: Invitation, accept: boolean) {
-    return post('/api/invitations/' + encodeURIComponent(invite.id), { accept }, () => {
-      setDecisions(current => ({ ...current, [invite.id]: accept ? 'accepted' : 'rejected' }))
-      props.toast(accept ? '已接受邀请' : '已拒绝邀请')
-      if (accept && invite.participantId === user.id) props.openRoom(invite.conversationId)
-    })
-  }
-
-  if (creating) {
+  if (creation === 'open') {
     return (
       <section className="dir-page dir-create">
-        <h1>创建群聊</h1>
-        <GroupForm {...props} room={undefined} onClose={() => setCreating(false)} />
+        <LoadNotice {...contacts} />
+        <GroupForm {...props} room={undefined} heading={t('创建群聊', 'New group')} onClose={() => setCreation('closed')} />
       </section>
     )
   }
 
-  const humans = contacts.map(person => (
-    <Button key={person.id} className="dir-row dir-link" onClick={() => direct(person.id)} disabled={busy}>
-      <Person person={person} directory={props} />
-      <span className="dir-action"><MessageCircle size={16} />发起私聊</span>
-    </Button>
-  ))
-
   return (
     <section className="dir-page">
       <header className="dir-heading">
-        <h1>消息</h1>
-        <Button className="dir-btn dir-primary" disabled={busy} onClick={() => setCreating(true)}>
-          <Plus size={17} />创建群聊
+        <h1>{t('消息', 'Messages')}</h1>
+        <Button variant="primary" disabled={!contacts.data} autoFocus={creation === 'closed'} onClick={() => setCreation('open')}>
+          <Plus size={16} aria-hidden="true" />{t('创建群聊', 'New group')}
         </Button>
       </header>
-      <Tabs value={tab} onValueChange={value => { setTab(value ?? 'rooms'); clearError() }}>
-        <TabsList className="dir-tabs" aria-label="消息分类">
-          <TabsTab value="rooms">会话{unread > 0 && <span className="dir-count">{unread}</span>}</TabsTab>
-          <TabsTab value="contacts">联系人</TabsTab>
-          <TabsTab value="invites">群邀请{incoming.length > 0 && <span className="dir-count">{incoming.length}</span>}</TabsTab>
+      <Tabs value={tab} onValueChange={value => setTab(value ?? 'rooms')}>
+        <TabsList className="dir-tabs" aria-label={t('消息分类', 'Message categories')}>
+          <TabsTab value="rooms">{t('会话', 'Chats')}<Count count={unread} label={t('共 ', 'Total ') + unreadLabel(unread)} /></TabsTab>
+          <TabsTab value="contacts" ref={contactTab}>{t('联系人', 'Contacts')}</TabsTab>
+          <TabsTab value="invites">{t('群邀请', 'Invites')}<Count count={list.incoming.length} label={t(count + ' 份待处理', count + ' pending')} /></TabsTab>
         </TabsList>
-        {error && <p role="alert" className="dir-error">{error}</p>}
         <TabsPanel value="rooms">
-          {rooms.map(room => (
-            <Button key={room.id} className="dir-row dir-link" onClick={() => props.openRoom(room.id)}>
-              <Avatar kind={room.kind === 'group' ? 'group' : 'human'} name={room.title} />
-              <span className="dir-summary">
-                <strong>{room.title}</strong>
-                <span>{room.preview || (room.kind === 'group' ? room.members.length + ' 位成员' : '还没有消息')}</span>
-              </span>
-              <span className="dir-meta">
-                <time dateTime={new Date(room.updatedAt).toISOString()}>{timeLabel(room.updatedAt)}</time>
-                {room.unread > 0 && <span className="dir-count" aria-label={room.unread + ' 条未读'}>{room.unread}</span>}
-              </span>
-            </Button>
-          ))}
-          {!rooms.length && <p className="dir-note">{contacts.length ? '选择联系人，开始第一段对话。' : '暂无会话'}</p>}
-          {!rooms.length && humans}
-        </TabsPanel>
-        <TabsPanel value="contacts">
-          {humans}
-          {people.filter(person => person.kind === 'agent').map(person => (
-            <div key={person.id} className="dir-row"><Person person={person} directory={props} /></div>
-          ))}
-          {!people.some(person => person.id !== user.id) && <p className="dir-note">暂无联系人</p>}
-        </TabsPanel>
-        <TabsPanel value="invites">
-          {!invitations.length && <p className="dir-note">暂无群邀请</p>}
-          {[...incoming, ...history].map(invite => {
-            const sponsor = people.find(person => person.id === invite.onBehalfOf)?.name ?? invite.onBehalfOf
-            const delegated = sponsor && invite.onBehalfOf !== invite.inviterId
-            const agent = invite.inviterId?.startsWith('agent:')
-            const label = invite.recipient + '加入「' + invite.title + '」的邀请'
+          <LoadNotice {...conversations} />
+          {contacts.failure && <LoadNotice {...contacts} />}
+          {rooms.length > 0 && (
+            <div className="dir-tools">
+              <SearchField label={t('搜索会话或近期消息', 'Search chats')} value={roomQuery} onChange={setRoomQuery} />
+              <Toggle className="dir-filter" pressed={unreadOnly} onPressedChange={setUnreadOnly}>
+                {t('仅未读', 'Unread')}
+              </Toggle>
+            </div>
+          )}
+          {visible.map(room => {
+            const group = room.kind === 'group'
+            const peer = room.members.find(member => member.id !== props.user.id)
+            const title = !group && peer ? identity(peer, props) : room.title
             return (
-              <div className="dir-row dir-invite" key={invite.id}>
-                <Avatar kind="group" name={invite.title} />
-                <div className="dir-person">
-                  <strong>{invite.title}</strong>
-                  <div className="dir-note">
-                    {invite.inviter}{agent && '（AI）'}{delegated && ' 代表' + sponsor} 邀请{invite.recipient}加入群聊
-                  </div>
-                </div>
-                {invite.canAnswer ? (
-                  <div className="dir-actions">
-                    <Button className="dir-btn" aria-label={'拒绝' + label} data-agent-confirm={'拒绝' + label}
-                      disabled={busy} onClick={() => answer(invite, false)}>拒绝</Button>
-                    <Button className="dir-btn dir-primary" aria-label={'接受' + label} data-agent-confirm={'接受' + label}
-                      disabled={busy} onClick={() => answer(invite, true)}>接受</Button>
-                  </div>
-                ) : <span className="dir-note">{statuses[invite.status] ?? '已处理'}</span>}
-              </div>
+              <Button key={room.id} variant="plain" className="dir-row dir-link" data-unread={room.unread > 0 || undefined}
+                onClick={() => props.openRoom(room.id)}>
+                <Avatar kind={group ? 'group' : peer?.kind ?? 'human'} name={title} />
+                <span className="dir-summary">
+                  <strong>{title}</strong>
+                  <span>{room.preview || (group ? memberCount(room.members.length) : t('还没有消息', 'No messages yet'))}</span>
+                </span>
+                <span className="dir-meta">
+                  <time dateTime={new Date(room.updatedAt).toISOString()}>{timeLabel(room.updatedAt)}</time>
+                  <Count count={room.unread} label={unreadLabel(room.unread)} />
+                </span>
+              </Button>
             )
           })}
+          {conversations.data && !visible.length && (
+            <div className="dir-empty">
+              {!rooms.length ? (
+                <>
+                  <p>{t('暂无会话', 'No chats yet.')}</p>
+                  <Button onClick={() => {
+                    setTab('contacts')
+                    contactTab.current?.focus()
+                  }}>{t('查看联系人', 'View contacts')}</Button>
+                </>
+              ) : (
+                <>
+                  <p role="status">{unreadOnly && !unread ? t('消息已全部读完', 'All caught up.') : t('没有匹配的会话', 'No matching chats.')}</p>
+                  <Button onClick={() => { setRoomQuery(''); setUnreadOnly(false) }}>{t('查看全部会话', 'Show all chats')}</Button>
+                </>
+              )}
+            </div>
+          )}
+        </TabsPanel>
+        <TabsPanel value="contacts">
+          <LoadNotice {...contacts} />
+          {contacts.data && (
+            <>
+              <div className="dir-tools">
+                <SearchField label={t('搜索联系人', 'Search contacts')} value={query} onChange={setQuery} />
+                <ToggleGroup aria-label={t('联系人类型', 'Contact type')} value={[kind]} deselectable={false}
+                  onValueChange={values => setKind(values[0] ?? 'all')} className="dir-filters">
+                  <Toggle className="dir-filter" value="all">{t('全部', 'All')}</Toggle>
+                  <Toggle className="dir-filter" value="human">{t('真人', 'People')}</Toggle>
+                  <Toggle className="dir-filter" value="agent">{t('助手', 'Assistants')}</Toggle>
+                </ToggleGroup>
+              </div>
+              <Contacts directory={props} rooms={rooms} query={query} kind={kind} />
+            </>
+          )}
+        </TabsPanel>
+        <TabsPanel value="invites">
+          <LoadNotice {...invitations} />
+          {invitations.data && <LoadNotice {...contacts} />}
+          {invitations.data && contacts.data && <Invitations directory={props} {...list} />}
         </TabsPanel>
       </Tabs>
     </section>
   )
 }
 
-const statuses: Record<string, string> = {
-  pending: '等待接受', accepted: '已接受', rejected: '已拒绝', declined: '已拒绝',
-  cancelled: '已取消', canceled: '已取消', expired: '已过期',
+function Contacts({ directory, rooms, query, kind }: {
+  directory: DirectoryProps
+  rooms: Conversation[]
+  query: string
+  kind: string
+}) {
+  const { post, busy, error } = usePost(directory)
+  const [opening, setOpening] = useState('')
+  const contacts = directory.people.filter(person => person.id !== directory.user.id)
+  const visible = contacts.filter(person => (kind === 'all' || person.kind === kind) && matches(identity(person, directory), query))
+
+  function direct(peerId: string) {
+    const existing = rooms.find(room => room.kind === 'direct' && room.members.some(person => person.id === peerId))
+    if (existing) return directory.openRoom(existing.id)
+    setOpening(peerId)
+    return post<Conversation>('/api/conversations', { kind: 'direct', peerId }, room => directory.openRoom(room.id))
+  }
+
+  if (!visible.length) return (
+    <p className="dir-note dir-empty" role="status">
+      {contacts.length ? t('没有匹配的联系人', 'No matching contacts.') : t('暂无联系人', 'No contacts yet.')}
+    </p>
+  )
+  return (
+    <>
+      <ActionError error={error} />
+      {visible.map(person => person.kind === 'human' ? (
+        <Button key={person.id} variant="plain" className="dir-row dir-link" onClick={() => direct(person.id)}
+          disabled={busy} focusableWhenDisabled>
+          <Person person={person} directory={directory} />
+          <span className="dir-action"><MessageCircle aria-hidden="true" size={16} />
+            {busy && opening === person.id ? t('正在打开…', 'Opening…') : t('发起私聊', 'Chat')}
+          </span>
+        </Button>
+      ) : (
+        <div key={person.id} className="dir-row"><Person person={person} directory={directory} /></div>
+      ))}
+    </>
+  )
 }
 
 function timeLabel(timestamp: number) {
   const date = new Date(timestamp)
-  if (date.toDateString() === new Date().toDateString()) {
-    return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+  const now = new Date()
+  if (date.toDateString() === now.toDateString()) {
+    return date.toLocaleTimeString(getLocale(), { hour: '2-digit', minute: '2-digit' })
   }
-  return date.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' })
+  return date.toLocaleDateString(getLocale(), {
+    month: 'short', day: 'numeric', year: date.getFullYear() === now.getFullYear() ? undefined : 'numeric',
+  })
 }

@@ -1,20 +1,14 @@
 .dir-proposal {
   display: grid;
-  gap: 14px;
-  max-width: 540px;
-  padding: 18px;
-  margin-block: 16px;
-  background: var(--panel, #fffefa);
-  border: 1px solid var(--line, #e4ded6);
-  border-radius: 18px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s4);
+  max-width: 544px;
+  padding: var(--card-pad);
+  margin-block: var(--s4);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--card-radius);
 }
 
-.dir-proposal .dir-row { margin-top: 8px; }
-.dir-proposal small { color: var(--muted, #6b6259); }
-.dir-proposal p.dir-message {
-  margin-block: 6px;
-  padding: 12px 14px;
-  background: var(--dir-tint);
-  border-radius: 12px;
-  white-space: pre-wrap;
-}
+.dir-proposal small { color: var(--muted); }
+.dir-proposal .dir-row { margin-block-start: var(--s1); }
