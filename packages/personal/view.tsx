@@ -1,21 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { Capacitor } from '@capacitor/core'
-import { Button } from '@ui-sdk/react/button'
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
-import { ArrowUpRight, Bell, BookOpen, CalendarPlus, Check, Clock3, ListChecks, ListPlus, PencilLine, Plus, Smartphone } from 'lucide-react'
 import { jsonPost, type ViewProps } from '../contracts/index.ts'
-import { Confirm, deviceZone, EditorForm, editorNames, ProfileForm, refOf, stamp, type Action, type Editor, type Send } from './forms.tsx'
+import { Button } from '../ui/controls'
+import { getLocale, t } from '../ui/i18n'
+import { ArrowUpRight, Bell, BookOpen, CalendarPlus, Check, Clock3, ListChecks, ListPlus, PencilLine, Plus, RefreshCw, Smartphone } from '../ui/icons'
+import { Confirm, EditorForm, ProfileForm, refOf, type Action, type Editor, type Send } from './forms.tsx'
 import { GoalPreview, GoalSteps } from './goals.tsx'
-import { activeRun, frequencies, modes, openCard, receiptTimeout, type Card, type Dashboard, type Entry, type Execution, type PendingCard, type Plan, type Ref } from './types.ts'
+import { destination, deviceZone, editorNames, feedback, frequencyNames, modeNames, receiptLabel, stamp, statusName, wallTime } from './labels.tsx'
+import { activeRun, openCard, receiptTimeout, type Card, type Dashboard, type Entry, type Execution, type PendingCard, type Plan, type Ref } from './types.ts'
 import './personal.css'
 
-const stateNames = {
-  pending: '待确认', waiting: '等待设备', writing: '等待设备回执', unknown: '结果待核对',
-  done: '已完成', rejected: '已拒绝', expired: '已过期', cancelled: '已取消',
-  active: '进行中', paused: '已暂停', completed: '已完成', failed: '失败', running: '执行中',
-  queued: '排队中', succeeded: '已完成', delivered: '已送达', muted: '仅应用内',
-}
-const tabs = { profile: '偏好', memory: '记忆', skill: '技能', plan: '任务', calendar: '日历' }
 const actions = { memory: BookOpen, plan: ListPlus, calendar: CalendarPlus, skill: Plus }
 const quick = Object.keys(actions) as (keyof typeof actions)[]
 const uniqueId = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')
@@ -25,7 +20,10 @@ function usePersonal<T>(props: ViewProps, path: string) {
   const [error, setError] = useState('')
   const [reload, setReload] = useState(0)
   const { api, revision } = props
-  const retry = () => setReload(n => n + 1)
+  const retry = () => {
+    setError('')
+    setReload(n => n + 1)
+  }
   const last = useRef<{ payload: string; requestId: string } | null>(null)
   useEffect(() => {
     let live = true
@@ -33,13 +31,15 @@ function usePersonal<T>(props: ViewProps, path: string) {
       if (!live) return
       setResult(data)
       setError('')
-    }).catch(err => { if (live) setError(err.message || '暂时无法加载，请重试') })
+    }).catch(err => {
+      if (live) setError(err instanceof Error && err.message ? err.message : '暂时无法连接服务，请检查网络后重试')
+    })
     return () => { live = false }
   }, [path, api, revision, reload])
 
-  const send: Send = async (cmd: Action, success, explicitId) => {
+  const send: Send = async (cmd: Action, success, options) => {
     const payload = JSON.stringify(cmd)
-    const requestId = explicitId ?? (last.current?.payload === payload ? last.current.requestId : uniqueId())
+    const requestId = options?.requestId ?? (last.current?.payload === payload ? last.current.requestId : uniqueId())
     last.current = { payload, requestId }
     try {
       const ref = await api<Ref>('/api/personal', jsonPost({ ...cmd, requestId }))
@@ -48,7 +48,9 @@ function usePersonal<T>(props: ViewProps, path: string) {
       props.refresh()
       return ref
     } catch (err) {
-      props.toast(err instanceof Error ? err.message : '操作未完成，请重试')
+      const message = err instanceof Error && err.message ? err.message : '操作未完成，请重试'
+      if (options?.onError) options.onError(message)
+      else props.toast(feedback(message))
     } finally {
       retry()
     }
@@ -58,11 +60,13 @@ function usePersonal<T>(props: ViewProps, path: string) {
 
 function SourceLink({ item, view }: { item: Entry; view: ViewProps }) {
   const { source } = item
-  const from = { chat: '私人对话', settings: '我的设置', automatic: '私人对话自动提取' }[source.via]
+  const from = {
+    chat: t('私人对话', 'Private chat'), settings: t('我的设置', 'My settings'), automatic: t('私人对话自动提取', 'Saved from private chat'),
+  }[source.via]
   return <div className="personal-source">
-    <span>来源 · {from} · {stamp(source.at)}</span>
-    {source.messageId && <Button title={source.messageId} onClick={() => view.openRoom(source.roomId)}>
-      查看对话<ArrowUpRight size={15} />
+    <span>{t('来源', 'Source')} · {from} · {stamp(source.at)}</span>
+    {source.messageId && <Button variant="ghost" onClick={() => view.openRoom(source.roomId)}>
+      {t('查看对话', 'View chat')}<ArrowUpRight size={16} />
     </Button>}
   </div>
 }
@@ -89,7 +93,8 @@ function CalendarDevice({ card, view, send }: { card: Card; view: ViewProps; sen
   const { event } = card
   async function receipt(device: string, target: Ref, value?: string) {
     const outcome = await send({ action: 'receipt', device, target, receipt: value },
-      value ? '已写入手机日历' : '请核对手机日历', (value ? 'receipt:' : 'unknown:') + device)
+      value ? t('已写入手机日历', 'Added to your phone calendar') : t('请核对手机日历', 'Check your phone calendar'),
+      { requestId: (value ? 'receipt:' : 'unknown:') + device })
     if (outcome) {
       cached.current = null
       localStorage.removeItem(key)
@@ -110,30 +115,36 @@ function CalendarDevice({ card, view, send }: { card: Card; view: ViewProps; sen
           localStorage.setItem(key, value)
         }
       } catch (error) {
-        view.toast(error instanceof Error ? error.message : '设备未返回结果')
+        view.toast(error instanceof Error ? feedback(error.message) : t('设备未返回结果', 'No response from the device'))
       }
       await receipt(device, claim, value)
     }
     setBusy(false)
   }
   if (card.state === 'waiting') return <div className="personal-row">
-    {native ? <Button className="personal-primary" data-agent-confirm="写入 Vivian 本机日历" disabled={busy} onClick={write}>
-      <Smartphone size={17} />写入本机日历
-    </Button> : <p>请在 Android 手机上打开此卡片，写入本机日历。</p>}
-    <Button onClick={() => send({ action: 'cancelCard', target }, '已取消日历操作')}>取消写入</Button>
+    {native ? <Button variant="primary" data-agent-confirm={t('写入 Vivian 本机日历', 'Write to the local Vivian calendar')} disabled={busy} onClick={write}>
+      <Smartphone size={16} />{busy ? t('正在写入…', 'Adding…') : t('写入本机日历', 'Add to this phone')}
+    </Button> : <p>{t('请在 Android 手机上打开此卡片，写入本机日历。', 'Open this card on your Android phone to add the event.')}</p>}
+    {!busy && <Confirm label={t('取消写入', 'Cancel request')} title={t('取消写入「' + event.title + '」', 'Cancel the request for “' + event.title + '”')}
+      description={t('取消后，如需写入日历，请重新创建并确认日程。', 'To add the event later, create and approve a new request.')}
+      submit={() => send({ action: 'cancelCard', target }, t('已取消日历操作', 'Calendar request cancelled'))} />}
   </div>
   if (!pending && card.state !== 'unknown') return null
   const local = cached.current ?? localStorage.getItem(key)
-  if (local && card.device) {
+  if (local && card.device && !busy) {
     const claim = { id: card.id, version: card.claimVersion ?? target.version }
-    return <Button onClick={() => receipt(card.device!, claim, local)}>重新提交设备回执</Button>
+    return <Button onClick={() => receipt(card.device!, claim, local)}>{t('重新提交设备回执', 'Resend device receipt')}</Button>
   }
-  if (busy || (pending && !check)) return <p>请等待设备回执。若连接中断，一分钟后可核对结果。</p>
+  if (busy || (pending && !check)) return <p role="status">{t('请等待设备回执。若连接中断，一分钟后可核对结果。', 'Waiting for the phone. If disconnected, check the result after one minute.')}</p>
   return <>
-    <p>请先在手机日历中核对，避免重复写入。</p>
+    <p>{t('请先在手机日历中核对，避免重复写入。', 'Check your phone calendar first to avoid adding the event twice.')}</p>
     <div className="personal-row">
-      <Button data-agent-confirm="核对完成" onClick={() => send({ action: 'verify', target, written: true })}>已找到日程</Button>
-      <Button data-agent-confirm="核对后取消" onClick={() => send({ action: 'verify', target, written: false })}>未写入，取消操作</Button>
+      <Button data-agent-confirm={t('核对完成', 'Confirm the event exists')} onClick={() => send({ action: 'verify', target, written: true }, t('已核对日程', 'Event verified'))}>
+        {t('已找到日程', 'I found the event')}
+      </Button>
+      <Button data-agent-confirm={t('核对后取消', 'Cancel after verification')} onClick={() => send({ action: 'verify', target, written: false }, t('已取消日历操作', 'Calendar request cancelled'))}>
+        {t('未写入，取消操作', 'Event missing, cancel request')}
+      </Button>
     </div>
   </>
 }
@@ -143,53 +154,69 @@ function Approval({ card, view, send, edit, data }: {
 }) {
   const target = refOf(card)
   const previous = card.kind === 'memory' && data?.memories.find(m => m.id === card.previous?.id)
-  const decision = card.kind === 'goal' ? (card.previous ? '确认修改' : '接受目标') : undefined
-  return <article className="personal-card">
+  const decision = card.kind === 'goal' ? (card.previous ? t('确认修改', 'Approve changes') : t('接受目标', 'Accept goal')) : undefined
+  const name = editorNames()[card.kind]
+  const title = name.charAt(0).toUpperCase() + name.slice(1)
+  return <article className="personal-card" data-pending={openCard(card)}>
     <div className="personal-row personal-between">
-      <h3>{editorNames[card.kind]} · {stateNames[card.state]}</h3>
+      <h3>{title} · {statusName(card.state)}</h3>
       {edit && card.kind === 'calendar' && ['pending', 'waiting'].includes(card.state) &&
-        <Button onClick={() => edit({ type: 'calendar', item: card })}>修改日程</Button>}
+        <Button variant="ghost" onClick={() => edit({ type: 'calendar', item: card })}><PencilLine size={16} />{t('修改日程', 'Edit event')}</Button>}
     </div>
     {card.kind === 'calendar' && <>
       <strong>{card.event.title}</strong>
-      <p>Vivian 本机日历 · {deviceZone()}<br />{stamp(card.event.start)} 至 {stamp(card.event.end)}</p>
-      {card.event.location && <p>地点 · {card.event.location}</p>}
-      {card.receipt && <p>回执 · {card.receipt}</p>}
+      <p>{t('Vivian 本机日历', 'Local Vivian calendar')} · {deviceZone()}<br />{stamp(card.event.start)} – {stamp(card.event.end)}</p>
+      {card.event.location && <p>{t('地点', 'Location')} · {card.event.location}</p>}
+      {card.receipt && <p>{t('回执', 'Receipt')} · {receiptLabel(card.receipt)}</p>}
       <CalendarDevice {...{ card, view, send }} />
     </>}
     {card.kind === 'memory' && card.text && <>
       <strong>{card.text}</strong>
-      {previous || card.replaces ? <p>确认后替换「{previous ? previous.text : card.replaces}」</p> :
-        <p>{card.previous ? '确认后替换原记忆' : '允许助手在今后的私人对话中使用这条记忆吗？'}</p>}
+      {previous || card.replaces ? <p>{t('确认后替换「', 'Approval replaces “')}{previous ? previous.text : card.replaces}{t('」', '”')}</p> :
+        <p>{card.previous ? t('确认后替换原记忆', 'Approval replaces the previous memory.') : t('允许助手在今后的私人对话中使用这条记忆吗？', 'Allow your assistant to use this memory in future private chats?')}</p>}
     </>}
-    {card.kind === 'skill' && <><strong>{card.skill.name}</strong><p>{card.skill.instructions}</p></>}
+    {card.kind === 'skill' && <>
+      <strong>{card.skill.name}</strong><p className="personal-text">{card.skill.instructions}</p>
+      <p>{t('使用能力 · 整理与分析资料', 'Capabilities · Organize and analyze information')}</p>
+    </>}
     {card.kind === 'goal' && <GoalPreview card={card} />}
     {card.kind === 'plan' && <>
       <strong>{card.plan.text}</strong>
-      <p>{modes[card.plan.mode]} · {frequencies[card.plan.repeat]} · {card.plan.start.replace('T', ' ')} · {card.plan.zone}</p>
-      {card.plan.condition && <p>{card.plan.condition}</p>}
-      {card.plan.end && <p>截止至 {card.plan.end.replace('T', ' ')}</p>}
-      <p>结果送到原私人对话</p>
+      <p>{modeNames()[card.plan.mode]} · {frequencyNames()[card.plan.repeat]} · {wallTime(card.plan.start)} · {card.plan.zone}</p>
+      {card.plan.condition && <p>{t('首次满足时通知', 'Notify on first match')} · {card.plan.condition}</p>}
+      {card.plan.end && <p>{t('截止', 'Deadline')} · {wallTime(card.plan.end)}</p>}
+      {card.plan.skillId && <p>{t('使用技能', 'Skill')} · {data?.skills.find(s => s.id === card.plan.skillId)?.name ?? t('个人技能', 'Personal skill')}</p>}
+      {card.plan.memoryId && <p>{t('依赖记忆', 'Memory')} · {data?.memories.find(m => m.id === card.plan.memoryId)?.text ?? t('个人记忆', 'Personal memory')}</p>}
+      <p>{t('结果送到原私人对话', 'Results go to the original private chat.')}</p>
     </>}
     {card.state === 'pending' && <>
-      <p>请于 {stamp(card.expires)} 前决定</p>
+      <p>{t('请于 ' + stamp(card.expires) + ' 前决定', 'Decide by ' + stamp(card.expires))}</p>
       <div className="personal-row">
-        <Button className="personal-primary" data-agent-confirm={decision ?? '同意' + editorNames[card.kind]}
-          onClick={() => send({ action: 'approve', target }, card.kind === 'calendar' ? '已确认，等待手机写入' : '已确认')}>
-          <Check size={16} />{decision ?? (card.kind === 'calendar' ? '确认日程' : '确认保存')}
+        <Button variant="primary" data-agent-confirm={decision ?? t('同意' + name, 'Approve ' + name)}
+          onClick={() => send({ action: 'approve', target }, card.kind === 'calendar' ? t('已确认，等待手机写入', 'Approved. Add it on your phone.') : t('已确认', 'Approved'))}>
+          <Check size={16} />{decision ?? (card.kind === 'calendar' ? t('确认日程', 'Approve event') : t('确认保存', 'Approve and save'))}
         </Button>
-        <Button onClick={() => send({ action: 'reject', target }, '已拒绝')}>拒绝</Button>
+        <Button data-agent-confirm={t('拒绝此请求', 'Decline this request')} onClick={() => send({ action: 'reject', target }, t('已拒绝', 'Declined'))}>
+          {t('拒绝', 'Decline')}
+        </Button>
       </div>
     </>}
   </article>
 }
 
+function LoadError({ error, retry, room }: { error: string; retry: () => void; room?: boolean }) {
+  return <div className="personal-row personal-error">
+    <p role="alert">{feedback(error)}</p>
+    <Button onClick={retry}><RefreshCw size={16} />{room ? t('重试加载确认卡', 'Retry approvals') : t('重新加载', 'Reload')}</Button>
+  </div>
+}
+
 function RoomCards({ view, roomId }: { view: ViewProps; roomId: string }) {
   const { result, send, error, retry } = usePersonal<PendingCard[]>(view, '/api/personal/pending?roomId=' + encodeURIComponent(roomId))
-  if (error) return <div className="personal-ui"><Button onClick={retry}>重试加载确认卡</Button></div>
-  if (!result?.length) return null
+  if (!result?.length && !error) return null
   return <div className="personal-ui personal-pending">
-    {result.map(card => <Approval key={card.id} {...{ card, send, view }} />)}
+    {error && <LoadError {...{ error, retry }} room />}
+    {result?.map(card => <Approval key={card.id} {...{ card, send, view }} />)}
   </div>
 }
 
@@ -199,13 +226,15 @@ export function PendingCards(props: ViewProps & { roomId: string }) {
 
 function RunLog({ run, plan, send, view }: { run: Execution; plan: Plan; send: Send; view: ViewProps }) {
   return <div className="personal-log">
-    <p>{stamp(run.scheduled, plan.zone)} · {run.manual ? '手动' : '按计划'} · {stateNames[run.status]}
-      {run.matched !== undefined && (run.matched ? ' · 条件已满足' : ' · 条件未满足')}
-      {run.delivery && ' · ' + (run.delivery === 'pending' ? '等待投递' : stateNames[run.delivery])}</p>
-    {run.result && <div>{run.result}</div>}
-    {run.error && <p>{run.error}</p>}
-    {run.delivery === 'failed' && <Button onClick={() => send({ action: 'retryDelivery', id: run.id })}>重试投递</Button>}
-    {run.messageId && <Button onClick={() => view.openRoom(plan.source.roomId)}>打开结果对话<ArrowUpRight size={15} /></Button>}
+    <p>{stamp(run.scheduled, plan.zone)} · {run.manual ? t('手动', 'Manual') : t('按计划', 'Scheduled')} · {statusName(run.status)}
+      {run.matched !== undefined && (run.matched ? t(' · 条件已满足', ' · Matched') : t(' · 条件未满足', ' · No match'))}
+      {run.delivery && ' · ' + (run.delivery === 'pending' ? t('等待投递', 'Pending delivery') : statusName(run.delivery))}</p>
+    {run.result && <div className="personal-text">{run.result}</div>}
+    {run.error && <p className="personal-warning">{feedback(run.error)}</p>}
+    {run.delivery === 'failed' && <Button onClick={() => send({ action: 'retryDelivery', id: run.id }, t('已重新提交投递', 'Delivery requested again'))}>
+      {t('重试投递', 'Retry delivery')}
+    </Button>}
+    {run.messageId && <Button variant="ghost" onClick={() => view.openRoom(plan.source.roomId)}>{t('打开结果对话', 'View result in chat')}<ArrowUpRight size={16} /></Button>}
   </div>
 }
 
@@ -218,33 +247,42 @@ function PlanRow({ plan, data, view, edit, send }: {
   const ended = ['cancelled', 'completed', 'expired'].includes(plan.status)
   const skill = data.skills.find(s => s.id === plan.skillId)
   const memory = data.memories.find(m => m.id === plan.memoryId)
-  const control = (op: 'pause' | 'resume' | 'run' | 'stop' | 'cancel' | 'delete') => send({ action: 'control', target, op })
+  const control = (op: 'pause' | 'resume' | 'run' | 'stop' | 'cancel' | 'delete') => send({ action: 'control', target, op }, {
+    pause: t('后续执行已暂停', 'Future runs paused'), resume: t('任务已恢复', 'Task resumed'), run: t('已提交执行', 'Run requested'),
+    stop: t('已停止本次执行', 'Run stopped'), cancel: t('任务已取消', 'Task cancelled'), delete: t('任务已删除', 'Task deleted'),
+  }[op])
+  const count = (runs.length - 1).toLocaleString(getLocale())
   return <article className="personal-item">
-    <p className="personal-label">{plan.mode === 'goal' ? editorNames.goal : modes[plan.mode]} · {active ? stateNames[active.status] : stateNames[plan.status]}</p>
+    <p className="personal-label">{plan.mode === 'goal' ? t('分步目标', 'Step-by-step goal') : modeNames()[plan.mode]} · {statusName(plan.status)}
+      {active && ' · ' + statusName(active.status)}</p>
     <h3>{plan.text}</h3>
-    <p>{frequencies[plan.repeat]} · {plan.zone} · {plan.source.messageId ? '原私人话题' : '助手主对话'}</p>
-    {plan.next !== null && <p>{plan.mode === 'goal' ? '下次跟进' : '下次执行'} · {stamp(plan.next, plan.zone)}{plan.status === 'paused' ? '（已暂停）' : ''}</p>}
+    <p>{frequencyNames()[plan.repeat]} · {plan.zone} · {t('送达', 'Delivery')} · {destination(plan.source.messageId)}</p>
+    {plan.next !== null && <p>{plan.mode === 'goal' ? t('下次跟进', 'Next follow-up') : t('下次执行', 'Next run')} · {stamp(plan.next, plan.zone)}</p>}
     {plan.mode === 'goal' && <GoalSteps goal={plan} ended={ended} send={send} />}
-    {plan.condition && <p>首次满足时通知 · {plan.condition}</p>}
-    {plan.end && <p>截止 · {plan.end.replace('T', ' ')}</p>}
-    {plan.skillId && <p>使用技能 · {skill?.name ?? '已删除'}</p>}
-    {plan.memoryId && <p>依赖记忆 · {memory?.text ?? '已删除'}</p>}
-    {plan.reason && <p className="personal-label">{plan.reason}</p>}
+    {plan.condition && <p>{t('首次满足时通知', 'Notify on first match')} · {plan.condition}</p>}
+    {plan.end && <p>{t('截止', 'Deadline')} · {wallTime(plan.end)}</p>}
+    {plan.skillId && <p>{t('使用技能', 'Skill')} · {skill?.name ?? t('已删除', 'Deleted')}{skill && !skill.enabled && t('（已停用）', ' (disabled)')}</p>}
+    {plan.memoryId && <p>{t('依赖记忆', 'Memory')} · {memory?.text ?? t('已删除', 'Deleted')}</p>}
+    {plan.reason && <p className="personal-warning">{feedback(plan.reason)}</p>}
     <SourceLink item={plan} view={view} />
     <div className="personal-row">
       {!ended && <>
-        {active ? <Button onClick={() => control('stop')}>停止本次</Button> :
-          <Button data-agent-confirm="立即执行任务" onClick={() => control('run')}>立即执行</Button>}
-        {plan.status === 'active' ? <Button onClick={() => control('pause')}>暂停</Button> :
-          <Button onClick={() => control('resume')}>恢复</Button>}
+        {active ? <Confirm label={t('停止本次', 'Stop run')} title={t('停止本次执行「' + plan.text + '」', 'Stop the current run of “' + plan.text + '”')}
+          description={t('停止当前执行。后续计划可单独暂停或取消。', 'Stops this run. You can pause or cancel future runs separately.')} submit={() => control('stop')} /> :
+          <Button data-agent-confirm={t('立即执行任务', 'Start a run now')} onClick={() => control('run')}>{t('立即执行', 'Run now')}</Button>}
+        {plan.status === 'active' ? <Button onClick={() => control('pause')}>{t('暂停', 'Pause')}</Button> :
+          <Button data-agent-confirm={t('恢复任务', 'Resume task')} onClick={() => control('resume')}>{t('恢复', 'Resume')}</Button>}
       </>}
-      {plan.mode === 'goal' ? !ended && <Button onClick={() => edit({ type: 'goal', item: plan })}>修改剩余计划</Button> :
-        plan.status !== 'cancelled' && <Button onClick={() => edit({ type: 'plan', item: plan })}>修改计划</Button>}
-      {ended ? <Confirm label="删除" title={'删除任务「' + plan.text + '」'} description="删除计划和执行记录，已发送的消息保留。" submit={() => control('delete')} /> :
-        <Confirm label="取消任务" title={'取消任务「' + plan.text + '」'} description="停止本次执行与后续提醒，已送达的结果保留。" submit={() => control('cancel')} />}
+      {plan.mode === 'goal' ? !ended && <Button onClick={() => edit({ type: 'goal', item: plan })}>{t('修改剩余计划', 'Edit remaining steps')}</Button> :
+        plan.status !== 'cancelled' && <Button onClick={() => edit({ type: 'plan', item: plan })}>{t('修改计划', 'Edit schedule')}</Button>}
+      {ended ? <Confirm label={t('删除', 'Delete')} title={t('删除任务「' + plan.text + '」', 'Delete task “' + plan.text + '”')}
+        description={t('删除计划和执行记录，已发送的消息保留。', 'Deletes the schedule and run history. Delivered messages stay in chat.')} submit={() => control('delete')} /> :
+        <Confirm label={t('取消任务', 'Cancel task')} title={t('取消任务「' + plan.text + '」', 'Cancel task “' + plan.text + '”')}
+          description={t('停止本次执行与后续提醒，已送达的结果保留。', 'Stops the current run and future reminders. You keep delivered results.')} submit={() => control('cancel')} />}
     </div>
+    {active && !ended && <p>{t('暂停只影响后续执行。', 'Pausing only affects future runs.')}</p>}
     {runs[0] && <RunLog run={runs[0]} {...{ plan, send, view }} />}
-    {runs.length > 1 && <details><summary>更早的执行记录（{runs.length - 1}）</summary>
+    {runs.length > 1 && <details><summary>{t('更早的执行记录（' + count + '）', 'Earlier runs (' + count + ')')}</summary>
       {runs.slice(1).map(run => <RunLog key={run.id} {...{ run, plan, send, view }} />)}
     </details>}
   </article>
@@ -254,81 +292,87 @@ function Workspace({ view, section }: { view: ViewProps; section: 'me' | 'tasks'
   const { result: data, error, retry, send } = usePersonal<Dashboard>(view, '/api/personal')
   const [tab, setTab] = useState<string>(section === 'tasks' ? 'plan' : 'profile')
   const [editor, edit] = useState<Editor>()
-  const launch = (e: Editor) => { edit(e); setTab(e.type === 'goal' ? 'plan' : e.type) }
-  const pending = data?.cards.filter(openCard) ?? []
+  const tabs = { profile: t('偏好', 'Profile'), memory: t('记忆', 'Memory'), skill: t('技能', 'Skills'), plan: t('任务', 'Tasks'), calendar: t('日历', 'Calendar') }
+  const names = editorNames()
+  const pending = data?.cards.filter(card => openCard(card) && (tab === 'profile' || tab === card.kind || (tab === 'plan' && card.kind === 'goal'))) ?? []
+  const history = data?.cards.filter(card => card.kind !== 'calendar' && !openCard(card)) ?? []
+  const events = data?.cards.filter(card => card.kind === 'calendar' && !openCard(card)) ?? []
   return <div className="personal-ui personal-view">
     <div className="personal-inner">
       <header className="personal-heading">
-        <h2>{section === 'me' ? '我的助手' : '我的任务'}</h2>
+        <h2>{section === 'me' ? t('我的助手', 'My assistant') : t('我的任务', 'My tasks')}</h2>
         <p>{section === 'me' ? view.user.name + ' · ' + view.user.email : view.profile.assistant + ' · ' + deviceZone()}</p>
       </header>
-      {error && <div className="personal-row"><p>{error}</p><Button onClick={retry}>重新加载</Button></div>}
-      {!data && !error && <p>正在加载…</p>}
+      {error && <LoadError {...{ error, retry }} />}
+      {!data && !error && <p role="status">{t('正在加载…', 'Loading…')}</p>}
       {data && <>
         <div className="personal-quick">
           {quick.map(type => {
             const Icon = actions[type]
-            return <Button key={type} onClick={() => launch({ type })}><Icon size={19} />新建{editorNames[type]}</Button>
+            return <Button key={type} onClick={() => edit({ type })}><Icon size={20} />{t('新建' + names[type], 'New ' + names[type])}</Button>
           })}
         </div>
-        {editor && <EditorForm key={editor.type + ':' + editor.item?.id} edit={editor} data={data} send={send} close={() => edit(undefined)} />}
-        {pending.length > 0 && <div className="personal-stack">
-          <h3><Bell size={18} />待处理</h3>
-          {pending.map(card => <Approval key={card.id} {...{ card, view, send, data }} edit={launch} />)}
-        </div>}
         <Tabs value={tab} onValueChange={value => value && setTab(value)}>
-          <TabsList aria-label="个人助手设置">
+          <TabsList aria-label={t('个人助手设置', 'Assistant settings')}>
             {Object.entries(tabs).map(([value, name]) => <TabsTab key={value} value={value}>{name}</TabsTab>)}
           </TabsList>
+          {pending.length > 0 && <section className="personal-stack">
+            <h3><Bell size={16} />{t('待处理', 'Needs your attention')}</h3>
+            {pending.map(card => <Approval key={card.id} {...{ card, view, send, data, edit }} />)}
+          </section>}
           <TabsPanel value="profile" keepMounted><ProfileForm {...{ data, send }} /></TabsPanel>
           <TabsPanel value="memory">
-            {!data.memories.length && <p>你保存的偏好会在私人对话中使用。</p>}
+            {!data.memories.length && <p>{t('保存的偏好仅用于你的私人对话。', 'Saved preferences apply only to your private chats.')}</p>}
             {data.memories.map(item => <article key={item.id} className="personal-item">
               <h3>{item.text}</h3>
               <SourceLink {...{ item, view }} />
               <div className="personal-row">
-                <Button onClick={() => launch({ type: 'memory', item })}><PencilLine size={16} />更正</Button>
-                <Confirm title={'忘记「' + item.text + '」'} label="忘记" description="助手将停止调用这条记忆，原对话保留。依赖它的任务会暂停，等你补充条件。"
-                  submit={() => send({ action: 'forget', target: refOf(item) }, '已忘记这条记忆')} />
+                <Button onClick={() => edit({ type: 'memory', item })}><PencilLine size={16} />{t('更正', 'Correct')}</Button>
+                <Confirm title={t('忘记「' + item.text + '」', 'Forget “' + item.text + '”')} label={t('忘记', 'Forget')}
+                  description={t('助手将停止调用这条记忆，原对话保留。依赖它的任务会暂停，等你补充条件。', 'Your assistant will stop using this memory. The original chat stays. Tasks that rely on it will pause until you update their requirements.')}
+                  submit={() => send({ action: 'forget', target: refOf(item) }, t('已忘记这条记忆', 'Memory forgotten'))} />
               </div>
             </article>)}
           </TabsPanel>
           <TabsPanel value="skill">
-            {!data.skills.length && <p>保存常用做法，交给助手在对话和多项任务中使用。</p>}
+            {!data.skills.length && <p>{t('保存常用做法，交给助手在对话和多项任务中使用。', 'Save instructions to reuse across chats and tasks.')}</p>}
             {data.skills.map(item => {
               const plans = data.plans.filter(p => p.skillId === item.id)
               const target = refOf(item)
+              const toggle = () => send({ action: 'toggleSkill', target }, item.enabled ? t('技能已停用', 'Skill disabled') : t('技能已启用', 'Skill enabled'))
               return <article key={item.id} className="personal-item">
                 <h3>{item.name}</h3>
-                <p>整理与分析 · {item.enabled ? '已启用' : '已停用'}</p>
-                <div>{item.instructions}</div>
-                {plans.length > 0 && <p>修改、停用或删除后将暂停关联任务 · {plans.map(p => p.text).join('、')}</p>}
+                <p>{t('整理与分析', 'Organize and analyze')} · {item.enabled ? t('已启用', 'Enabled') : t('已停用', 'Disabled')}</p>
+                <div className="personal-text">{item.instructions}</div>
+                {plans.length > 0 && <p className="personal-warning">{t('修改、停用或删除后将暂停关联任务', 'Editing, disabling or deleting pauses linked tasks')} · {plans.map(p => p.text).join(t('、', ', '))}</p>}
                 <div className="personal-row">
-                  <Button onClick={() => launch({ type: 'skill', item })}>修改技能</Button>
-                  <Button onClick={() => send({ action: 'toggleSkill', target })}>{item.enabled ? '停用' : '启用'}</Button>
-                  <Confirm label="删除" title={'删除技能「' + item.name + '」'} description="删除后需要为关联任务更换技能。"
-                    submit={() => send({ action: 'deleteSkill', target })} />
+                  <Button onClick={() => edit({ type: 'skill', item })}>{t('修改技能', 'Edit skill')}</Button>
+                  {item.enabled && plans.length > 0 ? <Confirm label={t('停用', 'Disable')} title={t('停用技能「' + item.name + '」', 'Disable skill “' + item.name + '”')}
+                    description={t('关联任务会暂停，重新启用技能后可逐一恢复任务。', 'Linked tasks will pause. You can resume them individually after enabling the skill.')} submit={toggle} /> :
+                    <Button data-agent-confirm={t('更改技能启用状态', 'Change skill status')} onClick={toggle}>{item.enabled ? t('停用', 'Disable') : t('启用', 'Enable')}</Button>}
+                  <Confirm label={t('删除', 'Delete')} title={t('删除技能「' + item.name + '」', 'Delete skill “' + item.name + '”')}
+                    description={t('删除后需要为关联任务更换技能。', 'Linked tasks will need a replacement skill.')}
+                    submit={() => send({ action: 'deleteSkill', target }, t('技能已删除', 'Skill deleted'))} />
                 </div>
               </article>
             })}
           </TabsPanel>
           <TabsPanel value="plan">
-            <Button className="personal-new-goal" onClick={() => launch({ type: 'goal' })}><ListChecks size={18} />新建分步目标</Button>
-            {!data.plans.length && <p>新建任务后，可以在这里查看下次执行时间和每次结果。</p>}
-            {data.plans.map(plan => <PlanRow key={plan.id} {...{ plan, view, data, send }} edit={launch} />)}
+            <Button className="personal-new-goal" onClick={() => edit({ type: 'goal' })}><ListChecks size={20} />{t('新建分步目标', 'New step-by-step goal')}</Button>
+            {!data.plans.length && <p>{t('新建任务后，可以在这里查看下次执行时间和每次结果。', 'Create a task to see its next run and past results here.')}</p>}
+            {data.plans.map(plan => <PlanRow key={plan.id} {...{ plan, view, data, send, edit }} />)}
           </TabsPanel>
           <TabsPanel value="calendar">
-            {!data.cards.some(c => c.kind === 'calendar') && <p>创建日程并确认后，可在 Android 手机写入日历。</p>}
-            <div className="personal-stack">
-              {data.cards.filter(c => c.kind === 'calendar' && !openCard(c)).map(card => <Approval key={card.id} {...{ card, view, send }} />)}
-            </div>
+            {!events.length && !pending.length && <p>{t('创建日程并确认后，可在 Android 手机写入日历。', 'Create and approve an event, then add it to your calendar on Android.')}</p>}
+            {events.map(card => <Approval key={card.id} {...{ card, view, send }} />)}
           </TabsPanel>
         </Tabs>
-        {data.cards.some(c => c.kind !== 'calendar' && !openCard(c)) && <details>
-          <summary><Clock3 size={15} /> 确认记录</summary>
-          {data.cards.filter(c => c.kind !== 'calendar' && !openCard(c)).map(card =>
-            <p key={card.id}>{stamp(card.updated)} · {editorNames[card.kind]} · {stateNames[card.state]}</p>)}
+        {history.length > 0 && <details>
+          <summary><Clock3 size={16} /> {t('确认记录', 'Approval history')}</summary>
+          {history.map(card => <p key={card.id}>{stamp(card.updated)} · {names[card.kind]} · {statusName(card.state)}</p>)}
         </details>}
+        {editor && <EditorForm key={editor.type + ':' + editor.item?.id} edit={editor} data={data} send={send}
+          saved={() => setTab(editor.type === 'goal' ? 'plan' : editor.type)} close={() => edit(undefined)} />}
       </>}
     </div>
   </div>

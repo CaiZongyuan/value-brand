@@ -5,6 +5,7 @@ import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { jsonPost, type Api, type ViewProps } from '../../contracts/index.ts'
 import { createChat } from '../../messaging/index.ts'
+import { setLocale } from '../../ui/i18n'
 import type { Dashboard, Ref } from '../types.ts'
 import PersonalView, { PendingCards } from '../view.tsx'
 import { alice, host } from './host.ts'
@@ -49,6 +50,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  setLocale('zh-CN')
   vi.restoreAllMocks()
   h.personal.close()
   h.services.chat.close()
@@ -115,16 +117,145 @@ test('agent sees settings and direct creation controls, keyboard edits, sync pre
   expect(result.ok, result.error?.message).toBe(true)
   ui.rerender(<PersonalView {...view} revision={1} section="me" />)
   for (const name of ['自动记住长期偏好', '主动发送任务结果', '免打扰时段']) {
-    const toggle = screen.getByRole('switch', { name })
+    const toggle = screen.getByRole('checkbox', { name })
     toggle.focus()
     const checked = toggle.getAttribute('aria-checked')
     await user.keyboard(' ')
     expect(toggle.getAttribute('aria-checked')).not.toBe(checked)
   }
   expect(screen.getByLabelText<HTMLInputElement>('助手名称').value).toBe('小维')
+  expect((await dashboard()).profile.autoMemory).toBe(true)
+  expect(screen.getByText('有未保存的修改')).toBeTruthy()
+  expect((await agent.act({ steps: [{ ref: '保存偏好', action: 'press' }] })).ok).toBe(false)
   await user.click(button('保存偏好'))
   await waitFor(() => expect(view.toast).toHaveBeenCalledWith('偏好已保存'))
   expect((await dashboard()).profile).toMatchObject({ assistant: '小维', nickname: '小雨姐姐', autoMemory: false })
+})
+
+test('English controls keep drafts and store the same schedule values across a language change', async () => {
+  const page = render(<PersonalView {...view} section="me" />)
+  await user.click(await screen.findByText('新建任务'))
+  await user.type(screen.getByLabelText('提醒内容'), '查京都余票')
+  setLocale('en')
+  page.rerender(<PersonalView {...view} section="me" />)
+  expect(screen.getByLabelText<HTMLTextAreaElement>('Reminder text').value).toBe('查京都余票')
+  expect(screen.getByRole('dialog', { name: 'New task' })).toBeTruthy()
+  const result = await agent.act({ steps: [
+    { ref: 'Task type', action: 'setValue', args: ['Monitor'] },
+    { ref: 'Frequency', action: 'setValue', args: ['Weekly'] },
+  ] })
+  expect(result.ok, result.error?.message).toBe(true)
+  await user.type(screen.getByLabelText('Notify me the first time this is true'), '有两张票')
+  await user.type(screen.getByLabelText('Deadline'), '2099-03-01T18:00')
+  await user.click(button('Save task'))
+  await screen.findByText('Monitor · Active')
+  expect(screen.getByText('查京都余票')).toBeTruthy()
+  expect((await dashboard()).plans[0]).toMatchObject({ text: '查京都余票', mode: 'watch', repeat: 'weekly', condition: '有两张票' })
+})
+
+test('load and save errors are recoverable in place with the original memory and retry id', async () => {
+  setLocale('en')
+  let unavailable = true
+  const requests: string[] = []
+  const unreliable: Api = async (path, init) => {
+    if (init?.body) requests.push(JSON.parse(String(init.body)).requestId)
+    if (unavailable || (init?.body && requests.length === 1)) throw new Error('暂时无法连接服务，请检查网络后重试')
+    return view.api(path, init)
+  }
+  render(<PersonalView {...view} api={unreliable} section="me" />)
+  await screen.findByText('Check your connection and try again.')
+  unavailable = false
+  await user.click(button('Reload'))
+  await user.click(await screen.findByText('New memory'))
+  const field = screen.getByLabelText<HTMLTextAreaElement>('What should your assistant remember?')
+  await user.type(field, 'Quiet exhibitions')
+  await user.click(button('Save memory'))
+  await screen.findByText('Check your connection and try again.')
+  expect(field.value).toBe('Quiet exhibitions')
+  expect((await dashboard()).memories).toHaveLength(0)
+  await user.click(button('Save memory'))
+  await screen.findByText('Quiet exhibitions')
+  expect(requests).toHaveLength(2)
+  expect(requests[0]).toBe(requests[1])
+  expect((await dashboard()).memories).toHaveLength(1)
+})
+
+test('cancel and Escape return to the initiating control and keep the profile draft', async () => {
+  render(<PersonalView {...view} section="me" />)
+  const name = await screen.findByLabelText<HTMLInputElement>('助手名称')
+  await user.clear(name)
+  await user.type(name, '草稿')
+  const trigger = button('新建技能')
+  await user.click(trigger)
+  await user.type(screen.getByLabelText('技能名称'), '取消的技能')
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  await waitFor(() => expect(document.activeElement === trigger).toBe(true))
+  await user.click(trigger)
+  await user.click(button('取消'))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(screen.getByRole('tab', { name: '偏好' }).getAttribute('aria-selected')).toBe('true')
+  expect(name.value).toBe('草稿')
+  expect((await dashboard()).skills).toHaveLength(0)
+})
+
+test('cancelling a calendar request requires confirmation and does not write to the device', async () => {
+  await approvedCalendar()
+  render(<PendingCards {...view} roomId="main:alice" />)
+  const cancel = await screen.findByRole('button', { name: '取消写入「展览」' })
+  await user.click(cancel)
+  await user.click(button('返回'))
+  expect((await dashboard()).cards[0].state).toBe('waiting')
+  await user.click(cancel)
+  await user.click(button('确认取消写入'))
+  await waitFor(async () => expect((await dashboard()).cards[0].state).toBe('cancelled'))
+  expect(view.writeCalendar).not.toHaveBeenCalled()
+})
+
+test('a cross-device update keeps the local profile visible until the user reloads it', async () => {
+  setLocale('en')
+  const page = render(<PersonalView {...view} section="me" />)
+  const name = await screen.findByLabelText<HTMLInputElement>('Assistant name')
+  await user.clear(name)
+  await user.type(name, 'Local draft')
+  const { profile, notifications, version } = await dashboard()
+  await view.api('/api/personal', jsonPost({
+    action: 'settings', requestId: 'elsewhere', version, notifications, profile: { ...profile, assistant: '远端' },
+  }))
+  page.rerender(<PersonalView {...view} revision={1} section="me" />)
+  await screen.findByText(/Preferences changed on another device/)
+  expect(name.value).toBe('Local draft')
+  await user.click(button('Save preferences'))
+  expect((await dashboard()).profile.assistant).toBe('远端')
+  await user.click(button('Reload'))
+  expect(name.value).toBe('远端')
+})
+
+test('keyboard choices submit the selected time zone and linked skill and memory IDs', async () => {
+  const skill = await view.api<Ref>('/api/personal', jsonPost({ action: 'skill', requestId: 'skill', skill: { name: '选展', instructions: '按距离排序' } }))
+  const memory = await view.api<Ref>('/api/personal', jsonPost({ action: 'memory', requestId: 'memory', text: '喜欢安静' }))
+  render(<PersonalView {...view} section="tasks" />)
+  await user.click(await screen.findByText('新建任务'))
+  const reminder = screen.getByRole('radio', { name: '定时提醒' })
+  reminder.focus()
+  await user.keyboard('{ArrowRight}')
+  await user.type(screen.getByLabelText('要助手做什么'), '周末展览')
+  const start = screen.getByLabelText('首次执行')
+  await user.clear(start)
+  await user.type(start, '2099-04-01T12:00')
+  const zone = screen.getByLabelText<HTMLInputElement>('执行时区')
+  await user.clear(zone)
+  await user.type(zone, 'Tokyo')
+  await user.click(await screen.findByRole('option', { name: 'Asia/Tokyo' }))
+  const choose = await agent.act({ steps: [
+    { ref: '使用技能', action: 'setValue', args: ['选展'] },
+    { ref: '依赖记忆', action: 'setValue', args: ['喜欢安静'] },
+  ] })
+  expect(choose.ok, choose.error?.message).toBe(true)
+  await user.click(button('保存任务'))
+  await waitFor(async () => expect((await dashboard()).plans[0]).toMatchObject({
+    mode: 'report', zone: 'Asia/Tokyo', skillId: skill.id, memoryId: memory.id,
+  }))
 })
 
 test('agent can fill a direct memory and requires human confirmation to submit', async () => {
@@ -147,6 +278,26 @@ test('agent can fill a direct memory and requires human confirmation to submit',
   await user.click(button('忘记「喜欢人少的展览」'))
   await user.click(button('确认忘记'))
   await waitFor(async () => expect((await dashboard()).memories).toHaveLength(0))
+})
+
+test('English memory feedback rejects credentials and requires a separate decision for sensitive content', async () => {
+  setLocale('en')
+  render(<PersonalView {...view} section="me" />)
+  await user.click(await screen.findByText('New memory'))
+  const field = screen.getByLabelText('What should your assistant remember?')
+  await user.type(field, 'My password')
+  await user.click(button('Save memory'))
+  await screen.findByText('Remove passwords, verification codes and access credentials.')
+  await user.clear(field)
+  await user.type(field, 'I travel with family')
+  await user.click(button('Save memory'))
+  await screen.findByText('Memory · Needs approval')
+  const approve = () => agent.act({ steps: [{ ref: 'Approve and save', action: 'press' }] })
+  expect((await approve()).ok).toBe(false)
+  expect((await dashboard()).memories).toEqual([])
+  allow = true
+  expect((await approve()).ok).toBe(true)
+  await waitFor(async () => expect((await dashboard()).memories).toMatchObject([{ text: 'I travel with family' }]))
 })
 
 test('manual skill and scheduled task work without model tools', async () => {
