@@ -5,7 +5,7 @@ import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { ArrowUpRight, Bell, BookOpen, CalendarPlus, Check, Clock3, ListPlus, PencilLine, Plus, Smartphone } from 'lucide-react'
 import { jsonPost, type ViewProps } from '../contracts/index.ts'
 import { Confirm, deviceZone, EditorForm, editorNames, ProfileForm, refOf, stamp, type Action, type Editor, type Send } from './forms.tsx'
-import { activeRun, frequencies, modes, openCard, type Card, type Dashboard, type Entry, type Execution, type Plan, type Ref } from './types.ts'
+import { activeRun, frequencies, modes, openCard, receiptTimeout, type Card, type Dashboard, type Entry, type Execution, type Plan, type Ref } from './types.ts'
 import './personal.css'
 
 const stateNames = {
@@ -73,7 +73,7 @@ function CalendarDevice({ card, view, send }: { card: Card; view: ViewProps; sen
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
-  const [check, setCheck] = useState(Date.now() >= card.updated + 60_000)
+  const [check, setCheck] = useState(Date.now() >= card.updated + receiptTimeout)
   const target = refOf(card)
   const key = 'personal-receipt:' + view.user.id + ':' + card.id
   const cached = useRef<string | null>(null)
@@ -81,14 +81,14 @@ function CalendarDevice({ card, view, send }: { card: Card; view: ViewProps; sen
   const native = Capacitor.getPlatform() === 'android'
   useEffect(() => {
     if (!pending) return
-    const timer = setTimeout(() => setCheck(true), Math.max(0, card.updated + 60_000 - Date.now()))
+    const timer = setTimeout(() => setCheck(true), Math.max(0, card.updated + receiptTimeout - Date.now()))
     return () => clearTimeout(timer)
   }, [pending, card.updated])
   if (card.kind !== 'calendar') return null
   const { event } = card
   async function receipt(device: string, target: Ref, value?: string) {
     const outcome = await send({ action: 'receipt', device, target, receipt: value },
-      value ? '已写入手机日历' : '请核对手机日历', 'receipt:' + device)
+      value ? '已写入手机日历' : '请核对手机日历', (value ? 'receipt:' : 'unknown:') + device)
     if (outcome) {
       cached.current = null
       localStorage.removeItem(key)
@@ -96,12 +96,14 @@ function CalendarDevice({ card, view, send }: { card: Card; view: ViewProps; sen
   }
   async function write() {
     const device = uniqueId()
+    const validUntil = Math.min(card.expires, Date.now() + receiptTimeout)
     setBusy(true)
     const claim = await send({ action: 'claim', device, target })
-    if (claim && mounted.current && Date.now() < card.expires) {
+    if (claim && mounted.current && Date.now() < validUntil) {
       let value: string | undefined
       try {
-        value = (await view.writeCalendar(Object.assign({}, event, { expires: card.expires }))).trim() || undefined
+        const appointment = { ...event, expires: card.expires }
+        value = (await view.writeCalendar(appointment)).trim() || undefined
         if (value) {
           cached.current = value
           localStorage.setItem(key, value)
@@ -121,7 +123,10 @@ function CalendarDevice({ card, view, send }: { card: Card; view: ViewProps; sen
   </div>
   if (!pending && card.state !== 'unknown') return null
   const local = cached.current ?? localStorage.getItem(key)
-  if (pending && local && card.device) return <Button onClick={() => receipt(card.device!, target, local)}>重新提交设备回执</Button>
+  if (local && card.device) {
+    const claim = { id: card.id, version: card.claimVersion ?? target.version }
+    return <Button onClick={() => receipt(card.device!, claim, local)}>重新提交设备回执</Button>
+  }
   if (busy || (pending && !check)) return <p>请等待设备回执。若连接中断，一分钟后可核对结果。</p>
   return <>
     <p>请先在手机日历中核对，避免重复写入。</p>

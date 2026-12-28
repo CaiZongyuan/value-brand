@@ -1,4 +1,4 @@
-import type { CalendarEvent, Profile } from '../contracts/index.ts'
+import type { CalendarEvent, Profile, Role } from '../contracts/index.ts'
 
 export type Source = { roomId: string; messageId?: string; at: number; via: 'settings' | 'chat' | 'automatic' }
 export type Ref = { id: string; version: number }
@@ -29,6 +29,7 @@ export type Plan = Entry & PlanInput & {
   status: 'active' | 'paused' | 'completed' | 'cancelled' | 'expired' | 'failed'
   next: number | null
   deadline?: number
+  inputVersion?: number
   skillVersion?: number
   reason?: string
   matched?: boolean
@@ -42,14 +43,18 @@ export type Card = Entry & Proposal & {
   state: 'pending' | 'rejected' | 'expired' | 'waiting' | 'writing' | 'unknown' | 'done' | 'cancelled'
   expires: number
   device?: string
+  claimVersion?: number
   receipt?: string
   approvedAt?: number
 }
+export const receiptTimeout = 60_000
 export type Execution = {
   id: string
   requestId?: string
   planId: string
   planVersion: number
+  role?: Role
+  memoryIds?: string[]
   scheduled: number
   manual: boolean
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'expired'
