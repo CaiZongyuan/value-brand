@@ -1,0 +1,160 @@
+const { app, BrowserWindow, ipcMain, net, Notification, protocol, safeStorage, session, shell } = require('electron')
+const { existsSync, readFileSync, renameSync, rmSync, writeFileSync } = require('node:fs')
+const path = require('node:path')
+const { pathToFileURL } = require('node:url')
+
+const entry = 'app://localhost/index.html'
+const web = app.isPackaged ? path.join(__dirname, 'web')
+  : path.resolve(process.env.VALUE_BRAND_WEB_DIST || path.join(__dirname, '../web/dist'))
+const notices = new Map()
+let mainWindow
+
+app.setName(app.isPackaged ? 'Vivian' : 'Vivian Development')
+if (!app.commandLine.hasSwitch('user-data-dir')) app.setPath('userData', path.join(app.getPath('appData'), app.name))
+if (process.platform === 'win32') app.setAppUserModelId(process.execPath)
+protocol.registerSchemesAsPrivileged([{
+  scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+}])
+
+async function loadAsset(request) {
+  const url = new URL(request.url)
+  if (url.host !== 'localhost' || request.method !== 'GET') return new Response(null, { status: 403 })
+  let name
+  try {
+    name = decodeURIComponent(url.pathname.slice(1))
+  } catch {
+    return new Response(null, { status: 400 })
+  }
+  const parts = name.split('/')
+  if (parts.some(part => !part || part.startsWith('.') || /[\\:\0]/.test(part))) {
+    return new Response(null, { status: 403 })
+  }
+  const response = await net.fetch(pathToFileURL(path.join(web, ...parts)).href)
+  const dev = app.isPackaged ? '' : ' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*'
+  const headers = new Headers(response.headers)
+  headers.set('Content-Security-Policy', [
+    "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob: https:",
+    "connect-src 'self' blob: https: wss:" + dev, "object-src 'none'", "frame-src 'none'", "base-uri 'none'", "form-action 'none'",
+  ].join('; '))
+  return new Response(response.body, { status: response.status, headers })
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1220, height: 820, minWidth: 640, minHeight: 500,
+    title: 'Vivian', backgroundColor: '#faf9f6', autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'), sandbox: true,
+      contextIsolation: true, nodeIntegration: false, webSecurity: true,
+      devTools: !app.isPackaged,
+    },
+  })
+  const contents = mainWindow.webContents
+  contents.setWindowOpenHandler(({ url }) => {
+    const link = URL.parse(url)
+    if (link?.protocol === 'https:' && !link.username && !link.password) {
+      void shell.openExternal(link.href).catch(() => {})
+    }
+    return { action: 'deny' }
+  })
+  contents.on('will-frame-navigate', event => event.preventDefault())
+  contents.on('will-attach-webview', event => event.preventDefault())
+  mainWindow.on('closed', () => {
+    clearNotifications()
+    mainWindow = null
+  })
+  mainWindow.loadURL(entry).catch(() => {
+    console.error('无法载入应用，请先运行 pnpm build')
+    app.exit(1)
+  })
+}
+
+function clearNotifications() {
+  for (const notice of notices.values()) notice.close()
+  notices.clear()
+}
+
+function showNotification(roomId) {
+  if (!Notification.isSupported() || typeof roomId !== 'string' || !roomId || roomId.length > 512) return false
+  notices.get(roomId)?.close()
+  const notice = new Notification({ title: 'Vivian', body: '你有新的消息，点击查看' })
+  notices.set(roomId, notice)
+  notice.on('click', () => {
+    if (notices.get(roomId) !== notice || !mainWindow) return
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+    mainWindow.webContents.send('host:open-room', roomId)
+  })
+  notice.on('close', () => {
+    if (notices.get(roomId) === notice) notices.delete(roomId)
+  })
+  notice.show()
+  return true
+}
+
+function trusted(event) {
+  const frame = event.senderFrame
+  return frame && mainWindow && frame === mainWindow.webContents.mainFrame && frame.url.split('#')[0] === entry
+}
+
+function installBridge() {
+  const file = path.join(app.getPath('userData'), 'session.bin')
+  let queue = Promise.resolve()
+  ipcMain.on('host:config', event => {
+    event.returnValue = !trusted(event) || app.isPackaged ? '' : process.env.VITE_SERVER_URL || 'http://127.0.0.1:4310'
+  })
+  function handle(channel, operation) {
+    ipcMain.handle(channel, (event, value) => {
+      if (!trusted(event)) throw new Error('拒绝未授权的宿主请求')
+      const next = queue.then(() => operation(value))
+      queue = next.catch(() => {})
+      return next
+    })
+  }
+  async function checkStorage() {
+    if (!await safeStorage.isAsyncEncryptionAvailable() ||
+        (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')) {
+      throw new Error('系统安全存储不可用')
+    }
+  }
+  handle('host:read-session', async () => {
+    if (!existsSync(file)) return null
+    await checkStorage()
+    const { result } = await safeStorage.decryptStringAsync(readFileSync(file))
+    return result
+  })
+  handle('host:save-session', async value => {
+    clearNotifications()
+    if (value === null) {
+      rmSync(file, { force: true })
+      return
+    }
+    if (typeof value !== 'string' || !value || value.length > 65536) throw new Error('会话格式无效')
+    await checkStorage()
+    const encrypted = await safeStorage.encryptStringAsync(value)
+    writeFileSync(file + '.tmp', encrypted, { mode: 0o600 })
+    renameSync(file + '.tmp', file)
+  })
+  handle('host:notify', roomId => existsSync(file) && showNotification(roomId))
+}
+
+app.whenReady().then(() => {
+  protocol.handle('app', loadAsset)
+  const allowed = new Set(['clipboard-sanitized-write'])
+  if (!app.isPackaged) {
+    allowed.add('local-network-access')
+    allowed.add('loopback-network')
+  }
+  const permitted = (contents, permission) => contents === mainWindow?.webContents && allowed.has(permission)
+  session.defaultSession.setPermissionCheckHandler(permitted)
+  session.defaultSession.setPermissionRequestHandler((contents, permission, callback) => callback(permitted(contents, permission)))
+  installBridge()
+  createWindow()
+  app.on('activate', () => {
+    if (!mainWindow) createWindow()
+  })
+})
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit()
+})
