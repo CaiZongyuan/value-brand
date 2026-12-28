@@ -82,6 +82,11 @@ export class Store {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS chat_wake ON chat_runs(sourceId,agentId) WHERE retryOf IS NULL;
       CREATE INDEX IF NOT EXISTS chat_queue ON chat_runs(status,roomId,agentId);
+      CREATE TABLE IF NOT EXISTS chat_collaborations (
+        rootId TEXT PRIMARY KEY REFERENCES chat_runs,
+        summaryId TEXT NOT NULL UNIQUE REFERENCES chat_runs,
+        CHECK (rootId <> summaryId)
+      );
       CREATE TABLE IF NOT EXISTS chat_commands (
         actorId TEXT NOT NULL, action TEXT NOT NULL, requestId TEXT NOT NULL, fingerprint TEXT NOT NULL,
         resultId TEXT NOT NULL, PRIMARY KEY(actorId,action,requestId)

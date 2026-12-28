@@ -9,6 +9,11 @@ const id = z.string().min(1).max(256).refine(value => !!value.trim() && !value.i
 const memberIds = z.array(id).max(256).transform(ids => [...new Set(ids)])
 const command = z.object({ clientRequestId: id.optional() })
 const invite = command.extend({ memberIds, delegateId: id.optional() })
+const collaboration = z.strictObject({
+  clientRequestId: id,
+  agentIds: z.tuple([id, id]),
+  text: z.string().trim().min(1).max(100000),
+})
 const create = invite.partial().extend({
   kind: z.enum(['main', 'topic', 'direct', 'group', 'ops']),
   peerId: id.optional(), title: z.string().trim().max(200).optional(), firstMessage: z.string().max(100000).optional(),
@@ -114,6 +119,17 @@ export function createChat(app: App, services: Services): Chat {
   app.post('/api/conversations/:id/messages', async c => {
     const data = await body(c.req.raw, draft)
     return c.json(send(c.get('user'), c.req.param('id'), data))
+  })
+  app.get('/api/conversations/:id/collaborations', c => {
+    const { room, user, sharedFrom } = store.access(c.req.param('id'), c.get('user').id)
+    return c.json(db.prepare(`SELECT c.rootId, m.text FROM chat_collaborations c
+      JOIN chat_runs r ON r.id=c.summaryId JOIN chat_messages m ON m.id=r.sourceId
+      WHERE r.roomId=? AND r.requesterId=? AND r.audienceVersion=? AND m.seq>=?
+        AND r.status IN ('queued','running') ORDER BY m.seq`).all(room.id, user.id, room.audienceVersion, sharedFrom))
+  })
+  app.post('/api/conversations/:id/collaborations', async c => {
+    const data = await body(c.req.raw, collaboration)
+    return c.json(runs.collaborate(c.get('user').id, c.req.param('id'), data))
   })
   app.post('/api/conversations/:id/read', async c => {
     const { seq } = await body(c.req.raw, z.object({ seq: z.number().int().nonnegative().optional() }))
