@@ -3,9 +3,12 @@ package com.valuebrand.app
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
+import android.os.CancellationSignal
 import android.provider.CalendarContract
+import android.provider.CalendarContract.Attendees
 import android.provider.CalendarContract.Calendars
 import android.provider.CalendarContract.Events
+import android.provider.CalendarContract.Instances
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -17,6 +20,31 @@ internal class CalendarStore(private val context: Context) {
     private val resolver = context.contentResolver
     private val receipts = context.getSharedPreferences("calendar-receipts", Context.MODE_PRIVATE)
     private val account = context.packageName
+
+    fun readBusy(day: CalendarDay, signal: CancellationSignal): List<BusyInterval> {
+        // Instances expands recurring events and their exceptions within the requested day.
+        val uri = Instances.CONTENT_URI.buildUpon()
+        ContentUris.appendId(uri, day.start)
+        ContentUris.appendId(uri, day.end)
+        val columns = arrayOf(Instances.BEGIN, Instances.END, Instances.ALL_DAY)
+        val where = """
+            ${Instances.VISIBLE} = 1
+            AND (${Instances.STATUS} IS NULL OR ${Instances.STATUS} != ${Events.STATUS_CANCELED})
+            AND (${Instances.AVAILABILITY} IS NULL OR ${Instances.AVAILABILITY} != ${Events.AVAILABILITY_FREE})
+            AND (${Instances.SELF_ATTENDEE_STATUS} IS NULL OR ${Instances.SELF_ATTENDEE_STATUS} != ${Attendees.ATTENDEE_STATUS_DECLINED})
+        """.trimIndent()
+        val rows = resolver.query(uri.build(), columns, where, null, null, signal)
+            ?: throw CalendarFailure("暂时无法读取日历")
+        return rows.use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    signal.throwIfCanceled()
+                    val interval = day.clip(cursor.getLong(0), cursor.getLong(1), cursor.getInt(2) != 0)
+                    if (interval != null) add(interval)
+                }
+            }
+        }
+    }
 
     private fun digest(text: String): String = MessageDigest.getInstance("SHA-256")
         .digest(text.toByteArray()).joinToString("") { "%02x".format(it) }

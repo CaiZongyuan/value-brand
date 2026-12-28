@@ -32,6 +32,21 @@ test('the iOS target compiles every Swift source, links the locked package and b
   expect(existsSync(join(ios, path, 'Package.swift'))).toBe(true)
 })
 
+test('the app registers a single calendar bridge for busy reads and confirmed writes', () => {
+  const controller = readFileSync(join(app, 'App.swift'), 'utf8')
+  const plugin = readFileSync(join(app, 'CalendarPlugin.swift'), 'utf8')
+  expect(controller).toContain('registerPluginInstance(CalendarPlugin())')
+  expect(plugin).toContain('let jsName = "ValueBrandCalendar"')
+  for (const method of ['readBusy', 'writeCalendar']) {
+    expect(plugin).toContain('CAPPluginMethod(name: "' + method + '", returnType: CAPPluginReturnPromise)')
+    expect(plugin).toContain('@objc func ' + method + '(_ call: CAPPluginCall)')
+  }
+  for (const locale of ['en', 'zh-Hans']) {
+    const usage = readFileSync(join(app, locale + '.lproj', 'InfoPlist.strings'), 'utf8')
+    expect(usage).toMatch(/"NSCalendarsFullAccessUsageDescription" = "[^"]*(busy times|忙碌时段)/)
+  }
+})
+
 test('both configurations enable read-only HealthKit and require secure transport', () => {
   const configs = objects.XCConfigurationList[firstTarget.buildConfigurationList].buildConfigurations
   expect(configs).toHaveLength(2)

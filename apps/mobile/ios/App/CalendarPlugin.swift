@@ -1,12 +1,77 @@
 import Capacitor
 import CryptoKit
 import EventKit
+import UIKit
 
 @objc(CalendarPlugin)
 final class CalendarPlugin: CAPPlugin, CAPBridgedPlugin {
     let identifier = "CalendarPlugin"
     let jsName = "ValueBrandCalendar"
-    let pluginMethods: [CAPPluginMethod] = [CAPPluginMethod(name: "writeCalendar", returnType: CAPPluginReturnPromise)]
+    let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "writeCalendar", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "readBusy", returnType: CAPPluginReturnPromise)
+    ]
+    @MainActor private var reading: Task<Void, Never>?
+
+    override func load() {
+        NotificationCenter.default.addObserver(self, selector: #selector(cancelRead(_:)),
+                                               name: UIApplication.didEnterBackgroundNotification, object: nil)
+    }
+
+    @MainActor @objc private func cancelRead(_ notification: Notification) {
+        reading?.cancel()
+    }
+
+    @objc func readBusy(_ call: CAPPluginCall) {
+        guard let owner = SessionStore.current?.generation else { return call.reject("请先登录", "SESSION_CHANGED") }
+        guard let date = call.getString("date"), let day = CalendarDay(date) else {
+            return call.reject("请检查本地日期", "INVALID_DATE")
+        }
+        Task { @MainActor in
+            guard self.reading == nil, UIApplication.shared.applicationState == .active,
+                  SessionStore.current?.generation == owner else {
+                return call.reject("请在前台重新确认读取日历", "READ_INTERRUPTED")
+            }
+            self.reading = Task { await self.read(day, for: owner, call: call) }
+        }
+    }
+
+    @MainActor private func read(_ day: CalendarDay, for owner: UUID, call: CAPPluginCall) async {
+        defer { reading = nil }
+        let store = EKEventStore()
+        @MainActor func checkRead() throws {
+            try Task.checkCancellation()
+            guard UIApplication.shared.applicationState == .active, SessionStore.current?.generation == owner,
+                  day.zone == TimeZone.current else { throw CancellationError() }
+        }
+        do {
+            try checkRead()
+            let access = EKEventStore.authorizationStatus(for: .event)
+            if access == .denied || access == .restricted { throw CalendarFailure.access }
+            if access != .fullAccess {
+                guard try await store.requestFullAccessToEvents() else { throw CalendarFailure.access }
+                try Task.checkCancellation()
+                // Dismissing the system prompt can briefly leave the scene inactive.
+                if UIApplication.shared.applicationState == .inactive {
+                    for await _ in NotificationCenter.default.notifications(named: UIApplication.didBecomeActiveNotification) {
+                        break
+                    }
+                }
+                try checkRead()
+            }
+            guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { throw CalendarFailure.access }
+            let busy = try await day.busy(in: store)
+            try checkRead()
+            guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { throw CalendarFailure.access }
+            call.resolve(["busy": busy])
+        } catch is CancellationError {
+            call.reject("读取已中断，请重新确认", "READ_INTERRUPTED")
+        } catch CalendarFailure.access {
+            call.reject("请在系统设置中允许读取日历", "PERMISSION_DENIED")
+        } catch {
+            call.reject("暂时无法读取日历", "UNAVAILABLE")
+        }
+    }
 
     @objc func writeCalendar(_ call: CAPPluginCall) {
         guard let identity = SessionStore.current else { return call.reject("请登录后重新确认日程") }
@@ -27,6 +92,43 @@ final class CalendarPlugin: CAPPlugin, CAPBridgedPlugin {
                 call.reject("暂时无法核实日历，请核对日程后重试")
             }
         }
+    }
+}
+
+private struct CalendarDay {
+    let zone: TimeZone
+    let range: DateInterval
+
+    init?(_ text: String) {
+        guard text.utf8.count == 10 else { return nil }
+        let parts = text.split(separator: "-")
+        guard parts.count == 3, let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]),
+              year > 0, String(format: "%04d-%02d-%02d", year, month, day) == text else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone.current
+        let components = DateComponents(year: year, month: month, day: day)
+        guard let date = calendar.date(from: components),
+              calendar.component(.year, from: date) == year, calendar.component(.month, from: date) == month,
+              calendar.component(.day, from: date) == day,
+              let range = calendar.dateInterval(of: .day, for: date) else { return nil }
+        self.zone = calendar.timeZone
+        self.range = range
+    }
+
+    // EventKit's synchronous query runs outside the main actor. Only clipped instants leave EventKit.
+    func busy(in store: EKEventStore) async throws -> [[String: Double]] {
+        try Task.checkCancellation()
+        let predicate = store.predicateForEvents(withStart: range.start, end: range.end, calendars: nil)
+        var times: [[String: Double]] = []
+        for event in store.events(matching: predicate) {
+            try Task.checkCancellation()
+            guard event.status != .canceled, event.availability != .free,
+                  let start = event.startDate, let end = event.endDate else { continue }
+            let lower = (max(range.start, start).timeIntervalSince1970 * 1000).rounded()
+            let upper = (min(range.end, end).timeIntervalSince1970 * 1000).rounded()
+            if lower < upper { times.append(["start": lower, "end": upper]) }
+        }
+        return times
     }
 }
 
