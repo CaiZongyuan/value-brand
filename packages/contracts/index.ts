@@ -1,0 +1,35 @@
+export type Role = 'user' | 'admin'
+export type User = { id: string; name: string; email: string; role: Role }
+export type Participant = { id: string; kind: 'human' | 'agent'; name: string; ownerId?: string }
+export type RoomKind = 'main' | 'topic' | 'direct' | 'group' | 'ops'
+export type Conversation = {
+  id: string; kind: RoomKind; title: string; updatedAt: number; members: Participant[]
+  unread: number; preview: string; ownerId: string
+}
+export type Attachment = { id: string; name: string; mime: string; size: number }
+export type Message = {
+  id: string; conversationId: string; seq: number; version: number; createdAt: number
+  sender: Participant; text: string; status: 'sent' | 'streaming' | 'stopped' | 'failed'
+  mentions: string[]; replyTo?: string; runId?: string; attachments?: Attachment[]
+}
+export type Draft = { text: string; clientMessageId: string; mentions?: string[]; replyTo?: string; attachments?: Attachment[] }
+export type Change = { seq: number; kind: string; key: string }
+export type SyncPage = { changes: Change[]; cursor: number; more: boolean }
+export type Profile = { assistant: string; nickname: string; tone: string; instructions: string; autoMemory: boolean }
+export type CalendarEvent = { id: string; title: string; start: string; end: string; location?: string }
+export type Api = <T>(path: string, init?: RequestInit) => Promise<T>
+
+/** Feature views get a session-scoped client. All paths include /api. */
+export interface ViewProps {
+  api: Api
+  user: User
+  profile: Profile
+  community: boolean
+  revision: number
+  refresh: () => void
+  openRoom: (id: string) => void
+  toast: (message: string) => void
+  writeCalendar: (event: CalendarEvent) => Promise<string>
+}
+
+export const jsonPost = (body: unknown): RequestInit => ({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})

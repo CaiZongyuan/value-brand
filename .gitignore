@@ -1,2 +1,14 @@
 /.references/
 /.worktrees/
+node_modules/
+dist/
+out/
+coverage/
+*.tsbuildinfo
+.env*
+!.env.example
+/.data/
+/.artifacts/
+/.cache/
+*.sqlite*
+*.log

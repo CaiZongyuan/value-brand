@@ -1,0 +1,71 @@
+import type { DatabaseSync } from 'node:sqlite'
+import type { Hono } from 'hono'
+import type { User, Message, Participant, Profile, Draft, Attachment } from './index.ts'
+
+export type AppEnv = { Variables: { user: User } }
+export type App = Hono<AppEnv>
+export type Notify = (userId: string, kind: string, key: string) => void
+export interface Base {
+  db: DatabaseSync
+  notify: Notify
+  dir: string
+  community: boolean
+  users: () => User[]
+}
+export interface Run {
+  id: string
+  conversationId: string
+  requester: User
+  agent: Participant
+  source: Message
+  scope: 'private' | 'group' | 'ops'
+  history: Message[]
+  audienceVersion: number
+}
+export interface Chat {
+  main: (user: User) => string
+  direct: (user: User, peerId: string) => string
+  send: (user: User, roomId: string, draft: Draft) => Message
+  post: (roomId: string, sender: Participant, text: string, key: string) => Message
+  valid: (run: Run) => boolean
+  pump: () => void
+  close: () => void
+}
+export interface ToolSpec {
+  name: string
+  description: string
+  parameters: Record<string, unknown>
+  execute: (input: Record<string, unknown>, signal: AbortSignal) => Promise<string>
+}
+export interface AgentContext { instructions: string; tools: ToolSpec[] }
+export type Respond = (run: Run, onText: (fullText: string) => void, signal: AbortSignal) => Promise<string>
+export interface Personal {
+  profile: (user: User) => Profile
+  context: (run: Run) => AgentContext
+  observe: (run: Run, answer: string) => void
+  start: () => void
+  close: () => void
+}
+export interface Community {
+  context: (run: Run) => AgentContext
+  close: () => void
+}
+export interface Files {
+  context: (run: Run) => AgentContext
+  verify: (user: User, attachments: Attachment[]) => Attachment[]
+  close: () => void
+}
+export interface Services extends Base {
+  chat: Chat
+  personal: Personal
+  communityModule?: Community
+  files: Files
+  respond: Respond
+}
+export class UserError extends Error {
+  constructor(message: string, publicStatus = 400) {
+    super(message)
+    this.status = publicStatus
+  }
+  status: number
+}

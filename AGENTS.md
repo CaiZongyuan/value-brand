@@ -4,3 +4,9 @@
 - 涉及接口、持久化、权限或任务恢复时，查 [docs/ARCHITECHTURE.md](docs/ARCHITECHTURE.md)。群聊读 A5，记忆读 A6，持续任务和设备操作读 A7。术语见 [GLOSSARY.md](GLOSSARY.md)。
 - 启动并行开发时，PM 按[开发批次和交付约定](docs/development-plan.md)分配子代理与独立 Git worktree。先核对分支、基线和写入范围，子代理只在分配的工作树内实现和验证。PM 负责合并后复验、记录集成证据以及 M1.5 的 Ship 视频。
 - 变更 UI 时使用仓库的 [ui-sdk 技能](.agents/skills/ui-sdk/SKILL.md)。接入账号和通信时查[验证记录](docs/connection-and-auth.md)，修改群聊时运行[群聊回归检查](docs/group-chat.md)。
+
+<!-- hono-cli:start -->
+## Hono CLI
+
+- Verify changes with Hono CLI instead of a browser or curl: `pnpm exec hono request <path>`, `pnpm exec hono batch -` for flows. Run `pnpm exec hono --help` first.
+<!-- hono-cli:end -->

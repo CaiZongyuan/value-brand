@@ -1,0 +1,10 @@
+packages:
+  - apps/*
+  - packages/*
+  - modules/*
+allowBuilds:
+  electron: true
+  esbuild: true
+  sharp: true
+minimumReleaseAgeExclude:
+  - centrifuge@5.9.1
