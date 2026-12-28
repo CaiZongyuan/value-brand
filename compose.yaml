@@ -10,6 +10,7 @@ services:
     env_file: .env
     environment:
       CENTRIFUGO_API_URL: http://realtime:8000
+    networks: [default, gateway]
     depends_on: [realtime]
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4310/api/health').then(r=>process.exit(r.ok ? 0 : 1))"]
@@ -27,5 +28,28 @@ services:
       - ./infra/centrifugo/config.json:/centrifugo/config.json:ro
     ports:
       - "127.0.0.1:8000:8000"
+  new-api:
+    profiles: [model-gateway]
+    image: calciumion/new-api:v1.0.0-rc.53@sha256:23e75ce025da34f2cbb9e5f232fb5ee8db511e01d9ccc600771cf9e2e53cec3f
+    restart: unless-stopped
+    networks: [gateway]
+    volumes:
+      - new-api-data:/data
+    command: ["--log-dir="]
+    logging:
+      driver: none
+    environment:
+      SQLITE_PATH: /data/new-api.db
+      SESSION_SECRET: ${NEW_API_SESSION_SECRET:-}
+      DEBUG: "false"
+      ERROR_LOG_ENABLED: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/status | grep -q '\"success\":true'"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+networks:
+  gateway:
 volumes:
   data:
+  new-api-data:
