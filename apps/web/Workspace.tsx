@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   CalendarDays,
@@ -39,14 +39,17 @@ import {
   type ServerInfo,
   type Session,
 } from '../../packages/client-runtime'
-import Directory from '../../packages/directory/view'
-import { Collaborate } from '../../packages/directory/Collaborate'
 import PersonalView from '../../packages/personal/view'
-import CommunityView from '../../modules/community/view'
 import { writeCalendar, onNotification, showNotification } from '../mobile/bridge'
 import { Preferences } from './Preferences'
 import { Bloom, errorMessage } from './ui'
 import { Chat } from './Chat'
+
+const Directory = lazy(() => import('../../packages/directory/view'))
+const Collaborate = lazy(async () => ({
+  default: (await import('../../packages/directory/Collaborate')).Collaborate,
+}))
+const CommunityView = lazy(() => import('../../modules/community/view'))
 
 type Page = 'chat' | 'messages' | 'services' | 'me' | 'admin' | 'tasks'
 type Panel = 'new' | 'search' | 'members' | 'create' | 'leave' | null
@@ -99,7 +102,9 @@ export function Workspace({
   const [status, setStatus] = useState<Connection>('connecting')
   const [invites, setInvites] = useState(0)
   const [ready, setReady] = useState(false)
-  const [error, setError] = useState('')
+  const [accountError, setError] = useState('')
+  const [roomError, setRoomError] = useState('')
+  const error = roomError || accountError
   const [creating, setCreating] = useState(false)
   const expire = useRef(signOut)
   expire.current = signOut
@@ -115,7 +120,16 @@ export function Workspace({
   const unread = rooms
     .filter((r) => ['direct', 'group'].includes(r.kind))
     .reduce((n, r) => n + r.unread, invites)
+  const [roomRevision, refreshRooms] = useState(0)
   const refresh = useCallback(() => bump((v) => v + 1), [])
+  const syncChanges = useCallback(
+    (kinds: Set<string>) => {
+      if (kinds.size && [...kinds].every((kind) => kind === 'conversation' || kind === 'read')) {
+        refreshRooms((value) => value + 1)
+      } else refresh()
+    },
+    [refresh],
+  )
   const toast = useCallback((message: string) => setNote(localizeError(message)), [])
   const navigate = useCallback((next: Page) => {
     setPage(next)
@@ -138,34 +152,41 @@ export function Workspace({
     const timeout = setTimeout(() => setNote(''), 3500)
     return () => clearTimeout(timeout)
   }, [note])
-  useEffect(() => follow(api, session, info, refresh, setStatus), [api, session, info, refresh])
+  useEffect(() => follow(api, session, info, syncChanges, setStatus), [api, session, info, syncChanges])
   useEffect(() => onNotification(openRoom), [openRoom])
   const previousUnread = useRef(new Map<string, number>())
   useEffect(() => {
     let active = true
-    Promise.all([
-      api<Conversation[]>('/api/conversations'),
-      api<Profile>('/api/profile'),
-      api<unknown[]>('/api/invitations'),
-      api<User>('/api/me'),
-    ])
-      .then(([rows, preferences, invitations, me]) => {
+    api<Conversation[]>('/api/conversations')
+      .then((rows) => {
         if (!active) return
+        setRoomError('')
         setRooms(rows)
+        for (const r of rows) {
+          const previous = previousUnread.current.get(r.id)
+          if (document.hidden && previous !== undefined && r.unread > previous) {
+            void showNotification(r.id).catch(() => {})
+          }
+          previousUnread.current.set(r.id, r.unread)
+        }
+      })
+      .catch((reason) => {
+        if (active) setRoomError(errorMessage(reason))
+      })
+    return () => {
+      active = false
+    }
+  }, [api, revision, roomRevision])
+  useEffect(() => {
+    let active = true
+    Promise.all([api<Profile>('/api/profile'), api<unknown[]>('/api/invitations'), api<User>('/api/me')])
+      .then(([preferences, invitations, me]) => {
+        if (!active) return
         setProfile(preferences)
         setInvites(invitations.length)
         setUser(me)
         setReady(true)
         setError('')
-        for (const r of rows) {
-          if (
-            document.hidden &&
-            previousUnread.current.has(r.id) &&
-            r.unread > (previousUnread.current.get(r.id) || 0)
-          )
-            void showNotification(r.id).catch(() => {})
-          previousUnread.current.set(r.id, r.unread)
-        }
       })
       .catch((e) => {
         if (active) setError(errorMessage(e))
@@ -216,7 +237,7 @@ export function Workspace({
     user,
     profile,
     community: info.community,
-    revision,
+    revision: revision + roomRevision,
     refresh,
     openRoom,
     toast,
@@ -456,7 +477,9 @@ export function Workspace({
           <span className="vb-flex" />
           {page === 'chat' && current?.kind === 'group' && (
             <>
-              <Collaborate view={view} room={current} />
+              <Suspense>
+                <Collaborate view={view} room={current} />
+              </Suspense>
               <Button
                 variant="ghost"
                 className="vb-members"
@@ -506,12 +529,18 @@ export function Workspace({
           )
         )}
         <main className="vb-view" id="main" tabIndex={-1}>
-          {!ready ? (
+          {!ready || (!current && !error) ? (
             <div className="vb-loading" aria-busy="true" aria-label={t('正在加载', 'Loading')}>
               <Bloom />
             </div>
           ) : (
-            <>
+            <Suspense
+              fallback={
+                <div className="vb-loading">
+                  <Bloom />
+                </div>
+              }
+            >
               {page === 'chat' && current && (
                 <Chat
                   key={current.id}
@@ -541,7 +570,7 @@ export function Workspace({
               {(page === 'services' || (page === 'admin' && isAdmin)) && info.community && (
                 <CommunityView {...view} section={page} />
               )}
-            </>
+            </Suspense>
           )}
         </main>
       </div>
@@ -615,12 +644,20 @@ export function Workspace({
             </form>
           )}
           {(panel === 'members' || panel === 'create') && (
-            <Directory
-              {...view}
-              mode={panel}
-              room={panel === 'members' ? current : undefined}
-              onClose={dismiss}
-            />
+            <Suspense
+              fallback={
+                <div className="vb-loading">
+                  <Bloom />
+                </div>
+              }
+            >
+              <Directory
+                {...view}
+                mode={panel}
+                room={panel === 'members' ? current : undefined}
+                onClose={dismiss}
+              />
+            </Suspense>
           )}
           {panel === 'leave' && (
             <>

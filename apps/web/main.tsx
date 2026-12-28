@@ -1,14 +1,16 @@
 import { createRoot } from 'react-dom/client'
-import { Component, useEffect, useState, type ReactNode } from 'react'
+import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { defaultServerUrl, platform, readSession, saveSession } from '../mobile/bridge'
 import { createClient, serverUrl, type ServerInfo, type Session } from '../../packages/client-runtime'
 import type { User } from '../../packages/contracts'
 import { Login } from './Login'
-import { Workspace } from './Workspace'
 import { Bloom } from './ui'
 import { usePreferences } from './Preferences'
 import { t } from '../../packages/ui/i18n'
 import './styles.css'
+
+const loadWorkspace = () => import('./Workspace')
+const Workspace = lazy(async () => ({ default: (await loadWorkspace()).Workspace }))
 
 async function persist(value: Session | null) {
   if (platform === 'web') {
@@ -31,6 +33,7 @@ function App() {
         const raw = platform === 'web' ? sessionStorage.getItem('vb-session') : await readSession()
         if (!raw) return
         const s: Session = JSON.parse(raw)
+        void loadWorkspace().catch(() => {})
         const target = serverUrl(s.server)
         const info = await createClient(target).api<ServerInfo>('/api/server-info')
         if (info.id !== s.serverId || info.version !== 1) {
@@ -55,13 +58,21 @@ function App() {
     )
   if (data)
     return (
-      <Workspace
-        {...data}
-        signOut={() => {
-          setData(undefined)
-          void persist(null)
-        }}
-      />
+      <Suspense
+        fallback={
+          <main className="vb-loading">
+            <Bloom />
+          </main>
+        }
+      >
+        <Workspace
+          {...data}
+          signOut={() => {
+            setData(undefined)
+            void persist(null)
+          }}
+        />
+      </Suspense>
     )
   return (
     <Login

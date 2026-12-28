@@ -28,7 +28,8 @@
     "modules/**/*.ts",
     "modules/**/*.tsx",
     "tests/**/*.ts",
-    "tests/**/*.tsx"
+    "tests/**/*.tsx",
+    "scripts/**/*.ts"
   ],
   "exclude": [
     "**/node_modules",
