@@ -1,5 +1,6 @@
 import { mkdtempDisposableSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Message, User } from '../contracts/index.ts'
 import { type Run, type Services, type ToolSpec, UserError } from '../contracts/server.ts'
@@ -35,7 +36,7 @@ function setup() {
     ? { instructions: '内部标记', tools: [report] }
     : { instructions: '公开标记', tools: [search] })
   const services = {
-    dir: dir.path, community: true, users: () => [user], chat: { valid },
+    db: new DatabaseSync(':memory:'), dir: dir.path, community: true, users: () => [user], chat: { valid },
     personal: { context: personal, observe }, communityModule: { context: community },
     files: { context: () => ({ instructions: '附件标记', tools: [] }) },
   } as unknown as Services
@@ -47,20 +48,29 @@ function setup() {
 let fixture: ReturnType<typeof setup>
 const request = vi.fn<typeof fetch>()
 beforeEach(() => {
-  fixture = setup()
+  vi.stubEnv('MODEL_GATEWAY', '')
+  vi.stubEnv('MODEL_CATALOG', '')
   vi.stubEnv('MODEL_PROVIDER', 'openai')
   vi.stubEnv('MODEL_BASE_URL', 'http://127.0.0.1:9999/v1/')
   vi.stubEnv('MODEL_ID', 'Qwen-local-v2.Q4_K_M.gguf')
   vi.stubEnv('MODEL_API_KEY', '')
   vi.stubEnv('MODEL_DISABLE_THINKING', '')
   vi.stubGlobal('fetch', request.mockReset())
+  fixture = setup()
 })
 afterEach(async () => {
   await fixture.agent.close()
+  fixture.services.db.close()
   fixture.dir.remove()
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
 })
+
+async function restart() {
+  await fixture.agent.close()
+  fixture.agent = createAgent(fixture.services)
+  return fixture.agent
+}
 
 const headers = { 'Content-Type': 'text/event-stream' }
 function chunk(delta: object, finish_reason: string | null = null) {
@@ -168,13 +178,14 @@ it('streams cumulative Qwen text, binds visible history once, and replays a comm
 })
 
 it('uses GLM without thinking and executes scoped direct and nested calls through Pi and QuickJS', async () => {
-  const { agent, services, search, memory, report, personal, observe, onText } = fixture
+  const { services, search, memory, report, personal, observe, onText } = fixture
   const contacts = vi.fn(() => ({ instructions: '通讯录标记', tools: [tool('list_contacts'), tool('propose_group')] }))
   services.chat.context = contacts
   const steps: Message['toolSteps'] = []
   services.chat.recordToolStep = (_, _id, step) => { steps.push(step) }
   vi.stubEnv('MODEL_ID', 'zhipu/glm-5.3-flash')
   vi.stubEnv('MODEL_API_KEY', 'test-secret')
+  const agent = await restart()
   request.mockResolvedValueOnce(invocation('remember', { name: '私人' }))
     .mockResolvedValueOnce(invocation('search', { name: '画展' }))
     .mockResolvedValueOnce(invocation('codemode', { code: [
@@ -292,11 +303,12 @@ it('resumes the interrupted model turn on shutdown without repeating a committed
 })
 
 it('streams Anthropic messages with a custom alias and the empty template', async () => {
-  const { agent, services, community, onText } = fixture
+  const { services, community, onText } = fixture
   services.community = false
   vi.stubEnv('MODEL_PROVIDER', 'anthropic')
   vi.stubEnv('MODEL_ID', 'claude-local')
   vi.stubEnv('MODEL_API_KEY', 'test-key')
+  const agent = await restart()
   const events = [
     { type: 'message_start', message: { id: 'a', model: 'claude-local', usage: { input_tokens: 1 } } },
     { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
@@ -323,9 +335,9 @@ it('reports public errors without echoing provider secrets or falling back to a 
   expect(onText).not.toHaveBeenCalled()
   expect(observe).not.toHaveBeenCalled()
   vi.stubEnv('MODEL_ID', '')
-  await expect(agent.respond(run, onText, signal)).rejects.toMatchObject({ status: 503 })
+  await expect((await restart()).respond(run, onText, signal)).rejects.toMatchObject({ status: 503 })
   vi.stubEnv('MODEL_PROVIDER', 'development')
-  await expect(agent.respond({ ...run, id: 'dev' }, onText, signal)).resolves.toMatch(/^【开发模式 · 回显】/)
+  await expect((await restart()).respond({ ...run, id: 'dev' }, onText, signal)).resolves.toMatch(/^【开发模式 · 回显】/)
   expect(request).toHaveBeenCalledOnce()
 })
 
