@@ -1,0 +1,45 @@
+.dir-collaborate {
+  flex: none;
+  min-height: 40px;
+}
+
+.dir-confirm.dir-task {
+  width: min(460px, calc(100vw - 32px));
+  gap: 16px;
+  overscroll-behavior: contain;
+}
+
+.dir-task .dir-note { margin-top: 6px; }
+.dir-task [data-slot="radio-group"] {
+  max-height: min(24dvh, 160px);
+  overflow-y: auto;
+  padding-inline: 4px;
+}
+
+.dir-task .dir-error { color: #993824; }
+.dir-task .dir-btn:disabled {
+  color: #6a635b;
+  background: #efece7;
+  border-color: var(--dir-edge);
+}
+
+.dir-task-active {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--dir-tint);
+  padding-inline-start: 12px;
+  border-radius: 12px;
+}
+
+.dir-task-active span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 480px) {
+  .dir-collaborate svg { display: none; }
+  .dir-confirm.dir-task { padding: 18px; }
+}
