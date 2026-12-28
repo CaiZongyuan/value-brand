@@ -3,6 +3,7 @@ import { createCodemodeExtension, CODEMODE_TOOL_NAME } from '@earendil-works/pi-
 import {
   createRegistry, defineDoc, defineExtension, defineTool, hook, ToolTask, wrapTool, type ToolRegistration,
 } from '@earendil-works/pi-durable'
+import type { Message } from '../contracts/index.ts'
 import { type ToolSpec, UserError } from '../contracts/server.ts'
 import { digest, interruptible } from './context.ts'
 
@@ -47,7 +48,8 @@ function isInput(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-export function createTools(specs: ToolSpec[], refresh: () => ToolSpec[], check: () => void) {
+export function createTools(specs: ToolSpec[], refresh: () => ToolSpec[], check: () => void,
+  record: (taskId: number, step: NonNullable<Message['toolSteps']>[number]) => void) {
   const registry = createRegistry()
   const sandbox = new LimitedSandbox({ memoryLimitBytes: 16 * 1024 * 1024 })
   const permitted = new Map<string, string>()
@@ -111,6 +113,12 @@ export function createTools(specs: ToolSpec[], refresh: () => ToolSpec[], check:
         resolve(call.name)
         return undefined
       },
+      afterTool(call, result, api) {
+        // Pi also calls this hook for arbitrary, unavailable names supplied by the model.
+        if (call.name === CODEMODE_TOOL_NAME || permitted.has(call.name)) {
+          record(api.taskId, { name: call.name, status: result.isError ? 'failed' : 'done' })
+        }
+      },
     })],
     // Count a resumed script once. Pi journals nested call identities and commits intent before execution.
     wraps: tools.map(tool => wrapTool(tool, original => ({
@@ -125,6 +133,7 @@ export function createTools(specs: ToolSpec[], refresh: () => ToolSpec[], check:
         }, context)
         if (!allowed) throw new Error('本次工具调用次数已达上限')
         check()
+        record(api.taskId, { name: tool.name, status: 'running' })
         return original.execute(args, api, context)
       },
     }))),

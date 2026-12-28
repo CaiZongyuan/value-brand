@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Message, Participant } from '../contracts/index.ts'
-import { UserError, type Run } from '../contracts/server.ts'
+import { UserError, type Chat, type Run } from '../contracts/server.ts'
 import type { Room, Store } from './store.ts'
 
 type Job = {
@@ -98,7 +98,10 @@ export function createRuns(store: Store) {
     for (const id of chain ? [chain.rootId, chain.summaryId] : [work.id]) {
       const stopped = db.prepare(`UPDATE chat_runs SET status='stopped' WHERE id=? AND status IN ('queued','running')
         RETURNING *`).get(id) as Job | undefined
-      if (stopped) store.revise(stopped.roomId, stopped.replyId, 'stopped', stopped.historyIds === null ? '' : undefined)
+      if (stopped) {
+        db.prepare("UPDATE chat_group_proposals SET status='cancelled' WHERE id=? AND status='pending'").run(id)
+        store.revise(stopped.roomId, stopped.replyId, 'stopped', stopped.historyIds === null ? '' : undefined)
+      }
     }
   }
 
@@ -169,6 +172,16 @@ export function createRuns(store: Store) {
   function scope(room: Room): Run['scope'] {
     if (room.kind === 'ops') return 'ops'
     return room.kind === 'group' || room.kind === 'direct' ? 'group' : 'private'
+  }
+
+  const recordToolStep: NonNullable<Chat['recordToolStep']> = (run, taskId, step) => {
+    if (!valid(run)) return
+    store.write(() => {
+      const result = db.prepare(`INSERT INTO chat_tool_steps(runId,taskId,name,status) VALUES (?,?,?,?)
+        ON CONFLICT(runId,taskId) DO UPDATE SET status=excluded.status
+        WHERE status<>excluded.status`).run(run.id, taskId, step.name, step.status)
+      if (result.changes) store.revise(run.conversationId, job(run.id).replyId, 'streaming')
+    })
   }
 
   function history(work: Job, source: Message, from: number) {
@@ -292,5 +305,5 @@ export function createRuns(store: Store) {
     active.clear()
   }
 
-  return { enqueue, collaborate, control, audienceChanged, valid, pump, close }
+  return { enqueue, collaborate, control, audienceChanged, valid, recordToolStep, pump, close }
 }

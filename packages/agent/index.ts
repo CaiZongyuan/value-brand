@@ -75,7 +75,8 @@ export function createAgent(services: Services) {
     const { model, models } = createModel(run.source.text, check)
     if (usage) usage.model = model.provider + '/' + model.id
     const context = contextFor(services, run)
-    const { tools, registry, sandbox } = createTools(context.tools, () => contextFor(services, run).tools, check)
+    const { tools, registry, sandbox } = createTools(context.tools, () => contextFor(services, run).tools, check,
+      (taskId, step) => services.chat.recordToolStep?.(run, taskId, step))
     const history = transcript(run, model)
     const input = messageText(run.source)
     const binding = digest([

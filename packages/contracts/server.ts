@@ -28,6 +28,8 @@ export interface Chat {
   send: (user: User, roomId: string, draft: Draft) => Message
   post: (roomId: string, sender: Participant, text: string, key: string) => Message
   valid: (run: Run) => boolean
+  context?: (run: Run) => AgentContext
+  recordToolStep?: (run: Run, taskId: number, step: NonNullable<Message['toolSteps']>[number]) => void
   pump: () => void
   close: () => void
 }

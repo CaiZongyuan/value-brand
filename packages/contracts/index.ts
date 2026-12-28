@@ -26,6 +26,7 @@ export type Message = {
   replyTo?: string
   runId?: string
   attachments?: Attachment[]
+  toolSteps?: { name: string; status: 'running' | 'done' | 'failed' }[]
 }
 export type Draft = {
   text: string
