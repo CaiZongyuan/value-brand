@@ -2,9 +2,13 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { mkdtempDisposableSync } from 'node:fs'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { openNewApi } from '../index.ts'
+import { createAgent } from '../../agent/index.ts'
+import { fixture } from '../../messaging/tests/fixture.ts'
 
 const secret = () => randomBytes(32).toString('hex')
 const project = 'vb-new-api-test-' + randomBytes(6).toString('hex')
@@ -74,11 +78,13 @@ try {
     type: 1, name: 'test', key: secret(), models: model, group: 'default', base_url: 'http://upstream:3001',
   } })
   Object.assign(process.env, {
-    MODEL_GATEWAY: 'new-api', NEW_API_URL: origin, NEW_API_ADMIN_TOKEN: pat.token, NEW_API_ENCRYPTION_KEY: secret(),
+    MODEL_GATEWAY: 'new-api', NEW_API_URL: origin + '/v1/', NEW_API_ADMIN_TOKEN: pat.token, NEW_API_ENCRYPTION_KEY: secret(),
+    MODEL_ID: model, MODEL_CATALOG: JSON.stringify([{ id: model, minQuota: 5 }]), NEW_API_MIN_QUOTA: '1',
+    MODEL_BASE_URL: 'https://direct.invalid', MODEL_API_KEY: 'unused',
   })
   delete process.env.NEW_API_PREVIOUS_ENCRYPTION_KEY
   const gateway = openNewApi(db)
-  const subject = { kind: 'user', id: 'one' }
+  const subject = { kind: 'user', id: 'alice' }
   const policy = { enabled: true, allowedModels: [model], operationId: 'grant', quotaDelta: 100000 }
   await Promise.all([gateway.configure(subject, policy), gateway.configure(subject, policy)])
   await openNewApi(db).configure(subject, policy)
@@ -123,6 +129,63 @@ try {
   })
   assert.ok(messages.ok && (await messages.text()).includes('message_stop'))
   console.log('Anthropic-compatible stream, balance', await gateway.balance(subject))
+
+  // Exercise the public management route, messaging queue, Pi auth and both SDKs against the same gateway.
+  async function agentCall(provider, low = false) {
+    process.env.MODEL_PROVIDER = provider
+    const f = fixture(db)
+    const directory = mkdtempDisposableSync(join(import.meta.dirname, '.probe-'))
+    f.services.dir = directory.path
+    const agent = createAgent(f.services, f.app, openNewApi)
+    f.services.respond = agent.respond
+    try {
+      const actor = low ? f.bob : f.alice
+      const grant = low ? { ...policy, operationId: 'guard', quotaDelta: 1 } : policy
+      const update = { ...grant, monthlyTokens: 100000, version: 0 }
+      const path = 'admin/model-accounts/' + actor.id
+      await f.request(actor, path, update, 403)
+      const account = await f.request(f.admin, path, update)
+      assert.equal(account.id, actor.id)
+      assert.deepEqual(await f.request(f.admin, path, update), account)
+      const before = await f.request(actor, 'agent/settings')
+      const room = f.chat.main(actor)
+      const started = performance.now()
+      f.chat.send(actor, room, { text: 'hello', clientMessageId: provider })
+      let reply
+      do {
+        await delay(15)
+        reply = (await f.messages(room, actor)).at(-1)
+      } while (reply.status === 'streaming' && performance.now() - started < 15000)
+      const info = await f.request(actor, 'agent/runs/' + reply.runId)
+      const after = await f.request(actor, 'agent/settings')
+      const call = db.prepare('SELECT subject, state, reserved FROM agent_model_calls WHERE runId=?').get(reply.runId)
+      assert.equal(call.subject, actor.id)
+      assert.equal(call.reserved, 0)
+      if (low) {
+        assert.equal(reply.status, 'failed')
+        assert.equal(info.errorCode, 'quota_exhausted')
+        assert.equal(call.state, 'rejected')
+        assert.equal(after.remainingQuota, 1)
+        assert.equal(after.usedTokens, 0)
+        console.log('Pi low-balance request refused, Quota still', after.remainingQuota)
+      } else {
+        assert.equal(reply.status, 'sent', reply.text)
+        assert.equal(reply.text, 'ok')
+        assert.equal(call.state, 'settled')
+        assert.equal(info.totalTokens, 30)
+        assert.equal(after.usedTokens - before.usedTokens, info.totalTokens)
+        assert.equal(before.remainingQuota - after.remainingQuota, log.quota)
+        console.log('Pi', provider, 'first token ms', info.firstTokenMs, 'raw tokens', info.totalTokens, 'Quota', log.quota)
+      }
+    } finally {
+      f.chat.close()
+      await agent.close()
+      directory.remove()
+    }
+  }
+  await agentCall('openai')
+  await agentCall('anthropic')
+  await agentCall('openai', true)
   assert.equal((await relay('hello', apiKey, 'gpt-4o')).ok, false)
   for (const error of ['429', '503']) {
     const failure = await relay(error)

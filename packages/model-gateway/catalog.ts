@@ -11,6 +11,7 @@ const entry = z.object({
   name: z.string().optional(),
   contextWindow: z.int().positive().optional(),
   maxTokens: z.int().positive().optional(),
+  minQuota: z.int().positive().optional(),
   levels: z.array(reasoning).nonempty().optional(),
   reasoning: z.boolean().optional(),
   thinkingLevelMap: z.object({ off: mapping, low: mapping, medium: mapping, high: mapping }).optional(),
@@ -26,6 +27,7 @@ const entry = z.object({
 export type CatalogModel = ModelOption & Pick<z.infer<typeof entry>, 'thinkingLevelMap' | 'baseUrl' | 'compat'> & {
   api: NonNullable<z.infer<typeof entry>['api']>
   maxTokens: number
+  minQuota?: number
 }
 export type Catalog = {
   mode: GatewayMode
@@ -49,6 +51,15 @@ export function endpoint(anthropic: boolean, configured: string) {
   return anthropic ? base.replace(/\/v1$/, '') : base
 }
 
+export function minimumQuota(env: NodeJS.ProcessEnv) {
+  const value = env.NEW_API_MIN_QUOTA?.trim() || '1'
+  const quota = Number(value)
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(quota) || quota <= 0) {
+    throw new UserError('模型网关最低额度配置有误。', 503)
+  }
+  return quota
+}
+
 export function loadCatalog(env: NodeJS.ProcessEnv = process.env): Catalog {
   const provider = env.MODEL_PROVIDER?.trim() || 'openai'
   const defaultId = env.MODEL_ID?.trim()
@@ -60,6 +71,7 @@ export function loadCatalog(env: NodeJS.ProcessEnv = process.env): Catalog {
   const invalid = new UserError('模型目录配置有误，请联系管理员。', 503)
   if (mode !== 'direct' && mode !== 'new-api') throw invalid
   if (provider !== 'openai' && provider !== 'anthropic') throw invalid
+  const floor = mode === 'new-api' ? minimumQuota(env) : 1
   let entries: unknown = defaultId ? [{ id: defaultId }] : []
   if (env.MODEL_CATALOG?.trim()) {
     try {
@@ -76,6 +88,7 @@ export function loadCatalog(env: NodeJS.ProcessEnv = process.env): Catalog {
     const parsed = entry.safeParse(value)
     if (!parsed.success) throw invalid
     const item = parsed.data
+    if (mode === 'new-api' && item.id.includes(',')) throw invalid
     if (ids.has(item.id) || (apiKey && item.id === apiKey)) throw invalid
     ids.add(item.id)
     const api = item.api ?? (provider === 'anthropic' ? 'anthropic-messages' : 'openai-completions')
@@ -94,6 +107,7 @@ export function loadCatalog(env: NodeJS.ProcessEnv = process.env): Catalog {
     const model: CatalogModel = {
       id: item.id, label: label.includes('://') || label === apiKey ? item.id : label,
       api, baseUrl, levels: supported, contextWindow: item.contextWindow ?? 32768,
+      ...(mode === 'new-api' && { minQuota: Math.max(floor, item.minQuota ?? 1) }),
       maxTokens: item.maxTokens ?? (supported.some(level => level !== 'off') ? 32768 : 2048),
       thinkingLevelMap: item.thinkingLevelMap, compat: item.compat,
     }

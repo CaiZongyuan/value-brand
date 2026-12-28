@@ -5,6 +5,14 @@ import type { User } from '../contracts/index.ts'
 import { type App, type Run, type Services, UserError } from '../contracts/server.ts'
 import { endpoint, loadCatalog, publicModel, reasoning, type Catalog, type CatalogModel } from './catalog.ts'
 
+type Credentials = Awaited<ReturnType<ModelGateway['credentials']>>
+declare module '../contracts/gateway.ts' {
+  interface ModelGateway {
+    // One round trip. Return null only for a known shortfall, throw when the balance is unavailable.
+    prepareCall?(subject: GatewaySubject, model: string, minQuota: number): Promise<Credentials | null>
+  }
+}
+
 const preferences = z.strictObject({ model: z.string(), reasoning })
 const update = z.strictObject({
   enabled: z.boolean(), version: z.int().nonnegative(), monthlyTokens: z.int().nonnegative().nullable(),
@@ -32,7 +40,16 @@ export function period() {
   return new Date().toISOString().slice(0, 7)
 }
 
-export function billingSubject(run: Run): GatewaySubject {
+export function billingSubject(run: Run, db: Services['db']): GatewaySubject {
+  if (run.collaborationRootId && run.collaborationRootId !== run.id) {
+    // Messaging binds the root to this job, including when a queued summary resumes after restart.
+    const root = db.prepare('SELECT subject FROM agent_runs WHERE runId=? AND requester=?')
+      .get(run.collaborationRootId, run.requester.id)
+    if (run.scope !== 'group' || !root) throw denied()
+    if (root.subject === 'community') return { kind: 'community', id: 'community' }
+    if (root.subject === run.requester.id) return { kind: 'user', id: run.requester.id }
+    throw denied()
+  }
   if (run.scope === 'ops') return { kind: 'operations', id: 'operations' }
   if (run.agent.id === 'agent:events') return { kind: 'community', id: 'community' }
   return { kind: 'user', id: run.requester.id }
@@ -42,7 +59,7 @@ function userSubject({ id, name, role }: User): Subject {
   return { id, name, role, kind: 'user' }
 }
 
-export function createAccounts(services: Services, app?: App, openGateway?: OpenGateway) {
+export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify' | 'community'>, app?: App, openGateway?: OpenGateway) {
   const { db } = services
   db.exec(`
     CREATE TABLE IF NOT EXISTS agent_preferences(userId TEXT PRIMARY KEY, model TEXT NOT NULL, reasoning TEXT NOT NULL);
@@ -59,6 +76,7 @@ export function createAccounts(services: Services, app?: App, openGateway?: Open
     );
     CREATE INDEX IF NOT EXISTS agent_by_month ON agent_model_calls(subject,period);
     CREATE INDEX IF NOT EXISTS agent_by_run ON agent_model_calls(runId);
+    CREATE INDEX IF NOT EXISTS agent_active_by_subject ON agent_model_calls(subject) WHERE state='reserved';
     UPDATE agent_model_calls SET state='unknown' WHERE state='reserved';
   `)
   // Invalid provider configuration must not prevent login, history or non-model work.
@@ -131,7 +149,7 @@ export function createAccounts(services: Services, app?: App, openGateway?: Open
     if (!adapter) return null
     try {
       const value = await adapter.balance({ kind, id })
-      return value !== null && Number.isFinite(value) ? value : null
+      return value !== null && Number.isSafeInteger(value) ? value : null
     } catch {
       return null
     }
@@ -139,16 +157,24 @@ export function createAccounts(services: Services, app?: App, openGateway?: Open
 
   async function credentials({ kind, id }: GatewaySubject, model: CatalogModel) {
     if (!adapter) throw unavailable()
-    const remaining = await balance({ kind, id })
-    if (remaining === null) throw unavailable()
-    if (remaining <= 0) throw new ModelError('quota_exhausted', '模型网关额度不足，请联系管理员。', 429)
+    const minimum = model.minQuota ?? 1
+    let result: Credentials | null
     try {
-      const result = await adapter.credentials({ kind, id }, model.id)
-      if (!result.apiKey.trim() || !result.baseUrl.trim()) throw unavailable()
-      return { apiKey: result.apiKey, baseUrl: endpoint(model.api === 'anthropic-messages', result.baseUrl) }
+      if (adapter.prepareCall) {
+        result = await adapter.prepareCall({ kind, id }, model.id, minimum)
+      } else {
+        const remaining = await balance({ kind, id })
+        if (remaining === null) throw unavailable()
+        result = remaining < minimum ? null : await adapter.credentials({ kind, id }, model.id)
+      }
+      if (result !== null) {
+        if (!result.apiKey.trim() || !result.baseUrl.trim()) throw unavailable()
+        return { apiKey: result.apiKey, baseUrl: endpoint(model.api === 'anthropic-messages', result.baseUrl) }
+      }
     } catch {
       throw unavailable()
     }
+    throw new ModelError('quota_exhausted', '模型网关余额低于本次调用所需的最低额度，请联系管理员。', 429)
   }
 
   async function settings(user: User): Promise<AgentSettings> {
@@ -193,7 +219,7 @@ export function createAccounts(services: Services, app?: App, openGateway?: Open
         VALUES (?,?,?,?,?,?)`).run(operationId, subject.id, actor.id, mode, request, Date.now())
       if (!inserted.changes) throw new UserError('上一笔账号变更待核对。', 409)
     }
-    const work = applyPolicy(subject, input)
+    const work = applyPolicy(actor, subject, input)
     configuring.set(operationId, work)
     try {
       return await work
@@ -202,7 +228,7 @@ export function createAccounts(services: Services, app?: App, openGateway?: Open
     }
   }
 
-  async function applyPolicy(subject: Subject, input: AccountPolicy): Promise<ModelAccount> {
+  async function applyPolicy(actor: User, subject: Subject, input: AccountPolicy): Promise<ModelAccount> {
     const { operationId, quotaDelta, allowedModels, enabled, monthlyTokens, version } = input
     // An uncertain remote write retains the intent. Only that exact operation may resume it.
     if (adapter) {
@@ -218,6 +244,8 @@ export function createAccounts(services: Services, app?: App, openGateway?: Open
     try {
       db.prepare('INSERT OR REPLACE INTO agent_policies(subject,policy) VALUES (?,?)').run(subject.id, JSON.stringify(next))
       db.prepare('UPDATE agent_policy_changes SET result=? WHERE operationId=?').run(JSON.stringify(result), operationId)
+      if (subject.kind === 'user') services.notify(subject.id, 'agent', 'settings')
+      if (subject.id !== actor.id) services.notify(actor.id, 'agent', 'model-accounts')
       db.exec('COMMIT')
     } catch (error) {
       db.exec('ROLLBACK')
@@ -234,7 +262,17 @@ export function createAccounts(services: Services, app?: App, openGateway?: Open
     const { model, reasoning } = parsed.data
     check(userSubject(user), model)
     if (!byId.get(model)?.levels.includes(reasoning)) throw denied()
-    db.prepare('INSERT OR REPLACE INTO agent_preferences(userId,model,reasoning) VALUES (?,?,?)').run(user.id, model, reasoning)
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const saved = db.prepare(`INSERT INTO agent_preferences(userId,model,reasoning) VALUES (?,?,?)
+        ON CONFLICT(userId) DO UPDATE SET model=excluded.model,reasoning=excluded.reasoning
+        WHERE model<>excluded.model OR reasoning<>excluded.reasoning`).run(user.id, model, reasoning)
+      if (saved.changes) services.notify(user.id, 'agent', 'settings')
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
     return c.json(await settings(user))
   })
   app?.get('/api/admin/model-accounts', async c => {

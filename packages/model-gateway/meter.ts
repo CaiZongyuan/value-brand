@@ -10,6 +10,7 @@ function insufficient() {
 }
 
 type Counts = Pick<RunInsights, 'inputTokens' | 'outputTokens' | 'totalTokens'>
+export type RawUsage = Pick<Usage, 'input' | 'output' | 'cacheRead' | 'cacheWrite' | 'totalTokens'>
 
 export function meter(db: DatabaseSync, accounts: Accounts, runId: string, subject: GatewaySubject & { role?: User['role'] }) {
   function reserve(model: string, turn: string, inputBound: number, outputLimit: number, minOutput: number) {
@@ -43,40 +44,46 @@ export function meter(db: DatabaseSync, accounts: Accounts, runId: string, subje
     }
   }
 
-  function settle(id: number | bigint, usage: Usage, httpStatus?: number) {
+  function reject(id: number | bigint) {
+    db.prepare("UPDATE agent_model_calls SET state='rejected',reserved=0 WHERE id=? AND state='reserved'").run(id)
+  }
+
+  function settle(id: number | bigint, usage?: RawUsage, httpStatus?: number) {
     // Pi normalizes cached input out of usage.input and includes reasoning in usage.output.
-    const input = usage.input + usage.cacheRead + usage.cacheWrite
-    const output = usage.output
-    const total = usage.totalTokens || input + output
+    const input = usage ? usage.input + usage.cacheRead + usage.cacheWrite : 0
+    const output = usage?.output ?? 0
+    const total = usage?.totalTokens || input + output
     if ([input, output, total].every(n => Number.isSafeInteger(n) && n >= 0) && total > 0) {
       db.prepare(`UPDATE agent_model_calls SET state='settled',reserved=0,inputTokens=?,outputTokens=?,totalTokens=?
         WHERE id=? AND state='reserved'`).run(input, output, total, id)
     } else if (httpStatus && [400, 401, 403, 404, 422, 429].includes(httpStatus)) {
-      db.prepare("UPDATE agent_model_calls SET state='rejected',reserved=0 WHERE id=? AND state='reserved'").run(id)
+      reject(id)
     } else {
       db.prepare("UPDATE agent_model_calls SET state='unknown' WHERE id=? AND state='reserved'").run(id)
     }
   }
 
-  function totals() {
+  function totals(piOnly = false) {
     return db.prepare(`SELECT sum(inputTokens) AS inputTokens,sum(outputTokens) AS outputTokens,
-      sum(totalTokens) AS totalTokens,count(*) FILTER(WHERE state='unknown') AS unknown
-      FROM agent_model_calls WHERE runId=?`).get(runId) as Counts & { unknown: number }
+      sum(totalTokens) AS totalTokens,count(*) FILTER(WHERE state IN ('unknown','reserved')) AS unknown,
+      count(*) FILTER(WHERE turn LIKE 'attachment:%') AS attachments
+      FROM agent_model_calls WHERE runId=? AND (?=0 OR turn NOT LIKE 'attachment:%')`)
+      .get(runId, Number(piOnly)) as Counts & { unknown: number; attachments: number }
   }
 
   // Pi stores an independent cumulative meter per run. Attribute a difference only if it has one possible
   // destination. Keep the original month's hold when the journal is incomplete or the split is ambiguous.
   function reconcile(measured: Counts) {
     if (measured.totalTokens === null || measured.inputTokens === null || measured.outputTokens === null) return
-    const known = totals()
+    const known = totals(true)
     if (known.unknown !== 1) return
     const input = measured.inputTokens - (known.inputTokens ?? 0)
     const output = measured.outputTokens - (known.outputTokens ?? 0)
     const total = measured.totalTokens - (known.totalTokens ?? 0)
     if (input <= 0 || output < 0 || input + output !== total) return
     db.prepare(`UPDATE agent_model_calls SET state='settled',reserved=0,inputTokens=?,outputTokens=?,totalTokens=?
-      WHERE runId=? AND state='unknown'`).run(input, output, total, runId)
+      WHERE runId=? AND state='unknown' AND turn NOT LIKE 'attachment:%'`).run(input, output, total, runId)
   }
 
-  return { reserve, settle, totals, reconcile }
+  return { reserve, settle, reject, totals, reconcile }
 }

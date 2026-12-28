@@ -4,9 +4,10 @@ import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completio
 import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy'
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import { UserError } from '../contracts/server.ts'
+import { interruptible } from './context.ts'
 import type { Insight } from './insights.ts'
 
-function configuredProvider(input: string, run: Insight, refuse: (error: unknown) => void): Provider {
+function configuredProvider(input: string, run: Insight): Provider {
   const choice = run.check()
   const { mode, apiKey, disableThinking } = run.catalog
   if (mode === 'mock') {
@@ -17,7 +18,7 @@ function configuredProvider(input: string, run: Insight, refuse: (error: unknown
   const { api, id } = choice
   const anthropic = api === 'anthropic-messages'
   const provider = anthropic ? 'anthropic' : 'openai'
-  // Pi replaces this placeholder with the current subject's endpoint in its per-request auth resolver.
+  // The gateway URL and key are only resolved inside the reserved stream below.
   const baseUrl = choice.baseUrl ?? 'https://gateway.invalid'
   const host = new URL(baseUrl).hostname
   if (mode === 'direct' && !apiKey && (anthropic || host === 'api.openai.com')) {
@@ -49,19 +50,13 @@ function configuredProvider(input: string, run: Insight, refuse: (error: unknown
   return createProvider({
     id: provider, baseUrl, models: [model], api: streams[api](),
     auth: { apiKey: { name: provider, async resolve() {
-      if (mode === 'direct') return { auth: { apiKey: apiKey || 'local' } }
-      try {
-        return { auth: await run.credentials() }
-      } catch (error) {
-        refuse(error)
-        throw error
-      }
+      return { auth: { apiKey: apiKey || 'local' } }
     } } },
   })
 }
 
 export function createModel(input: string, run: Insight, authorize: () => void, refuse: (error: unknown) => void) {
-  const provider = configuredProvider(input, run, refuse)
+  const provider = configuredProvider(input, run)
   const models = createModels()
   // Gate the actual provider stream. Pi's extension hooks alone are advisory.
   models.setProvider({
@@ -75,14 +70,26 @@ export function createModel(input: string, run: Insight, authorize: () => void, 
           options?.signal?.throwIfAborted()
           const outputLimit = Math.min(model.maxTokens, run.reasoning === 'off' ? 2048 : 20480)
           attempt = run.attempt(transcript, outputLimit)
-          return provider.streamSimple({ ...model, maxTokens: attempt.maxTokens }, transcript, {
-            ...options, maxTokens: attempt.maxTokens, maxRetries: 0,
+          let { baseUrl } = model
+          let apiKey = options?.apiKey
+          if (run.catalog.mode === 'new-api') {
+            // Pi resolves provider auth before streamSimple. Reading quota there races the previous settlement.
+            const pending = run.credentials()
+            const credentials = await (options?.signal ? interruptible(pending, options.signal) : pending)
+            authorize()
+            options?.signal?.throwIfAborted()
+            baseUrl = credentials.baseUrl
+            apiKey = credentials.apiKey
+          }
+          return provider.streamSimple({ ...model, baseUrl, maxTokens: attempt.maxTokens }, transcript, {
+            ...options, apiKey, maxTokens: attempt.maxTokens, maxRetries: 0,
             onResponse(response, selected) {
               status = response.status
               return options?.onResponse?.(response, selected)
             },
           })
         } catch (error) {
+          if (attempt) run.reject(attempt.id)
           refuse(error)
           throw error
         }

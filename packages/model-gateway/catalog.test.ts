@@ -36,3 +36,15 @@ it('rejects ambiguous catalog entries and never imports direct credentials in ga
   expect(catalog.models[0].levels).toEqual(['off', 'medium'])
   expect(JSON.stringify(catalog)).not.toContain('private')
 })
+
+it('uses the stricter server and model Quota floors without projecting them as raw tokens', () => {
+  const env = { MODEL_GATEWAY: 'new-api', NEW_API_MIN_QUOTA: '5',
+    MODEL_CATALOG: JSON.stringify([{ id: 'base', minQuota: 2 }, { id: 'expensive', minQuota: 40 }]) }
+  const { models } = loadCatalog(env)
+  expect(models.map(item => item.minQuota)).toEqual([5, 40])
+  expect(publicModel(models[1])).not.toHaveProperty('minQuota')
+  for (const value of ['0', '-1', '0.5', 'not-a-number', '9007199254740992']) {
+    expect(() => loadCatalog({ ...env, NEW_API_MIN_QUOTA: value })).toThrow()
+  }
+  expect(() => loadCatalog({ MODEL_GATEWAY: 'new-api', MODEL_ID: 'one,two' })).toThrow()
+})

@@ -86,10 +86,10 @@ export function createAgent(services: Services, app?: import('../contracts/serve
     check()
     const { model, models } = createModel(run.source.text, insight, check, error => stop.abort(error))
     usage.model = model.provider + '/' + model.id
-    const context = contextFor(services, run)
+    const context = contextFor(services, run, insight.readAttachment)
     const calendarRequest = context.tools.some(t => t.name === 'propose_calendar') &&
       /日历|日程/.test(run.source.text) && /创建|添加|加入|加到|加进|写[入进到]|安排|记[到进]|放[到进]/.test(run.source.text)
-    const { tools, registry, sandbox } = createTools(context.tools, () => contextFor(services, run).tools, check,
+    const { tools, registry, sandbox } = createTools(context.tools, () => contextFor(services, run, insight.readAttachment).tools, check,
       (taskId, step) => {
         insight.tool(taskId, step)
         services.chat.recordToolStep?.(run, taskId, step)

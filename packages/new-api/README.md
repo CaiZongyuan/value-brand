@@ -6,7 +6,7 @@
 
 1. 按项目步骤初始化实例和 `.env`。给 `NEW_API_SESSION_SECRET` 和 `NEW_API_ENCRYPTION_KEY` 分别生成独立的随机值，每个使用 32 个随机字节的 64 位十六进制编码。妥善保存两者及数据库备份。
 2. 运行 `docker compose --profile model-gateway up -d new-api`。默认仅应用和网关共享专用网络。首次初始化可临时用本机 Compose 覆盖文件给 `new-api` 增加 `ports: ["127.0.0.1:13000:3000"]`，在受控环境完成 `/setup`、授权上游渠道、定价和管理访问令牌配置，随后撤下端口映射并重建网关容器。保持新用户赠送额度为 0、密码登录开启、`PASSWORD_LOGIN_ENCRYPTION_ENABLED=false`。本适配器使用服务内网或 HTTPS，普通影子账号使用独立的随机口令登录。
-3. 将管理账号的限权访问令牌填入应用的 `NEW_API_ADMIN_TOKEN`，范围为 `user:read`、`user:write`，定期轮换。应用设置 `MODEL_GATEWAY=new-api`，`MODEL_PROVIDER` 和 `MODEL_ID` 对应服务器配置的渠道协议和模型。`NEW_API_URL` 默认 `http://new-api:3000`，外置实例填写 HTTPS 源地址，省略路径和凭据。本机调试支持 HTTP 回环地址。重建应用容器以读取新配置。管理操作通过应用现有的管理员授权入口调用 `configure`。
+3. 将管理账号的限权访问令牌填入应用的 `NEW_API_ADMIN_TOKEN`，范围为 `user:read`、`user:write`，定期轮换。应用设置 `MODEL_GATEWAY=new-api`，`MODEL_PROVIDER` 和 `MODEL_ID` 对应服务器配置的渠道协议和模型。`NEW_API_URL` 默认 `http://new-api:3000`，外置实例填写 HTTPS 地址，可带反向代理的公共路径前缀和末尾 `/v1`。管理路径在此前缀下使用 `/api`，推理使用 `/v1`。本机调试支持 HTTP 回环地址。重建应用容器以读取新配置。管理操作通过应用现有的管理员授权入口调用 `configure`。
 4. 服务端只在网关模式使用 `openNewApi(db)`。`credentials` 返回本主体调用密钥和以 `/v1` 结尾的 OpenAI 兼容地址。Anthropic SDK 使用去掉末尾 `/v1` 的源地址拼接 `/v1/messages`。网关配置不足、身份核验失败、未开通或操作待核对时拒绝新调用，读取不到的余额为 `null`。`direct` 和 `mock` 模式可以单独运行。
 
 ## 协议与恢复
@@ -28,7 +28,8 @@
 | 用户开通、并发及重启后重放 | 100000 Quota 仅发放一次，充值日志可用请求 ID 定位。截断一次 +17 的响应正文后重新打开适配器，通过影子账号日志确认一次写入 |
 | OpenAI SSE 与 Anthropic 兼容 SSE | `gpt-4o-mini` 模拟输入 20、输出 10，网关每次扣除 5 Quota。OpenAI 请求响应头可关联 `GET /api/log/?type=2&request_id=…`。`/api/status` 报告 `quota_per_unit=500000`，计价按网关实际配置 |
 | 余额与访问范围 | 同 ID 的个人和公共账户独立。撤销模型后原密钥访问该模型失败。余额为 0 时两个并发请求均为 HTTP 403。停用后旧密钥返回 401，补额并重新启用后新密钥可用 |
-| 低余额并发 | 余额 1 Quota 时并发两个请求均返回 200，各扣 5，余额为 −9。这个样本证明会透支，观测值无法作为最大透支界限。`credentials` 只检查当时余额，执行层还需协调并发、输出和任务预算 |
+| 低余额并发 | 绕开应用直接请求网关，余额 1 Quota 时并发两个请求均返回 200，各扣 5，余额为 −9。观测值无法作为最大透支界限 |
+| 应用与 Pi | 经 Hono 管理入口重放同一授权，Pi 的 OpenAI 与 Anthropic SDK 各完成一次流式调用，各计 30 个原始 Token，网关各扣 5 Quota。按该模拟渠道样本设置 `minQuota: 5` 后，余额 1 的请求在调用前被拒绝，网关余额仍为 1，应用预留已释放。门槛与单主体并发规则见[模型配置](../model-gateway/README.md) |
 | 取消与失败 | 首段后取消，1 秒后查到一条消费记录，扣 5 Quota。模拟上游 429 和 503 时分别收到同状态，本次余额保持不变 |
 | 停机与恢复 | 网关停机时余额未知、凭据请求失败。将停机卷复制到新卷，以相同版本重新启动后余额一致，原有效密钥仍可完成调用 |
 

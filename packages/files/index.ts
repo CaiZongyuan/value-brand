@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { Attachment } from '../contracts/index.ts'
 import { type AgentContext, type App, type Base, type Chat, type Files, type Run, type ToolSpec, UserError } from '../contracts/server.ts'
 import { argumentName, mcpConfig, mcpList, mcpQuery, mcpStatus } from './mcp.ts'
-import { describeFile, imageCard } from './media.ts'
+import { imageCard } from './media.ts'
 import { serverSecrets, type Access } from './network.ts'
 import { createStore, decodeText } from './store.ts'
 import { readWebpage, searchProviders, searchWeb } from './web.ts'
@@ -105,7 +105,11 @@ export function createFiles(app: App, services: Pick<Base, 'db'> & { chat: Pick<
             if (!references.has(id)) throw denied()
             const { name, mime, data } = store.read(id, run.requester)
             const binary = mime === 'application/pdf' || (mime.startsWith('image/') && mime !== 'image/svg+xml')
-            const text = binary ? await describeFile(mime, data, access) : decodeText(data)
+            let text: string
+            if (binary) {
+              if (!run.readAttachment) throw new UserError('当前执行未获图片或 PDF 识读授权，请提供文字版。', 403)
+              text = await run.readAttachment(id, mime, data, access)
+            } else text = decodeText(data)
             const end = offset + pageSize
             return JSON.stringify({ id, name, mime, text: text.slice(offset, end), nextOffset: end < text.length ? end : null })
           })

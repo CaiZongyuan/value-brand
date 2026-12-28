@@ -2,6 +2,8 @@ import { getSystemMessageText, type TranscriptContext } from '@earendil-works/pi
 import type { RunInsights } from '../contracts/agent.ts'
 import type { Message } from '../contracts/index.ts'
 import { type App, type Run, type Services, UserError } from '../contracts/server.ts'
+import { describeFile } from '../files/media.ts'
+import type { RunUsage } from './index.ts'
 import { type Accounts, billingSubject, denied, ModelError } from '../model-gateway/accounts.ts'
 import { meter } from '../model-gateway/meter.ts'
 import { digest } from './context.ts'
@@ -30,7 +32,7 @@ function contextSize({ messages }: TranscriptContext): RunInsights['context'] {
   return size
 }
 
-export function createInsights({ db }: Services, accounts: Accounts, app?: App) {
+export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts, app?: App) {
   db.exec(`CREATE TABLE IF NOT EXISTS agent_runs(
     runId TEXT PRIMARY KEY, requester TEXT NOT NULL, subject TEXT NOT NULL, mode TEXT NOT NULL,
     startedAt INTEGER NOT NULL, binding TEXT NOT NULL, progress TEXT NOT NULL
@@ -48,7 +50,7 @@ export function createInsights({ db }: Services, accounts: Accounts, app?: App) 
   })
 
   return function start(run: Run) {
-    const payer = billingSubject(run)
+    const payer = billingSubject(run, db)
     const subject = { ...payer, role: payer.kind === 'user' ? run.requester.role : undefined }
     const catalog = accounts.catalog()
     const previous = db.prepare('SELECT * FROM agent_runs WHERE runId=?').get(run.id)
@@ -109,6 +111,39 @@ export function createInsights({ db }: Services, accounts: Accounts, app?: App) 
       updateTokens()
       save()
     }
+    const attachments = new Map<string, Promise<string>>()
+    const readAttachment: NonNullable<Run['readAttachment']> = async (id, mime, data, access) => {
+      const selected = check()
+      if (catalog.mode !== 'direct' || !catalog.apiKey) {
+        throw new UserError('当前模型接入方式暂不支持图片或 PDF 识读，请提供文字版。', 403)
+      }
+      const cached = attachments.get(id)
+      if (cached) return cached
+      const result = describeFile(mime, data, {
+        signal: access.signal,
+        check() {
+          access.check()
+          check()
+        },
+      }, selected, catalog.apiKey, () => {
+        // Encoded size cannot bound page count or visual tokens. Hold the configured input window.
+        const attempt = usage.reserve(selected.id, 'attachment:' + digest(id), selected.contextWindow,
+          Math.min(selected.maxTokens, 2500), 1)
+        return { maxTokens: attempt.maxTokens, settle: (counts, status) => settle(attempt.id, counts, status) }
+      })
+      attachments.set(id, result)
+      return result
+    }
+    function reconcile(measured: RunUsage) {
+      usage.reconcile(measured)
+      // Pi measures its own stream only. Include the separately metered attachment in the operations report.
+      const totals = usage.totals()
+      if (!totals.attachments) return
+      measured.inputTokens = totals.unknown ? null : totals.inputTokens
+      measured.outputTokens = totals.unknown ? null : totals.outputTokens
+      measured.totalTokens = totals.unknown ? null : totals.totalTokens
+      measured.cost = null
+    }
     function token() {
       if (progress.firstTokenMs !== null) return
       progress.firstTokenMs = Math.max(0, Date.now() - startedAt)
@@ -139,7 +174,7 @@ export function createInsights({ db }: Services, accounts: Accounts, app?: App) 
       }
       save()
     }
-    return { check, attempt, settle, token, tool, finish, reconcile: usage.reconcile, catalog, reasoning: progress.reasoning,
+    return { check, attempt, settle, reject: usage.reject, readAttachment, token, tool, finish, reconcile, catalog, reasoning: progress.reasoning,
       credentials: () => accounts.credentials(subject, check()) }
   }
 }

@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { GatewaySubject, ModelGateway, OpenGateway } from '../contracts/gateway.ts'
 import { UserError } from '../contracts/server.ts'
+import { minimumQuota } from '../model-gateway/catalog.ts'
 import { newApiClient, Rejected, unavailable } from './client.ts'
 import { vault } from './secrets.ts'
 
@@ -12,7 +13,7 @@ const offline: ModelGateway = {
 }
 
 function configuration() {
-  if (process.env.MODEL_GATEWAY !== 'new-api') return
+  if (process.env.MODEL_GATEWAY?.trim() !== 'new-api') return
   const url = process.env.NEW_API_URL?.trim() || 'http://new-api:3000'
   const admin = process.env.NEW_API_ADMIN_TOKEN?.trim()
   const keys = [process.env.NEW_API_ENCRYPTION_KEY, process.env.NEW_API_PREVIOUS_ENCRYPTION_KEY].filter(k => k !== undefined)
@@ -20,8 +21,10 @@ function configuration() {
   const endpoint = new URL(url)
   const local = ['new-api', '127.0.0.1', '[::1]', 'localhost'].includes(endpoint.hostname)
   if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && local)) return
-  if (endpoint.username || endpoint.password || endpoint.pathname !== '/' || endpoint.search || endpoint.hash) return
-  return { origin: endpoint.origin, admin, keys: keys.map(k => Buffer.from(k, 'hex')) }
+  if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash) return
+  const prefix = endpoint.pathname.replace(/\/+$/, '').replace(/\/v1$/, '')
+  if (prefix && !/^(\/[A-Za-z0-9._~-]+)+$/.test(prefix)) return
+  return { origin: endpoint.origin + prefix, admin, keys: keys.map(k => Buffer.from(k, 'hex')) }
 }
 
 type Account = {
@@ -54,6 +57,7 @@ export const openNewApi: OpenGateway = db => {
   const config = configuration()
   if (!config) return offline
   const { origin, keys } = config
+  const floor = minimumQuota(process.env)
   const api = newApiClient(origin, config.admin)
   db.exec(`
     CREATE TABLE IF NOT EXISTS new_api_accounts (
@@ -188,6 +192,24 @@ export const openNewApi: OpenGateway = db => {
     complete.run(Date.now(), id)
   }
 
+  async function prepareCall(subject: GatewaySubject, model: string, minQuota: number) {
+    try {
+      const key = subjectKey(subject)
+      const row = account(key)
+      if (!row?.user_id || row.phase !== 'done') throw new UserError('模型账号尚未就绪，请联系管理员。', 403)
+      if (!row.token_id || !row.models.split(',').includes(model)) throw new UserError('没有该模型的使用权限。', 403)
+      if (!Number.isSafeInteger(minQuota) || minQuota <= 0) throw unavailable()
+      const { quota } = await api.account(row.user_id, row.username)
+      if (account(key)?.current_operation !== row.current_operation) throw unknownReceipt()
+      if (quota < Math.max(floor, minQuota)) return null
+      const { apiKey } = vault(keys, origin, key, row.username).open(row.secrets)
+      if (!apiKey) throw unavailable()
+      return { apiKey, baseUrl: origin + '/v1' }
+    } catch (error) {
+      throw safeError(error)
+    }
+  }
+
   return {
     async configure(subject, update) {
       const key = subjectKey(subject)
@@ -217,21 +239,11 @@ export const openNewApi: OpenGateway = db => {
         return null
       }
     },
+    prepareCall,
     async credentials(subject, model) {
-      try {
-        const key = subjectKey(subject)
-        const row = account(key)
-        if (!row?.user_id || row.phase !== 'done') throw new UserError('模型账号尚未就绪，请联系管理员。', 403)
-        if (!row.token_id || !row.models.split(',').includes(model)) throw new UserError('没有该模型的使用权限。', 403)
-        const { quota } = await api.account(row.user_id, row.username)
-        if (quota <= 0) throw new UserError('AI 服务额度不足，请联系管理员。', 403)
-        if (account(key)?.current_operation !== row.current_operation) throw unknownReceipt()
-        const { apiKey } = vault(keys, origin, key, row.username).open(row.secrets)
-        if (!apiKey) throw unavailable()
-        return { apiKey, baseUrl: origin + '/v1' }
-      } catch (error) {
-        throw safeError(error)
-      }
+      const result = await prepareCall(subject, model, floor)
+      if (!result) throw new UserError('AI 服务额度不足，请联系管理员。', 403)
+      return result
     },
   }
 }
