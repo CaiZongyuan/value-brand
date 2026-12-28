@@ -1,0 +1,71 @@
+.device-modal { display: contents }
+.device-data {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: var(--s3);
+  color: var(--fg);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.device-data h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+.device-data h3 svg { flex: none; color: var(--accent) }
+.device-data > [data-ui-button]:not(.device-entry) { justify-self: start }
+.device-entry {
+  justify-content: start;
+  padding-inline: 0;
+  text-align: start;
+  font-size: var(--text-base);
+}
+.device-entry svg:last-child { margin-inline-start: auto; color: var(--muted) }
+.device-data > .device-data { padding-block-start: var(--s3); border-top: 1px solid var(--line) }
+.device-data textarea { display: block; margin-block-start: var(--s1); resize: vertical }
+.device-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  position: sticky;
+  bottom: calc(-1 * var(--s1));
+  background: var(--panel);
+  padding-block: var(--s2) var(--s1);
+}
+.device-note {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: start;
+  border-top: 1px solid var(--line);
+  padding-block-start: var(--s2);
+  gap: var(--s1);
+}
+.device-note .device-text { padding-block: var(--s2); max-height: 20dvh }
+.device-text, .device-choices {
+  white-space: pre-wrap;
+  max-height: 32dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.device-prompt { color: var(--muted); max-height: 16dvh }
+.device-choices { padding-inline: var(--s1) }
+.device-choices label {
+  display: flex;
+  min-height: var(--s11);
+  align-items: baseline;
+  gap: var(--s2);
+  padding-block: var(--s3);
+  cursor: pointer;
+}
+.device-choices [data-slot='checkbox'] { align-self: start }
+.device-choices label + label { border-top: 1px solid var(--line) }
+.device-preview { padding: var(--s3); background: var(--wash); border-radius: var(--r-md) }
+.device-preview h3 { margin-bottom: var(--s1) }
+@media (max-width: 360px) {
+  .device-actions [data-ui-button] { padding-inline: var(--s2) }
+}
