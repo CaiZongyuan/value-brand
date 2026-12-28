@@ -1,0 +1,221 @@
+import { randomUUID } from 'node:crypto'
+import type { Conversation, Participant, RoomKind } from '../contracts/index.ts'
+import { UserError } from '../contracts/server.ts'
+import type { Store } from './store.ts'
+
+type Invite = { memberIds: string[]; delegateId?: string; clientRequestId?: string }
+type Create = Partial<Invite> & { kind: RoomKind; title?: string; peerId?: string; firstMessage?: string }
+type Invitation = {
+  id: string
+  conversationId: string
+  participantId: string
+  recipientId: string | null
+  actorId: string
+  inviterId: string
+  status: 'pending' | 'accepted' | 'declined' | 'expired' | 'cancelled'
+  expiresAt: number
+}
+const invitationLifetime = 7 * 24 * 60 * 60 * 1000
+
+export function createRooms(store: Store, audienceChanged: (roomId: string) => void) {
+  const { db, services } = store
+
+  function participants() {
+    const ids = services.users().flatMap(user => [user.id, 'agent:' + user.id])
+    if (services.community) ids.push('agent:events')
+    return ids.map(id => store.participant(id))
+  }
+
+  function view(id: string, userId: string): Conversation {
+    const { room, members, seat } = store.access(id, userId)
+    const roster = members.map(m => store.participant(m.participantId))
+    const last = store.list(id, seat.startSeq, room.lastSeq + 1, 1)[0]
+    const unread = db.prepare(`SELECT count(*) AS count FROM chat_messages
+      WHERE conversationId=? AND seq>? AND senderId<>?`).get(id, seat.readSeq, userId)
+    const peer = roster.find(member => member.id !== userId)
+    const title = room.kind === 'main' || room.kind === 'direct' ? peer!.name : room.title
+    return {
+      id, kind: room.kind, title, ownerId: room.ownerId, members: roster, updatedAt: room.updatedAt,
+      unread: Number(unread?.count), preview: (last?.text || last?.attachments?.[0]?.name || '').slice(0, 120),
+    }
+  }
+
+  function list(userId: string) {
+    const user = store.user(userId)
+    create(user.id, { kind: 'main' })
+    const rows = db.prepare(`SELECT r.id FROM chat_rooms r JOIN chat_members m ON m.roomId=r.id
+      WHERE m.participantId=? AND m.kind='human' AND m.endSeq IS NULL AND r.closed=0
+      AND (r.kind<>'ops' OR ?=1) ORDER BY r.updatedAt DESC,r.rowid DESC`)
+      .all(user.id, Number(user.role === 'admin' && services.community))
+    return rows.map(row => view(String(row.id), userId))
+  }
+
+  function join(roomId: string, participant: Participant) {
+    const last = store.room(roomId).lastSeq
+    db.prepare('INSERT INTO chat_members(roomId,participantId,kind,startSeq,readSeq) VALUES (?,?,?,?,?)')
+      .run(roomId, participant.id, participant.kind, last + 1, last)
+  }
+
+  function inviter(userId: string, delegateId?: string) {
+    if (delegateId && delegateId !== 'agent:' + userId) throw new UserError('只能委托自己的个人助手', 403)
+    return store.participant(delegateId ?? userId)
+  }
+
+  function create(userId: string, body: Create): string {
+    return store.command(userId, 'create', body, () => {
+      const user = store.user(userId)
+      const { kind } = body
+      const actor = inviter(userId, body.delegateId)
+      if (kind !== 'group' && (body.memberIds?.length || body.delegateId || body.firstMessage)) {
+        throw new UserError('只有群聊可以指定邀请名单和首条消息')
+      }
+      let key: string | null = null
+      let peer: Participant | undefined
+      if (kind === 'main' || kind === 'topic') {
+        peer = store.participant('agent:' + userId)
+        if (kind === 'main') key = 'main:' + userId
+      } else if (kind === 'ops') {
+        if (user.role !== 'admin' || !services.community) throw new UserError('无权使用运营助手', 403)
+        peer = store.participant('agent:ops')
+        key = 'ops:' + userId
+      } else if (kind === 'direct') {
+        if (!body.peerId || body.peerId === userId) throw new UserError('请选择联系人')
+        if (body.peerId === 'agent:' + userId) return create(userId, { kind: 'main' })
+        peer = store.available(body.peerId)
+        if (peer.kind !== 'human' && peer.id !== 'agent:events') throw new UserError('无权私聊该助手', 403)
+        key = 'direct:' + JSON.stringify([userId, peer.id].sort())
+      }
+      if (key) {
+        const existing = db.prepare('SELECT id FROM chat_rooms WHERE uniqueKey=?').get(key)
+        if (existing) return String(existing.id)
+      }
+      const roomId = randomUUID()
+      const title = kind === 'ops' ? '运营助手' : body.title || (kind === 'group' ? '新群聊' : '新话题')
+      db.prepare('INSERT INTO chat_rooms(id,kind,title,ownerId,uniqueKey,updatedAt) VALUES (?,?,?,?,?,?)')
+        .run(roomId, kind, title, userId, key, Date.now())
+      join(roomId, store.participant(userId))
+      if (peer) join(roomId, peer)
+      if (kind === 'group') {
+        // The authenticated, previewed creation command authorizes the owner's assistant to join and post.
+        if (actor.kind === 'agent') join(roomId, actor)
+        inviteMembers(roomId, userId, actor, body.memberIds ?? [])
+        if (body.firstMessage?.trim()) store.append(roomId, actor, { text: body.firstMessage })
+      }
+      store.notifyRoom(roomId)
+      return roomId
+    })
+  }
+
+  function alert(invitation: Invitation) {
+    const recipients = new Set([invitation.actorId, invitation.recipientId])
+    for (const userId of recipients) {
+      if (userId) services.notify(userId, 'invitation', invitation.id)
+    }
+  }
+
+  function expire() {
+    const rows = db.prepare(`UPDATE chat_invitations SET status='expired'
+      WHERE status='pending' AND expiresAt<=? RETURNING *`).all(Date.now()) as Invitation[]
+    rows.forEach(alert)
+  }
+
+  function inviteMembers(roomId: string, userId: string, actor: Participant, ids: string[]) {
+    const { room, members } = store.access(roomId, userId)
+    if (room.kind !== 'group') throw new UserError('只能邀请加入群聊')
+    const active = new Set(members.map(member => member.participantId))
+    if (!active.has(actor.id)) throw new UserError('受托助手尚未加入该群', 403)
+    expire()
+    for (const id of new Set(ids)) {
+      if (active.has(id)) continue
+      const target = store.available(id)
+      if (target.id === 'agent:ops') throw new UserError('运营助手仅限管理面板使用', 403)
+      const automatic = target.id === 'agent:events'
+      const recipient = target.kind === 'human' ? target.id : target.ownerId
+      const invitation = db.prepare(`INSERT INTO chat_invitations
+        (id,conversationId,participantId,recipientId,inviter,inviterId,actorId,status,expiresAt)
+        VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING *`)
+        .get(randomUUID(), roomId, id, recipient ?? null, actor.name, actor.id, userId,
+          automatic ? 'accepted' : 'pending', Date.now() + invitationLifetime) as Invitation | undefined
+      if (!invitation) continue
+      alert(invitation)
+      if (automatic) {
+        join(roomId, target)
+        audienceChanged(roomId)
+      }
+    }
+    return roomId
+  }
+
+  function invite(roomId: string, userId: string, body: Invite) {
+    store.command(userId, 'invite:' + roomId, body, () =>
+      inviteMembers(roomId, userId, inviter(userId, body.delegateId), body.memberIds))
+    return view(roomId, userId)
+  }
+
+  function invitations(userId: string, all: boolean) {
+    expire()
+    return db.prepare(`SELECT i.id,i.conversationId,r.title,i.participantId,i.inviter,i.inviterId,i.status,
+        i.expiresAt,CASE WHEN i.inviterId<>i.actorId THEN i.actorId END AS onBehalfOf
+      FROM chat_invitations i JOIN chat_rooms r ON r.id=i.conversationId
+      WHERE (i.recipientId=? AND i.status='pending') OR (?=1 AND (i.recipientId=? OR i.actorId=?))
+      ORDER BY i.rowid DESC`).all(userId, Number(all), userId, userId)
+  }
+
+  function decide(id: string, userId: string, status: 'accepted' | 'declined' | 'cancelled') {
+    expire()
+    const invitation = db.prepare('SELECT * FROM chat_invitations WHERE id=?').get(id) as Invitation | undefined
+    if (!invitation) throw new UserError('邀请不存在', 404)
+    const actor = status === 'cancelled' ? invitation.actorId : invitation.recipientId
+    if (actor !== userId) throw new UserError('无权处理该邀请', 403)
+    if (invitation.status === 'expired') return { status: 'expired' }
+    if (invitation.status !== 'pending' && invitation.status !== status) throw new UserError('邀请已处理或撤销', 409)
+    const roomId = invitation.conversationId
+    if (invitation.status === 'pending') {
+      db.prepare('UPDATE chat_invitations SET status=? WHERE id=?').run(status, id)
+      if (status === 'accepted') {
+        join(roomId, store.participant(invitation.participantId))
+        audienceChanged(roomId)
+      }
+      alert(invitation)
+    }
+    return { status, conversationId: roomId }
+  }
+
+  function remove(roomId: string, userId: string, participantId: string) {
+    const room = store.room(roomId)
+    if (room.kind !== 'group') throw new UserError('只能退出群聊')
+    const ownAssistant = participantId === 'agent:' + userId
+    if (!ownAssistant) store.access(roomId, userId)
+    if (!ownAssistant && userId !== room.ownerId && participantId !== userId) throw new UserError('无权移除成员', 403)
+    if (participantId === room.ownerId) throw new UserError('群主请使用关闭群聊', 409)
+    const result = db.prepare('UPDATE chat_members SET endSeq=? WHERE roomId=? AND participantId=? AND endSeq IS NULL')
+      .run(room.lastSeq, roomId, participantId)
+    if (!result.changes) throw new UserError('成员已不在群中', 409)
+    db.prepare('DELETE FROM attachment_access WHERE room_id=? AND user_id=?').run(roomId, participantId)
+    const cancelled = db.prepare(`UPDATE chat_invitations SET status='cancelled'
+      WHERE conversationId=? AND status='pending' AND (actorId=? OR inviterId=?) RETURNING *`)
+      .all(roomId, participantId, participantId) as Invitation[]
+    cancelled.forEach(alert)
+    if (!participantId.startsWith('agent:')) services.notify(participantId, 'removed', roomId)
+    audienceChanged(roomId)
+    return { ok: true }
+  }
+
+  function closeGroup(roomId: string, userId: string) {
+    const { room, members } = store.access(roomId, userId)
+    if (room.kind !== 'group' || room.ownerId !== userId) throw new UserError('仅群主可关闭群聊', 403)
+    db.prepare('UPDATE chat_rooms SET closed=1 WHERE id=?').run(roomId)
+    db.prepare('UPDATE chat_members SET endSeq=? WHERE roomId=? AND endSeq IS NULL').run(room.lastSeq, roomId)
+    db.prepare('DELETE FROM attachment_access WHERE room_id=?').run(roomId)
+    const cancelled = db.prepare(`UPDATE chat_invitations SET status='cancelled'
+      WHERE conversationId=? AND status='pending' RETURNING *`).all(roomId) as Invitation[]
+    cancelled.forEach(alert)
+    for (const member of members) {
+      if (member.kind === 'human') services.notify(member.participantId, 'removed', roomId)
+    }
+    audienceChanged(roomId)
+    return { ok: true }
+  }
+
+  return { participants, view, list, create, invite, invitations, decide, remove, closeGroup }
+}

@@ -1,0 +1,161 @@
+import { z } from 'zod'
+import type { Participant, User } from '../contracts/index.ts'
+import { UserError, type App, type Chat, type Services } from '../contracts/server.ts'
+import { createRooms } from './rooms.ts'
+import { createRuns } from './runs.ts'
+import { fingerprint, Store } from './store.ts'
+
+const id = z.string().min(1).max(256).refine(value => !!value.trim() && !value.includes('\0'))
+const memberIds = z.array(id).max(256).transform(ids => [...new Set(ids)])
+const command = z.object({ clientRequestId: id.optional() })
+const invite = command.extend({ memberIds, delegateId: id.optional() })
+const create = invite.partial().extend({
+  kind: z.enum(['main', 'topic', 'direct', 'group', 'ops']),
+  peerId: id.optional(), title: z.string().trim().max(200).optional(), firstMessage: z.string().max(100000).optional(),
+})
+const draft = z.object({
+  text: z.string().max(100000), clientMessageId: id, mentions: memberIds.default([]), replyTo: id.optional(),
+  attachments: z.array(z.object({ id, name: z.string(), mime: z.string(), size: z.number().int().nonnegative() }))
+    .max(64).default([]),
+})
+const page = z.object({
+  before: z.coerce.number().int().positive().optional(), after: z.coerce.number().int().nonnegative().optional(),
+  limit: z.coerce.number().int().positive().max(500).optional(), q: z.string().max(500).optional(),
+})
+
+function parse<T>(schema: z.ZodType<T>, input: unknown): T {
+  const result = schema.safeParse(input)
+  if (!result.success) {
+    const field = result.error.issues[0].path.join('.')
+    throw new UserError(field ? '请求参数有误，请检查 ' + field : '请提交有效的请求参数')
+  }
+  return result.data
+}
+
+async function body<T>(request: Request, schema: z.ZodType<T>) {
+  const raw = await request.text()
+  let input: unknown
+  try {
+    input = raw ? JSON.parse(raw) : {}
+  } catch {
+    throw new UserError('请提交有效的 JSON')
+  }
+  return parse(schema, input)
+}
+
+export function createChat(app: App, services: Services): Chat {
+  const store = new Store(services)
+  const { db } = store
+  const runs = createRuns(store)
+  const rooms = createRooms(store, runs.audienceChanged)
+
+  function replay(roomId: string, senderId: string, clientId: string, hash: string, from: number) {
+    const previous = db.prepare(`SELECT id,fingerprint FROM chat_messages
+      WHERE conversationId=? AND senderId=? AND clientId=?`).get(roomId, senderId, clientId)
+    if (!previous) return
+    if (previous.fingerprint !== hash) throw new UserError('消息 ID 已用于不同内容', 409)
+    return store.message(roomId, String(previous.id), from)
+  }
+
+  function send(user: User, roomId: string, data: z.output<typeof draft>) {
+    if (!data.text.trim() && !data.attachments.length) throw new UserError('请输入消息或添加附件')
+    return store.write(() => {
+      const { room, members, seat, sharedFrom, user: current } = store.access(roomId, user.id)
+      const hash = fingerprint(data)
+      const clientId = 'send:' + data.clientMessageId
+      const existing = replay(roomId, current.id, clientId, hash, seat.startSeq)
+      if (existing) return existing
+      const targets = new Set(data.mentions)
+      if (data.replyTo) {
+        const original = store.message(roomId, data.replyTo, sharedFrom)
+        if (original.sender.kind === 'agent') targets.add(original.sender.id)
+      }
+      if (data.mentions.some(id => !members.some(member => member.participantId === id))) {
+        throw new UserError('提及对象不在当前会话中', 403)
+      }
+      if (data.attachments.length) data.attachments = services.files.verify(current, data.attachments)
+      const source = store.append(roomId, store.participant(current.id), data, { clientId, fingerprint: hash })
+      for (const member of members) {
+        if (member.kind !== 'agent') continue
+        if (room.kind === 'group' && !targets.has(member.participantId)) continue
+        runs.enqueue(room, source, store.available(member.participantId))
+      }
+      return source
+    })
+  }
+
+  // Trusted module deliveries never enter the human wake-up path, even when the sender is a human.
+  function post(roomId: string, sender: Participant, text: string, key: string) {
+    return store.write(() => {
+      const room = store.room(roomId)
+      const member = store.members(roomId).find(m => m.participantId === sender.id && m.kind === sender.kind)
+      if (!member) throw new UserError('发言者不在当前会话中', 403)
+      if (room.kind === 'ops') store.access(roomId, room.ownerId)
+      const clientId = 'post:' + key
+      const hash = fingerprint(text)
+      return replay(roomId, sender.id, clientId, hash, member.startSeq) ??
+        store.append(roomId, store.available(sender.id), { text }, { clientId, fingerprint: hash })
+    })
+  }
+
+  app.get('/api/participants', c => c.json(rooms.participants()))
+  app.get('/api/conversations', c => c.json(store.write(() => rooms.list(c.get('user').id))))
+  app.post('/api/conversations', async c => {
+    const data = await body(c.req.raw, create)
+    const userId = c.get('user').id
+    return c.json(store.write(() => rooms.view(rooms.create(userId, data), userId)))
+  })
+  app.get('/api/conversations/:id/messages', c => {
+    const { room, seat } = store.access(c.req.param('id'), c.get('user').id)
+    const { before, after, limit, q } = parse(page, c.req.query())
+    const from = Math.max(seat.startSeq, (after ?? 0) + 1)
+    return c.json(store.list(room.id, from, before ?? room.lastSeq + 1, limit, q, after !== undefined))
+  })
+  app.post('/api/conversations/:id/messages', async c => {
+    const data = await body(c.req.raw, draft)
+    return c.json(send(c.get('user'), c.req.param('id'), data))
+  })
+  app.post('/api/conversations/:id/read', async c => {
+    const { seq } = await body(c.req.raw, z.object({ seq: z.number().int().nonnegative().optional() }))
+    store.write(() => {
+      const { seat, user, room } = store.access(c.req.param('id'), c.get('user').id)
+      const until = Math.min(seq ?? room.lastSeq, room.lastSeq)
+      if (until <= seat.readSeq) return
+      db.prepare('UPDATE chat_members SET readSeq=? WHERE roomId=? AND participantId=? AND endSeq IS NULL')
+        .run(until, room.id, user.id)
+      services.notify(user.id, 'read', room.id)
+    })
+    return c.json({ ok: true })
+  })
+  app.post('/api/runs/:id/stop', c => c.json(runs.control(c.get('user').id, c.req.param('id'), 'stop')))
+  app.post('/api/runs/:id/retry', async c => {
+    const { clientRequestId } = await body(c.req.raw, command)
+    return c.json(runs.control(c.get('user').id, c.req.param('id'), 'retry', clientRequestId))
+  })
+  app.get('/api/invitations', c => c.json(store.write(() => rooms.invitations(c.get('user').id, c.req.query('all') === '1'))))
+  app.post('/api/invitations/:id', async c => {
+    const { accept } = await body(c.req.raw, z.object({ accept: z.boolean() }))
+    return c.json(store.write(() => rooms.decide(c.req.param('id'), c.get('user').id, accept ? 'accepted' : 'declined')))
+  })
+  app.post('/api/invitations/:id/cancel', c =>
+    c.json(store.write(() => rooms.decide(c.req.param('id'), c.get('user').id, 'cancelled'))))
+  app.post('/api/conversations/:id/invite', async c => {
+    const data = await body(c.req.raw, invite)
+    return c.json(store.write(() => rooms.invite(c.req.param('id'), c.get('user').id, data)))
+  })
+  app.post('/api/conversations/:id/leave', c =>
+    c.json(store.write(() => rooms.remove(c.req.param('id'), c.get('user').id, c.get('user').id))))
+  app.post('/api/conversations/:id/remove', async c => {
+    const { participantId } = await body(c.req.raw, z.object({ participantId: id }))
+    return c.json(store.write(() => rooms.remove(c.req.param('id'), c.get('user').id, participantId)))
+  })
+  app.post('/api/conversations/:id/close', c =>
+    c.json(store.write(() => rooms.closeGroup(c.req.param('id'), c.get('user').id))))
+
+  return {
+    main: user => store.write(() => rooms.create(user.id, { kind: 'main' })),
+    direct: (user, peerId) => store.write(() => rooms.create(user.id, { kind: 'direct', peerId })),
+    send: (user, roomId, input) => send(user, roomId, parse(draft, input)),
+    post, valid: runs.valid, pump: runs.pump, close: runs.close,
+  }
+}
