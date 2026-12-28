@@ -4,7 +4,7 @@ import { UserError } from '../contracts/server.ts'
 import type { Command } from './input.ts'
 import { Scheduler } from './scheduler.ts'
 import { conflict, newEntry, reference, revision, Store } from './store.ts'
-import { receiptTimeout, type Card, type Memory, type Proposal, type Ref, type Skill, type SkillInput, type Source } from './types.ts'
+import { receiptTimeout, type Card, type Memory, type PendingCard, type Proposal, type Ref, type Skill, type SkillInput, type Source } from './types.ts'
 
 const secret = /密码|密钥|验证码|动态码|口令|凭据|令牌|私钥|助记词|授权码|访问码|校验码|安全码|password|passcode|(?:api|access|private)[ _-]?key|bearer\s|token|secret|\botp\b|\bpin\b|sk-[\w-]{8,}|eyJ[\w-]+\.[\w-]+\.[\w-]+/i
 const sensitive = /健康|医|病|过敏|症|药|孕|手术|血|诊|心理|抑郁|焦虑|失眠|残疾|身高|体重|家庭|家人|亲属|父|母|爸|妈|哥|姐|弟|妹|先生|太太|伴侣|婚|丈夫|妻|老公|老婆|孩子|子女|儿子|女儿|宝宝|资产|财产|收入|工资|年薪|月薪|薪资|存款|存折|余额|房产|投资|负债|贷款|银行|账户|身份证|护照|电话|手机号|地址|住址|住在|宗教|性取向|\d{7,}|health|allerg|family|salary|income|bank|medical|diagnos|pregnan|asset/i
@@ -58,11 +58,35 @@ export class PersonalData {
   }
 
   propose(owner: string, source: Source, proposal: Proposal) {
-    const expires = proposal.kind === 'calendar' ? Date.parse(proposal.event.start) : Date.now() + 7 * 86_400_000
+    let expires = proposal.kind === 'calendar' ? Date.parse(proposal.event.start) : Date.now() + 7 * 86_400_000
+    if (proposal.kind === 'goal') {
+      const plan = this.scheduler.prepare(owner, proposal.goal, source, proposal.previous)
+      if (source.via === 'settings') source = { ...source, roomId: plan.source.roomId }
+      proposal = {
+        ...proposal, skillVersion: plan.skillVersion,
+        memoryVersion: plan.memoryId ? this.store.require(owner, 'memory', plan.memoryId).version : undefined,
+      }
+      if (plan.deadline) expires = Math.min(expires, plan.deadline)
+    }
     if (expires <= Date.now()) throw new UserError('请选择将来的时间')
     const card: Card = { ...newEntry(source), ...proposal, state: 'pending', expires }
     this.store.put(owner, 'card', card)
     return card
+  }
+
+  preview(owner: string, card: Card): PendingCard {
+    if (card.kind !== 'goal' || card.state !== 'pending') return card
+    if (!this.store.privateRoom(owner, card.source)) return { ...card, state: 'cancelled' }
+    const { goal, previous } = card
+    const current = previous && this.store.get(owner, 'plan', previous.id)
+    const skill = goal.skillId ? this.store.get(owner, 'skill', goal.skillId) : undefined
+    const memory = goal.memoryId ? this.store.get(owner, 'memory', goal.memoryId) : undefined
+    if (skill?.version !== card.skillVersion || memory?.version !== card.memoryVersion) return { ...card, state: 'cancelled' }
+    if (previous && (current?.mode !== 'goal' || (current.inputVersion ?? current.version) > previous.version
+      || ['completed', 'cancelled', 'expired'].includes(current.status) || !this.store.privateRoom(owner, current.source))) {
+      return { ...card, state: 'cancelled' }
+    }
+    return { ...card, currentGoal: current?.mode === 'goal' ? current : undefined, skillName: skill?.name, memoryText: memory?.text }
   }
 
   private clearSuggestions(owner: string, memory: Memory, replacement?: Source) {
@@ -156,6 +180,12 @@ export class PersonalData {
         if (card.kind === 'memory') this.remember(owner, card.source, card.text, card.previous, true)
         if (card.kind === 'skill') this.skill(owner, card.source, card.skill)
         if (card.kind === 'plan') this.scheduler.save(owner, card.plan, card.source)
+        if (card.kind === 'goal') {
+          const preview = this.preview(owner, card)
+          if (preview.state !== 'pending') throw conflict('目标进度或关联资料已变更，请重新预览')
+          const previous = preview.currentGoal && reference(preview.currentGoal)
+          this.scheduler.save(owner, card.goal, card.source, previous)
+        }
       } else updated.state = 'rejected'
       if (updated.kind === 'memory') updated.text = ''
     } else if (cmd.action === 'cancelCard') {
@@ -214,10 +244,11 @@ export class PersonalData {
         else this.store.put(owner, 'skill', { ...revision(skill), enabled: !skill.enabled })
         return revision(skill)
       }
-      case 'plan': {
-        const old = cmd.previous && this.store.require(owner, 'plan', cmd.previous.id, cmd.previous.version)
-        return this.scheduler.save(owner, cmd.plan, source, old)
-      }
+      case 'plan': return this.scheduler.save(owner, cmd.plan, source, cmd.previous)
+      case 'goal':
+        if (cmd.previous) return this.propose(owner, source, { kind: 'goal', goal: cmd.goal, previous: cmd.previous })
+        return this.scheduler.save(owner, cmd.goal, source)
+      case 'goalStep': return this.scheduler.goalStep(owner, this.store.require(owner, 'plan', cmd.target.id, cmd.target.version), cmd.op, cmd.reason)
       case 'control': return this.scheduler.control(owner, this.store.require(owner, 'plan', cmd.target.id, cmd.target.version), cmd.op)
       case 'retryDelivery': return this.scheduler.retryDelivery(owner, cmd.id)
       case 'receipt': {

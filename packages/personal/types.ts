@@ -25,7 +25,13 @@ export type PlanInput = {
   skillId?: string
   memoryId?: string
 }
-export type Plan = Entry & PlanInput & {
+export type GoalInput = Omit<PlanInput, 'mode' | 'condition' | 'repeat'> & {
+  repeat: Exclude<PlanInput['repeat'], 'once'>
+  steps: string[]
+}
+export type GoalStep = { text: string; completedAt?: number; blocker?: string }
+type GoalSchedule = Omit<GoalInput, 'steps'> & { mode: 'goal'; steps: GoalStep[]; condition?: never }
+export type Plan = Entry & (PlanInput | GoalSchedule) & {
   status: 'active' | 'paused' | 'completed' | 'cancelled' | 'expired' | 'failed'
   next: number | null
   deadline?: number
@@ -34,10 +40,12 @@ export type Plan = Entry & PlanInput & {
   reason?: string
   matched?: boolean
 }
+export type Goal = Extract<Plan, { mode: 'goal' }>
 export type Proposal =
   | { kind: 'memory'; text: string; previous?: Ref; replaces?: string }
   | { kind: 'calendar'; event: CalendarEvent }
   | { kind: 'plan'; plan: PlanInput }
+  | { kind: 'goal'; goal: GoalInput; previous?: Ref; skillVersion?: number; memoryVersion?: number }
   | { kind: 'skill'; skill: SkillInput }
 export type Card = Entry & Proposal & {
   state: 'pending' | 'rejected' | 'expired' | 'waiting' | 'writing' | 'unknown' | 'done' | 'cancelled'
@@ -47,6 +55,7 @@ export type Card = Entry & Proposal & {
   receipt?: string
   approvedAt?: number
 }
+export type PendingCard = Card & { currentGoal?: Goal; skillName?: string; memoryText?: string }
 export const receiptTimeout = 60_000
 export type Execution = {
   id: string
@@ -74,7 +83,7 @@ export type Dashboard = Settings & {
   memories: Memory[]
   skills: Skill[]
   plans: Plan[]
-  cards: Card[]
+  cards: PendingCard[]
   runs: Execution[]
 }
 export const openCard = (card: Card) => ['pending', 'waiting', 'writing', 'unknown'].includes(card.state)
