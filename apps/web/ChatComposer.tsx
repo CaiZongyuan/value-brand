@@ -5,6 +5,7 @@ import {
   TriggerMenuInput, TriggerMenuItem, TriggerMenuList, TriggerMenuStatus, type TriggerMenuDataItem,
 } from '@ui-sdk/react/trigger-menu'
 import type { Conversation, Message, ViewProps } from '../../packages/contracts'
+import { AgentBar } from '../../packages/agent-ui'
 import { Button, IconButton, Textarea } from '../../packages/ui/controls'
 import {
   ArrowUp, AtSign, CalendarDays, Compass, FileText, HandHeart, LoaderCircle,
@@ -29,6 +30,7 @@ type Props = {
   loaded: boolean
   openGroup: () => void
   openHandoff: () => void
+  onLastRun?: () => void
   stop: () => void
   send: () => Promise<void>
 }
@@ -68,7 +70,7 @@ function Prompts({ choose, hidden }: { choose: (value: string) => void; hidden: 
 
 export function ChatComposer({
   draft, view, room, names, input, replyTarget, working, controlling, welcome, personal,
-  loaded, openGroup, openHandoff, stop, send,
+  loaded, openGroup, openHandoff, onLastRun, stop, send,
 }: Props) {
   const { state, edit, upload, dismissUpload } = draft
   const { text, mentions, attachments, replyTo, pending, uploading, uploadError, clientMessageId, sendError } = state
@@ -242,6 +244,7 @@ export function ChatComposer({
               {personal && (
                 <IconButton aria-label={t('发起群聊', 'Start group chat')} onClick={openGroup}><UserRoundPlus /></IconButton>
               )}
+              {personal && <AgentBar onLastRun={onLastRun} />}
               {personal && view.community && (
                 <Button className="vb-consult" variant="ghost" aria-label={t('专属顾问', 'Advisor')} onClick={openHandoff}>
                   <HandHeart size={18} /><span>{t('专属顾问', 'Advisor')}</span>

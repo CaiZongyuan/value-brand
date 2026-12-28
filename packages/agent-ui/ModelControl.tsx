@@ -1,0 +1,179 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { Meter, MeterIndicator, MeterTrack } from '@ui-sdk/react/meter'
+import { Radio, RadioGroup, RadioIndicator } from '@ui-sdk/react/radio'
+import { jsonPost, type ViewProps } from '../contracts'
+import type { AgentPreferences, AgentSettings, Reasoning } from '../contracts/agent'
+import { Button, Modal } from '../ui/controls'
+import { Check, ChevronDown, LoaderCircle, Settings2 } from '../ui/icons'
+import { getLocale, t } from '../ui/i18n'
+import { count, intensity } from './format'
+
+const path = '/api/agent/settings'
+
+function Usage({ settings }: { settings: AgentSettings }) {
+  const { usedTokens, monthlyTokens, remainingQuota, period, mode } = settings
+  const date = /^[0-9]{4}-(0[1-9]|1[012])$/.test(period)
+    ? new Date(period + '-01T00:00:00').toLocaleDateString(getLocale(), { year: 'numeric', month: 'long' })
+    : period
+  const exhausted = monthlyTokens !== null && usedTokens >= monthlyTokens
+  const usage = count(usedTokens) + ' / ' + (monthlyTokens === null ? t('不限', 'Unlimited') : count(monthlyTokens))
+  const label = t('个人 Token 用量', 'Personal token usage')
+  return (
+    <section className="vb-agent-usage">
+      <div className="vb-agent-pair"><h3>{label}</h3><span>{date}</span></div>
+      <div className="vb-agent-pair">
+        <strong>{usage}</strong>
+        {mode === 'mock' && <span>{t('模拟模式', 'Simulation')}</span>}
+      </div>
+      {monthlyTokens !== null && monthlyTokens > 0 && (
+        <Meter aria-label={label} value={usedTokens} max={monthlyTokens} getValueLabel={() => usage}>
+          <MeterTrack><MeterIndicator /></MeterTrack>
+        </Meter>
+      )}
+      {(mode === 'new-api' || remainingQuota !== null) && (
+        <div className="vb-agent-pair">
+          <span>{t('网关剩余额度', 'Gateway balance')}</span>
+          <strong>{count(remainingQuota)}{remainingQuota !== null && ' Quota'}</strong>
+        </div>
+      )}
+      {exhausted && <p className="vb-error">{t('本月 Token 额度已用尽', 'Monthly token limit reached')}</p>}
+      {remainingQuota !== null && remainingQuota <= 0 && (
+        <p className="vb-error">{t('网关额度已用尽', 'Gateway quota exhausted')}</p>
+      )}
+    </section>
+  )
+}
+
+function ModelOptions({ settings, saving, save }: {
+  settings: AgentSettings
+  saving: boolean
+  save: (choice: AgentPreferences) => Promise<void>
+}) {
+  const { enabled, models } = settings
+  const [choice, choose] = useState<AgentPreferences>({ model: settings.model, reasoning: settings.reasoning })
+  const model = models.find(item => item.id === choice.model)
+  const valid = enabled && model?.levels.includes(choice.reasoning)
+  const changed = choice.model !== settings.model || choice.reasoning !== settings.reasoning
+  const modelLabel = t('模型', 'Model')
+  const levelLabel = t('思考强度', 'Reasoning effort')
+  return (
+    <>
+      <Usage settings={settings} />
+      {!enabled || !models.length ? (
+        <p role="status">{!enabled ? t('模型访问已停用', 'Model access disabled') : t('尚未分配模型', 'No models assigned')}</p>
+      ) : (
+        <>
+          <fieldset>
+            <legend>{modelLabel}</legend>
+            <RadioGroup className="vb-agent-models" aria-label={modelLabel} disabled={saving} value={model?.id ?? null}
+              onValueChange={id => {
+                const next = models.find(item => item.id === id)
+                if (!next?.levels.length) return
+                const reasoning = next.levels.includes(choice.reasoning) ? choice.reasoning : next.levels[0]
+                choose({ model: next.id, reasoning })
+              }}>
+              {models.map(option => (
+                <Radio key={option.id} value={option.id} disabled={!option.levels.length}>
+                  <span>{option.label}</span>
+                  <small>{t(' 上下文 ', ' Context ') + count(option.contextWindow)}</small>
+                  <RadioIndicator><Check size={16} /></RadioIndicator>
+                </Radio>
+              ))}
+            </RadioGroup>
+          </fieldset>
+          {!!model?.levels.length && (
+            <fieldset>
+              <legend>{levelLabel}</legend>
+              <RadioGroup<Reasoning> className="vb-segments" aria-label={levelLabel} disabled={saving}
+                value={valid ? choice.reasoning : null}
+                onValueChange={reasoning => {
+                  if (reasoning && model.levels.includes(reasoning)) choose({ model: model.id, reasoning })
+                }}>
+                {model.levels.map(level => <Radio key={level} value={level}>{intensity(level)}</Radio>)}
+              </RadioGroup>
+            </fieldset>
+          )}
+          <div className="vb-agent-pair">
+            <span>{t('从下次调用生效', 'Applies to the next run')}</span>
+            <Button variant="primary" disabled={!valid || !changed} onClick={() => save(choice)}
+              pendingAnnouncement={t('正在保存', 'Saving')} data-agent-confirm={t('保存模型和思考强度', 'Save model and reasoning effort')}>
+              {saving && <LoaderCircle size={16} className="vb-spin" />}{t('保存选择', 'Save selection')}
+            </Button>
+          </div>
+        </>
+      )}
+    </>
+  )
+}
+
+export function ModelControl({ view: { api, toast } }: { view: ViewProps }) {
+  const [open, setOpen] = useState(false)
+  const [settings, setSettings] = useState<AgentSettings>()
+  const [busy, setBusy] = useState<'loading' | 'saving'>()
+  const [error, setError] = useState<'load' | 'save'>()
+  const request = useRef(0)
+  const update = useCallback(async (choice?: AgentPreferences) => {
+    const id = ++request.current
+    setBusy(choice ? 'saving' : 'loading')
+    setError(undefined)
+    try {
+      const data = await api<AgentSettings>(path, choice && jsonPost(choice))
+      if (id !== request.current) return
+      setSettings(data)
+      if (choice) {
+        setOpen(false)
+        toast(t('已保存，下次调用生效', 'Saved for your next run'))
+      }
+    } catch {
+      if (id !== request.current) return
+      setSettings(undefined)
+      setError(choice ? 'save' : 'load')
+    } finally {
+      if (id === request.current) setBusy(undefined)
+    }
+  }, [api, toast])
+  useEffect(() => {
+    void update()
+    return () => { request.current++ }
+  }, [update])
+  useEffect(() => {
+    if (open || busy) return
+    function sync() { if (!document.hidden) void update() }
+    document.addEventListener('visibilitychange', sync)
+    window.addEventListener('online', sync)
+    return () => {
+      document.removeEventListener('visibilitychange', sync)
+      window.removeEventListener('online', sync)
+    }
+  }, [update, open, busy])
+  const label = t('模型与用量', 'Model and usage')
+  const selected = settings?.enabled && settings.models.find(item => item.id === settings.model)
+  const current = selected && settings ? selected.label + ' · ' + intensity(settings.reasoning) : label
+  return (
+    <>
+      <Button variant="ghost" className="vb-agent-model" aria-label={label} title={current} aria-haspopup="dialog" disabled={busy === 'saving'}
+        onClick={() => {
+          setOpen(true)
+          if (!busy) void update()
+        }}>
+        <Settings2 size={16} /><span>{current}</span><ChevronDown size={16} />
+      </Button>
+      {open && createPortal(
+        <Modal title={t('模型与个人用量', 'Model and personal usage')} onClose={() => setOpen(false)}>
+          <div className="vb-agent-panel">
+            {busy === 'loading' && <p role="status">{t('正在读取设置…', 'Loading settings…')}</p>}
+            {error && (
+              <div className="vb-agent-pair">
+                <p role="alert" className="vb-error">{error === 'load' ? t('无法读取模型设置', 'Could not load model settings')
+                  : t('保存未确认，请重新读取可用模型', 'Save unconfirmed. Reload available models.')}</p>
+                <Button onClick={() => update()}>{t('重新加载', 'Reload')}</Button>
+              </div>
+            )}
+            {settings && busy !== 'loading' && <ModelOptions settings={settings} saving={busy === 'saving'} save={update} />}
+          </div>
+        </Modal>, document.body,
+      )}
+    </>
+  )
+}

@@ -4,6 +4,7 @@ import { Button } from '../../packages/ui/controls'
 import { getLocale, t } from '../../packages/ui/i18n'
 import { jsonPost, type Conversation, type Message, type Participant, type ViewProps } from '../../packages/contracts'
 import { HttpError, type createClient } from '../../packages/client-runtime'
+import { conversationRuns, RunHistory, useAdvancedControls } from '../../packages/agent-ui'
 import { PendingCards } from '../../packages/personal/view'
 import { Handoff } from '../../modules/community/view'
 import { GroupProposal } from '../../packages/directory/GroupProposal'
@@ -156,11 +157,15 @@ function RoomChat({ view, client, room, openGroup, draftKey }: Props & { draftKe
   const draft = useChatDraft(api, draftKey)
   const [handoff, setHandoff] = useState(false)
   const [controlling, setControlling] = useState<string>()
+  const [inspected, inspect] = useState<string>()
+  const advanced = useAdvancedControls()
   const input = useRef<HTMLTextAreaElement>(null)
   const chat = useRef<HTMLDivElement>(null)
   const locale = getLocale()
   const names = useMemo(() => memberLabels(room.members, view), [room.members, user.id, view.profile.assistant, locale])
   const messages = useMemo(() => new Map(entries?.map(row => [row.id, row])), [entries])
+  const insights = useMemo(() => advanced ? conversationRuns(messages, user.id, room.kind === 'group') : null,
+    [advanced, messages, room.kind, user.id])
   const welcome = personal && entries?.length === 0
   const working = entries?.find(row => row.status === 'streaming' && row.runId &&
     (room.kind !== 'group' || messages.get(row.replyTo ?? '')?.sender.id === user.id))
@@ -213,8 +218,9 @@ function RoomChat({ view, client, room, openGroup, draftKey }: Props & { draftKe
       onReply={draft.state.pending ? undefined : reply}
       control={control}
       controlling={controlling}
+      inspect={insights?.runs.has(message.id) ? () => inspect(message.runId) : undefined}
     />
-  )), [entries, messages, names, user.id, room.kind, client, toast, draft.state.pending, reply, control, controlling, locale])
+  )), [entries, messages, names, user.id, room.kind, client, toast, draft.state.pending, reply, control, controlling, locale, insights])
 
   return (
     <div className={'vb-chat' + (welcome ? ' vb-empty' : '')} ref={chat}>
@@ -256,6 +262,7 @@ function RoomChat({ view, client, room, openGroup, draftKey }: Props & { draftKe
         <ChatComposer {...{ draft, view, room, welcome, personal, names, input, openGroup, working }}
           replyTarget={messages.get(draft.state.replyTo ?? '')}
           loaded={!!entries}
+          onLastRun={insights?.lastRun ? () => inspect(insights.lastRun) : undefined}
           openHandoff={() => setHandoff(true)}
           stop={() => working && control(working, 'stop')}
           controlling={!!controlling}
@@ -266,6 +273,9 @@ function RoomChat({ view, client, room, openGroup, draftKey }: Props & { draftKe
           }}
         />
       </div>
+      {insights && inspected && (
+        <RunHistory api={api} runs={Array.from(insights.runs.values())} selected={inspected} select={inspect} />
+      )}
       {handoff && <Handoff {...view} roomId={room.id} messages={entries ?? []} onClose={() => setHandoff(false)} />}
     </div>
   )
