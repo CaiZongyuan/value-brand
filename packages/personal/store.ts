@@ -1,11 +1,12 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, hash, randomUUID } from 'node:crypto'
 import type { Message, User } from '../contracts/index.ts'
 import { UserError, type Services } from '../contracts/server.ts'
 import type { Card, Entry, Execution, Memory, Plan, Ref, Settings, Skill, Source } from './types.ts'
 
-type Rows = { memory: Memory; skill: Skill; plan: Plan; card: Card; run: Execution; settings: Settings }
+type Withdrawal = { id: string; length: number; updated: number }
+type Rows = { memory: Memory; skill: Skill; plan: Plan; card: Card; run: Execution; settings: Settings; withdrawal: Withdrawal }
 type Kind = keyof Rows
-export type ItemKind = Exclude<Kind, 'settings' | 'run'>
+export type ItemKind = Exclude<Kind, 'settings' | 'run' | 'withdrawal'>
 export const newEntry = (source: Source): Entry => ({ id: randomUUID(), version: 1, updated: Date.now(), source })
 export const revision = <T extends Entry>(entry: T): T => ({ ...entry, version: entry.version + 1, updated: Date.now() })
 export const conflict = (message = '这条记录已更新，请刷新后再试') => new UserError(message, 409)
@@ -65,14 +66,86 @@ export class Store {
     return user
   }
 
+  hasChat() {
+    return !!this.services.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='chat_runs'").get()
+  }
+
+  privateRoom(owner: string, source: Source) {
+    if (!this.hasChat()) return true
+    const room = this.services.db.prepare(`SELECT 1 FROM chat_rooms r
+      JOIN chat_members u ON u.roomId=r.id AND u.participantId=r.ownerId AND u.kind='human' AND u.endSeq IS NULL
+      JOIN chat_members a ON a.roomId=r.id AND a.participantId='agent:' || r.ownerId AND a.kind='agent' AND a.endSeq IS NULL
+      WHERE r.id=? AND r.ownerId=? AND r.kind IN ('main','topic') AND r.closed=0
+        AND (SELECT count(*) FROM chat_members WHERE roomId=r.id AND endSeq IS NULL)=2
+        AND (? IS NULL OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.id=? AND m.conversationId=r.id
+          AND m.senderId=r.ownerId AND m.status='sent' AND m.seq>=max(u.startSeq,a.startSeq)))`)
+      .get(source.roomId, owner, source.messageId ?? null, source.messageId ?? null)
+    return !!room
+  }
+
+  reviewThrough() {
+    const row = this.services.db.prepare(`SELECT coalesce(
+      (SELECT min(rowid)-1 FROM chat_runs WHERE status IN ('queued','running')),
+      (SELECT max(rowid) FROM chat_runs),0) AS position`).get()!
+    return Number(row.position)
+  }
+
+  unreviewed(after: number, limit: number) {
+    return this.services.db.prepare(`SELECT r.rowid AS position,r.requesterId AS owner,m.id,m.conversationId,m.createdAt,m.text
+      FROM chat_runs r JOIN chat_rooms room ON room.id=r.roomId AND room.audienceVersion=r.audienceVersion
+      JOIN chat_messages m ON m.id=r.sourceId AND m.conversationId=r.roomId AND m.senderId=r.requesterId
+      JOIN chat_messages reply ON reply.id=r.replyId AND reply.conversationId=r.roomId AND reply.senderId=r.agentId
+      WHERE r.rowid>? AND r.status='sent' AND room.kind IN ('main','topic') AND room.ownerId=r.requesterId AND room.closed=0
+        AND r.agentId='agent:' || r.requesterId AND m.status='sent' AND reply.status='sent'
+        AND json_extract(m.sender,'$.kind')='human' AND json_extract(m.sender,'$.id')=r.requesterId
+        AND NOT EXISTS (SELECT 1 FROM personal_requests WHERE owner=r.requesterId AND request='memory:' || r.sourceId)
+      ORDER BY r.rowid LIMIT ?`).all(after, limit) as (Pick<Message, 'id' | 'conversationId' | 'createdAt' | 'text'> & { owner: string; position: number })[]
+  }
+
+  withdraw(owner: string, source: Source, phrase = '', through = Date.now()) {
+    if (source.messageId) this.once(owner, 'withdraw:' + source.messageId, null, () => null)
+    if (phrase.length >= 2) {
+      this.put(owner, 'withdrawal', { id: hash('sha256', phrase), length: phrase.length, updated: through })
+    }
+  }
+
+  withdrawn(owner: string, source: Source, phrase: string) {
+    const marker = this.get(owner, 'withdrawal', hash('sha256', phrase))
+    if (marker && source.at <= marker.updated) return true
+    return !!this.services.db.prepare('SELECT 1 FROM personal_requests WHERE owner=? AND request=?')
+      .get(owner, 'withdraw:' + source.messageId)
+  }
+
   availableHistory(owner: string, history: Message[]) {
     if (!history.length) return history
     const messages = history.flatMap(m => m.replyTo ? [m.id, m.replyTo] : [m.id])
     const rows = this.services.db.prepare(`SELECT value FROM json_each(?)
       JOIN personal_requests ON owner=? AND request='withdraw:' || value`).all(JSON.stringify(messages), owner)
-    if (!rows.length) return history
     const withdrawn = new Set(rows.map(row => String(row.value)))
-    return history.filter(m => !withdrawn.has(m.id) && !(m.replyTo && withdrawn.has(m.replyTo)))
+    for (const card of this.list(owner, 'card')) {
+      if (card.kind === 'memory' && card.state !== 'done' && card.source.messageId) withdrawn.add(card.source.messageId)
+    }
+    const markers = this.list(owner, 'withdrawal')
+    const lengths = new Set(markers.map(m => m.length))
+    const through = new Map(markers.map(m => [m.id, m.updated]))
+    // An assistant may restate a preference without quoting the original message.
+    function echoes(message: Message) {
+      if (!markers.length || message.createdAt > markers[0].updated) return false
+      for (const size of lengths) {
+        for (let i = 0; i + size <= message.text.length; i++) {
+          const until = through.get(hash('sha256', message.text.slice(i, i + size)))
+          if (until !== undefined && message.createdAt <= until) return true
+        }
+      }
+      return false
+    }
+    return history.filter(message => {
+      if (withdrawn.has(message.id) || (message.replyTo && withdrawn.has(message.replyTo)) || echoes(message)) {
+        withdrawn.add(message.id)
+        return false
+      }
+      return true
+    })
   }
 
   settings(user: User): Settings {
@@ -111,7 +184,7 @@ export class Store {
     const id = 'id' in value ? value.id : owner
     this.services.db.prepare(`INSERT INTO personal_entries VALUES (?,?,?,?)
       ON CONFLICT(owner,kind,id) DO UPDATE SET data=excluded.data`).run(owner, kind, id, JSON.stringify(value))
-    this.services.notify(owner, 'personal', id)
+    if (kind !== 'withdrawal') this.services.notify(owner, 'personal', id)
   }
 
   remove(owner: string, kind: Kind, id: string) {

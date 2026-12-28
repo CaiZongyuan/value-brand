@@ -3,10 +3,13 @@ import type { User } from '../contracts/index.ts'
 import { UserError, type Run } from '../contracts/server.ts'
 import { conflict, newEntry, revision, Store } from './store.ts'
 import { instant, nextAfter, quietUntil } from './time.ts'
-import { activeRun, type Execution, type Plan, type PlanInput, type Source } from './types.ts'
+import { activeRun, receiptTimeout, type Execution, type Plan, type PlanInput, type Source } from './types.ts'
 
 const retries = [5_000, 30_000, 120_000]
 const terminal = (plan: Plan) => ['cancelled', 'expired', 'completed'].includes(plan.status)
+// Pause, claiming a slot and recording a result advance the row revision without changing the inputs.
+const sameInputs = (plan: Plan, run: Execution) => plan.id === run.planId &&
+  (plan.inputVersion === undefined ? run.planVersion <= plan.version : run.planVersion === plan.inputVersion)
 const running = `json_extract(data,'$.status') IN ('queued','running')`
 const pending = `json_extract(data,'$.delivery')='pending'`
 const overdue = (plan: Plan) => plan.deadline !== undefined && plan.deadline <= Date.now()
@@ -25,7 +28,7 @@ export class Scheduler {
   private timer?: ReturnType<typeof setInterval>
   private inFlight = new Map<string, { controller: AbortController; attempt: number }>()
 
-  constructor(private store: Store) {}
+  constructor(private store: Store, private review: () => void) {}
 
   private validateLinks(owner: string, input: PlanInput) {
     if (input.memoryId) this.store.require(owner, 'memory', input.memoryId)
@@ -36,6 +39,7 @@ export class Scheduler {
   }
 
   save(owner: string, input: PlanInput, source: Source, old?: Plan) {
+    if (!this.store.privateRoom(owner, old?.source ?? source)) throw conflict('原私人对话已失效')
     const skillVersion = this.validateLinks(owner, input)
     const deadline = input.end ? instant(input.end, input.zone) : undefined
     const now = Date.now()
@@ -54,8 +58,9 @@ export class Scheduler {
       if (old.status === 'cancelled') throw conflict('已取消的计划无法修改')
       this.stop(owner, old, '计划已修改', true)
     }
+    const version = (old?.version ?? 0) + 1
     const plan: Plan = {
-      ...input, ...newEntry(old?.source ?? source), version: (old?.version ?? 0) + 1,
+      ...input, ...newEntry(old?.source ?? source), version, inputVersion: version,
       status: old?.status === 'paused' ? 'paused' : 'active', next, deadline, skillVersion,
     }
     if (old) plan.id = old.id
@@ -84,11 +89,37 @@ export class Scheduler {
     }
   }
 
+  recordMemories(owner: string, id: string, memoryIds: string[]) {
+    this.store.transaction(() => {
+      const execution = this.store.get(owner, 'run', id)
+      if (execution?.status === 'running' && !execution.memoryIds) this.store.put(owner, 'run', { ...execution, memoryIds })
+    })
+  }
+
   invalidate(owner: string, field: 'skillId' | 'memoryId', id: string, reason: string) {
     for (const plan of this.store.list(owner, 'plan')) {
       if (plan[field] !== id || plan.status === 'cancelled') continue
       this.stop(owner, plan, reason, true)
-      if (!terminal(plan)) this.store.put(owner, 'plan', { ...revision(plan), status: 'paused', reason })
+      const updated = revision(plan)
+      updated.inputVersion = updated.version
+      if (!terminal(plan)) {
+        updated.status = 'paused'
+        updated.reason = reason
+      }
+      this.store.put(owner, 'plan', updated)
+    }
+    if (field !== 'memoryId') return
+    // Background reports also see recalled preferences outside the explicit plan inputs.
+    for (const { item: run } of this.store.scan('run', `owner=? AND (${running} OR ${pending} OR json_extract(data,'$.delivery')='failed')
+      AND EXISTS (SELECT 1 FROM json_each(data,'$.memoryIds') WHERE value=?)`, owner, id)) {
+      if (activeRun(run)) {
+        this.store.put(owner, 'run', {
+          ...run, status: 'queued', retryAt: Date.now(), memoryIds: undefined, requestId: run.id + ':refresh:' + run.attempts,
+        })
+        this.inFlight.get(run.id)?.controller.abort()
+      } else {
+        this.store.put(owner, 'run', { ...run, delivery: 'cancelled', error: '引用的记忆已更改' })
+      }
     }
   }
 
@@ -117,6 +148,7 @@ export class Scheduler {
         }
       }
       if (action === 'resume' || action === 'run') {
+        if (!this.store.privateRoom(owner, plan.source)) throw conflict('原私人对话已失效')
         updated.skillVersion = this.validateLinks(owner, plan)
         updated.reason = undefined
         if (action === 'resume') {
@@ -137,8 +169,8 @@ export class Scheduler {
 
   private enqueue(owner: string, plan: Plan, scheduled: number, manual: boolean, expired = false) {
     const run: Execution = {
-      id: 'plan:' + randomUUID(), planId: plan.id, planVersion: plan.version, scheduled, manual,
-      status: 'queued', attempts: 0, sends: 0, retryAt: Date.now(),
+      id: 'plan:' + randomUUID(), planId: plan.id, planVersion: plan.inputVersion ?? plan.version, scheduled, manual,
+      status: 'queued', attempts: 0, sends: 0, retryAt: Date.now(), role: expired ? undefined : this.store.account(owner).role,
     }
     if (expired) {
       run.status = 'expired'
@@ -158,17 +190,20 @@ export class Scheduler {
       return
     }
     if (plan.next === null || plan.status !== 'active' || this.unfinished(owner, plan).some(activeRun)) return
+    if (!this.authorized(owner, plan)) return this.block(owner, plan)
     const next = nextAfter(plan, Date.now())
     const updated = { ...revision(plan), next: next && plan.deadline && next >= plan.deadline ? null : next }
     if (!this.claimed(owner, plan.id, plan.next)) this.enqueue(owner, plan, plan.next, false)
     this.store.put(owner, 'plan', updated)
   }
 
-  private authorized(owner: string, plan: Plan) {
-    if (plan.status === 'cancelled' || overdue(plan)) return false
+  private authorized(owner: string, plan: Plan, run?: Execution) {
+    if (plan.status === 'cancelled' || plan.status === 'expired' || overdue(plan)) return false
+    if (run && !sameInputs(plan, run)) return false
     try {
-      this.store.account(owner)
-      return this.validateLinks(owner, plan) === plan.skillVersion
+      const user = this.store.account(owner)
+      return (!run?.role || run.role === user.role) && this.store.privateRoom(owner, plan.source)
+        && this.validateLinks(owner, plan) === plan.skillVersion
     } catch {
       return false
     }
@@ -205,7 +240,7 @@ export class Scheduler {
     if (!execution || execution.status !== 'running' || execution.attempts !== active.attempt) return false
     if (run.id !== (execution.requestId ?? execution.id)) return false
     const plan = this.store.get(owner, 'plan', execution.planId)
-    if (!plan || !this.authorized(owner, plan) || plan.mode === 'reminder') return false
+    if (!plan || terminal(plan) || !this.authorized(owner, plan, execution) || plan.mode === 'reminder') return false
     const user = this.store.account(owner)
     return user.role === run.requester.role && run.scope === 'private' && run.conversationId === plan.source.roomId
       && run.agent.id === 'agent:' + owner && run.agent.kind === 'agent' && run.agent.ownerId === owner
@@ -214,17 +249,28 @@ export class Scheduler {
       && run.audienceVersion === execution.planVersion
   }
 
-  private async execute(owner: string, execution: Execution) {
+  private claim(owner: string, id: string) {
+    const execution = this.store.get(owner, 'run', id)
+    if (!execution || execution.status !== 'queued' || execution.retryAt > Date.now() || this.inFlight.has(id)) return
     const plan = this.store.get(owner, 'plan', execution.planId)
-    if (!plan || this.inFlight.has(execution.id)) return
-    if (!this.authorized(owner, plan)) {
-      this.block(owner, plan)
+    if (!plan || terminal(plan) || !sameInputs(plan, execution)) {
+      this.store.put(owner, 'run', { ...execution, status: 'cancelled', error: '计划已结束或修改', finished: Date.now() })
       return
     }
+    if (!this.authorized(owner, plan, execution)) return this.block(owner, plan)
     const user = this.store.account(owner)
+    const attempt: Execution = {
+      ...execution, role: user.role, status: 'running', started: Date.now(), attempts: execution.attempts + 1, error: undefined,
+    }
+    this.store.put(owner, 'run', attempt)
+    return { plan, user, attempt }
+  }
+
+  private async execute(owner: string, id: string) {
+    const claim = this.store.transaction(() => this.claim(owner, id))
+    if (!claim) return
+    const { user, plan, attempt } = claim
     const controller = new AbortController()
-    const attempt = { ...execution, status: 'running' as const, started: Date.now(), attempts: execution.attempts + 1, error: undefined }
-    this.store.transaction(() => this.store.put(owner, 'run', attempt))
     this.inFlight.set(attempt.id, { controller, attempt: attempt.attempts })
     const timeout = setTimeout(() => controller.abort(), 180_000)
     try {
@@ -262,17 +308,22 @@ export class Scheduler {
     this.store.transaction(() => {
       const current = this.store.get(owner, 'run', attempt.id)
       if (current?.status !== 'running' || current.attempts !== attempt.attempts) return
-      const plan = this.store.require(owner, 'plan', attempt.planId)
+      const plan = this.store.get(owner, 'plan', attempt.planId)
+      if (!plan || terminal(plan) || !sameInputs(plan, attempt)) {
+        this.store.put(owner, 'run', { ...current, status: 'cancelled', error: '计划已结束或修改', finished: Date.now() })
+        return
+      }
       if (overdue(plan)) return this.schedule(owner, plan)
-      if (!this.authorized(owner, plan)) return this.block(owner, plan)
+      if (!this.authorized(owner, plan, current)) return this.block(owner, plan)
       const now = Date.now()
-      const run: Execution = { ...attempt, ...outcome, finished: now, retryAt: now, status: 'succeeded' }
+      const run: Execution = { ...current, ...outcome, finished: now, retryAt: now, status: 'succeeded' }
       const updated = revision(plan)
       if (outcome.error) {
         const delay = retries[attempt.attempts - 1]
         if (delay) {
           // Pi replays a settled submission. A failed attempt needs a fresh ID, crash recovery reuses it.
           run.requestId = run.id + ':retry:' + run.attempts
+          run.memoryIds = undefined
           run.status = 'queued'
           run.retryAt += delay
           run.finished = undefined
@@ -299,15 +350,17 @@ export class Scheduler {
     const run = this.store.get(owner, 'run', id)
     if (!run || run.delivery !== 'failed') throw conflict('没有可重试的投递')
     const plan = this.store.require(owner, 'plan', run.planId)
-    if (!this.authorized(owner, plan)) throw conflict('请检查计划是否有效')
+    if (!this.authorized(owner, plan, run)) throw conflict('请检查计划是否有效')
     this.store.put(owner, 'run', { ...run, delivery: 'pending', error: undefined, sends: 0, retryAt: Date.now() })
     return plan
   }
 
-  private deliver(owner: string, run: Execution) {
+  private deliver(owner: string, id: string) {
+    const run = this.store.get(owner, 'run', id)
+    if (!run || run.status !== 'succeeded' || run.delivery !== 'pending' || run.retryAt > Date.now()) return
     const plan = this.store.require(owner, 'plan', run.planId)
-    const save = (changes: Partial<Execution>) => this.store.transaction(() => this.store.put(owner, 'run', { ...run, ...changes }))
-    if (!this.authorized(owner, plan)) return save({ delivery: 'cancelled', error: '已过期或授权已变更' })
+    const save = (changes: Partial<Execution>) => this.store.put(owner, 'run', { ...run, ...changes })
+    if (!this.authorized(owner, plan, run)) return save({ delivery: 'cancelled', error: '已过期或授权已变更' })
     const { profile, notifications } = this.store.settings(this.store.account(owner))
     const now = Date.now()
     if (plan.mode !== 'reminder' && !run.manual) {
@@ -328,6 +381,7 @@ export class Scheduler {
   }
 
   private tick() {
+    this.review()
     const now = Date.now()
     this.store.transaction(() => {
       for (const { owner, item } of this.store.scan('plan', `
@@ -341,13 +395,17 @@ export class Scheduler {
         if (expired.kind === 'memory') expired.text = ''
         this.store.put(owner, 'card', expired)
       }
+      for (const { owner, item } of this.store.scan('card', `json_extract(data,'$.state')='writing'
+        AND (json_extract(data,'$.updated')<=? OR json_extract(data,'$.expires')<=?)`, now - receiptTimeout, now)) {
+        this.store.put(owner, 'card', { ...revision(item), state: 'unknown', claimVersion: item.version })
+      }
     })
     for (const { owner, item } of this.store.scan('run', `json_extract(data,'$.status')='queued' AND json_extract(data,'$.retryAt')<=?`, now)) {
       if (this.inFlight.size >= 4) break
-      void this.execute(owner, item)
+      void this.execute(owner, item.id)
     }
     for (const { owner, item } of this.store.scan('run', `${pending} AND json_extract(data,'$.retryAt')<=?`, now)) {
-      this.deliver(owner, item)
+      this.store.transaction(() => this.deliver(owner, item.id))
     }
   }
 

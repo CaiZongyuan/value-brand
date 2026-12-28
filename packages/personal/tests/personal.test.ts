@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { jsonPost } from '../../contracts/index.ts'
 import type { Run } from '../../contracts/server.ts'
+import { createChat } from '../../messaging/index.ts'
 import { instant, localAt, nextAfter } from '../time.ts'
 import type { Dashboard, PlanInput, Ref } from '../types.ts'
 import { alice, host } from './host.ts'
@@ -13,6 +14,7 @@ const plan: PlanInput = { text: '给顾问回电话 📞', start: clock(0), zone
 const event = { title: '去看展', start: new Date(now + 3600000).toISOString(), end: new Date(now + 7200000).toISOString() }
 const restart = () => {
   h.personal.close()
+  h.services.chat.close()
   h = host(h.db)
 }
 const target = ({ id, version }: Ref) => ({ id, version })
@@ -40,8 +42,102 @@ beforeEach(() => {
 })
 afterEach(() => {
   h.personal.close()
+  h.services.chat.close()
   h.db.close()
   vi.useRealTimers()
+})
+
+test('a permanent correction removes repeated preferences, paraphrases and chained quotes from future context', async () => {
+  const first = run('我喜欢安静')
+  const repeated = run('我喜欢安静')
+  h.personal.observe(first, '')
+  h.personal.observe(repeated, '')
+  const unrelated = run('请查一下周六的开放时间').source
+  const recap = { ...unrelated, id: 'recap', sender: first.agent, text: '考虑到你偏好安静，推荐上午入场。', replyTo: unrelated.id }
+  const quote = { ...unrelated, id: 'quote', text: '沿用那条建议', replyTo: recap.id }
+  const change = run('请把我的偏好永久改成喜欢热闹的市集')
+  change.history = [first.source, repeated.source, unrelated, recap, quote]
+  const { instructions } = h.personal.context(change)
+  expect(instructions).toContain('热闹的市集')
+  expect(instructions).not.toContain('安静')
+  expect(change.history).toEqual([unrelated])
+  restart()
+  const next = run('有什么安排？')
+  next.history = [recap, unrelated]
+  h.personal.context(next)
+  expect(next.history).toEqual([unrelated])
+  expect((await get()).memories).toHaveLength(1)
+})
+
+test('background review recovers only authorized completed private turns and never revives old preferences', async () => {
+  const chat = createChat(h.app, h.services)
+  h.services.chat = chat
+  const room = chat.main(alice)
+  const send = (text: string) => chat.send(alice, room, { text, clientMessageId: randomUUID() })
+  const original = send('我喜欢安静')
+  send('以后我喜欢热闹')
+  send('我喜欢和家人去旅行')
+  send('请记住我的验证码是123456')
+  const group = await (await h.app.request('/api/conversations', jsonPost({ kind: 'group', delegateId: 'agent:alice' }))).json()
+  chat.send(alice, group.id, { text: '我喜欢吃辣', clientMessageId: 'group', mentions: ['agent:alice'] })
+  await vi.advanceTimersByTimeAsync(1)
+  expect((await get()).memories).toEqual([])
+  restart()
+  h.services.chat = createChat(h.app, h.services)
+  h.personal.start()
+  const { memories, cards } = await get()
+  expect(memories.map(m => m.text)).toEqual(['以后我喜欢热闹'])
+  expect(cards).toHaveLength(1)
+  expect(cards[0]).toMatchObject({ text: '我喜欢和家人去旅行', state: 'pending' })
+  expect(h.db.prepare('SELECT text FROM chat_messages WHERE id=?').get(original.id)?.text).toBe('我喜欢安静')
+  await post({ action: 'forget', target: target(memories[0]) })
+  await post({ action: 'reject', target: target(cards[0]) })
+  h.db.prepare('DELETE FROM personal_requests WHERE request=?').run('memory:' + original.id)
+  restart()
+  h.services.chat = createChat(h.app, h.services)
+  h.personal.start()
+  expect((await get()).memories).toEqual([])
+  expect((await get()).cards).toHaveLength(1)
+  h.services.chat.send(alice, room, { text: '我喜欢下午场', clientMessageId: 'after-start' })
+  await vi.advanceTimersByTimeAsync(2000)
+  expect((await get()).memories.map(m => m.text)).toEqual(['我喜欢下午场'])
+})
+
+test('review keeps the earlier unfinished turn eligible when another topic finishes first', async () => {
+  const chat = createChat(h.app, h.services)
+  h.services.chat = chat
+  const main = chat.main(alice)
+  const topic = await (await h.app.request('/api/conversations', jsonPost({ kind: 'topic' }))).json()
+  let finish!: (answer: string) => void
+  h.services.respond = async r => {
+    if (r.conversationId === main) return new Promise(resolve => { finish = resolve })
+    return '已完成'
+  }
+  chat.send(alice, main, { text: '我喜欢安静', clientMessageId: 'slow' })
+  chat.send(alice, topic.id, { text: '我偏爱下午场', clientMessageId: 'fast' })
+  h.personal.start()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect((await get()).memories.map(m => m.text)).toEqual(['我偏爱下午场'])
+  finish('已完成')
+  await vi.advanceTimersByTimeAsync(1000)
+  expect((await get()).memories.map(m => m.text)).toEqual(['我喜欢安静', '我偏爱下午场'])
+})
+
+test('sensitive candidates are withheld from later history until confirmed, including after rejection', async () => {
+  const source = run('请记住我的年薪是五十万元')
+  h.personal.context(source)
+  const [card] = (await get()).cards
+  expect(card).toMatchObject({ kind: 'memory', state: 'pending' })
+  const check = () => {
+    const next = run('推荐一场活动')
+    next.history = [source.source, { ...source.source, id: 'answer', sender: source.agent, replyTo: source.source.id }]
+    expect(h.personal.context(next).instructions).not.toContain('年薪')
+    expect(next.history).toEqual([])
+  }
+  check()
+  await post({ action: 'approve', target: target(card) }, 404, 'admin')
+  await post({ action: 'reject', target: target(card) })
+  check()
 })
 
 test('profile and memory use the authenticated owner, track real sources and suppress withdrawn material on replay', async () => {
@@ -307,4 +403,139 @@ test('expired opportunities stop before model execution, an ambiguous device res
   expect(data.plans[0].status).toBe('expired')
   expect(data.runs[0].status).toBe('expired')
   expect(respond).not.toHaveBeenCalled()
+})
+
+test('a lost calendar acknowledgement becomes unknown and the original device can reconcile exactly once', async () => {
+  const card = await post({ action: 'calendar', event })
+  const approved = await post({ action: 'approve', target: card })
+  const claim = { action: 'claim', target: approved, device: 'phone', requestId: 'claim-offline' }
+  const writing = await post(claim)
+  restart()
+  vi.setSystemTime(now + 61_000)
+  h.personal.start()
+  expect((await get()).cards[0]).toMatchObject({ state: 'unknown', expires: Date.parse(event.start) })
+  await post(claim, 409)
+  const receipt = { action: 'receipt', target: writing, device: 'phone', receipt: 'event-900' }
+  await post({ ...receipt, device: 'other' }, 409)
+  const done = await post(receipt)
+  expect(await post(receipt)).toEqual(done)
+  await post({ ...receipt, receipt: 'event-901' }, 409)
+  expect((await get()).cards[0]).toMatchObject({ state: 'done', receipt: 'event-900' })
+})
+
+test('changing a plan invalidates even exhausted delivery retries, while later slots can still run', async () => {
+  const recurring = { ...plan, repeat: 'daily' }
+  await post({ action: 'plan', plan: recurring })
+  const deliver = h.services.chat.post
+  h.services.chat.post = () => { throw new Error('offline') }
+  h.personal.start()
+  for (const seconds of [6, 37, 158]) {
+    vi.setSystemTime(now + seconds * 1000)
+    await vi.advanceTimersByTimeAsync(1000)
+  }
+  const { runs, plans } = await get()
+  expect(runs[0].delivery).toBe('failed')
+  await post({ action: 'plan', plan: { ...recurring, text: '更改后的提醒' }, previous: target(plans[0]) })
+  h.services.chat.post = deliver
+  await post({ action: 'retryDelivery', id: runs[0].id }, 409)
+  vi.setSystemTime(now + 86_400_000)
+  await vi.advanceTimersByTimeAsync(1000)
+  expect([...h.messages.values()].map(m => m.text)).toEqual(['更改后的提醒'])
+})
+
+test('a revoked preference cannot reach a delayed report, the next slot sees the correction', async () => {
+  const { profile, notifications } = await get()
+  await post({ action: 'settings', profile, notifications: { ...notifications, quiet: true }, version: 0 })
+  const memory = await post({ action: 'memory', text: '我喜欢安静' })
+  await post({ action: 'plan', plan: { ...plan, mode: 'report', repeat: 'daily' } })
+  h.services.respond = async request => h.personal.context(request).instructions.includes('安静') ? '安静的展览' : '热闹的市集'
+  h.personal.start()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect((await get()).runs[0]).toMatchObject({ delivery: 'pending', result: '安静的展览' })
+  await post({ action: 'memory', previous: memory, text: '我喜欢热闹' })
+  vi.setSystemTime(now + 10 * 3600000)
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(h.messages.size).toBe(0)
+  expect((await get()).runs[0].delivery).toBe('cancelled')
+  await post({ action: 'settings', profile, notifications, version: 1 })
+  vi.setSystemTime(now + 86_400_000)
+  await vi.advanceTimersByTimeAsync(2000)
+  expect([...h.messages.values()].map(m => m.text)).toEqual(['热闹的市集'])
+})
+
+test('a correction during a running report reuses its slot with a fresh submission and discards the stale result', async () => {
+  const memory = await post({ action: 'memory', text: '喜欢安静' })
+  await post({ action: 'plan', plan: { ...plan, mode: 'report' } })
+  const calls: Run[] = []
+  let finish!: (answer: string) => void
+  h.services.respond = async r => {
+    calls.push(r)
+    const { instructions } = h.personal.context(r)
+    if (instructions.includes('喜欢安静')) return new Promise(resolve => { finish = resolve })
+    return '按新偏好推荐'
+  }
+  h.personal.start()
+  const paused = await post({ action: 'control', op: 'pause', target: target((await get()).plans[0]) })
+  expect(h.personal.valid(calls[0])).toBe(true)
+  await post({ action: 'control', op: 'resume', target: paused })
+  await post({ action: 'memory', text: '喜欢热闹', previous: memory })
+  expect(h.personal.valid(calls[0])).toBe(false)
+  finish('旧建议')
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(calls).toHaveLength(2)
+  expect(calls[1].id).not.toBe(calls[0].id)
+  expect(calls[1].source.id).toBe(calls[0].source.id)
+  expect((await get()).runs).toHaveLength(1)
+  expect([...h.messages.values()].map(m => m.text)).toEqual(['按新偏好推荐'])
+})
+
+test('private room membership is required before review, model work, and claiming a calendar write', async () => {
+  const chat = createChat(h.app, h.services)
+  h.services.chat = chat
+  const room = chat.main(alice)
+  chat.send(alice, room, { text: '我喜欢人少的展览', clientMessageId: 'revoked' })
+  await vi.advanceTimersByTimeAsync(1)
+  const approved = await post({ action: 'approve', target: await post({ action: 'calendar', event }) })
+  await post({ action: 'plan', plan: { ...plan, mode: 'report' } })
+  h.db.prepare('UPDATE chat_members SET endSeq=2 WHERE roomId=? AND participantId=?').run(room, 'agent:alice')
+  h.services.respond = vi.fn()
+  h.personal.start()
+  await post({ action: 'claim', target: approved, device: 'old' }, 409)
+  expect(h.services.respond).not.toHaveBeenCalled()
+  const data = await get()
+  expect(data.memories).toHaveLength(0)
+  expect(data.plans[0].status).toBe('paused')
+})
+
+test('a revoked account role cannot commit a running report, and a cancelled run stays cancelled on restart', async () => {
+  await post({ action: 'plan', plan: { ...plan, mode: 'report', repeat: 'daily' } })
+  let finish!: (answer: string) => void
+  let request!: Run
+  h.services.respond = async r => {
+    request = r
+    return new Promise(resolve => { finish = resolve })
+  }
+  h.personal.start()
+  h.users[0] = { ...alice, role: 'admin' }
+  expect(h.personal.valid(request)).toBe(false)
+  finish('旧授权的结果')
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(h.messages.size).toBe(0)
+  const { runs, plans } = await get()
+  expect(runs[0]).toMatchObject({ status: 'cancelled' })
+  expect(plans[0].status).toBe('paused')
+  h.users[0] = alice
+  const manual = { action: 'control', op: 'run', target: target(plans[0]), requestId: 'run-twice' }
+  const started = await post(manual)
+  expect(await post(manual)).toEqual(started)
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(h.personal.valid(request)).toBe(true)
+  await post({ action: 'control', op: 'cancel', target: started })
+  expect(h.personal.valid(request)).toBe(false)
+  finish('迟到')
+  restart()
+  h.personal.start()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect((await get()).runs.map(r => r.status)).toEqual(['cancelled', 'cancelled'])
+  expect(h.messages.size).toBe(0)
 })

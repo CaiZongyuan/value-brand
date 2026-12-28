@@ -3,8 +3,8 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { Api, ViewProps } from '../../contracts/index.ts'
-import type { Dashboard } from '../types.ts'
+import { jsonPost, type Api, type ViewProps } from '../../contracts/index.ts'
+import type { Dashboard, Ref } from '../types.ts'
 import PersonalView, { PendingCards } from '../view.tsx'
 import { alice, host } from './host.ts'
 
@@ -48,9 +48,51 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   h.personal.close()
   h.db.close()
   localStorage.clear()
+})
+
+async function approvedCalendar() {
+  const at = Date.now() + 3600000
+  const event = { title: '展览', start: new Date(at).toISOString(), end: new Date(at + 3600000).toISOString() }
+  const target = await view.api<Ref>('/api/personal', jsonPost({ requestId: 'new', action: 'calendar', event }))
+  await view.api('/api/personal', jsonPost({ requestId: 'approve', action: 'approve', target }))
+  return at
+}
+
+test('reconnecting after a lost receipt retries only the cached receipt, even after the server marks it unknown', async () => {
+  const expires = await approvedCalendar()
+  const offline: Api = (path, init) => {
+    if (init?.body && JSON.parse(String(init.body)).action === 'receipt') return Promise.reject(new Error('离线'))
+    return view.api(path, init)
+  }
+  const room = render(<PendingCards {...view} api={offline} roomId="main:alice" />)
+  await user.click(await screen.findByText('写入本机日历'))
+  await waitFor(() => expect(view.toast).toHaveBeenCalledWith('离线'))
+  room.unmount()
+  vi.spyOn(Date, 'now').mockReturnValue(expires)
+  h.personal.start()
+  expect((await dashboard()).cards[0].state).toBe('unknown')
+  render(<PendingCards {...view} roomId="main:alice" />)
+  await user.click(await screen.findByText('重新提交设备回执'))
+  await waitFor(async () => expect((await dashboard()).cards[0]).toMatchObject({ state: 'done', receipt: '回执-1' }))
+  expect(view.writeCalendar).toHaveBeenCalledTimes(1)
+  expect(view.writeCalendar).toHaveBeenCalledWith(expect.objectContaining({ expires }))
+})
+
+test('a delayed claim response cannot start an expired native write', async () => {
+  const expires = await approvedCalendar()
+  const slow: Api = async <T,>(path: string, init?: RequestInit) => {
+    const result = await view.api<T>(path, init)
+    if (init?.body && JSON.parse(String(init.body)).action === 'claim') vi.spyOn(Date, 'now').mockReturnValue(expires)
+    return result
+  }
+  render(<PendingCards {...view} api={slow} roomId="main:alice" />)
+  await user.click(await screen.findByText('写入本机日历'))
+  await screen.findByText(/等待设备回执/)
+  expect(view.writeCalendar).not.toHaveBeenCalled()
 })
 
 test('agent sees settings and direct creation controls, keyboard edits, sync preserves unsaved preferences', async () => {

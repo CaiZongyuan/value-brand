@@ -1,18 +1,24 @@
 import { randomUUID } from 'node:crypto'
-import type { User } from '../contracts/index.ts'
-import { UserError, type Run } from '../contracts/server.ts'
+import type { Message, User } from '../contracts/index.ts'
+import { UserError } from '../contracts/server.ts'
 import type { Command } from './input.ts'
 import { Scheduler } from './scheduler.ts'
 import { conflict, newEntry, reference, revision, Store } from './store.ts'
-import type { Card, Memory, Proposal, Ref, Skill, SkillInput, Source } from './types.ts'
+import { receiptTimeout, type Card, type Memory, type Proposal, type Ref, type Skill, type SkillInput, type Source } from './types.ts'
 
 const secret = /密码|密钥|验证码|动态码|口令|凭据|令牌|私钥|助记词|授权码|访问码|校验码|安全码|password|passcode|(?:api|access|private)[ _-]?key|bearer\s|token|secret|\botp\b|\bpin\b|sk-[\w-]{8,}|eyJ[\w-]+\.[\w-]+\.[\w-]+/i
-const sensitive = /健康|医|病|过敏|症|药|孕|手术|血|诊|心理|抑郁|焦虑|失眠|残疾|身高|体重|家庭|家人|亲属|父|母|爸|妈|哥|姐|弟|妹|先生|太太|伴侣|婚|丈夫|妻|老公|老婆|孩子|子女|儿子|女儿|宝宝|资产|财产|收入|工资|存款|房产|投资|负债|贷款|银行|账户|银行卡|身份证|护照|电话|手机号|地址|住址|住在|宗教|性取向|\d{7,}|health|allerg|family|salary|bank|medical|diagnos|pregnan|asset/i
+const sensitive = /健康|医|病|过敏|症|药|孕|手术|血|诊|心理|抑郁|焦虑|失眠|残疾|身高|体重|家庭|家人|亲属|父|母|爸|妈|哥|姐|弟|妹|先生|太太|伴侣|婚|丈夫|妻|老公|老婆|孩子|子女|儿子|女儿|宝宝|资产|财产|收入|工资|年薪|月薪|薪资|存款|存折|余额|房产|投资|负债|贷款|银行|账户|身份证|护照|电话|手机号|地址|住址|住在|宗教|性取向|\d{7,}|health|allerg|family|salary|income|bank|medical|diagnos|pregnan|asset/i
 const temporary = /这次|本次|这回|今天|明天|后天|今晚|明晚|这周|周[一二三四五六日天]|本周|下周|这个月|本月|暂时|临时|现在想|这两天|最近|[一二三四五六七八九十\d]+张票/
 const stable = /^(?:我(?:一直|平时|通常|一般|比较|更|很|最|特别|向来|总是|都)?(?:喜欢|偏爱|偏好|不喜欢|讨厌|习惯|爱好|倾向于)|以后(?:都|请|帮我|优先)|我的偏好是)/
-const explicit = /^(?:请|麻烦)?(?:你)?(?:帮我)?(?:记住|记下|记得|请记住|长期记住|永久记住|把(?:我的)?偏好改为|以后改为|永久改为)[，,：:\s]*/
+const explicit = /^(?:请|麻烦)?(?:你)?(?:帮我)?(?:记住|记下|记得|请记住|长期记住|永久记住)[，,：:\s]*/
 const forget = /^(?:请|麻烦)?(?:你)?(?:帮我)?(?:忘记|忘掉|删除记忆|不要再记住|别再记)[，,：:\s]*/
-const correction = /^(?:以后|永久|从现在起|今后|更正|纠正|改为|改成|把(?:我的)?偏好改)/
+const change = /^(?:请|麻烦)?你?(?:帮我)?(?:以后|永久|长期|今后)?(?:[把将](?:我的)?(?:长期)?偏好)?(?:永久)?(?:更正为?|纠正为?|(?:修?改|调整)[为成])[，,：:\s]*/
+const correction = /^(?:以后|永久|从现在起|今后)/
+
+function preferencePhrase(text: string) {
+  const value = text.replace(correction, '').replace(stable, '').replace(/^(?:我的?|喜欢|偏爱|偏好|都?优先)/, '').trim()
+  return value.length >= 2 ? value : text
+}
 
 function topic(text: string) {
   if (/展览|看展|美术馆|画展/.test(text)) return '展览'
@@ -22,13 +28,34 @@ function topic(text: string) {
   return '个人偏好'
 }
 
-export function chatSource(run: Run, automatic = false): Source {
-  return { roomId: run.conversationId, messageId: run.source.id, at: run.source.createdAt, via: automatic ? 'automatic' : 'chat' }
+type SourceMessage = Pick<Message, 'id' | 'text' | 'createdAt' | 'conversationId'>
+
+export function chatSource(message: SourceMessage, automatic = false): Source {
+  return { roomId: message.conversationId, messageId: message.id, at: message.createdAt, via: automatic ? 'automatic' : 'chat' }
 }
 
 export class PersonalData {
   readonly scheduler: Scheduler
-  constructor(readonly store: Store) { this.scheduler = new Scheduler(store) }
+  private reviewedThrough = 0
+  constructor(readonly store: Store) { this.scheduler = new Scheduler(store, () => this.review()) }
+
+  private review() {
+    if (!this.store.hasChat()) return
+    const limit = 32
+    const batch = this.store.unreviewed(this.reviewedThrough, limit)
+    const users = batch.length ? this.store.services.users() : []
+    for (const message of batch) {
+      const user = users.find(u => u.id === message.owner)
+      if (user && this.store.privateRoom(user.id, chatSource(message))) {
+        this.extract(user, message, true)
+      } else {
+        this.store.once(message.owner, 'memory:' + message.id, null, () => null)
+      }
+    }
+    // In-flight conversations can finish out of order. Keep the oldest unfinished slot in the next scan.
+    const through = this.store.reviewThrough()
+    this.reviewedThrough = batch.length < limit ? through : Math.min(through, batch.at(-1)!.position)
+  }
 
   propose(owner: string, source: Source, proposal: Proposal) {
     const expires = proposal.kind === 'calendar' ? Date.parse(proposal.event.start) : Date.now() + 7 * 86_400_000
@@ -38,10 +65,11 @@ export class PersonalData {
     return card
   }
 
-  private clearSuggestions(owner: string, memory: Memory) {
-    if (memory.source.messageId) this.store.once(owner, 'withdraw:' + memory.source.messageId, null, () => null)
+  private clearSuggestions(owner: string, memory: Memory, replacement?: Source) {
+    this.store.withdraw(owner, memory.source, preferencePhrase(memory.text), replacement?.at)
     for (const card of this.store.list(owner, 'card')) {
       if (card.kind === 'memory' && (card.previous?.id === memory.id || card.text === memory.text)) {
+        if (card.source.messageId !== replacement?.messageId) this.store.withdraw(owner, card.source)
         this.store.remove(owner, 'card', card.id)
       }
     }
@@ -63,7 +91,7 @@ export class PersonalData {
       return this.propose(owner, source, { kind: 'memory', text, previous })
     }
     if (old) {
-      this.clearSuggestions(owner, old)
+      this.clearSuggestions(owner, old, source)
       this.scheduler.invalidate(owner, 'memoryId', old.id, '关联记忆已更正，请确认后恢复')
     }
     const memory: Memory = { ...(old ? revision(old) : newEntry(source)), source, text, topic: topic(text) }
@@ -71,33 +99,41 @@ export class PersonalData {
     return memory
   }
 
-  extract(run: Run, automatic: boolean) {
-    const raw = run.source.text.trim()
-    const owner = run.requester.id
-    if (!raw || raw.length > 600 || secret.test(raw) || /[\r\n？?]|https?:|^>|[“”「」]/.test(raw)) return
+  extract(user: User, message: SourceMessage, completed: boolean) {
+    const raw = message.text.trim()
+    const owner = user.id
     const remove = forget.test(raw)
-    const deliberate = explicit.test(raw) || correction.test(raw) || remove
-    if (deliberate === automatic) return
-    const source = chatSource(run, automatic)
-    return this.store.once(owner, 'memory:' + run.source.id, null, () => {
-      if (automatic && !this.store.settings(run.requester).profile.autoMemory) return null
+    const editing = change.test(raw)
+    const correcting = editing || correction.test(raw)
+    const deliberate = explicit.test(raw) || (editing && /以后|永久|长期|今后|偏好/.test(raw))
+    const automatic = !deliberate && !correcting && !remove
+    if (automatic && !completed) return
+    const source = chatSource(message, automatic)
+    return this.store.once(owner, 'memory:' + message.id, null, () => {
+      if (!raw || raw.length > 600 || secret.test(raw) || /[\r\n？?]|https?:|^>|[“”「」]/.test(raw)) return null
+      if (automatic && !this.store.settings(user).profile.autoMemory) return null
       const memories = this.store.list(owner, 'memory')
       if (remove) {
         const phrase = raw.replace(forget, '').replace(/[。！!]|这条记忆|这个偏好|的偏好|关于/g, '').trim()
         if (phrase.length < 2) return null
         const matches = memories.filter(m => m.text.includes(phrase) || phrase.includes(m.text))
-        if (matches.length === 1 && matches[0].updated <= source.at) return this.forget(owner, matches[0])
+        if (matches.length === 1 && matches[0].source.at <= source.at) {
+          this.store.withdraw(owner, source)
+          return this.forget(owner, matches[0])
+        }
         return null
       }
-      const text = raw.replace(explicit, '').replace(/^(?:更正|纠正|改为|改成)[，,：:\s]*/, '').split(/[，,。；;！!]/)[0].trim()
-      if (text.length < 3 || temporary.test(text) || (!explicit.test(raw) && !stable.test(text) && !/偏好|喜欢|优先|习惯/.test(text))) return null
+      const text = raw.replace(explicit, '').replace(change, '').split(/[，,。；;！!]/)[0].trim()
+      if (text.length < 2 || temporary.test(text)) return null
+      if (!deliberate && !stable.test(text) && !/偏好|喜欢|优先|习惯/.test(text)) return null
       if (automatic && !stable.test(text)) return null
-      if (memories.some(m => m.text === text)) return null
+      if (this.store.withdrawn(owner, source, preferencePhrase(text)) || memories.some(m => m.text === text)) return null
       const subject = topic(text)
       const related = memories.filter(m => subject !== '个人偏好' && m.topic === subject)
-      const old = related.length === 1 ? related[0] : undefined
-      if (old && old.updated > source.at) return null
-      if (old && !correction.test(raw)) return this.propose(owner, source, { kind: 'memory', text, previous: reference(old) })
+      const candidates = !related.length && editing && raw.includes('偏好') ? memories : related
+      const old = candidates.length === 1 ? candidates[0] : undefined
+      if (old && old.source.at > source.at) return null
+      if (old && !correcting) return this.propose(owner, source, { kind: 'memory', text, previous: reference(old) })
       return this.remember(owner, source, text, old && reference(old))
     })
   }
@@ -114,6 +150,7 @@ export class PersonalData {
     if (cmd.action === 'approve' || cmd.action === 'reject') {
       if (card.state !== 'pending' || card.expires <= Date.now()) throw conflict('请求已结束或过期')
       if (cmd.action === 'approve') {
+        if (!this.store.privateRoom(owner, card.source)) throw conflict('原私人对话已失效')
         updated.approvedAt = Date.now()
         updated.state = card.kind === 'calendar' ? 'waiting' : 'done'
         if (card.kind === 'memory') this.remember(owner, card.source, card.text, card.previous, true)
@@ -126,15 +163,22 @@ export class PersonalData {
       updated.state = 'cancelled'
     } else if (cmd.action === 'claim') {
       if (card.kind !== 'calendar' || card.state !== 'waiting' || !card.approvedAt || card.expires <= Date.now()) throw conflict()
+      if (!this.store.privateRoom(owner, card.source)) throw conflict('原私人对话已失效')
       updated.state = 'writing'
       updated.device = cmd.device
+      updated.claimVersion = updated.version
     } else if (cmd.action === 'receipt') {
-      if (card.state !== 'writing' || card.device !== cmd.device) throw conflict('设备回执与操作不匹配')
+      if (card.kind !== 'calendar' || card.device !== cmd.device) throw conflict('设备回执与操作不匹配')
+      const originalClaim = card.claimVersion === cmd.target.version
+      const replay = originalClaim || card.version === cmd.target.version + 1
+      if (replay && (card.state === 'done' || card.state === 'unknown') && card.receipt === cmd.receipt) return card
+      if (card.state !== 'writing' && !(card.state === 'unknown' && cmd.receipt)) throw conflict()
+      if (!originalClaim && card.version !== cmd.target.version) throw conflict()
       updated.state = cmd.receipt ? 'done' : 'unknown'
       updated.receipt = cmd.receipt
     } else if (cmd.action === 'verify') {
       if (card.state !== 'unknown' && card.state !== 'writing') throw conflict()
-      if (card.state === 'writing' && Date.now() - card.updated < 60_000) throw conflict('正在等待设备回执，请稍后核对')
+      if (card.state === 'writing' && Date.now() - card.updated < receiptTimeout) throw conflict('正在等待设备回执，请稍后核对')
       updated.state = cmd.written ? 'done' : 'cancelled'
       updated.receipt = cmd.written ? '本人已核对手机日历' : '本人核对后取消'
     } else throw new UserError('未知操作')
@@ -178,9 +222,6 @@ export class PersonalData {
       case 'retryDelivery': return this.scheduler.retryDelivery(owner, cmd.id)
       case 'receipt': {
         const card = this.store.require(owner, 'card', cmd.target.id)
-        if (card.version === cmd.target.version + 1 && card.device === cmd.device && card.receipt === cmd.receipt
-          && (card.state === 'done' || card.state === 'unknown')) return card
-        if (card.version !== cmd.target.version) throw conflict()
         return this.decide(owner, card, cmd)
       }
       case 'calendar': {
