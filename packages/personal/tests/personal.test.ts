@@ -221,6 +221,18 @@ test('group, ops, forged actor and revoked private access cannot read or change 
   expect(h.events.every(e => e.startsWith('alice:personal:'))).toBe(true)
 })
 
+test('a tool name used as a personal skill is rejected before creating a card, allowing a corrected retry', async () => {
+  const tool = h.personal.context(run('帮我查询余票')).tools.find(t => t.name === 'propose_plan')!
+  const signal = new AbortController().signal
+  const report = { ...plan, mode: 'report' }
+  await expect(tool.execute({ ...report, skillId: 'community_events' }, signal)).rejects.toThrow(/skillId/)
+  expect((await get()).cards).toHaveLength(0)
+  await tool.execute(report, signal)
+  const [card] = (await get()).cards
+  await post({ action: 'approve', target: target(card) })
+  expect((await get()).plans).toHaveLength(1)
+})
+
 test('private goal proposals need consent, bind to their source and only expose progress in the original topic', async () => {
   const request = run('帮我安排这趟京都旅行')
   const suggest = (r: Run) => h.personal.context(r).tools.find(t => t.name === 'propose_goal')!

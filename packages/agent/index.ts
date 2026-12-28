@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { BACKGROUND_CONTEXT as background, withAbortSignal } from '@earendil-works/chord/context'
 import { contentText } from '@earendil-works/pi-ai'
+import { replyBody } from '../contracts/reply.ts'
 import { type Conversation, Harness, LiveDoc } from '@earendil-works/pi-durable'
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node'
 import { type Respond, type Run, type Services, UserError } from '../contracts/server.ts'
@@ -51,6 +52,11 @@ async function replies(root: Conversation) {
     .filter(message => message.role === 'assistant')
 }
 
+async function missingCalendarReceipt(root: Conversation) {
+  const { messages } = await root.context(background)
+  return !messages.some(item => item.role === 'toolResult' && item.toolName === 'propose_calendar' && !item.isError)
+}
+
 export function createAgent(services: Services) {
   const directory = join(services.dir, 'agent')
   mkdirSync(directory, { recursive: true })
@@ -75,6 +81,8 @@ export function createAgent(services: Services) {
     const { model, models } = createModel(run.source.text, check)
     if (usage) usage.model = model.provider + '/' + model.id
     const context = contextFor(services, run)
+    const calendarRequest = context.tools.some(t => t.name === 'propose_calendar') &&
+      /日历|日程/.test(run.source.text) && /创建|添加|加入|加到|加进|写[入进到]|安排|记[到进]|放[到进]/.test(run.source.text)
     const { tools, registry, sandbox } = createTools(context.tools, () => contextFor(services, run).tools, check,
       (taskId, step) => services.chat.recordToolStep?.(run, taskId, step))
     const history = transcript(run, model)
@@ -102,7 +110,9 @@ export function createAgent(services: Services) {
       const root = await harness.root(background, {
         agent: {
           model: { provider: model.provider, modelId: model.id }, thinkingLevel: 'off',
-          instructions: context.instructions, tools, modelTools: tools, maxTurns: 6,
+          instructions: context.instructions + (calendarRequest
+            ? '本轮有日历请求。时间地点明确时必须使用 propose_calendar 生成确认卡，缺少信息就追问。设备实际写入需要本人操作。'
+            : ''), tools, modelTools: tools, maxTurns: 6,
         },
         async init(tx, id) {
           const state = await tx.doc(RunDoc, id)
@@ -129,13 +139,15 @@ export function createAgent(services: Services) {
       }
       const watch = await harness.watchDoc(LiveDoc, root.id, background)
       watch?.start(async event => {
+        // Publish a calendar proposal only after the tool receipt has been checked.
+        if (calendarRequest) return
         if (event.kind !== 'value') return
         const message = event.value?.generation?.message
         if (!message) return
         try {
           const turns = event.value?.run?.turns ?? 0
-          if (turns !== prior.length) prior = (await replies(root)).slice(0, turns).map(item => contentText(item.content))
-          publish([...prior, contentText(message.content)].filter(Boolean).join('\n\n'))
+          if (turns !== prior.length) prior = (await replies(root)).slice(0, turns).map(item => replyBody(contentText(item.content)))
+          publish([...prior, replyBody(contentText(message.content), true)].filter(Boolean).join('\n\n'))
         } catch (error) {
           stop.abort(error)
         }
@@ -150,13 +162,27 @@ export function createAgent(services: Services) {
           if (result.reason === 'aborted') throw new DOMException('已停止回复', 'AbortError')
           throw modelFailure(result.reason ?? 'model_error', result.detail)
         }
-        const messages = await replies(root)
+        let messages = await replies(root)
+        if (calendarRequest) {
+          const claimed = /已.{0,9}(?:生成|创建|添加|安排|写入|加入|准备|提交|做好|拟好)|确认卡|点击.{0,8}确认/
+          if (messages.some(item => claimed.test(contentText(item.content))) && await missingCalendarReceipt(root)) {
+            const correction = await root.submit({ type:'input', requestId:run.id + ':calendar-check',
+              content:'系统核对结果：本次尚无日历确认卡。请现在调用 propose_calendar，缺少时间请直接提问。' }, background)
+            const retry = await correction.wait(withAbortSignal(cancelled, background))
+            check()
+            if (retry.status !== 'done') throw new UserError('未能建立日历确认卡，请在「我的」中创建日程。')
+            messages = await replies(root)
+            if (messages.some(item => claimed.test(contentText(item.content))) && await missingCalendarReceipt(root)) {
+              throw new UserError('没有取得日历工具回执，请在「我的」中创建日程。')
+            }
+          }
+        }
         const final = messages.at(-1)
-        if (!final || !contentText(final.content).trim()) throw new UserError('模型未返回可显示的内容，请重新生成。', 502)
+        if (!final || !replyBody(contentText(final.content)).trim()) throw new UserError('模型未返回可显示的内容，请重新生成。', 502)
         if (final.stopReason === 'length') {
           throw new UserError('回复超过长度限制，请缩小问题范围后重试。', 422)
         }
-        const answer = messages.map(message => contentText(message.content)).filter(Boolean).join('\n\n')
+        const answer = messages.map(message => replyBody(contentText(message.content))).filter(Boolean).join('\n\n')
         publish(answer)
         check()
         if (personalRun(run) && !state.observed) {

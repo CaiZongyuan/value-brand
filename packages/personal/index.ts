@@ -43,7 +43,7 @@ export function createPersonal(app: App, services: Services): Personal & { valid
     return [
       tool('propose_calendar', '仅当本人要求写日历，提供完整带时区的 ISO 开始与结束时间，生成手机日历确认卡。',
         eventInput, event => suggest({ kind: 'calendar', event: { ...event, id: randomUUID() } })),
-      tool('propose_plan', '为本人提议计划，确认后生效。reminder 原文提醒，report 助手汇总，watch 条件巡检需重复频率、截止及条件。start 和 end 用 YYYY-MM-DDTHH:mm，zone 用所在时区名。',
+      tool('propose_plan', '为本人提议计划，确认后生效。reminder 原文提醒，report 助手汇总，watch 条件巡检需重复频率、截止及条件。start 和 end 用 YYYY-MM-DDTHH:mm，zone 用所在时区名。一般省略 skillId 和 memoryId。仅用户指定了已有的个人技能时填写对应 ID。内置工具名不能作为 ID。',
         planInput, plan => suggest({ kind: 'plan', plan })),
       tool('propose_goal', '提议分步目标，确认后跟进。text 写目标，steps 按顺序列出至少两个具体、可核对的行动。start 和 end 用 YYYY-MM-DDTHH:mm，zone 用时区名，repeat 为跟进频率。修改本话题目标时传 previous 并只列剩余步骤，已完成项自动保留。',
         goalProposal, ({ previous, ...goal }) => suggest({ kind: 'goal', goal, previous })),

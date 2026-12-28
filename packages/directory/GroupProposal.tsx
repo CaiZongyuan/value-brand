@@ -67,6 +67,7 @@ function RoomProposal(view: Props) {
       </div>
       <div>
         <strong>邀请名单</strong>
+        {card.omitted?.length ? <p className="dir-note">提到但未邀请：{card.omitted.join('、')}。如需调整，请取消后重新指定名单。</p> : null}
         {members.map(person => (
           <div key={person.id} className="dir-row">
             <Avatar {...person} />

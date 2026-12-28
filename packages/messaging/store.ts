@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import { replyBody } from '../contracts/reply.ts'
 import type { Draft, Message, Participant, RoomKind, User } from '../contracts/index.ts'
 import { UserError, type Services } from '../contracts/server.ts'
 
@@ -32,7 +33,7 @@ function decode(row: StoredMessage): Message {
   const attachments = JSON.parse(row.attachments)
   return {
     id: row.id, conversationId: row.conversationId, seq: row.seq, version: row.version,
-    createdAt: row.createdAt, text: row.text, status: row.status,
+    createdAt: row.createdAt, text: row.runId ? replyBody(row.text) : row.text, status: row.status,
     sender: JSON.parse(row.sender), mentions: JSON.parse(row.mentions),
     ...(row.runId && { runId: row.runId }),
     ...(row.replyTo && { replyTo: row.replyTo }),

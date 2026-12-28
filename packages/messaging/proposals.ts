@@ -8,6 +8,8 @@ const search = z.strictObject({ query: z.string().trim().max(200).optional() })
 const proposal = z.strictObject({
   title: z.string().trim().min(1).max(200),
   memberIds: z.array(z.string().min(1).max(256)).min(1).max(256),
+  excludedIds: z.array(z.string().min(1).max(256)).max(256).optional()
+    .describe('用户提及但明确要求排除的联系人 ID'),
   firstMessage: z.string().trim().min(1).max(100000),
 })
 const lifetime = 7 * 86_400_000
@@ -16,6 +18,7 @@ export type GroupProposalCard = {
   id: string
   title: string
   members: (Participant & { sameName?: boolean })[]
+  omitted?: string[]
   firstMessage: string
   expiresAt: number
   status: 'pending' | 'confirmed' | 'cancelled' | 'expired'
@@ -57,13 +60,25 @@ export function createProposals(store: Store, rooms: ReturnType<typeof createRoo
       const latest = db.prepare('SELECT 1 FROM chat_messages WHERE runId=? AND seq=?').get(row.id, room.lastSeq)
       if (!latest) return null
     }
-    return { ...row, members: JSON.parse(row.members) }
+    const members: GroupProposalCard['members'] = JSON.parse(row.members)
+    const source = db.prepare('SELECT m.text FROM chat_runs r JOIN chat_messages m ON m.id=r.sourceId WHERE r.id=? AND r.roomId=?').get(row.id,roomId)
+    const omitted = source ? unselected(String(source.text), contacts(userId), members.map(m => m.id)) : []
+    return { ...row, members, ...(omitted.length ? {omitted: omitted.map(person=>person.name)} : {}) }
+  }
+
+  function unselected(text:string, people:Participant[], selected:string[]) {
+    return people.filter(person => person.name.length > 1 && text.includes(person.name) && !selected.includes(person.id))
   }
 
   function prepare(run: Run, data: z.output<typeof proposal>) {
     const roomId = run.conversationId
     const owner = run.requester.id
     const people = contacts(owner)
+    const missing = unselected(run.source.text, people, [...data.memberIds, ...data.excludedIds ?? []])
+    if (missing.length) {
+      return '还没有生成卡片。请核对提到的这些联系人：' + JSON.stringify(missing) +
+        '。将需要邀请的完整名单一次性放入 memberIds，用户明确排除的放入 excludedIds，不确定时先追问。'
+    }
     const available = new Map(people.map(person => [person.id, person]))
     const members = [...new Set(data.memberIds)].map(id => {
       const person = available.get(id)
@@ -84,7 +99,7 @@ export function createProposals(store: Store, rooms: ReturnType<typeof createRoo
         .run(run.id, roomId, owner, data.title, JSON.stringify(members), data.firstMessage, Date.now() + lifetime)
       store.notifyRoom(roomId)
     }
-    return '已生成建群卡片，等待本人点击确认。尚未创建群聊或发送邀请和消息。'
+    return '已生成建群卡片，拟邀请名单：' + members.map(m=>m.name).join('、') + '。等待本人点击确认。尚未创建群聊或发送邀请和消息。'
   }
 
   function context(run: Run): AgentContext {
@@ -103,7 +118,7 @@ export function createProposals(store: Store, rooms: ReturnType<typeof createRoo
       }
     }
     return {
-      instructions: '仅在本人要求建群时，先用 list_contacts 按姓名核对邀请对象，同名或不明确时先追问。' +
+      instructions: '仅在本人要求建群时，先用 list_contacts({}) 取得完整名单。活动助手和你的身份不同，用户提及的真人与助手都要核对。同名或不明确时先追问。' +
         '用 propose_group 准备一张卡片，替换本话题上次待确认的方案。首条消息只写本人愿意向群内分享的内容。' +
         '你和本人会自动加入。请本人核对卡片并点击确认建群，口头同意不能代替点击。',
       tools: [

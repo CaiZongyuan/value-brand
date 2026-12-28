@@ -59,6 +59,18 @@ export class PersonalData {
 
   propose(owner: string, source: Source, proposal: Proposal) {
     let expires = proposal.kind === 'calendar' ? Date.parse(proposal.event.start) : Date.now() + 7 * 86_400_000
+    if (proposal.kind === 'plan') {
+      const { skillId, memoryId } = proposal.plan
+      if (skillId && !this.store.get(owner, 'skill', skillId)) {
+        throw new UserError('请使用已有的个人技能 ID。查询活动等内置工具时请省略 skillId 并重新提交。')
+      }
+      if (memoryId && !this.store.get(owner, 'memory', memoryId)) {
+        throw new UserError('找不到关联的个人记忆。无需指定记忆时请省略 memoryId 并重新提交。')
+      }
+      const plan = this.scheduler.prepare(owner, proposal.plan, source)
+      if (plan.deadline) expires = Math.min(expires, plan.deadline)
+      if (plan.repeat === 'once' && plan.next) expires = Math.min(expires, plan.next + 60_000)
+    }
     if (proposal.kind === 'goal') {
       const plan = this.scheduler.prepare(owner, proposal.goal, source, proposal.previous)
       if (source.via === 'settings') source = { ...source, roomId: plan.source.roomId }

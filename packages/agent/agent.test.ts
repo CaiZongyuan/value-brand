@@ -77,6 +77,19 @@ function payload(index = 0) {
   return JSON.parse(String(request.mock.calls[index][1]?.body))
 }
 
+it('checks a claimed calendar proposal before displaying it and repairs it once', async () => {
+  const {agent, personal, onText} = fixture
+  const calendar = tool('propose_calendar')
+  personal.mockReturnValue({instructions:'',tools:[calendar]})
+  request.mockResolvedValueOnce(response('日历卡片已生成'))
+    .mockResolvedValueOnce(invocation('propose_calendar', {name:'展览'}))
+    .mockResolvedValueOnce(response('请核对确认卡'))
+  const calendarRun = {...run, source:{...source,text:'把周六展览加进日历'}}
+  expect(await agent.respond(calendarRun, onText, signal)).toBe('请核对确认卡')
+  expect(calendar.execute).toHaveBeenCalledTimes(1)
+  expect(onText.mock.calls).toEqual([['请核对确认卡']])
+})
+
 it('persists only authorized tool names and status on the private reply, including nested and failed calls', async () => {
   const chat = messaging()
   const { agent, services, search } = fixture

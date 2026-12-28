@@ -21,14 +21,22 @@ afterEach(() => {
   f.db.close()
 })
 
-async function ask() {
-  f.chat.send(f.alice, room, { text: '请建看展群', clientMessageId: String(f.calls.length) })
+async function ask(text='请建看展群') {
+  f.chat.send(f.alice, room, { text, clientMessageId: String(f.calls.length) })
   await Promise.resolve()
   const run = f.calls.at(-1)!
   const tools = contextFor(f.services, run).tools
   const call = (name: string, input: Record<string, unknown>) => tools.find(tool => tool.name === name)!.execute(input, signal)
   return { run, call, propose: () => call('propose_group', draft) }
 }
+
+it('checks an omitted named assistant before saving the immutable proposal', async () => {
+  const {call,propose}=await ask('邀请 bob 和活动助手一起看展')
+  expect(await call('propose_group', {...draft,memberIds:['bob']})).toContain('活动助手')
+  expect(await f.request(f.alice,path)).toBeNull()
+  await propose()
+  expect((await f.request<GroupProposalCard>(f.alice,path)).members.map(m=>m.id)).toEqual(draft.memberIds)
+})
 
 it('binds approval to the owner, private room, and immutable invitation and sends exactly once', async () => {
   const { alice, bob, request, messages, invites, rooms, create, controls } = f
