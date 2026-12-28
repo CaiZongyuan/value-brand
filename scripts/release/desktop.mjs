@@ -49,7 +49,8 @@ function verifyApp(resources, dir, context) {
 async function verifyBinary(binary, arch, test) {
   if (process.platform === 'darwin') {
     const executable = join(binary, 'Contents/MacOS', basename(binary, '.app'))
-    assert.equal(execFileSync('lipo', ['-archs', executable], { encoding: 'utf8' }).trim(), arch)
+    const expected = arch === 'x64' ? 'x86_64' : arch
+    assert.equal(execFileSync('lipo', ['-archs', executable], { encoding: 'utf8' }).trim(), expected)
     execFileSync('codesign', ['--verify', '--deep', '--strict', binary])
     if (!test) execFileSync('xcrun', ['stapler', 'validate', binary])
     return

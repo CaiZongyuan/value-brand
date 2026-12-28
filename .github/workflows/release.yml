@@ -60,7 +60,7 @@ jobs:
         include:
           - { target: win32-x64, runner: windows-2025, arch: x64 }
           - { target: darwin-x64, runner: macos-26-intel, arch: x64 }
-          - { target: darwin-arm64, runner: macos-26, arch: arm64 }
+          - { target: darwin-arm64, runner: macos-26-intel, arch: arm64 }
           - { target: linux-x64, runner: ubuntu-24.04, arch: x64 }
           - { target: android, runner: ubuntu-24.04 }
     name: ${{ needs.test.outputs.prefix }} ${{ matrix.target }}
