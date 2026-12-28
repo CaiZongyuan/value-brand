@@ -6,6 +6,8 @@ import type { User } from '../../packages/contracts'
 import { Login } from './Login'
 import { Workspace } from './Workspace'
 import { Bloom } from './ui'
+import { usePreferences } from './Preferences'
+import { t } from '../../packages/ui/i18n'
 import './styles.css'
 
 async function persist(value: Session | null) {
@@ -15,10 +17,13 @@ async function persist(value: Session | null) {
   } else await saveSession(value ? JSON.stringify(value) : null)
 }
 function App() {
+  usePreferences()
   const [restoring, setRestoring] = useState(true)
   const [data, setData] = useState<{ session: Session; info: ServerInfo }>()
   const [origin, setOrigin] = useState(
-    localStorage.getItem('vb-server') || defaultServerUrl || (platform === 'web' ? window.location.origin : ''),
+    localStorage.getItem('vb-server') ||
+      defaultServerUrl ||
+      (platform === 'web' ? window.location.origin : ''),
   )
   useEffect(() => {
     async function restore() {
@@ -44,7 +49,7 @@ function App() {
   }, [])
   if (restoring)
     return (
-      <main className="vb-loading">
+      <main className="vb-loading" aria-busy="true" aria-label={t('正在恢复会话', 'Restoring session')}>
         <Bloom />
       </main>
     )
@@ -84,8 +89,8 @@ class Fallback extends Component<{ children: ReactNode }, { failed: boolean }> {
   render() {
     return this.state.failed ? (
       <main className="vb-loading">
-        <p>页面加载遇到问题</p>
-        <button onClick={() => location.reload()}>重新打开</button>
+        <p>{t('页面加载遇到问题', 'This page couldn’t load.')}</p>
+        <button onClick={() => location.reload()}>{t('重新打开', 'Reload')}</button>
       </main>
     ) : (
       this.props.children

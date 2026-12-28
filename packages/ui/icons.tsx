@@ -1,66 +1,124 @@
-import * as Line from 'kubai-icons-react/line'
+import type { KubaiIconComponent, KubaiIconProps } from 'kubai-icons-react/line'
+import ArrowDownLine from 'kubai-icons-react/line/icons/arrow-down'
+import ArrowLeftLine from 'kubai-icons-react/line/icons/arrow-left'
+import ArrowRightLine from 'kubai-icons-react/line/icons/arrow-right'
+import ArrowUpLine from 'kubai-icons-react/line/icons/arrow-up'
+import ArrowUpRightLine from 'kubai-icons-react/line/icons/arrow-up-right'
+import AtSignLine from 'kubai-icons-react/line/icons/at-sign'
+import BellLine from 'kubai-icons-react/line/icons/bell'
+import BookOpenLine from 'kubai-icons-react/line/icons/book-open'
+import CalendarDaysLine from 'kubai-icons-react/line/icons/calendar-days'
+import CalendarPlusLine from 'kubai-icons-react/line/icons/calendar-plus'
+import CheckLine from 'kubai-icons-react/line/icons/check'
+import CheckCheckLine from 'kubai-icons-react/line/icons/check-check'
+import ChevronDownLine from 'kubai-icons-react/line/icons/chevron-down'
+import ChevronRightLine from 'kubai-icons-react/line/icons/chevron-right'
+import ClockLine from 'kubai-icons-react/line/icons/clock'
+import CompassLine from 'kubai-icons-react/line/icons/compass'
+import CopyLine from 'kubai-icons-react/line/icons/copy'
+import DownloadLine from 'kubai-icons-react/line/icons/download'
+import EyeLine from 'kubai-icons-react/line/icons/eye'
+import EyeOffLine from 'kubai-icons-react/line/icons/eye-off'
+import FileTextLine from 'kubai-icons-react/line/icons/file-text'
+import GlobeLine from 'kubai-icons-react/line/icons/globe'
+import HeartLine from 'kubai-icons-react/line/icons/heart'
+import HeadphonesLine from 'kubai-icons-react/line/icons/headphones'
+import LanguagesLine from 'kubai-icons-react/line/icons/languages'
+import LayoutDashboardLine from 'kubai-icons-react/line/icons/layout-dashboard'
+import ListChecksLine from 'kubai-icons-react/line/icons/list-checks'
+import ListPlusLine from 'kubai-icons-react/line/icons/list-plus'
+import LoaderCircleLine from 'kubai-icons-react/line/icons/loader-circle'
+import LogOutLine from 'kubai-icons-react/line/icons/log-out'
+import MapPinLine from 'kubai-icons-react/line/icons/map-pin'
+import MenuLine from 'kubai-icons-react/line/icons/menu'
+import MessageCircleLine from 'kubai-icons-react/line/icons/message-circle'
+import MessagesSquareLine from 'kubai-icons-react/line/icons/messages-square'
+import MinusLine from 'kubai-icons-react/line/icons/minus'
+import MonitorLine from 'kubai-icons-react/line/icons/monitor'
+import MoonLine from 'kubai-icons-react/line/icons/moon'
+import NotebookLine from 'kubai-icons-react/line/icons/notebook'
+import SidebarLine from 'kubai-icons-react/line/icons/sidebar'
+import PaperclipLine from 'kubai-icons-react/line/icons/paperclip'
+import PencilLineLine from 'kubai-icons-react/line/icons/pencil-line'
+import PlusLine from 'kubai-icons-react/line/icons/plus'
+import RotateCcwLine from 'kubai-icons-react/line/icons/rotate-ccw'
+import RotateCwLine from 'kubai-icons-react/line/icons/rotate-cw'
+import ReplyLine from 'kubai-icons-react/line/icons/reply'
+import SearchLine from 'kubai-icons-react/line/icons/search'
+import ServerLine from 'kubai-icons-react/line/icons/server'
+import SlidersLine from 'kubai-icons-react/line/icons/sliders'
+import SmartphoneLine from 'kubai-icons-react/line/icons/smartphone'
+import SparklesLine from 'kubai-icons-react/line/icons/sparkles'
+import SquareLine from 'kubai-icons-react/line/icons/square'
+import SquarePenLine from 'kubai-icons-react/line/icons/square-pen'
+import SunLine from 'kubai-icons-react/line/icons/sun'
+import UserRoundLine from 'kubai-icons-react/line/icons/user-round'
+import UserRoundPlusLine from 'kubai-icons-react/line/icons/user-round-plus'
+import UsersRoundLine from 'kubai-icons-react/line/icons/users-round'
+import WorkflowLine from 'kubai-icons-react/line/icons/workflow'
+import XLine from 'kubai-icons-react/line/icons/x'
 
-function icon(Glyph: Line.KubaiIconComponent) {
-  return function Icon(props: Line.KubaiIconProps) {
+function icon(Glyph: KubaiIconComponent) {
+  return function Icon(props: KubaiIconProps) {
     return <Glyph size={20} strokeWidth={1.75} trigger="auto" {...props} />
   }
 }
 
-export const ArrowDown = icon(Line.ArrowDown)
-export const ArrowLeft = icon(Line.ArrowLeft)
-export const ArrowRight = icon(Line.ArrowRight)
-export const ArrowUp = icon(Line.ArrowUp)
-export const ArrowUpRight = icon(Line.ArrowUpRight)
-export const AtSign = icon(Line.AtSign)
-export const Bell = icon(Line.Bell)
-export const BookOpen = icon(Line.BookOpen)
-export const CalendarDays = icon(Line.CalendarDays)
-export const CalendarPlus = icon(Line.CalendarPlus)
-export const Check = icon(Line.Check)
-export const CheckCheck = icon(Line.CheckCheck)
-export const ChevronDown = icon(Line.ChevronDown)
-export const ChevronRight = icon(Line.ChevronRight)
-export const Clock3 = icon(Line.Clock)
-export const Compass = icon(Line.Compass)
-export const Copy = icon(Line.Copy)
-export const Download = icon(Line.Download)
-export const Eye = icon(Line.Eye)
-export const EyeOff = icon(Line.EyeOff)
-export const FileText = icon(Line.FileText)
-export const Globe = icon(Line.Globe)
-export const HandHeart = icon(Line.Heart)
-export const Headphones = icon(Line.Headphones)
-export const Languages = icon(Line.Languages)
-export const LayoutDashboard = icon(Line.LayoutDashboard)
-export const ListChecks = icon(Line.ListChecks)
-export const ListPlus = icon(Line.ListPlus)
-export const LoaderCircle = icon(Line.LoaderCircle)
-export const LogOut = icon(Line.LogOut)
-export const MapPin = icon(Line.MapPin)
-export const Menu = icon(Line.Menu)
-export const MessageCircle = icon(Line.MessageCircle)
-export const MessagesSquare = icon(Line.MessagesSquare)
-export const Minus = icon(Line.Minus)
-export const Monitor = icon(Line.Monitor)
-export const Moon = icon(Line.Moon)
-export const Notebook = icon(Line.Notebook)
-export const PanelLeft = icon(Line.Sidebar)
-export const Paperclip = icon(Line.Paperclip)
-export const PencilLine = icon(Line.PencilLine)
-export const Plus = icon(Line.Plus)
-export const RefreshCcw = icon(Line.RotateCcw)
-export const RefreshCw = icon(Line.RotateCw)
-export const Reply = icon(Line.Reply)
-export const Search = icon(Line.Search)
-export const Server = icon(Line.Server)
-export const Settings2 = icon(Line.Sliders)
-export const Smartphone = icon(Line.Smartphone)
-export const Sparkles = icon(Line.Sparkles)
-export const Square = icon(Line.Square)
-export const SquarePen = icon(Line.SquarePen)
-export const Sun = icon(Line.Sun)
-export const UserRound = icon(Line.UserRound)
-export const UserRoundPlus = icon(Line.UserRoundPlus)
-export const UsersRound = icon(Line.UsersRound)
-export const Workflow = icon(Line.Workflow)
-export const X = icon(Line.X)
+export const ArrowDown = icon(ArrowDownLine)
+export const ArrowLeft = icon(ArrowLeftLine)
+export const ArrowRight = icon(ArrowRightLine)
+export const ArrowUp = icon(ArrowUpLine)
+export const ArrowUpRight = icon(ArrowUpRightLine)
+export const AtSign = icon(AtSignLine)
+export const Bell = icon(BellLine)
+export const BookOpen = icon(BookOpenLine)
+export const CalendarDays = icon(CalendarDaysLine)
+export const CalendarPlus = icon(CalendarPlusLine)
+export const Check = icon(CheckLine)
+export const CheckCheck = icon(CheckCheckLine)
+export const ChevronDown = icon(ChevronDownLine)
+export const ChevronRight = icon(ChevronRightLine)
+export const Clock3 = icon(ClockLine)
+export const Compass = icon(CompassLine)
+export const Copy = icon(CopyLine)
+export const Download = icon(DownloadLine)
+export const Eye = icon(EyeLine)
+export const EyeOff = icon(EyeOffLine)
+export const FileText = icon(FileTextLine)
+export const Globe = icon(GlobeLine)
+export const HandHeart = icon(HeartLine)
+export const Headphones = icon(HeadphonesLine)
+export const Languages = icon(LanguagesLine)
+export const LayoutDashboard = icon(LayoutDashboardLine)
+export const ListChecks = icon(ListChecksLine)
+export const ListPlus = icon(ListPlusLine)
+export const LoaderCircle = icon(LoaderCircleLine)
+export const LogOut = icon(LogOutLine)
+export const MapPin = icon(MapPinLine)
+export const Menu = icon(MenuLine)
+export const MessageCircle = icon(MessageCircleLine)
+export const MessagesSquare = icon(MessagesSquareLine)
+export const Minus = icon(MinusLine)
+export const Monitor = icon(MonitorLine)
+export const Moon = icon(MoonLine)
+export const Notebook = icon(NotebookLine)
+export const PanelLeft = icon(SidebarLine)
+export const Paperclip = icon(PaperclipLine)
+export const PencilLine = icon(PencilLineLine)
+export const Plus = icon(PlusLine)
+export const RefreshCcw = icon(RotateCcwLine)
+export const RefreshCw = icon(RotateCwLine)
+export const Reply = icon(ReplyLine)
+export const Search = icon(SearchLine)
+export const Server = icon(ServerLine)
+export const Settings2 = icon(SlidersLine)
+export const Smartphone = icon(SmartphoneLine)
+export const Sparkles = icon(SparklesLine)
+export const Square = icon(SquareLine)
+export const SquarePen = icon(SquarePenLine)
+export const Sun = icon(SunLine)
+export const UserRound = icon(UserRoundLine)
+export const UserRoundPlus = icon(UserRoundPlusLine)
+export const UsersRound = icon(UsersRoundLine)
+export const Workflow = icon(WorkflowLine)
+export const X = icon(XLine)

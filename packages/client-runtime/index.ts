@@ -1,5 +1,7 @@
 import { Centrifuge } from 'centrifuge'
 import type { Api, SyncPage, User } from '../contracts/index.ts'
+import { t } from '../ui/i18n.ts'
+import { localizeError } from '../ui/errors.ts'
 
 export type ServerInfo = {
   id: string
@@ -18,7 +20,7 @@ export function serverUrl(raw: string) {
   try {
     url = new URL(raw.trim())
   } catch {
-    throw new Error('请填写完整的服务地址')
+    throw new Error(t('请填写完整的服务地址', 'Enter the full server address.'))
   }
   if (
     !['https:', 'http:'].includes(url.protocol) ||
@@ -28,13 +30,13 @@ export function serverUrl(raw: string) {
     url.hash ||
     url.pathname !== '/'
   )
-    throw new Error('请使用 HTTP 或 HTTPS 站点地址')
+    throw new Error(t('请使用 HTTP 或 HTTPS 站点地址', 'Enter an HTTP or HTTPS origin without a path.'))
   if (
     url.protocol === 'http:' &&
     !['localhost', '127.0.0.1', '[::1]', '10.0.2.2'].includes(url.hostname) &&
     !import.meta.env.DEV
   )
-    throw new Error('远程服务请使用 HTTPS')
+    throw new Error(t('远程服务请使用 HTTPS', 'Use HTTPS for a remote server.'))
   return url.origin
 }
 export class HttpError extends Error {
@@ -46,7 +48,7 @@ export class HttpError extends Error {
 }
 export function createClient(server: string, token?: string, onExpire?: () => void, expectedUser?: string) {
   const request = async (path: string, init: RequestInit = {}) => {
-    if (!path.startsWith('/api/')) throw new Error('无效的服务请求')
+    if (!path.startsWith('/api/')) throw new Error(t('无效的服务请求', 'Invalid request.'))
     const headers = new Headers(init.headers)
     if (expectedUser) headers.set('X-Expected-User', expectedUser)
     if (token) headers.set('Authorization', 'Bearer ' + token)
@@ -62,13 +64,14 @@ export function createClient(server: string, token?: string, onExpire?: () => vo
       })
     } catch (error) {
       if (init.signal?.aborted) throw error
-      throw new HttpError('暂时无法连接服务，请检查网络后重试', 0)
+      throw new HttpError(t('暂时无法连接服务，请检查网络后重试', 'Couldn’t connect. Check your network and try again.'), 0)
     }
     if (!response.ok) {
       if (response.status === 401) onExpire?.()
       const body = await response.json().catch(() => null)
       const message = body?.error?.message || body?.error || body?.message
-      throw new HttpError(typeof message === 'string' ? message : '操作未完成，请重试', response.status)
+      const description = typeof message === 'string' ? message : '操作未完成，请重试'
+      throw new HttpError(localizeError(description), response.status)
     }
     return response
   }

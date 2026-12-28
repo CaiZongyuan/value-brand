@@ -1,0 +1,84 @@
+.vb-login {
+  display: grid;
+  grid-template-columns: minmax(424px, .9fr) 1.1fr;
+  height: 100%;
+  padding: var(--s4);
+  gap: var(--s4);
+  overflow: auto;
+}
+.vb-login-main {
+  display: flex;
+  flex-direction: column;
+  padding: var(--s6) var(--s8);
+  gap: var(--s8);
+}
+.vb-login header { display: flex; align-items: center; justify-content: space-between; gap: var(--s2) }
+.vb-login .vb-preferences { color: var(--muted); padding-inline: var(--s2) }
+.vb-login-photo {
+  border-radius: var(--r-xl);
+  background: var(--wash) url(/lake.jpg) 57% 56% / cover;
+  min-height: 560px;
+}
+[data-theme='dark'] .vb-login-photo { filter: brightness(.74) saturate(.85) }
+.vb-login form { width: min(100%, 376px); margin: auto; padding-bottom: var(--s12) }
+.vb-login h1 { font: 500 42px/1.3 var(--serif); letter-spacing: -.02em }
+.vb-login h1:lang(zh) { letter-spacing: .02em }
+.vb-login form > p { color: var(--muted); margin: var(--s2) 0 var(--s8) }
+.vb-login-fields { display: grid; grid-template-columns: minmax(0,1fr); gap: var(--s4) }
+.vb-login label { display: block; margin-bottom: var(--s2); font-size: var(--text-sm); font-weight: 500 }
+.vb-login input, .vb-login-submit { width: 100%; min-height: var(--s12); font-size: var(--text-base) }
+.vb-password { position: relative }
+.vb-password [data-ui-icon] { position: absolute; inset-block: 0; right: var(--s1); margin-block: auto }
+.vb-password input { padding-right: calc(var(--hit) + var(--s2)) }
+.vb-login-submit { margin-top: var(--s4) }
+.vb-fill {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  margin-top: var(--s5);
+  color: var(--muted);
+}
+.vb-fill small { font-size: var(--text-xs); padding-inline-end: var(--s3); margin-inline-end: var(--s1); border-inline-end: 1px solid var(--line) }
+.vb-fill button { padding: var(--s1) var(--s2); color: var(--fg) }
+.vb-server { color: var(--muted); font-size: var(--text-sm) }
+.vb-server button {
+  display: flex;
+  align-items: center;
+  min-height: var(--hit);
+  width: 100%;
+  border-radius: var(--r-sm);
+  text-align: start;
+  gap: var(--s2);
+}
+.vb-server button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.vb-server button svg:last-child { margin-inline-start: auto; transition: transform var(--normal) var(--ease) }
+.vb-server button[aria-expanded='true'] svg:last-child { transform: rotate(180deg) }
+.vb-server .vb-connected { color: var(--success) }
+.vb-server input { margin-block: var(--s2); color: var(--fg) }
+.vb-server .vb-error { margin-top: var(--s2) }
+@media (hover: hover) { .vb-server button:hover { color: var(--fg) } }
+@media (max-width: 800px) {
+  .vb-login { display: flex; flex-direction: column; padding: 0; gap: 0 }
+  .vb-login-photo { order: -1; border-radius: 0; min-height: 0; flex: none; height: clamp(132px, 24dvh, 276px); background-position: 50% 58% }
+  .vb-login-main {
+    position: relative;
+    background: var(--bg);
+    border-radius: var(--r-xl) var(--r-xl) 0 0;
+    margin-top: calc(-1 * var(--r-xl));
+    padding: var(--s5) var(--s6) calc(var(--s6) + env(safe-area-inset-bottom));
+    flex: 1;
+    gap: var(--s6);
+  }
+  .vb-login header, .vb-login form { width: min(100%, 400px); margin: 0 auto; padding-bottom: 0 }
+  .vb-login .vb-brand { font-size: 26px }
+  .vb-login h1 { font-size: 32px }
+  .vb-login form > p { font-size: var(--text-sm); margin-bottom: var(--s6) }
+}
+@media (max-width: 384px) {
+  .vb-fill small { width: 100%; text-align: center; margin: 0; padding: 0; border: 0 }
+}
+@media (max-height: 580px) and (max-width: 800px) {
+  .vb-login-photo { display: none }
+  .vb-login-main { margin: 0; padding-top: calc(var(--s3) + env(safe-area-inset-top)) }
+}

@@ -75,10 +75,10 @@ function clearNotifications() {
   notices.clear()
 }
 
-function showNotification(roomId) {
+function showNotification({ roomId, locale }) {
   if (!Notification.isSupported() || typeof roomId !== 'string' || !roomId || roomId.length > 512) return false
   notices.get(roomId)?.close()
-  const notice = new Notification({ title: 'Vivian', body: '你有新的消息，点击查看' })
+  const notice = new Notification({ title: 'Vivian', body: locale === 'en' ? 'You have a new message.' : '你有新的消息，点击查看' })
   notices.set(roomId, notice)
   notice.on('click', () => {
     if (notices.get(roomId) !== notice || !mainWindow) return
@@ -137,7 +137,7 @@ function installBridge() {
     writeFileSync(file + '.tmp', encrypted, { mode: 0o600 })
     renameSync(file + '.tmp', file)
   })
-  handle('host:notify', roomId => existsSync(file) && showNotification(roomId))
+  handle('host:notify', options => existsSync(file) && showNotification(options))
 }
 
 app.whenReady().then(() => {

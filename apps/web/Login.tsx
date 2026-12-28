@@ -1,10 +1,11 @@
-import { useState, useEffect, type FormEvent } from 'react'
-import { Input } from '@ui-sdk/react/input'
-import { Button } from './Button'
-import { ArrowRight, Eye, EyeOff, Server, ChevronDown, Check } from 'lucide-react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Button, IconButton, Input } from '../../packages/ui/controls'
+import { ArrowRight, Eye, EyeOff, Server, ChevronDown, Check, LoaderCircle } from '../../packages/ui/icons'
+import { t } from '../../packages/ui/i18n'
 import { createClient, serverUrl, type ServerInfo, type Session } from '../../packages/client-runtime'
 import { jsonPost, type User } from '../../packages/contracts'
 import { Bloom, errorMessage } from './ui'
+import { Preferences } from './Preferences'
 
 export function Login({
   initial,
@@ -23,24 +24,30 @@ export function Login({
   const [busy, setBusy] = useState(false)
   const [attempt, retry] = useState(0)
   const [checking, check] = useState(true)
+  const address = useRef<HTMLInputElement>(null)
   useEffect(() => {
     const abort = new AbortController()
-    check(true)
+    check(Boolean(server.trim()))
     setInfo(undefined)
     setError('')
-    if(!server.trim()){
-      check(false)
-      return
-    }
+    if (!server.trim()) return
     const timer = setTimeout(async () => {
       try {
         const data = await createClient(serverUrl(server)).api<ServerInfo>('/api/server-info', {
           signal: AbortSignal.any([abort.signal, AbortSignal.timeout(6500)]),
         })
-        if (data.version !== 1 || !data.id) throw new Error('此服务与当前版本不兼容')
+        if (data.version !== 1 || !data.id)
+          throw new Error(t('此服务与当前版本不兼容', 'Incompatible server version.'))
         if (!abort.signal.aborted) setInfo(data)
       } catch (e) {
-        if (!abort.signal.aborted) setError(errorMessage(e))
+        if (!abort.signal.aborted) {
+          setError(
+            e instanceof Error && e.name === 'TimeoutError'
+              ? t('连接超时，请检查服务地址', 'Connection timed out. Check the server address.')
+              : errorMessage(e),
+          )
+          expand(true)
+        }
       } finally {
         if (!abort.signal.aborted) check(false)
       }
@@ -50,11 +57,14 @@ export function Login({
       abort.abort()
     }
   }, [server, attempt])
+
   async function submit(e: FormEvent) {
     e.preventDefault()
     if (busy || checking) return
     if (!info) {
-      retry((n) => n + 1)
+      expand(true)
+      address.current?.focus()
+      if (server.trim()) retry((n) => n + 1)
       return
     }
     setBusy(true)
@@ -72,101 +82,141 @@ export function Login({
       setBusy(false)
     }
   }
+
+  const status = checking
+    ? t('正在连接…', 'Connecting…')
+    : info
+      ? t('已连接', 'Connected')
+      : t('设置服务器', 'Configure server')
+  const action = busy
+    ? t('登录中…', 'Signing in…')
+    : checking
+      ? status
+      : info
+        ? t('登录', 'Sign in')
+        : t('重新连接', 'Reconnect')
   return (
     <main className="vb-login">
       <div className="vb-login-main">
-        <div className="vb-brand">
-          <Bloom />
-          Vivian
-        </div>
-        <form onSubmit={submit}>
-          <h1>欢迎回来</h1>
-          <p>登录，继续与你的个人助手对话。</p>
-          <label>
-            邮箱
-            <Input
-              autoFocus={false}
-              autoComplete="username"
-              placeholder="name@example.com"
-              type="email"
-              name="email"
-              required={!!info}
-              value={email}
-              onValueChange={setEmail}
-            />
-          </label>
-          <label>
-            密码
-            <span className="vb-password">
+        <header>
+          <div className="vb-brand" translate="no">
+            <Bloom />
+            Vivian
+          </div>
+          <Preferences login />
+        </header>
+        <form onSubmit={submit} aria-busy={busy}>
+          <h1>{t('欢迎回来', 'Welcome back')}</h1>
+          <p>{t('登录，继续与你的个人助手对话。', 'Sign in to continue with your personal assistant.')}</p>
+          <div className="vb-login-fields">
+            <div>
+              <label htmlFor="email">{t('邮箱', 'Email')}</label>
               <Input
-                aria-label="密码"
-                name="password"
-                value={password}
-                onValueChange={setPassword}
-                type={visible ? 'text' : 'password'}
-                autoComplete="current-password"
+                id="email"
+                autoComplete="username"
+                spellCheck={false}
+                placeholder="name@example.com"
+                type="email"
+                name="email"
                 required={!!info}
-                placeholder="输入密码"
+                value={email}
+                disabled={busy}
+                onValueChange={(value) => {
+                  setEmail(value)
+                  if (info) setError('')
+                }}
               />
+            </div>
+            <div>
+              <label htmlFor="password">{t('密码', 'Password')}</label>
+              <div className="vb-password">
+                <Input
+                  id="password"
+                  name="password"
+                  type={visible ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  placeholder={t('输入密码…', 'Enter your password…')}
+                  required={!!info}
+                  value={password}
+                  disabled={busy}
+                  onValueChange={(value) => {
+                    setPassword(value)
+                    if (info) setError('')
+                  }}
+                />
+                <IconButton
+                  aria-label={visible ? t('隐藏密码', 'Hide password') : t('显示密码', 'Show password')}
+                  onClick={() => reveal((v) => !v)}
+                >
+                  {visible ? <EyeOff /> : <Eye />}
+                </IconButton>
+              </div>
+            </div>
+            <div className="vb-server">
               <button
                 type="button"
-                className="vb-icon"
-                onClick={() => reveal(!visible)}
-                aria-label={visible ? '隐藏密码' : '显示密码'}
+                aria-controls="server-url"
+                aria-expanded={expanded}
+                disabled={busy}
+                title={status}
+                onClick={() => expand((v) => !v)}
               >
-                {visible ? <EyeOff size={17} /> : <Eye size={17} />}
+                <Server size={16} />
+                <span>{server || t('选择服务器', 'Choose server')}</span>
+                {info && <Check className="vb-connected" size={16} aria-label={status} />}
+                <ChevronDown size={16} />
               </button>
-            </span>
-          </label>
-          {error && (
-            <p className="vb-error" role="alert">
-              {error}
-            </p>
-          )}
-          <Button type="submit" className="vb-primary w-full" disabled={busy || checking}>
-            {busy ? '正在登录…' : checking ? '正在连接…' : !info ? '重新连接' : '登录'}
-            <ArrowRight size={17} />
+              <div id="server-url" hidden={!expanded}>
+                <Input
+                  ref={address}
+                  aria-label={t('服务地址', 'Server address')}
+                  autoComplete="off"
+                  spellCheck={false}
+                  name="server"
+                  inputMode="url"
+                  value={server}
+                  disabled={busy}
+                  onValueChange={(value) => {
+                    setInfo(undefined)
+                    setPassword('')
+                    setServer(value)
+                  }}
+                  placeholder="https://example.com"
+                />
+              </div>
+              {error && (
+                <p className="vb-error" role="alert">
+                  {error}
+                </p>
+              )}
+            </div>
+          </div>
+          <Button type="submit" variant="primary" className="vb-login-submit" disabled={busy || checking}>
+            {action}
+            {busy || checking ? <LoaderCircle className="vb-spin" /> : <ArrowRight />}
           </Button>
           {info?.development && (
             <div className="vb-fill">
-              <small>开发账号</small>
+              <small>{t('开发账号', 'Test accounts')}</small>
               {['user1', 'user2', 'admin'].map((id, i) => (
-                <button
+                <Button
+                  variant="ghost"
                   key={id}
-                  type="button"
+                  disabled={busy}
                   onClick={() => {
                     setEmail(id + '@example.test')
                     setPassword('123qwe')
+                    setError('')
                   }}
                 >
-                  {['用户一', '用户二', '管理员'][i]}
-                </button>
+                  {[t('用户一', 'User 1'), t('用户二', 'User 2'), t('管理员', 'Admin')][i]}
+                </Button>
               ))}
             </div>
           )}
         </form>
-        <div className="vb-server">
-          <button type="button" aria-expanded={expanded} onClick={() => expand(!expanded)}>
-            <Server size={15} />
-            <span>{server || '选择服务器'}</span>
-            {info && <Check size={14} />}
-            <ChevronDown size={14} />
-          </button>
-          {expanded && (
-            <Input
-              aria-label="服务地址"
-              value={server}
-              onValueChange={(v) => {
-                setInfo(undefined)
-                setPassword('')
-                setServer(v)
-              }}
-              placeholder="https://…"
-            />
-          )}
-        </div>
       </div>
-      <div className="vb-login-photo" />
+      <div className="vb-login-photo" aria-hidden="true" />
     </main>
   )
 }

@@ -8,6 +8,9 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.graphics.Color
+import android.view.View
+import androidx.core.view.WindowCompat
 import com.getcapacitor.JSObject
 import com.getcapacitor.PermissionState
 import com.getcapacitor.Plugin
@@ -34,6 +37,20 @@ class HostPlugin : Plugin() {
         }
         if (url.scheme == "https" && url.host != "localhost") return null
         return true
+    }
+
+    @PluginMethod
+    fun updateAppearance(call: PluginCall) {
+        val dark = call.getBoolean("dark") == true
+        val background = runCatching { Color.parseColor(call.getString("background")) }.getOrNull()
+        activity.runOnUiThread {
+            val content = activity.findViewById<View>(android.R.id.content)
+            if (background != null) content.setBackgroundColor(background)
+            val bars = WindowCompat.getInsetsController(activity.window, content)
+            bars.isAppearanceLightStatusBars = !dark
+            bars.isAppearanceLightNavigationBars = !dark
+            call.resolve()
+        }
     }
 
     @PluginMethod
@@ -78,7 +95,8 @@ class HostPlugin : Plugin() {
     fun showNotification(call: PluginCall) {
         val generation = session.generation ?: return result(call, false)
         val room = call.getString("roomId") ?: return result(call, false)
-        val channel = NotificationChannel(channelId, context.getString(R.string.notifications), NotificationManager.IMPORTANCE_DEFAULT)
+        val english = call.getString("locale") == "en"
+        val channel = NotificationChannel(channelId, if (english) "Messages" else context.getString(R.string.notifications), NotificationManager.IMPORTANCE_DEFAULT)
         manager.createNotificationChannel(channel)
         if (!manager.areNotificationsEnabled() || manager.getNotificationChannel(channelId).importance == NotificationManager.IMPORTANCE_NONE) {
             return result(call, false)
@@ -91,7 +109,7 @@ class HostPlugin : Plugin() {
         val notification = Notification.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_monogram)
             .setContentTitle(context.getString(R.string.app_name))
-            .setContentText(context.getString(R.string.notification_body))
+            .setContentText(if (english) "You have a new message." else context.getString(R.string.notification_body))
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(intent)
             .setAutoCancel(true)

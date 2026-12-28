@@ -1,0 +1,189 @@
+:root {
+  color: var(--fg);
+  background: var(--bg);
+  font: 15px/1.6 var(--sans);
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted) 32%, transparent) transparent;
+}
+:where(button, a, input, textarea, select, summary) {
+  font: inherit;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+:where(button, a, summary, [role='radio']) { cursor: pointer }
+:where(button, select, input, textarea) { color: inherit }
+:where(button) {
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease),
+    box-shadow var(--fast) var(--ease), transform var(--fast) var(--ease);
+}
+:where(button:disabled, [data-disabled]) { cursor: default; opacity: .55 }
+:where(button:enabled:active, [role='radio']:active) { transform: scale(.98) }
+:where(button svg) { flex-shrink: 0; pointer-events: none }
+:where(a) { color: var(--accent) }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+:where(h1, h2, h3, legend) { text-wrap: balance }
+:where(p, li) { text-wrap: pretty }
+:where(th, td, time, output) { font-variant-numeric: tabular-nums }
+:where(:lang(zh)) { line-break: strict; text-autospace: normal }
+:where(input, textarea)::placeholder { color: var(--muted); opacity: 1 }
+:where([data-ui-button]:not([data-ui-button='plain']), [data-ui-icon], .vb-icon, .vb-action) {
+  min-height: var(--control);
+  max-width: 100%;
+  padding: var(--s2) var(--s4);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  line-height: 1.4;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  border-radius: var(--r-md);
+  text-align: center;
+  overflow-wrap: anywhere;
+  user-select: none;
+}
+:where([data-ui-button='outline']) {
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+:where([data-ui-button='primary']) { background: var(--accent); color: var(--on-accent) }
+:where([data-ui-button='danger']) {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, var(--panel));
+}
+:where([data-ui-icon], .vb-icon) {
+  flex: none;
+  color: var(--muted);
+  width: var(--hit);
+  height: var(--hit);
+  min-height: var(--hit);
+  padding: 0;
+}
+:where(.vb-icon, [data-ui-icon]) svg { width: var(--s5); height: var(--s5) }
+@media (hover: hover) {
+  :where([data-ui-button='primary']:enabled:hover) { background: var(--accent-hover) }
+  :where([data-ui-button='danger']:enabled:hover) { background: color-mix(in srgb, var(--danger) 16%, var(--panel)) }
+  :where(:is(.vb-action, .vb-icon, [data-ui-button='ghost'], [data-ui-button='outline']):enabled:hover) {
+    color: var(--fg);
+    background: var(--wash);
+  }
+}
+:where(.vb-icon, [data-ui-button='ghost']):enabled:active { background: var(--wash) }
+:where([data-slot='input'], .vb-field, select, [data-slot='textarea']) {
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+  min-height: var(--control);
+  font-size: 15px;
+  font-weight: 400;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-md);
+  background: var(--panel);
+  padding: var(--s2) var(--s3);
+  transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+}
+:where([data-slot='input'], .vb-field, select, [data-slot='textarea']):focus {
+  outline: 2px solid transparent;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 var(--s1) var(--focus);
+}
+:where([data-slot='input'], .vb-field, [data-slot='textarea'])[aria-invalid='true'] { border-color: var(--danger) }
+.vb-error { color: var(--danger); font-size: var(--text-sm); overflow-wrap: anywhere }
+.vb-muted { color: var(--muted) }
+.vb-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s5) }
+:where([data-slot='dialog-backdrop'], [data-slot='alert-dialog-backdrop'], .vb-overlay, .vb-drawer-shade) {
+  position: fixed;
+  inset: 0;
+  background: var(--scrim);
+  backdrop-filter: blur(3px);
+}
+:where([data-slot='dialog-content'], [data-slot='alert-dialog-content'], .vb-modal) {
+  color: var(--fg);
+  background: var(--panel);
+  border-radius: var(--r-dialog);
+  box-shadow: var(--shadow-lg);
+  width: min(448px, 100% - var(--s8));
+  max-height: calc(100dvh - var(--s8));
+  padding: var(--s5);
+  overscroll-behavior: contain;
+  overflow: auto;
+}
+:where([data-slot='dialog-content']:not([data-presentation='sheet']), [data-slot='alert-dialog-content']) {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  height: fit-content;
+  animation: vb-enter var(--normal) var(--ease-out);
+}
+.vb-modal { display: flex; flex-direction: column; overflow: hidden }
+.vb-wide { width: min(632px, 100% - var(--s8)) }
+.vb-modal-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  margin-bottom: var(--s3);
+}
+.vb-modal-title :is(h2, [data-slot='dialog-title']) { font-size: var(--text-lg); font-weight: 600 }
+.vb-modal-body { overflow: auto; min-height: 0; padding: var(--s1); margin: calc(-1 * var(--s1)); overscroll-behavior: contain }
+[data-slot='dialog-content'][data-presentation='sheet'] {
+  width: min(100%, 640px);
+  max-height: calc(100dvh - var(--s4) - env(safe-area-inset-top));
+  margin-inline: auto;
+  border-radius: var(--r-dialog) var(--r-dialog) 0 0;
+  padding: var(--s3) var(--s5) calc(var(--s5) + env(safe-area-inset-bottom));
+}
+[data-slot='dialog-content'][data-presentation='sheet']::before {
+  content: '';
+  display: block;
+  margin: 0 auto var(--s2);
+  width: var(--s9);
+  height: var(--s1);
+  flex: none;
+  background: var(--line);
+  border-radius: var(--r-pill);
+  corner-shape: round;
+}
+.vb-segments {
+  display: flex;
+  padding: var(--s1);
+  border-radius: var(--r-lg);
+  gap: var(--s1);
+  background: var(--wash);
+}
+.vb-segments [data-slot='radio'] {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--control);
+  padding: var(--s2) var(--s1);
+  gap: var(--s2);
+  color: var(--muted);
+  font-weight: 500;
+  border-radius: calc(var(--r-lg) - var(--s1));
+  corner-shape: superellipse(1.25);
+  transition: color var(--fast) var(--ease), background-color var(--fast) var(--ease);
+}
+.vb-segments [data-checked] { background: var(--panel); color: var(--fg); box-shadow: var(--shadow) }
+.vb-segments [data-checked] svg { color: var(--accent) }
+@keyframes vb-enter {
+  from { opacity: 0; transform: translateY(var(--s2)) }
+  to { opacity: 1; transform: translateY(0) }
+}
+@media (max-width: 800px), (pointer: coarse) {
+  :where([data-slot='input'], .vb-field, select, [data-slot='textarea']) { font-size: var(--text-base) }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

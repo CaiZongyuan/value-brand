@@ -30,15 +30,21 @@ class MainActivity : BridgeActivity() {
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val content = findViewById<View>(android.R.id.content)
+        val web = bridge.webView
+        var keyboardVisible = false
         ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
             val types = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or
                 WindowInsetsCompat.Type.ime()
             val safe = insets.getInsets(types)
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            val visible = insets.isVisible(WindowInsetsCompat.Type.ime())
+            if (visible != keyboardVisible) {
+                keyboardVisible = visible
+                web.evaluateJavascript("document.documentElement?.toggleAttribute('data-keyboard', $visible)", null)
+            }
             WindowInsetsCompat.CONSUMED
         }
         ViewCompat.requestApplyInsets(content)
-        val web = bridge.webView
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (ViewCompat.getRootWindowInsets(content)?.isVisible(WindowInsetsCompat.Type.ime()) == true) {

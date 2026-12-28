@@ -2,7 +2,8 @@ import { useSyncExternalStore } from 'react'
 
 export type Locale = 'zh-CN' | 'en'
 const key = 'vb-locale'
-let locale: Locale = typeof window !== 'undefined' && window.localStorage?.getItem(key) === 'en' ? 'en' : 'zh-CN'
+let locale: Locale =
+  typeof window !== 'undefined' && window.localStorage?.getItem(key) === 'en' ? 'en' : 'zh-CN'
 const listeners = new Set<() => void>()
 
 function subscribe(listener: () => void) {

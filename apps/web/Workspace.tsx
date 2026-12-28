@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   CalendarDays,
-  CheckCheck,
   ChevronRight,
   Clock3,
   Globe,
@@ -12,6 +11,7 @@ import {
   Menu,
   MessagesSquare,
   Notebook,
+  LoaderCircle,
   PanelLeft,
   Plus,
   Search,
@@ -20,9 +20,18 @@ import {
   UserRound,
   UsersRound,
   X,
-} from 'lucide-react'
-import { Input } from '@ui-sdk/react/input'
-import { jsonPost, type User, type Conversation, type Profile, type ViewProps } from '../../packages/contracts'
+} from '../../packages/ui/icons'
+import { Drawer, DrawerBackdrop, DrawerClose, DrawerContent, DrawerTitle } from '@ui-sdk/react/drawer'
+import { Input, Button, IconButton, Modal } from '../../packages/ui/controls'
+import { t } from '../../packages/ui/i18n'
+import { localizeError } from '../../packages/ui/errors'
+import {
+  jsonPost,
+  type User,
+  type Conversation,
+  type Profile,
+  type ViewProps,
+} from '../../packages/contracts'
 import {
   createClient,
   follow,
@@ -35,14 +44,22 @@ import { Collaborate } from '../../packages/directory/Collaborate'
 import PersonalView from '../../packages/personal/view'
 import CommunityView from '../../modules/community/view'
 import { writeCalendar, onNotification, showNotification } from '../mobile/bridge'
-import { Button } from './Button'
-import { Bloom, Modal, errorMessage } from './ui'
+import { Preferences } from './Preferences'
+import { Bloom, errorMessage } from './ui'
 import { Chat } from './Chat'
 
 type Page = 'chat' | 'messages' | 'services' | 'me' | 'admin' | 'tasks'
 type Panel = 'new' | 'search' | 'members' | 'create' | 'leave' | null
-const titles = { messages: '消息', services: '服务', me: '我的', admin: '管理面板', tasks: '任务', chat: '助手' }
-const statusText = { online: '已连接', connecting: '正在连接', sync: '周期同步', offline: '离线，等待重连' }
+function pageNames() {
+  return {
+    messages: t('消息', 'Messages'),
+    services: t('服务', 'Services'),
+    me: t('我的', 'Profile'),
+    admin: t('管理面板', 'Admin'),
+    tasks: t('任务', 'Tasks'),
+    chat: t('助手', 'Assistant'),
+  }
+}
 
 export function Workspace({
   session,
@@ -53,6 +70,13 @@ export function Workspace({
   info: ServerInfo
   signOut: () => void
 }) {
+  const titles = pageNames()
+  const statusText = {
+    online: t('已连接', 'Connected'),
+    connecting: t('正在连接', 'Connecting…'),
+    sync: t('周期同步', 'Syncing periodically'),
+    offline: t('离线，等待重连', 'Offline · Reconnecting…'),
+  }
   const [user, setUser] = useState(session.user)
   const [rooms, setRooms] = useState<Conversation[]>([])
   const [profile, setProfile] = useState<Profile>({
@@ -67,7 +91,9 @@ export function Workspace({
   const [panel, setPanel] = useState<Panel>(null)
   const [draft, setDraft] = useState('')
   const [openDrawer, drawer] = useState(false)
-  const [compact, toggleCompact] = useState(false)
+  const [compact, toggleCompact] = useState(() => localStorage.getItem('vb-compact') === 'yes')
+  const [panelError, setPanelError] = useState('')
+  const [leaving, setLeaving] = useState(false)
   const [note, setNote] = useState('')
   const [revision, bump] = useState(0)
   const [status, setStatus] = useState<Connection>('connecting')
@@ -86,9 +112,11 @@ export function Workspace({
   const current = rooms.find((r) => r.id === roomId) ?? main
   const topics = rooms.filter((r) => r.kind === 'topic')
   const active = page === 'chat' && ['direct', 'group'].includes(current?.kind ?? '') ? 'messages' : page
-  const unread = rooms.filter((r) => ['direct', 'group'].includes(r.kind)).reduce((n, r) => n + r.unread, invites)
+  const unread = rooms
+    .filter((r) => ['direct', 'group'].includes(r.kind))
+    .reduce((n, r) => n + r.unread, invites)
   const refresh = useCallback(() => bump((v) => v + 1), [])
-  const toast = useCallback((message: string) => setNote(message), [])
+  const toast = useCallback((message: string) => setNote(localizeError(message)), [])
   const navigate = useCallback((next: Page) => {
     setPage(next)
     drawer(false)
@@ -155,14 +183,17 @@ export function Workspace({
       if (panel) setPanel(null)
       else if (openDrawer) drawer(false)
       else if (active === 'messages' && page === 'chat') navigate('messages')
+      else if (page === 'admin') navigate('me')
       else if (page !== 'chat' || roomId) navigate('chat')
       else return
       event.preventDefault()
     }
     function keyboard(e: KeyboardEvent) {
-      if (e.key === 'Escape') drawer(false)
-      if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
+      if (e.isComposing || e.defaultPrevented) return
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
+        if (panel || document.querySelector('[role="dialog"], [role="alertdialog"]')) return
+        drawer(false)
         setDraft('')
         setPanel('search')
       }
@@ -174,6 +205,12 @@ export function Workspace({
       window.removeEventListener('keydown', keyboard)
     }
   }, [active, openDrawer, roomId, panel, navigate, page])
+  useEffect(() => {
+    const layout = window.matchMedia('(min-width: 801px)')
+    const closeDrawer = () => drawer(false)
+    layout.addEventListener('change', closeDrawer)
+    return () => layout.removeEventListener('change', closeDrawer)
+  }, [])
   const view: ViewProps = {
     api,
     user,
@@ -185,85 +222,128 @@ export function Workspace({
     toast,
     writeCalendar,
   }
-  const newTopic = (kind: Panel) => {
+  const openPanel = (kind: Panel) => {
+    drawer(false)
+    setPanelError('')
     setDraft('')
     setPanel(kind)
   }
   async function createTopic() {
     if (!draft.trim() || creating) return
     setCreating(true)
+    setPanelError('')
     try {
-      const r = await api<Conversation>('/api/conversations', jsonPost({ kind: 'topic', title: draft.trim() }))
+      const r = await api<Conversation>(
+        '/api/conversations',
+        jsonPost({ kind: 'topic', title: draft.trim() }),
+      )
       setRooms((old) => [r, ...old.filter((o) => o.id !== r.id)])
       openRoom(r.id)
     } catch (e) {
-      toast(errorMessage(e))
+      setPanelError(errorMessage(e))
     } finally {
       setCreating(false)
     }
   }
   async function leave() {
+    setLeaving(true)
     try {
       await api('/api/logout', jsonPost({}))
     } catch (e) {
-      toast(errorMessage(e))
-    } finally {
-      signOut()
+      setPanelError(errorMessage(e))
+      setLeaving(false)
+      return
+    }
+    signOut()
+  }
+  function toggleSidebar() {
+    localStorage.setItem('vb-compact', compact ? 'no' : 'yes')
+    toggleCompact(!compact)
+  }
+  function roomTitle(room: Conversation) {
+    if (room.kind === 'main') return profile.assistant
+    return room.title
+  }
+  const matches =
+    panel === 'search'
+      ? rooms.filter((r) =>
+          (roomTitle(r) + ' ' + r.preview).toLowerCase().includes(draft.trim().toLowerCase()),
+        )
+      : []
+  function dismiss() {
+    if (!creating && !leaving) {
+      setPanel(null)
     }
   }
-  const navItems: [Page, typeof UserRound][] = [
+  const items: [Page, typeof UserRound][] = [
     ['chat', Headphones],
     ['messages', MessagesSquare],
-    ...(info.community ? [['services', Globe] as [Page, typeof Globe]] : []),
-    ['me', UserRound],
   ]
-  const nav = (mobile: boolean) =>
-    navItems.map(([key, Icon]) => (
+  if (info.community) items.push(['services', Globe])
+  items.push(['me', UserRound])
+  const backToMessages = active === 'messages' && page === 'chat'
+  const currentTitle = page === 'chat' && current ? roomTitle(current) : titles[page]
+  const label = {
+    new: t('新建话题', 'New topic'),
+    search: t('搜索对话', 'Search chats'),
+    members: t('群成员', 'Group members'),
+    create: t('创建群聊', 'New group'),
+    leave: t('退出登录', 'Sign out'),
+  }
+  const navigation = (bottom: boolean) =>
+    items.map(([key, Icon]) => (
       <button
         key={key}
         type="button"
         className="vb-nav-btn"
-        aria-current={active === key && (key !== 'chat' || !roomId) ? 'page' : undefined}
+        title={titles[key]}
+        aria-label={titles[key]}
+        aria-current={
+          active === key && (bottom || key !== 'chat' || current?.kind !== 'topic') ? 'page' : undefined
+        }
         onClick={() => navigate(key)}
       >
         {key === 'chat' ? <Bloom /> : <Icon />}
         <span>{titles[key]}</span>
-        {key === 'messages' && unread > 0 && <b>{Math.min(99, unread)}</b>}
-        {key === 'me' && !mobile && <span className="vb-flex" />}
+        {key === 'messages' && unread > 0 && <b>{unread > 99 ? '99+' : unread}</b>}
       </button>
     ))
-  const currentTitle =
-    page === 'chat' ? (current?.kind === 'main' ? profile.assistant : current?.title) : titles[page]
-  const backToMessages = active === 'messages' && page === 'chat'
-  return (
-    <div className={'vb-app' + (compact ? ' compact' : '') + (openDrawer ? ' has-drawer' : '')}>
-      {openDrawer && <button aria-label="收起侧栏" onClick={() => drawer(false)} className="vb-scrim" />}
-      <aside className="vb-aside">
-        <div className="vb-brand">
-          <Bloom />
-          Vivian
-          <span className="vb-flex" />
-          <button aria-label="收起菜单" className="vb-icon vb-mobile" onClick={() => drawer(false)}>
-            <X />
-          </button>
-        </div>
-        <button type="button" className="vb-nav-btn vb-new" onClick={() => newTopic('new')}>
-          <SquarePen />
-          新建话题
-        </button>
-        <button type="button" className="vb-nav-btn" onClick={() => newTopic('search')}>
-          <Search />
-          搜索对话<kbd>Ctrl K</kbd>
-        </button>
-        <nav>{nav(false)}</nav>
+  const sidebar = (
+    <>
+      <button
+        type="button"
+        className="vb-nav-btn vb-new"
+        onClick={() => openPanel('new')}
+        aria-label={label.new}
+        title={label.new}
+      >
+        <SquarePen />
+        <span>{label.new}</span>
+      </button>
+      <button
+        type="button"
+        className="vb-nav-btn"
+        onClick={() => openPanel('search')}
+        aria-label={label.search}
+        title={label.search}
+        aria-keyshortcuts="Control+k Meta+k"
+      >
+        <Search />
+        <span>{label.search}</span>
+        <kbd>{navigator.platform.includes('Mac') ? '⌘ K' : 'Ctrl K'}</kbd>
+      </button>
+      <nav aria-label={t('主导航', 'Main navigation')}>
+        {navigation(false)}
         <button
           type="button"
           className="vb-nav-btn"
           aria-current={page === 'tasks' ? 'page' : undefined}
           onClick={() => navigate('tasks')}
+          aria-label={titles.tasks}
+          title={titles.tasks}
         >
           <Clock3 />
-          任务
+          <span>{titles.tasks}</span>
         </button>
         {isAdmin && info.community && (
           <button
@@ -271,99 +351,163 @@ export function Workspace({
             className="vb-nav-btn"
             aria-current={page === 'admin' ? 'page' : undefined}
             onClick={() => navigate('admin')}
+            aria-label={titles.admin}
+            title={titles.admin}
           >
             <LayoutDashboard />
-            管理面板
+            <span>{titles.admin}</span>
           </button>
         )}
-        <div className="vb-list-heading">最近话题</div>
-        <div className="vb-topics">
-          {topics.map((r) => (
-            <button
-              key={r.id}
-              className="vb-nav-btn"
-              aria-current={page === 'chat' && current?.id === r.id ? 'page' : undefined}
-              onClick={() => openRoom(r.id)}
-            >
-              <span>{r.title}</span>
-            </button>
-          ))}
-          {!topics.length && (
-            <button className="vb-blank-link" onClick={() => newTopic('new')}>
-              <Plus size={14} />
-              开启第一个话题
-            </button>
-          )}
-        </div>
-        <div className="vb-account">
-          <button onClick={() => navigate('me')}>
-            <span className="vb-initial">{user.name.slice(-1)}</span>
-            <span>
-              {user.name}
-              <small>{isAdmin ? '管理员' : '个人账号'}</small>
-            </span>
+      </nav>
+      <div className="vb-list-heading">{t('最近话题', 'Recent topics')}</div>
+      <div className="vb-topics">
+        {topics.map((r) => (
+          <button
+            key={r.id}
+            className="vb-nav-btn"
+            title={r.title}
+            onClick={() => openRoom(r.id)}
+            aria-current={page === 'chat' && current?.id === r.id ? 'page' : undefined}
+          >
+            <span>{r.title}</span>
           </button>
-          <button className="vb-icon" aria-label="退出登录" onClick={() => setPanel('leave')}>
-            <LogOut />
+        ))}
+        {ready && !topics.length && (
+          <button className="vb-blank-link" onClick={() => openPanel('new')}>
+            <Plus size={16} />
+            {t('开启第一个话题', 'Start your first topic')}
           </button>
+        )}
+      </div>
+      <div className="vb-account">
+        <button onClick={() => navigate('me')} aria-label={user.name} title={user.name}>
+          <span className="vb-initial">{Array.from(user.name).at(-1)}</span>
+          <span>
+            {user.name}
+            <small>{isAdmin ? t('管理员', 'Administrator') : t('个人账号', 'Personal account')}</small>
+          </span>
+        </button>
+        <IconButton aria-label={label.leave} onClick={() => openPanel('leave')}>
+          <LogOut />
+        </IconButton>
+      </div>
+    </>
+  )
+  return (
+    <div className={'vb-app' + (compact ? ' compact' : '')}>
+      <a
+        href="#main"
+        className="vb-skip"
+        onClick={(event) => {
+          event.preventDefault()
+          document.getElementById('main')?.focus()
+        }}
+      >
+        {t('跳至主内容', 'Skip to content')}
+      </a>
+      <aside className="vb-aside vb-desktop">
+        <div className="vb-brand" translate="no">
+          <Bloom />
+          <span>Vivian</span>
         </div>
+        {sidebar}
       </aside>
+      <Drawer side="left" open={openDrawer} onOpenChange={drawer} preventEdgeSwipe>
+        <DrawerBackdrop className="vb-drawer-shade" />
+        <DrawerContent className="vb-aside vb-drawer" initialFocus="content">
+          <div className="vb-brand">
+            <Bloom />
+            <DrawerTitle translate="no">Vivian</DrawerTitle>
+            <DrawerClose className="vb-icon" aria-label={t('收起菜单', 'Close menu')}>
+              <X />
+            </DrawerClose>
+          </div>
+          {sidebar}
+        </DrawerContent>
+      </Drawer>
       <div className="vb-stage">
         <header className="vb-topbar">
-          <button className="vb-icon vb-desktop" aria-label="切换侧栏" onClick={() => toggleCompact((v) => !v)}>
+          <IconButton
+            className="vb-desktop"
+            aria-label={t('切换侧栏', 'Toggle sidebar')}
+            aria-expanded={!compact}
+            onClick={toggleSidebar}
+          >
             <PanelLeft />
-          </button>
+          </IconButton>
           {backToMessages ? (
-            <button aria-label="返回消息" className="vb-icon" onClick={() => navigate('messages')}>
+            <IconButton aria-label={t('返回消息', 'Back to messages')} onClick={() => navigate('messages')}>
               <ArrowLeft />
-            </button>
+            </IconButton>
           ) : (
-            <button className="vb-icon vb-mobile" aria-label="菜单" onClick={() => drawer(true)}>
+            <IconButton
+              className="vb-mobile"
+              aria-label={t('菜单', 'Menu')}
+              aria-expanded={openDrawer}
+              onClick={() => drawer(true)}
+            >
               <Menu />
-            </button>
+            </IconButton>
           )}
           <div className="vb-title">
-            <span>{currentTitle || 'Vivian'}</span>
+            <span title={currentTitle}>{currentTitle || 'Vivian'}</span>
             <i title={statusText[status]} aria-label={statusText[status]} className={'vb-dot ' + status} />
           </div>
           <span className="vb-flex" />
-          {page === 'chat' && current?.kind === 'group' && <Collaborate view={view} room={current} />}
           {page === 'chat' && current?.kind === 'group' && (
-            <button className="vb-action" onClick={() => setPanel('members')}>
-              <UsersRound />
-              {current.members.length} 位成员
-            </button>
+            <>
+              <Collaborate view={view} room={current} />
+              <Button
+                variant="ghost"
+                className="vb-members"
+                aria-label={label.members}
+                onClick={() => openPanel('members')}
+              >
+                <UsersRound />
+                <span>
+                  {current.members.length}
+                  {t(' 位成员', ' members')}
+                </span>
+              </Button>
+            </>
           )}
           {page === 'chat' && ['main', 'topic'].includes(current?.kind ?? '') && (
             <>
-              <button className="vb-icon" title="我的任务" aria-label="我的任务" onClick={() => navigate('tasks')}>
+              <IconButton aria-label={t('我的任务', 'My tasks')} onClick={() => navigate('tasks')}>
                 <CalendarDays />
-              </button>
-              <button
-                className="vb-icon"
-                title="新建话题"
-                aria-label="创建独立话题"
-                onClick={() => newTopic('new')}
+              </IconButton>
+              <IconButton
+                title={label.new}
+                aria-label={t('创建独立话题', 'Create a topic')}
+                onClick={() => openPanel('new')}
               >
                 <SquarePen />
-              </button>
+              </IconButton>
             </>
           )}
           {page === 'me' && (
-            <button className="vb-action" onClick={() => setPanel('leave')}>
-              <LogOut />
-              退出登录
-            </button>
+            <>
+              <Preferences />
+              <IconButton aria-label={label.leave} onClick={() => openPanel('leave')}>
+                <LogOut />
+              </IconButton>
+            </>
           )}
         </header>
-        {error && (
+        {error ? (
           <button className="vb-warning" onClick={refresh}>
-            {error} · 点击重试
+            {error} · {t('点击重试', 'Retry')}
           </button>
+        ) : (
+          status === 'offline' && (
+            <div className="vb-warning" role="status">
+              {statusText.offline}
+            </div>
+          )
         )}
-        <main className="vb-view">
+        <main className="vb-view" id="main" tabIndex={-1}>
           {!ready ? (
-            <div className="vb-loading">
+            <div className="vb-loading" aria-busy="true" aria-label={t('正在加载', 'Loading')}>
               <Bloom />
             </div>
           ) : (
@@ -376,16 +520,18 @@ export function Workspace({
                   room={current}
                   server={session.server}
                   instanceId={info.id}
-                  openGroup={() => setPanel('create')}
+                  openGroup={() => openPanel('create')}
                 />
               )}
-              {page === 'messages' && <Directory {...view} mode="messages" onClose={() => navigate('chat')} />}
+              {page === 'messages' && (
+                <Directory {...view} mode="messages" onClose={() => navigate('chat')} />
+              )}
               {(page === 'me' || page === 'tasks') && (
                 <div className="vb-personal">
                   {page === 'me' && isAdmin && info.community && (
                     <button className="vb-admin-link" onClick={() => navigate('admin')}>
                       <Settings2 size={18} />
-                      管理面板
+                      {titles.admin}
                       <ChevronRight size={16} />
                     </button>
                   )}
@@ -399,46 +545,71 @@ export function Workspace({
           )}
         </main>
       </div>
-      <nav className="vb-bottom">{nav(true)}</nav>
+      <nav className="vb-bottom" aria-label={t('底部导航', 'Bottom navigation')}>
+        {navigation(true)}
+      </nav>
       {panel && (
         <Modal
-          title={
-            { new: '新建话题', search: '搜索对话', members: '群成员', create: '创建群聊', leave: '退出登录' }[
-              panel
-            ]
+          title={label[panel]}
+          onClose={dismiss}
+          wide={panel === 'members' || panel === 'create'}
+          initialFocus={
+            (panel === 'search' || panel === 'new') && window.matchMedia('(pointer: fine)').matches
+              ? '#topic-query'
+              : 'auto'
           }
-          onClose={() => setPanel(null)}
         >
           {(panel === 'new' || panel === 'search') && (
             <form
-              onSubmit={(e) => {
-                e.preventDefault()
+              className="vb-topic-form"
+              onSubmit={(event) => {
+                event.preventDefault()
                 if (panel === 'new') void createTopic()
+                else if (matches.length) openRoom(matches[0].id)
               }}
             >
               <Input
-                aria-label={panel === 'new' ? '话题名称' : '搜索名称或近期内容'}
-                autoFocus
+                aria-label={
+                  panel === 'new'
+                    ? t('话题名称', 'Topic title')
+                    : t('搜索名称或近期内容', 'Search titles or recent messages')
+                }
+                name={panel}
+                type={panel === 'search' ? 'search' : 'text'}
+                autoComplete="off"
+                id="topic-query"
                 maxLength={72}
+                disabled={creating}
                 className="vb-field"
                 value={draft}
                 onValueChange={setDraft}
-                placeholder={panel === 'new' ? '例如：周末去看展' : '搜索名称或近期内容'}
+                placeholder={
+                  panel === 'new'
+                    ? t('例如：周末去看展…', 'e.g. Weekend exhibitions…')
+                    : t('搜索名称或近期内容…', 'Search titles or recent messages…')
+                }
               />
               {panel === 'new' ? (
-                <Button className="vb-primary w-full mt-4" disabled={creating || !draft.trim()} type="submit">
-                  创建话题
+                <Button variant="primary" disabled={creating || !draft.trim()} type="submit">
+                  {creating && <LoaderCircle className="vb-spin" />}
+                  {creating ? t('正在创建…', 'Creating…') : t('创建话题', 'Create topic')}
                 </Button>
               ) : (
                 <div className="vb-results">
-                  {rooms
-                    .filter((r) => (r.title + ' ' + r.preview).toLowerCase().includes(draft.toLowerCase()))
-                    .map((r) => (
-                      <button type="button" key={r.id} onClick={() => openRoom(r.id)}>
-                        <Notebook size={15} />
-                        {r.title}
-                      </button>
-                    ))}
+                  {matches.length === 0 && (
+                    <p className="vb-muted" role="status">
+                      {t('未找到对话，试试其他关键词。', 'No chats found. Try another search.')}
+                    </p>
+                  )}
+                  {matches.map((r) => (
+                    <button type="button" key={r.id} onClick={() => openRoom(r.id)}>
+                      {r.kind === 'group' ? <UsersRound /> : <Notebook />}
+                      <span>
+                        {roomTitle(r)}
+                        {r.preview && <small>{r.preview}</small>}
+                      </span>
+                    </button>
+                  ))}
                 </div>
               )}
             </form>
@@ -448,22 +619,41 @@ export function Workspace({
               {...view}
               mode={panel}
               room={panel === 'members' ? current : undefined}
-              onClose={() => setPanel(null)}
+              onClose={dismiss}
             />
           )}
           {panel === 'leave' && (
             <>
-              <p className="vb-muted">退出 {user.name} 在当前设备上的登录？</p>
-              <Button className="vb-primary mt-5 w-full" onClick={leave}>
-                确认退出
-              </Button>
+              <p className="vb-muted">
+                {t(
+                  '退出 ' + user.name + ' 在当前设备上的登录？',
+                  'Sign out ' + user.name + ' on this device?',
+                )}
+              </p>
+              <div className="vb-actions">
+                <Button variant="ghost" onClick={dismiss} disabled={leaving}>
+                  {t('取消', 'Cancel')}
+                </Button>
+                <Button variant="danger" onClick={leave} disabled={leaving}>
+                  {leaving ? t('正在退出…', 'Signing out…') : t('确认退出', 'Sign out')}
+                </Button>
+              </div>
+              {panelError && (
+                <Button variant="ghost" onClick={signOut}>
+                  {t('仅退出本机', 'Sign out locally')}
+                </Button>
+              )}
             </>
+          )}
+          {panelError && (
+            <p className="vb-error" role="alert">
+              {panelError}
+            </p>
           )}
         </Modal>
       )}
       {note && (
         <div className="vb-toast" role="status">
-          <CheckCheck size={16} />
           {note}
         </div>
       )}
