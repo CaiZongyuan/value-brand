@@ -2,7 +2,48 @@
 
 Value Brand 是可独立部署的 Agent 应用模板，首个案例服务于高净值女性社群。
 
-**当前阶段为产品设计和技术验证。** 仓库提供设计文档、架构决策和开发技能。可部署应用、桌面安装包和 Android APK 将按开发计划交付。
+M1.5 提供可部署的 Hono Server、Web、Electron 和 Android 客户端。示例应用 Vivian 支持个人助手、人和 Agent 群聊、社群活动、顾问服务、运营报表、记忆、技能、持续任务与日历确认。
+
+## 本地运行
+
+使用 Node.js 24.18 或更高版本、pnpm 11 和 Docker Compose。在仓库根目录执行以下命令。
+
+~~~sh
+pnpm install --frozen-lockfile
+node scripts/setup.mjs
+docker compose up -d realtime
+pnpm build
+pnpm dev
+~~~
+
+打开 [本机 Web 应用](http://127.0.0.1:4310)，点击「用户一」「用户二」或「管理员」填入[演示账号](docs/connection-and-auth.md#开发阶段用邮箱和密码)。本地数据保存在 `.data/`。首次生成的 `.env` 使用带标记的开发回显，适合先检查登录和消息。重复运行初始化脚本会沿用已有配置。
+
+要接入真实模型，按下面两种方式之一启动应用。
+
+- 已在本机配置 Pi 自定义模型时，用 `pnpm dev:pi` 启动。Server 从 Pi 的设置与模型配置读取默认提供方、模型和 API Key，支持 OpenAI 兼容与 Anthropic 消息格式。
+- 独立配置时，在 `.env` 设置 `MODEL_PROVIDER=openai` 或 `anthropic`，填写 `MODEL_ID`、`MODEL_BASE_URL`、`MODEL_API_KEY`，然后运行 `pnpm dev`。附件中的图片和 PDF 识读需要支持对应内容格式的公网 HTTPS 模型端点。
+
+`MODULES=community` 加载示例社群。使用 `MODULES=empty` 和独立的 `DATA_DIR` 可验证空白模板。网页读取和检索要求 DNS 解析到可信的公网地址。只读 MCP 可通过 `MCP_URL`、`MCP_TOOLS` 和可选的 `MCP_TOKEN` 配置。
+
+## 客户端与部署
+
+- **Web** 使用 `pnpm build` 生成静态资源，由 Server 提供。开发时也可在另一个终端运行 `pnpm web`。
+- **Electron** 使用 `pnpm desktop` 启动。Windows 打包命令为 `node apps/desktop/package.mjs`，输出 `apps/desktop/out/Vivian/Vivian.exe`。用 `Vivian.exe --local-server` 连接本机开发服务，正常启动时可填写独立部署的 HTTPS 地址。
+- **Android** 使用 JDK 21 或 Android Studio JBR、Android SDK 37，设置 `JAVA_HOME` 与 `ANDROID_HOME`，在 Web 构建完成后运行 `pnpm android`。调试包输出至 `apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk`，模拟器默认连接 `http://10.0.2.2:4310`。正式构建运行 `node apps/mobile/build.mjs release` 并使用自己的发布证书签名。
+- **独立部署** 在已有 `.env` 的主机运行 `docker compose up --build -d --wait`。使用 Compose 自带的应用进程时，请先释放 4310 端口。容器内连接模型需要容器可以访问的独立模型端点。生产环境使用独立数据卷，配置 `NODE_ENV=production`、公开 HTTPS 域名、可信来源和首个管理员，参见[账号与实时服务](packages/auth/README.md)。
+
+## 工程验证
+
+~~~sh
+pnpm typecheck
+pnpm test
+pnpm exec hono routes
+pnpm exec hono request /api/health --trace
+pnpm exec hono batch tests/smoke.jsonl --compact
+pnpm exec hono snapshot --status-only
+~~~
+
+设置 `CENTRIFUGO_TEST_DOCKER=1` 运行完整容器测试。Hono CLI 默认加载 `src/index.ts`，每次创建单独的联调数据库。批量断言在一次运行中共享登录态与数据。构建 Web 后可以用 `pnpm exec hono browse / --fill email=user1@example.test` 检查登录页交互。命令与验证步骤详见 [Hono CLI](https://hono.dev/docs/agents/cli)。
 
 ## 从这里开始
 
@@ -17,3 +58,5 @@ Value Brand 是可独立部署的 Agent 应用模板，首个案例服务于高�
 在 GitHub 选择 **Use this template** 创建独立仓库。先确定目标领域的用户任务、数据来源和运营指标，再按照[模块分工](docs/ARCHITECHTURE.md#a2-模块分工)规划页面、数据、工具与报表。
 
 开发技能位于 [.agents/skills](.agents/skills/) 和 [.claude/skills](.claude/skills/)，来源与版本见 [skills-lock.json](skills-lock.json)。Git 忽略本地参考源码 `.references/` 和开发工作树 `.worktrees/`。
+
+示例图片来自 Unsplash。[登录页湖景](https://images.unsplash.com/photo-1470770841072-f978cf4d019e) · [社群展厅](https://images.unsplash.com/photo-1518998053901-5348d3961a04) · [许可](https://unsplash.com/license)
