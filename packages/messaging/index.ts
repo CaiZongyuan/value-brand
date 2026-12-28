@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { Participant, User } from '../contracts/index.ts'
 import { UserError, type App, type Chat, type Services } from '../contracts/server.ts'
+import { requireOnlineDevice } from '../devices/registry.ts'
 import { createProposals } from './proposals.ts'
 import { createRooms } from './rooms.ts'
 import { createRuns } from './runs.ts'
@@ -24,6 +25,7 @@ const draft = z.object({
   text: z.string().max(100000), clientMessageId: id, mentions: memberIds.default([]), replyTo: id.optional(),
   attachments: z.array(z.object({ id, name: z.string(), mime: z.string(), size: z.number().int().nonnegative() }))
     .max(64).default([]),
+  execution: z.strictObject({ deviceId: id, allowHandoff: z.boolean() }).optional(),
 })
 const page = z.object({
   before: z.coerce.number().int().positive().optional(), after: z.coerce.number().int().nonnegative().optional(),
@@ -73,6 +75,13 @@ export function createChat(app: App, services: Services): Chat {
       const clientId = 'send:' + data.clientMessageId
       const existing = replay(roomId, current.id, clientId, hash, seat.startSeq)
       if (existing) return existing
+      if (data.execution) {
+        if ((room.kind !== 'main' && room.kind !== 'topic') || room.ownerId !== current.id) {
+          throw new UserError('只能在本人的主对话或话题中选择设备', 403)
+        }
+        if (!services.devices) throw new UserError('设备执行暂不可用，请选择服务端', 503)
+        requireOnlineDevice(db, current.id, data.execution.deviceId)
+      }
       const targets = new Set(data.mentions)
       if (data.replyTo) {
         const original = store.message(roomId, data.replyTo, sharedFrom)

@@ -155,6 +155,8 @@ export function createRuns(store: Store) {
       if (!refreshing && access.room.audienceVersion !== work.audienceVersion) return false
       const source = store.message(work.roomId, work.sourceId, access.sharedFrom)
       if (source.sender.id !== work.requesterId || source.sender.kind !== 'human') return false
+      if (source.execution && (scope(access.room) !== 'private' || access.room.ownerId !== work.requesterId ||
+          work.agentId !== 'agent:' + work.requesterId)) return false
       const chain = collaboration(work.id)
       if (chain && refreshing) return false
       for (const id of chain ? source.mentions : [work.agentId]) checkAgent(access, id)
@@ -173,6 +175,8 @@ export function createRuns(store: Store) {
         work.sourceId !== run.source.id || work.audienceVersion !== run.audienceVersion) return false
     const access = permitted(work)
     return !!access && access.user.role === run.requester.role && run.scope === scope(access.room) &&
+      run.execution?.deviceId === access.source.execution?.deviceId &&
+      run.execution?.allowHandoff === access.source.execution?.allowHandoff &&
       run.collaborationRootId === access.chain?.rootId
   }
 
@@ -230,7 +234,12 @@ export function createRuns(store: Store) {
     const work = db.prepare(`SELECT q.* FROM chat_runs q
       LEFT JOIN chat_collaborations c ON c.summaryId=q.id
       LEFT JOIN chat_runs parent ON parent.id=c.rootId
-      WHERE q.status='queued' AND (c.rootId IS NULL OR parent.status='sent') AND NOT EXISTS (
+      LEFT JOIN chat_execution target ON target.sourceId=q.sourceId
+      WHERE q.status='queued' AND (c.rootId IS NULL OR parent.status='sent')
+      AND (target.deviceId IS NULL OR NOT EXISTS (
+        SELECT 1 FROM chat_runs busy JOIN chat_execution other ON other.sourceId=busy.sourceId
+        WHERE busy.status='running' AND other.deviceId=target.deviceId
+      )) AND NOT EXISTS (
         SELECT 1 FROM chat_runs r WHERE r.roomId=q.roomId AND r.agentId=q.agentId
           AND (r.status='running' OR (r.status='queued' AND r.rowid<q.rowid))
       ) ORDER BY q.rowid LIMIT 1`).get() as Job | undefined
@@ -250,6 +259,7 @@ export function createRuns(store: Store) {
     return {
       id: work.id, conversationId: work.roomId, requester: { ...access.user },
       source: chain ? taskInput(source, chain, work, sharedFrom) : source,
+      ...(source.execution && { execution: source.execution }),
       ...(chain && { collaborationRootId: chain.rootId }),
       agent: store.participant(work.agentId), scope: scope(room), history: messages,
       audienceVersion: work.audienceVersion,
@@ -277,6 +287,7 @@ export function createRuns(store: Store) {
 
   async function execute(run: Run, signal: AbortSignal) {
     try {
+      if (run.execution && !services.devices) throw new UserError('设备执行暂不可用，请选择服务端', 503)
       const text = await services.respond(run, partial => publish(run, 'streaming', partial), signal)
       publish(run, 'sent', text)
     } catch (error) {
