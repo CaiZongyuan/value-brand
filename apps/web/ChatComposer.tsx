@@ -5,7 +5,8 @@ import {
   TriggerMenuInput, TriggerMenuItem, TriggerMenuList, TriggerMenuStatus, type TriggerMenuDataItem,
 } from '@ui-sdk/react/trigger-menu'
 import type { Conversation, Message, ViewProps } from '../../packages/contracts'
-import { AgentBar } from '../../packages/agent-ui'
+import { AgentBar, isQueued } from '../../packages/agent-ui'
+import { Companion } from '../../packages/companion'
 import { Button, IconButton, Textarea } from '../../packages/ui/controls'
 import {
   ArrowUp, AtSign, CalendarDays, Compass, FileText, HandHeart, LoaderCircle,
@@ -81,6 +82,10 @@ export function ChatComposer({
   const invalidMention = mentions.some(id => !names.has(id))
   const missingReply = !!replyTo && !replyTarget
   const hasContent = !!text.trim() || !!attachments.length
+  const activity = working
+    ? !working.text || isQueued(working) || working.toolSteps?.some(step => step.status === 'running')
+      ? 'thinking' : 'speaking'
+    : pending ? 'thinking' : hasContent ? 'listening' : 'idle'
   const canSend = hasContent && !pending && !uploading && !uploadError && !invalidMention && !missingReply
   const retry = !!clientMessageId && !pending
   useLayoutEffect(() => {
@@ -124,7 +129,7 @@ export function ChatComposer({
     <>
       {welcome && (
         <h1 className="vb-welcome">
-          <Bloom />
+          <Companion state={activity} fallback={<Bloom />} size={64} />
           <span>{room.kind === 'topic' ? room.title : greeting(view.profile.nickname || view.user.name)}</span>
         </h1>
       )}
@@ -230,6 +235,11 @@ export function ChatComposer({
                   </TriggerMenuList>
                 </TriggerMenuContent>
               </TriggerMenu>
+            ) : personal ? (
+              <div className="vb-draft-row">
+                {!welcome && <Companion state={activity} fallback={null} />}
+                {field}
+              </div>
             ) : field}
             <div className="vb-composer-actions">
               <FileInputTrigger aria-label={addLabel} title={addLabel} data-ui-button="ghost" data-ui-icon="">

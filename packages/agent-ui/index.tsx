@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, lazy, Suspense, useContext, useEffect, useState, type ReactNode } from 'react'
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
 import { version } from '../../package.json'
 import type { ViewProps } from '../contracts'
@@ -7,6 +7,8 @@ import { Clock3 } from '../ui/icons'
 import { t } from '../ui/i18n'
 import { ModelControl } from './ModelControl'
 import './agent.css'
+
+const ToolStatus = lazy(() => import('./ToolStatus'))
 
 export { RunHistory, conversationRuns } from './RunHistory'
 export { ToolProgress, isQueued, streamingStatus } from './tools'
@@ -43,6 +45,7 @@ export function useAdvancedControls() {
 export function AgentControlsSettings() {
   const controls = useContext(Controls)
   const [taps, setTaps] = useState(0)
+  const [showTools, setShowTools] = useState(false)
   useEffect(() => {
     if (!taps) return
     const timer = setTimeout(() => setTaps(0), 2500)
@@ -67,6 +70,10 @@ export function AgentControlsSettings() {
             <Switch checked={enabled} onCheckedChange={toggle} aria-label={label}><SwitchThumb /></Switch>
           </label>
           {enabled && <ModelControl view={view} />}
+          {enabled && <Button variant="ghost" onClick={() => setShowTools(true)}>{t('工具连接', 'Tool connections')}</Button>}
+          {enabled && showTools && <Suspense fallback={<span role="status">{t('加载中…', 'Loading…')}</span>}>
+            <ToolStatus api={view.api} close={() => setShowTools(false)} />
+          </Suspense>}
           <span>{release}</span>
         </>
       ) : (

@@ -54,10 +54,11 @@ export interface ViewProps {
   profile: Profile
   community: boolean
   revision: number
+  agentRevision?: number
   refresh: () => void
   openRoom: (id: string) => void
   toast: (message: string) => void
-  writeCalendar: (event: CalendarEvent) => Promise<string>
+  writeCalendar: (event: CalendarEvent & { expires?: number; claimExpires?: number }) => Promise<string>
 }
 
 export const jsonPost = (body: unknown): RequestInit => ({

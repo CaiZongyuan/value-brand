@@ -194,6 +194,48 @@ export function ProfileForm({ data, send }: { data: Settings; send: Send }) {
   </form>
 }
 
+function SkillFields({ item }: { item?: Skill }) {
+  const [name, setName] = useState(item?.name ?? '')
+  const [instructions, setInstructions] = useState(item?.instructions ?? '')
+  const templates = [
+    {
+      name: t('晨间简报', 'Morning brief'),
+      instructions: t(
+        '先核对本地时区的今日任务、等待确认的操作、群邀请和未读群聊。按时间列出需要我决定的事，标明截止时间，最多五条。',
+        'Check today’s tasks in my time zone, pending approvals, group invitations and unread groups. List up to five decisions in chronological order with their deadlines.',
+      ),
+    },
+    {
+      name: t('来源核查', 'Source check'),
+      instructions: t(
+        '用公开关键词搜索，优先查原始发布方。逐条列出结论、发布日期、来源链接，区分搜索摘要和已读原文。明确指出无法核实的内容。',
+        'Search with public keywords and prioritize original publishers. Give each finding a date and a source URL. Distinguish snippets from pages you opened and flag unverified details.',
+      ),
+    },
+    {
+      name: t('周末安排', 'Weekend plans'),
+      instructions: t(
+        '先了解同行人数、可用时间、预算和出行偏好，再核对近期活动与开放时间。给出两个备选方案、交通时间、费用和来源。预约前询问我。',
+        'Ask about the group, time, budget and travel preferences. Check current events and opening hours. Suggest two alternatives with travel time, cost and sources. Ask before booking.',
+      ),
+    },
+  ]
+  return <>
+    <Line label={t('技能名称', 'Skill name')} name="name" value={name} change={setName} length={60} placeholder={t('展览筛选', 'Exhibition shortlist')} />
+    <Line label={t('做法与要求', 'Instructions and criteria')} name="instructions" value={instructions} change={setInstructions} type="area" length={3000}
+      placeholder={t('按交通时间和人流量筛选展览，列出前三项和来源', 'Rank exhibitions by travel time and crowd size. List the top three with sources.')} />
+    {!item && !name && !instructions && <div className="personal-row">
+      <p>{t('从模板开始', 'Start from a template')}</p>
+      {templates.map(template => <Button key={template.name} onClick={() => {
+        setName(template.name)
+        setInstructions(template.instructions)
+      }}>{template.name}</Button>)}
+    </div>}
+    <p>{t('此技能可用于整理和分析资料。', 'This skill can organize and analyze information.')}</p>
+    {item && <p>{t('修改后关联任务会暂停，等你确认后恢复。', 'Linked tasks will pause until you review and resume them.')}</p>}
+  </>
+}
+
 function Fields({ edit, data, mode, setMode, repeat, setRepeat, skill, setSkill, memory, setMemory }: {
   edit: Editor; data: Dashboard; mode: PlanInput['mode']; setMode: (mode: PlanInput['mode']) => void
   repeat: PlanInput['repeat']; setRepeat: (rep: PlanInput['repeat']) => void; skill: string; setSkill: (v: string) => void
@@ -206,13 +248,7 @@ function Fields({ edit, data, mode, setMode, repeat, setRepeat, skill, setSkill,
     <p>{t('仅用于私人对话。请勿填写密码、验证码或访问凭据。', 'For private chats only. Leave out passwords, verification codes and access credentials.')}</p>
     {edit.item && <p>{t('更正后，依赖此记忆的任务会暂停，等你确认后恢复。', 'Tasks using this memory will pause until you review and resume them.')}</p>}
   </>
-  if (edit.type === 'skill') return <>
-    <Line label={t('技能名称', 'Skill name')} name="name" value={edit.item?.name} length={60} placeholder={t('展览筛选', 'Exhibition shortlist')} />
-    <Line label={t('做法与要求', 'Instructions and criteria')} name="instructions" value={edit.item?.instructions} type="area" length={3000}
-      placeholder={t('按交通时间和人流量筛选展览，列出前三项和来源', 'Rank exhibitions by travel time and crowd size. List the top three with sources.')} />
-    <p>{t('此技能可用于整理和分析资料。', 'This skill can organize and analyze information.')}</p>
-    {edit.item && <p>{t('修改后关联任务会暂停，等你确认后恢复。', 'Linked tasks will pause until you review and resume them.')}</p>}
-  </>
+  if (edit.type === 'skill') return <SkillFields item={edit.item} />
   const zone = deviceZone()
   if (edit.type === 'calendar') {
     const event = edit.item?.kind === 'calendar' && edit.item.event
@@ -224,7 +260,7 @@ function Fields({ edit, data, mode, setMode, repeat, setRepeat, skill, setSkill,
       </div>
       <Line label={t('地点（选填）', 'Location (optional)')} name="location" value={event ? event.location : ''} optional length={300} />
       <p>{t('本机时区', 'Device time zone')} · {zone}</p>
-      <p>{t('确认日程后，需在 Android 手机上写入 Vivian 本机日历。', 'After approval, add the event to the local Vivian calendar on your Android phone.')}</p>
+      <p>{t('确认日程后，需在手机上写入 Vivian 本机日历。', 'After approval, add the event to the Vivian calendar on your phone.')}</p>
       {event && <p>{t('提交后原日程请求将取消，新日程需要重新确认。', 'Submitting cancels the original request. The updated event needs your approval again.')}</p>}
     </>
   }

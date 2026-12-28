@@ -187,6 +187,25 @@
   border-radius: var(--r-pill);
   corner-shape: round;
 }
+[data-slot='switch'] {
+  display: flex;
+  flex: none;
+  width: var(--s11);
+  height: var(--s6);
+  padding: var(--s1);
+  background: var(--muted);
+  border-radius: var(--r-pill);
+}
+[data-slot='switch'][data-checked] { background: var(--accent) }
+[data-slot='switch-thumb'] {
+  width: var(--s4);
+  height: var(--s4);
+  background: var(--panel);
+  border-radius: var(--r-pill);
+  transition: translate var(--fast) var(--ease);
+}
+[data-slot='switch-thumb'][data-checked] { translate: var(--s5) }
+[data-slot='switch-thumb'][data-checked]:dir(rtl) { translate: calc(-1 * var(--s5)) }
 .vb-segments {
   display: flex;
   padding: var(--s1);

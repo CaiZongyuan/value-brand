@@ -3,6 +3,7 @@ import type { RunInsights } from '../contracts/agent'
 import { getLocale, t } from '../ui/i18n'
 import { count, duration, intensity } from './format'
 import { ToolProgress } from './tools'
+import { localizeError } from '../ui/errors'
 
 function Composition({ context, contextWindow }: Pick<RunInsights, 'context' | 'contextWindow'>) {
   const labels = {
@@ -22,13 +23,12 @@ function Composition({ context, contextWindow }: Pick<RunInsights, 'context' | '
       <p>{ratio}</p>
       {contextWindow > 0 && (
         <Meter aria-label={label} max={contextWindow} value={used} getValueLabel={() => ratio}>
-          <MeterTrack>
-            <MeterIndicator>{parts.map(key => (
-              <span key={key} data-part={key} style={{ flexGrow: context[key] }} />
-            ))}</MeterIndicator>
-          </MeterTrack>
+          <MeterTrack><MeterIndicator /></MeterTrack>
         </Meter>
       )}
+      {used > 0 && <div className="vb-context-share" aria-hidden="true">
+        {parts.map(key => <span key={key} data-part={key} style={{ flexGrow: context[key] }} />)}
+      </div>}
       <dl>{parts.map(key => (
         <div key={key} data-part={key}>
           <dt>{labels[key]}</dt><dd>{count(context[key])}</dd>
@@ -50,7 +50,7 @@ export default function RunReport({ run }: { run: RunInsights }) {
           <h3>{run.model} · {t('思考强度 ', 'Reasoning effort ')}{intensity(run.reasoning)}</h3>
           <strong role="status" data-run={run.status}>{status[run.status]}</strong>
         </div>
-        {run.summary && <p>{run.summary}</p>}
+        {run.summary && <p>{localizeError(run.summary)}</p>}
         {run.errorCode && <p className="vb-error">{t('错误代码 ', 'Error code ')}{run.errorCode}</p>}
         <dl className="vb-run-metrics">
           <div><dt>{t('首字耗时', 'First token')}</dt><dd>{duration(run.firstTokenMs)}</dd></div>

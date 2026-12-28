@@ -4,7 +4,7 @@ import { Meter, MeterIndicator, MeterTrack } from '@ui-sdk/react/meter'
 import { Radio, RadioGroup, RadioIndicator } from '@ui-sdk/react/radio'
 import { jsonPost, type ViewProps } from '../contracts'
 import type { AgentPreferences, AgentSettings, Reasoning } from '../contracts/agent'
-import { Button, Modal } from '../ui/controls'
+import { Button, Input, Modal } from '../ui/controls'
 import { Check, ChevronDown, LoaderCircle, Settings2 } from '../ui/icons'
 import { getLocale, t } from '../ui/i18n'
 import { count, intensity } from './format'
@@ -51,6 +51,9 @@ function ModelOptions({ settings, saving, save }: {
   save: (choice: AgentPreferences) => Promise<void>
 }) {
   const { enabled, models } = settings
+  const [query, setQuery] = useState('')
+  const filter = query.trim().toLowerCase()
+  const matching = filter ? models.filter(item => (item.label + ' ' + item.id).toLowerCase().includes(filter)) : models
   const [choice, choose] = useState<AgentPreferences>({ model: settings.model, reasoning: settings.reasoning })
   const model = models.find(item => item.id === choice.model)
   const valid = enabled && model?.levels.includes(choice.reasoning)
@@ -66,6 +69,10 @@ function ModelOptions({ settings, saving, save }: {
         <>
           <fieldset>
             <legend>{modelLabel}</legend>
+            {models.length > 6 && <Input type="search" name="modelSearch" value={query} onValueChange={setQuery}
+              className="vb-model-search" autoComplete="off" spellCheck={false}
+              aria-label={t('搜索模型', 'Search models')} placeholder={t('搜索模型名称或 ID…', 'Search by name or ID…')} />}
+            {!matching.length && <p role="status">{t('没有匹配的模型', 'No matching models')}</p>}
             <RadioGroup className="vb-agent-models" aria-label={modelLabel} disabled={saving} value={model?.id ?? null}
               onValueChange={id => {
                 const next = models.find(item => item.id === id)
@@ -73,7 +80,7 @@ function ModelOptions({ settings, saving, save }: {
                 const reasoning = next.levels.includes(choice.reasoning) ? choice.reasoning : next.levels[0]
                 choose({ model: next.id, reasoning })
               }}>
-              {models.map(option => (
+              {matching.map(option => (
                 <Radio key={option.id} value={option.id} disabled={!option.levels.length}>
                   <span>{option.label}</span>
                   <small>{t(' 上下文 ', ' Context ') + count(option.contextWindow)}</small>
@@ -107,12 +114,13 @@ function ModelOptions({ settings, saving, save }: {
   )
 }
 
-export function ModelControl({ view: { api, toast } }: { view: ViewProps }) {
+export function ModelControl({ view: { api, toast, agentRevision } }: { view: ViewProps }) {
   const [open, setOpen] = useState(false)
   const [settings, setSettings] = useState<AgentSettings>()
   const [busy, setBusy] = useState<'loading' | 'saving'>()
   const [error, setError] = useState<'load' | 'save'>()
   const request = useRef(0)
+  const loadedRevision = useRef(agentRevision)
   const update = useCallback(async (choice?: AgentPreferences) => {
     const id = ++request.current
     setBusy(choice ? 'saving' : 'loading')
@@ -137,6 +145,11 @@ export function ModelControl({ view: { api, toast } }: { view: ViewProps }) {
     void update()
     return () => { request.current++ }
   }, [update])
+  useEffect(() => {
+    if (open || busy || loadedRevision.current === agentRevision) return
+    loadedRevision.current = agentRevision
+    void update()
+  }, [agentRevision, busy, open, update])
   useEffect(() => {
     if (open || busy) return
     function sync() { if (!document.hidden) void update() }

@@ -37,6 +37,10 @@ function restore(key: string): Snapshot {
 // An upload or receipt can arrive after switching away from this room and back.
 const sessions = new WeakMap<Api, Map<string, ReturnType<typeof createDraft>>>()
 
+export function draftKey(server: string, instance: string, user: string, room: string) {
+  return ['vb', server, instance, user, room, 'draft'].join(':')
+}
+
 function createDraft(api: Api, key: string) {
   let state = restore(key)
   const listeners = new Set<() => void>()

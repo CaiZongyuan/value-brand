@@ -31,7 +31,7 @@ const documents = registerPlugin<{
   saveAttachment(file: { name: string; data: string }): Promise<void>
 }>('ValueBrandDocuments')
 const calendar = registerPlugin<{
-  writeCalendar(event: Omit<CalendarEvent, 'start' | 'end'> & { start: number; end: number }): Promise<{ receipt: string }>
+  writeCalendar(event: Omit<CalendarEvent, 'start' | 'end'> & { start: number; end: number; expires?: number }): Promise<{ receipt: string }>
 }>('ValueBrandCalendar')
 
 const device = Capacitor.getPlatform()
@@ -74,15 +74,17 @@ export async function saveAttachment(blob: Blob, name: string): Promise<void> {
   setTimeout(() => URL.revokeObjectURL(url), 15_000)
 }
 
-export async function writeCalendar(event: CalendarEvent & { expires?: number }): Promise<string> {
+export async function writeCalendar(event: CalendarEvent & { expires?: number; claimExpires?: number }): Promise<string> {
   if (!isMobile) throw new Error(t('请在手机上确认写入日历', 'Confirm this calendar event on your phone.'))
   const start = Date.parse(event.start)
   const end = Date.parse(event.end)
   if (!event.id?.trim() || !event.title?.trim() || !(start < end)) {
     throw new Error(t('请检查日程编号、标题与起止时间', 'Check the event ID, title, start and end times.'))
   }
-  if (event.expires !== undefined && !(event.expires > Date.now())) throw new Error(t('日程确认已过期', 'Calendar approval expired.'))
-  const { receipt } = await calendar.writeCalendar({ ...event, start, end })
+  const { claimExpires, ...appointment } = event
+  const expires = claimExpires === undefined ? event.expires : Math.min(event.expires ?? claimExpires, claimExpires)
+  if (expires !== undefined && !(expires > Date.now())) throw new Error(t('日程确认已过期', 'Calendar approval expired.'))
+  const { receipt } = await calendar.writeCalendar({ ...appointment, start, end, expires })
   return receipt
 }
 

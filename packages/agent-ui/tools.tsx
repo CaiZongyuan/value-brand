@@ -21,6 +21,13 @@ function toolLabel(name: string) {
   const labels: Record<string, string> = {
     list_contacts: t('查找联系人', 'Find contacts'),
     propose_group: t('准备建群邀请', 'Prepare group invitation'),
+    list_my_groups: t('核对我的群聊', 'Check my groups'),
+    list_group_members: t('查看群成员', 'Check group members'),
+    list_my_invitations: t('查看待处理邀请', 'Check invitations'),
+    list_personal_skills: t('查找技能', 'Find skills'),
+    list_personal_plans: t('查找任务', 'Find tasks'),
+    daily_brief: t('整理今日简报', 'Prepare daily brief'),
+    mcp_list: t('查看可用外部工具', 'Discover external tools'),
     community_events: t('查询社群活动', 'Find community events'),
     community_knowledge: t('查阅社群资料', 'Read community resources'),
     community_attendance: t('核算活动到场率', 'Calculate attendance'),

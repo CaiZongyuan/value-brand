@@ -134,6 +134,12 @@
 .vb-compose-box[data-dragging] {
   background: var(--peach);
 }
+.vb-draft-row {
+  display: flex;
+  gap: var(--s2);
+  align-items: flex-start;
+  min-width: 0;
+}
 .vb-compose textarea {
   display: block;
   width: 100%;
@@ -576,6 +582,7 @@
   }
 }
 @container conversation (max-width: 480px) {
+  .vb-welcome:has(.companion) { flex-direction: column; gap: var(--s2) }
   .vb-composer-actions:has(.vb-agent-bar) .vb-consult { width: var(--hit); padding: 0; flex: none }
   .vb-composer-actions:has(.vb-agent-bar) .vb-consult span { display: none }
 }

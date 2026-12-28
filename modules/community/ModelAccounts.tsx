@@ -39,6 +39,9 @@ function EditAccount({ view, account, report, close }: {
 }) {
   const [enabled, setEnabled] = useState(account.enabled)
   const [selected, setSelected] = useState(account.allowedModels)
+  const [query, setQuery] = useState('')
+  const needle = query.trim().toLowerCase()
+  const matching = report.models.filter(model => (model.id + ' ' + model.label).toLowerCase().includes(needle))
   const [limit, setLimit] = useState(account.monthlyTokens?.toString() ?? '')
   const [delta, setDelta] = useState('')
   const [policy, setPolicy] = useState<AccountPolicy>()
@@ -130,8 +133,13 @@ function EditAccount({ view, account, report, close }: {
     <CheckOption text={t('启用模型访问', 'Enable model access')} checked={enabled} set={setEnabled} />
     <fieldset className="cm-options">
       <legend>{modelLabel}</legend>
-      {report.models.map(model => <CheckOption key={model.id} text={model.label === model.id ? model.label : model.label + ' · ' + model.id}
+      {report.models.length > 6 && <Input type="search" aria-label={t('筛选模型', 'Filter models')}
+        placeholder={t('搜索模型名称或 ID…', 'Search by name or ID…')} value={query} onValueChange={setQuery} />}
+      <div className="cm-allowed-models">
+      {!matching.length && <p role="status">{t('没有匹配的模型', 'No matching models')}</p>}
+      {matching.map(model => <CheckOption key={model.id} text={model.label === model.id ? model.label : model.label + ' · ' + model.id}
         checked={selected.includes(model.id)} set={checked => setSelected(checked ? [...selected, model.id] : selected.filter(id => id !== model.id))} />)}
+      </div>
       {missingModels && <p className="cm-warning">{t('启用访问时请至少选择一个模型。', 'Select at least one model to enable access.')}</p>}
     </fieldset>
     <Field className="cm-field" invalid={invalidLimit || undefined}>
@@ -179,7 +187,11 @@ function Accounts({ view }: { view: ViewProps }) {
         <div>
           <div className="cm-row"><h3>{account.name}</h3><span className={account.enabled ? 'cm-accent' : 'cm-warning'}>{access(account.enabled)}</span></div>
           <p className="cm-meta">{kindLabel(account)} · {account.id}</p>
-          <p>{modelList(account.allowedModels)}</p>
+          {account.allowedModels.length > 3 ? (
+            <details><summary>{number(account.allowedModels.length)} {t('个授权模型', 'allowed models')}</summary>
+              <p>{modelList(account.allowedModels)}</p>
+            </details>
+          ) : <p>{modelList(account.allowedModels)}</p>}
         </div>
         <div>
           <p className={exhausted ? 'cm-warning' : undefined}>{number(account.usedTokens)} / {tokenLimit(limit)} Token</p>

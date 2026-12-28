@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown } from '../../packages/ui/icons'
 import { Button } from '../../packages/ui/controls'
 import { getLocale, t } from '../../packages/ui/i18n'
@@ -6,12 +6,13 @@ import { jsonPost, type Conversation, type Message, type Participant, type ViewP
 import { HttpError, type createClient } from '../../packages/client-runtime'
 import { conversationRuns, RunHistory, useAdvancedControls } from '../../packages/agent-ui'
 import { PendingCards } from '../../packages/personal/view'
-import { Handoff } from '../../modules/community/view'
 import { GroupProposal } from '../../packages/directory/GroupProposal'
 import { Bloom } from './ui'
-import { useChatDraft } from './ChatDraft'
+import { draftKey, useChatDraft } from './ChatDraft'
 import { ChatComposer } from './ChatComposer'
 import { ChatMessage, chatError } from './ChatMessage'
+
+const Handoff = lazy(async () => ({ default: (await import('../../modules/community/view')).Handoff }))
 
 type Props = {
   view: ViewProps
@@ -144,7 +145,7 @@ function useFeed(entries: Message[] | undefined, room: Conversation, view: ViewP
 }
 
 export function Chat(props: Props) {
-  const key = ['vb', props.server, props.instanceId, props.view.user.id, props.room.id, 'draft'].join(':')
+  const key = draftKey(props.server, props.instanceId, props.view.user.id, props.room.id)
   return <RoomChat key={key} {...props} draftKey={key} />
 }
 
@@ -276,7 +277,9 @@ function RoomChat({ view, client, room, openGroup, draftKey }: Props & { draftKe
       {insights && inspected && (
         <RunHistory api={api} runs={Array.from(insights.runs.values())} selected={inspected} select={inspect} />
       )}
-      {handoff && <Handoff {...view} roomId={room.id} messages={entries ?? []} onClose={() => setHandoff(false)} />}
+      {handoff && <Suspense fallback={<div className="vb-toast" role="status">{t('正在加载…', 'Loading…')}</div>}>
+        <Handoff {...view} roomId={room.id} messages={entries ?? []} onClose={() => setHandoff(false)} />
+      </Suspense>}
     </div>
   )
 }

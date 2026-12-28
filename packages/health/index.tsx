@@ -91,7 +91,11 @@ export function HealthPanel({ onShare }: HealthProps) {
         '点按读取时，Vivian 从 ' + source + ' 获取你授权的今日步数、距离和睡眠时长，从本机零点算起。摘要仅在本机显示，勾选并确认后才会加入私聊草稿。',
         'When you tap Read, Vivian gets the steps, distance and sleep you allow from ' + source + ' since local midnight. Your summary stays on this device until you select and confirm items for a private draft.',
       )}</p>
-      {access === 'denied' && <p role="status">{t(
+      {access === 'denied' && healthPlatform === 'ios' && <p role="status">{t(
+        '今天暂无可见记录。你可以在「健康」中查看数据与 Vivian 的读取权限。',
+        'No visible records today. Check your data and Vivian’s permissions in Apple Health.',
+      )}</p>}
+      {access === 'denied' && healthPlatform !== 'ios' && <p role="status">{t(
         '未获得读取权限。你可以在 ' + source + ' 的权限设置中允许 Vivian 读取所选项目。',
         'Access was denied. You can allow Vivian to read selected items in ' + source + ' settings.',
       )}</p>}

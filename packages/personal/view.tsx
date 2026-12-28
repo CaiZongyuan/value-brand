@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Capacitor } from '@capacitor/core'
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { jsonPost, type ViewProps } from '../contracts/index.ts'
@@ -83,7 +83,7 @@ function CalendarDevice({ card, view, send }: { card: Card; view: ViewProps; sen
   const key = 'personal-receipt:' + view.user.id + ':' + card.id
   const cached = useRef<string | null>(null)
   const pending = card.state === 'writing'
-  const native = Capacitor.getPlatform() === 'android'
+  const native = ['android', 'ios'].includes(Capacitor.getPlatform())
   useEffect(() => {
     if (!pending) return
     const timer = setTimeout(() => setCheck(true), Math.max(0, card.updated + receiptTimeout - Date.now()))
@@ -108,7 +108,7 @@ function CalendarDevice({ card, view, send }: { card: Card; view: ViewProps; sen
     if (claim && mounted.current && Date.now() < validUntil) {
       let value: string | undefined
       try {
-        const appointment = { ...event, expires: card.expires }
+        const appointment = { ...event, expires: card.expires, claimExpires: validUntil }
         value = (await view.writeCalendar(appointment)).trim() || undefined
         if (value) {
           cached.current = value
@@ -124,7 +124,7 @@ function CalendarDevice({ card, view, send }: { card: Card; view: ViewProps; sen
   if (card.state === 'waiting') return <div className="personal-row">
     {native ? <Button variant="primary" data-agent-confirm={t('写入 Vivian 本机日历', 'Write to the local Vivian calendar')} disabled={busy} onClick={write}>
       <Smartphone size={16} />{busy ? t('正在写入…', 'Adding…') : t('写入本机日历', 'Add to this phone')}
-    </Button> : <p>{t('请在 Android 手机上打开此卡片，写入本机日历。', 'Open this card on your Android phone to add the event.')}</p>}
+    </Button> : <p>{t('请在手机上打开此卡片，写入本机日历。', 'Open this card on your phone to add the event.')}</p>}
     {!busy && <Confirm label={t('取消写入', 'Cancel request')} title={t('取消写入「' + event.title + '」', 'Cancel the request for “' + event.title + '”')}
       description={t('取消后，如需写入日历，请重新创建并确认日程。', 'To add the event later, create and approve a new request.')}
       submit={() => send({ action: 'cancelCard', target }, t('已取消日历操作', 'Calendar request cancelled'))} />}
@@ -288,7 +288,7 @@ function PlanRow({ plan, data, view, edit, send }: {
   </article>
 }
 
-function Workspace({ view, section }: { view: ViewProps; section: 'me' | 'tasks' }) {
+function Workspace({ view, section, children }: { view: ViewProps; section: 'me' | 'tasks'; children?: ReactNode }) {
   const { result: data, error, retry, send } = usePersonal<Dashboard>(view, '/api/personal')
   const [tab, setTab] = useState<string>(section === 'tasks' ? 'plan' : 'profile')
   const [editor, edit] = useState<Editor>()
@@ -320,7 +320,10 @@ function Workspace({ view, section }: { view: ViewProps; section: 'me' | 'tasks'
             <h3><Bell size={16} />{t('待处理', 'Needs your attention')}</h3>
             {pending.map(card => <Approval key={card.id} {...{ card, view, send, data, edit }} />)}
           </section>}
-          <TabsPanel value="profile" keepMounted><ProfileForm {...{ data, send }} /></TabsPanel>
+          <TabsPanel value="profile" keepMounted>
+            {tab === 'profile' && children}
+            <ProfileForm {...{ data, send }} />
+          </TabsPanel>
           <TabsPanel value="memory">
             {!data.memories.length && <p>{t('保存的偏好仅用于你的私人对话。', 'Saved preferences apply only to your private chats.')}</p>}
             {data.memories.map(item => <article key={item.id} className="personal-item">
@@ -363,7 +366,7 @@ function Workspace({ view, section }: { view: ViewProps; section: 'me' | 'tasks'
             {data.plans.map(plan => <PlanRow key={plan.id} {...{ plan, view, data, send, edit }} />)}
           </TabsPanel>
           <TabsPanel value="calendar">
-            {!events.length && !pending.length && <p>{t('创建日程并确认后，可在 Android 手机写入日历。', 'Create and approve an event, then add it to your calendar on Android.')}</p>}
+            {!events.length && !pending.length && <p>{t('创建日程并确认后，可在手机写入日历。', 'Create and approve an event, then add it to your phone’s calendar.')}</p>}
             {events.map(card => <Approval key={card.id} {...{ card, view, send }} />)}
           </TabsPanel>
         </Tabs>
@@ -378,6 +381,6 @@ function Workspace({ view, section }: { view: ViewProps; section: 'me' | 'tasks'
   </div>
 }
 
-export default function PersonalView(props: ViewProps & { section: 'me' | 'tasks' }) {
-  return <Workspace key={props.user.id + ':' + props.section} view={props} section={props.section} />
+export default function PersonalView(props: ViewProps & { section: 'me' | 'tasks'; children?: ReactNode }) {
+  return <Workspace key={props.user.id + ':' + props.section} view={props} section={props.section}>{props.children}</Workspace>
 }

@@ -2,6 +2,19 @@ import { t } from './i18n'
 
 // Only translate known service and host errors. Preserve user and provider text.
 const translatedErrors = new Map([
+  ['正在准备上下文', 'Preparing context'],
+  ['正在生成回复', 'Writing a reply'],
+  ['正在调用工具', 'Using a tool'],
+  ['正在核对工具结果', 'Checking the tool result'],
+  ['回复已完成', 'Reply completed'],
+  ['执行失败', 'Run failed'],
+  ['执行已停止', 'Run stopped'],
+  ['本月剩余 Token 不足，请缩小请求或联系管理员补充额度。', 'Your remaining monthly token limit is too low. Shorten the request or contact an administrator.'],
+  ['模型网关额度不足，请联系管理员。', 'Your gateway quota has run out. Contact an administrator.'],
+  ['模型网关暂不可用，请联系管理员。', 'The model gateway is unavailable. Contact an administrator.'],
+  ['当前账号无权使用该模型或思考强度。', 'This model or reasoning level isn’t available to your account.'],
+  ['配置已变更，请刷新后重试。', 'These settings have changed. Refresh and try again.'],
+  ['此账号已有模型请求在执行，请稍后重试。', 'Another request is running for this account. Try again shortly.'],
   ['暂时无法连接服务，请检查网络后重试', 'Check your connection and try again.'],
   ['请输入邮箱和密码', 'Enter your email and password.'],
   ['登录过于频繁，请稍后再试', 'Too many sign-in attempts. Try again later.'],

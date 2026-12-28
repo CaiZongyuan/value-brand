@@ -5,6 +5,7 @@ import { Button, IconButton } from '../../packages/ui/controls'
 import { Check, Copy, Download, FileText, LoaderCircle, RefreshCcw, Reply, Square, Workflow } from '../../packages/ui/icons'
 import { ToolProgress, isQueued, streamingStatus } from '../../packages/agent-ui'
 import { getLocale, t } from '../../packages/ui/i18n'
+import { localizeError } from '../../packages/ui/errors'
 import type { Message } from '../../packages/contracts'
 import { HttpError, type createClient } from '../../packages/client-runtime'
 import { saveAttachment } from '../mobile/bridge'
@@ -175,7 +176,8 @@ export function ChatMessage({ message, quote, userId, names, group, client, toas
           </Button>
         ))}
         {!!message.toolSteps?.length && <ToolProgress steps={message.toolSteps} />}
-        {agent && !queued && <Answer text={message.text} streaming={streaming} download={download} downloadLabel={t('下载', 'Download')} />}
+        {agent && !queued && <Answer text={message.status === 'failed' ? localizeError(message.text) : message.text}
+          streaming={streaming} download={download} downloadLabel={t('下载', 'Download')} />}
         {!agent && <span className="vb-plain">{message.text}</span>}
       </div>
       <div className="vb-message-actions">

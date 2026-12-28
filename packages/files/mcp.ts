@@ -1,6 +1,5 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { CallToolResultSchema, ListToolsResultSchema, type Tool } from '@modelcontextprotocol/sdk/types.js'
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import { UserError } from '../contracts/server.ts'
 import { checkPublicInput, publicUrl, requestPublic, serverSecrets, textResult, type Access } from './network.ts'
 
@@ -46,6 +45,7 @@ function describe(tool: Tool) {
 type ReadOnlyTool = NonNullable<ReturnType<typeof describe>>
 
 async function discover(client: Client, names: string[], signal: AbortSignal) {
+  const { ListToolsResultSchema } = await import('@modelcontextprotocol/sdk/types.js')
   const tools: ReadOnlyTool[] = []
   const seen = new Set<string>()
   let cursor: string | undefined
@@ -77,6 +77,11 @@ async function withTools<T>(config: Config, access: Access,
       throw new UserError('查询工具授权已变更。', 403)
     }
   }
+  check()
+  const [{ Client }, { StreamableHTTPClientTransport }] = await Promise.all([
+    import('@modelcontextprotocol/sdk/client/index.js'),
+    import('@modelcontextprotocol/sdk/client/streamableHttp.js'),
+  ])
   check()
   const client = new Client({ name: 'value-brand', version: '1.0' })
   let requests = 0
@@ -157,6 +162,7 @@ export async function mcpQuery(config: Config, name: string, args: Record<string
         }
       }
     }
+    const { CallToolResultSchema } = await import('@modelcontextprotocol/sdk/types.js')
     const result = await client.request({ method: 'tools/call', params: { name, arguments: args } }, CallToolResultSchema, { signal })
     if (result.isError) throw new UserError('外部查询失败，请核对查询条件。')
     const text = result.content.filter(part => part.type === 'text').map(part => part.text).join('\n')
