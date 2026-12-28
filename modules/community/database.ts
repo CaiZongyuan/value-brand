@@ -31,6 +31,16 @@ export function initialize(db: DatabaseSync) {
       CREATE TABLE IF NOT EXISTS community_members (
         userId TEXT PRIMARY KEY, groupName TEXT NOT NULL, advisorId TEXT, version INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS community_assistants (
+        scope TEXT NOT NULL, target TEXT NOT NULL, assistant TEXT NOT NULL, tone TEXT NOT NULL,
+        instructions TEXT NOT NULL, groups TEXT NOT NULL, version INTEGER NOT NULL,
+        PRIMARY KEY(scope, target)
+      );
+      CREATE TABLE IF NOT EXISTS community_usage (
+        runId TEXT PRIMARY KEY, finishedAt INTEGER NOT NULL, model TEXT NOT NULL, status TEXT NOT NULL,
+        inputTokens INTEGER, outputTokens INTEGER, totalTokens INTEGER, cost REAL
+      );
+      CREATE INDEX IF NOT EXISTS community_usage_finished ON community_usage(finishedAt);
       CREATE TABLE IF NOT EXISTS community_entries (
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
         audience TEXT NOT NULL, groupName TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 1
@@ -91,12 +101,16 @@ export function initialize(db: DatabaseSync) {
 
 export const person = ({ id, name }: User): Person => ({ id, name })
 
+export function membership(db: DatabaseSync, userId: string) {
+  const row = db.prepare('SELECT groupName, advisorId, version FROM community_members WHERE userId=?').get(userId)
+  return { groupName: row ? String(row.groupName) : '雅集会员', advisorId: row?.advisorId, version: Number(row?.version ?? 0) }
+}
+
 export function memberFor(db: DatabaseSync, user: User, users: User[]): Member {
-  const row = db.prepare('SELECT groupName, advisorId, version FROM community_members WHERE userId=?').get(user.id)
+  const { groupName, advisorId, version } = membership(db, user.id)
   const advisors = users.filter(item => item.role === 'admin' && item.id !== user.id)
-  const advisor = row ? advisors.find(item => item.id === row.advisorId) : advisors[0]
-  return { ...person(user), groupName: row ? String(row.groupName) : '雅集会员',
-    advisor: advisor ? person(advisor) : null, version: Number(row?.version ?? 0) }
+  const advisor = version ? advisors.find(item => item.id === advisorId) : advisors[0]
+  return { ...person(user), groupName, advisor: advisor ? person(advisor) : null, version }
 }
 
 export function visibleEntries(db: DatabaseSync, scope: 'private' | 'group' | 'ops', groupName = ''): Entry[] {

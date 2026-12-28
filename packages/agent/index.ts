@@ -11,6 +11,39 @@ import { createTools, RunDoc } from './tools.ts'
 
 const maxConcurrentRuns = 4
 
+export type RunUsage = {
+  runId: string
+  status: 'succeeded' | 'failed' | 'stopped'
+  model: string
+  inputTokens: number | null
+  outputTokens: number | null
+  totalTokens: number | null
+  cost: number | null
+}
+
+declare module '../contracts/server.ts' {
+  interface Community {
+    recordUsage?(usage: RunUsage): void
+  }
+}
+
+async function measure(harness: Harness, run: RunUsage) {
+  // Each Pi database belongs to one run, including all tool rounds and resumed attempts.
+  const { models } = await harness.usage(background)
+  const reported = Object.keys(models)
+  if (reported.length === 1) run.model = reported[0]
+  const usage = models[run.model]
+  if (!usage) return
+  const input = usage.input + usage.cacheRead + usage.cacheWrite
+  const total = usage.totalTokens || input + usage.output
+  if (total > 0) {
+    run.inputTokens = input
+    run.outputTokens = usage.output
+    run.totalTokens = total
+  }
+  if (usage.cost.total > 0 || usage.cost.totalFromProvider) run.cost = usage.cost.total
+}
+
 // LiveDoc is cumulative within one model turn. Earlier tool turns may have visible text of their own.
 async function replies(root: Conversation) {
   const { messages } = await root.context(background)
@@ -24,7 +57,7 @@ export function createAgent(services: Services) {
   const active = new Map<string, Promise<string>>()
   const shutdown = new AbortController()
 
-  async function execute(run: Run, onText: (text: string) => void, signal: AbortSignal) {
+  async function execute(run: Run, onText: (text: string) => void, signal: AbortSignal, usage?: RunUsage) {
     const stop = new AbortController()
     const cancelled = AbortSignal.any([signal, stop.signal, shutdown.signal])
     const validate = () => {
@@ -40,6 +73,7 @@ export function createAgent(services: Services) {
     }
     check()
     const { model, models } = createModel(run.source.text, check)
+    if (usage) usage.model = model.provider + '/' + model.id
     const context = contextFor(services, run)
     const { tools, registry, sandbox } = createTools(context.tools, () => contextFor(services, run).tools, check)
     const history = transcript(run, model)
@@ -141,6 +175,9 @@ export function createAgent(services: Services) {
     } finally {
       clearTimeout(timeout)
       clearInterval(recheck)
+      if (usage && harness && !shutdown.signal.aborted) {
+        await measure(harness, usage).catch(() => console.warn('未能读取模型用量'))
+      }
       try {
         await harness?.close(background)
       } finally {
@@ -158,12 +195,29 @@ export function createAgent(services: Services) {
       await interruptible(next.catch(() => undefined), AbortSignal.any([signal, shutdown.signal]))
     }
     shutdown.signal.throwIfAborted()
-    const work = execute(run, onText, signal)
+    const record = services.community ? services.communityModule?.recordUsage : undefined
+    const usage: RunUsage | undefined = record && {
+      runId: digest(run.id), status: 'failed', model: '',
+      inputTokens: null, outputTokens: null, totalTokens: null, cost: null,
+    }
+    const work = execute(run, onText, signal, usage)
     active.set(run.id, work)
     try {
-      return await work
+      const answer = await work
+      if (usage) usage.status = 'succeeded'
+      return answer
+    } catch (error) {
+      if (usage && (signal.aborted || (error instanceof Error && error.name === 'AbortError'))) usage.status = 'stopped'
+      throw error
     } finally {
       active.delete(run.id)
+      if (usage && record && !shutdown.signal.aborted) {
+        try {
+          record(usage)
+        } catch {
+          console.warn('未能保存模型用量')
+        }
+      }
     }
   }
 

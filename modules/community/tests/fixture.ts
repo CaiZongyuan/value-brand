@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { Hono } from 'hono'
 import { jsonPost, type Attachment, type Draft, type Message, type User } from '../../../packages/contracts/index.ts'
 import { UserError, type AppEnv, type Run, type Services } from '../../../packages/contracts/server.ts'
+import { createPersonal } from '../../../packages/personal/index.ts'
 import { createCommunity } from '../index.ts'
 
 export const attachment: Attachment = { id: 'ticket', name: '票根.pdf', size: 200, mime: 'application/pdf' }
@@ -28,6 +29,7 @@ export function fixture(community = true) {
   const services = {
     db, users: () => users, dir: '', community, notify: (id: string) => changes.push(id),
     chat: {
+      main: (user: User) => 'main:' + user.id,
       valid: () => true,
       direct: (user: User, peer: string) => [user.id, peer].sort().join('-'),
       send(user: User, roomId: string, draft: Draft) {
@@ -36,13 +38,16 @@ export function fixture(community = true) {
       },
     },
     files: {
+      context: () => ({ instructions: '', tools: [] }),
       verify(user: User, files: Attachment[]) {
         if (user.id !== 'an' || files.some(file => file.id !== attachment.id)) throw new UserError('无权限', 403)
         return files.map(() => attachment)
       },
     },
   } as unknown as Services
+  services.personal = createPersonal(app, services)
   const module = createCommunity(app, services)
+  services.communityModule = module
   function context(user: string, scope: Run['scope'], agentId = scope === 'ops' ? 'agent:ops' : 'agent:' + user) {
     return module.context({ requester: { ...getUser(user) }, scope, agent: { id: agentId, kind: 'agent', name: 'Vivian' } } as Run)
   }

@@ -6,6 +6,8 @@ import { initialize, memberFor, person, requireChange, reserve, upcoming, visibl
 import { handoffSchema, sendReply, submit, tickets, updateTicket } from './requests.ts'
 import { attendanceReport } from './report.ts'
 import { agentContext } from './context.ts'
+import { assistantTemplates, saveTemplate, templateSchema } from './assistants.ts'
+import { recordUsage, usageReport } from './usage.ts'
 
 const version = z.int().nonnegative()
 const shortText = z.string().trim().min(1).max(80)
@@ -32,6 +34,7 @@ export function createCommunity(app: App, services: Services): Community {
   const empty = { instructions: '', tools: [] }
   if (!services.community) return { context: () => empty, close() {} }
   initialize(db)
+  const assistants = assistantTemplates(db)
 
   function current(c: Context<AppEnv>, admin = false) {
     if (!enabled()) throw new UserError('社群服务已停用。', 404)
@@ -71,6 +74,20 @@ export function createCommunity(app: App, services: Services): Community {
       tickets: tickets(services, advisor, true), entries: visibleEntries(db, 'ops'),
       report: attendanceReport(db, c.req.query('month')), events: upcoming(db, advisor.id),
     } satisfies Workspace)
+  })
+  app.get('/api/community/admin/assistants', c => {
+    current(c, true)
+    return c.json(assistants.overview(services.users()))
+  })
+  app.post('/api/community/admin/assistants', async c => {
+    const template = await read(c, templateSchema)
+    current(c, true)
+    saveTemplate(services, template)
+    return c.json({ ok: true })
+  })
+  app.get('/api/community/admin/usage', c => {
+    current(c, true)
+    return c.json(usageReport(db))
   })
   app.post('/api/community/admin/members/:id', async c => {
     const input = await read(c, z.strictObject({ groupName: z.string().trim().min(1).max(40), advisorId: z.string(), version }))
@@ -145,6 +162,8 @@ export function createCommunity(app: App, services: Services): Community {
   })
   return {
     context: run => enabled() ? agentContext(services, run, enabled) : empty,
+    assistantDefaults: user => enabled() ? assistants.defaults(user) : undefined,
+    recordUsage: run => { if (enabled()) recordUsage(db, run) },
     close: () => { closed = true },
   }
 }

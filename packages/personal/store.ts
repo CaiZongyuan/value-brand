@@ -1,10 +1,34 @@
 import { createHash, randomUUID } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
 import type { Message, User } from '../contracts/index.ts'
 import { UserError, type Services } from '../contracts/server.ts'
 import type { Card, Entry, Execution, Memory, Plan, Ref, Settings, Skill, Source } from './types.ts'
 
-type Rows = { memory: Memory; skill: Skill; plan: Plan; card: Card; run: Execution; settings: Settings }
+export const platformAssistant = { assistant: 'Vivian', tone: '温和、简洁', instructions: '' }
+export type AssistantField = keyof typeof platformAssistant
+export const assistantFields = Object.keys(platformAssistant) as AssistantField[]
+
+declare module '../contracts/server.ts' {
+  interface Community {
+    assistantDefaults?(user: User): typeof platformAssistant | undefined
+  }
+}
+
+type StoredSettings = Settings & { customized?: AssistantField[] }
+type Rows = { memory: Memory; skill: Skill; plan: Plan; card: Card; run: Execution; settings: StoredSettings }
 type Kind = keyof Rows
+
+function customized(settings?: StoredSettings): AssistantField[] {
+  if (!settings) return []
+  // Older clients stored a complete platform profile even for a notification-only edit.
+  return settings.customized ?? assistantFields.filter(key => settings.profile[key] && settings.profile[key] !== platformAssistant[key])
+}
+
+export function personalizedFields(db: DatabaseSync, owner: string) {
+  const row = db.prepare("SELECT data FROM personal_entries WHERE owner=? AND kind='settings' AND id=?").get(owner, owner)
+  return customized(row && JSON.parse(String(row.data)))
+}
+
 export type ItemKind = Exclude<Kind, 'settings' | 'run'>
 export const newEntry = (source: Source): Entry => ({ id: randomUUID(), version: 1, updated: Date.now(), source })
 export const revision = <T extends Entry>(entry: T): T => ({ ...entry, version: entry.version + 1, updated: Date.now() })
@@ -75,12 +99,43 @@ export class Store {
     return history.filter(m => !withdrawn.has(m.id) && !(m.replyTo && withdrawn.has(m.replyTo)))
   }
 
+  private defaults(user: User) {
+    if (this.services.community) return this.services.communityModule?.assistantDefaults?.(user) ?? platformAssistant
+    return platformAssistant
+  }
+
   settings(user: User): Settings {
-    return this.get(user.id, 'settings', user.id) ?? {
-      profile: { assistant: 'Vivian', nickname: user.name, tone: '温和、简洁', instructions: '', autoMemory: true },
-      notifications: { proactive: true, quiet: false, from: '22:00', until: '08:00', zone: 'Asia/Shanghai' },
-      version: 0,
+    const saved = this.get(user.id, 'settings', user.id)
+    const defaults = this.defaults(user)
+    // Preserve the profile's field order in the prompt used to resume Pi submissions.
+    const profile = {
+      assistant: defaults.assistant, nickname: saved?.profile.nickname ?? user.name, tone: defaults.tone,
+      instructions: defaults.instructions, autoMemory: saved?.profile.autoMemory ?? true,
     }
+    if (saved) {
+      for (const key of customized(saved)) profile[key] = saved.profile[key]
+    }
+    // Reject a stale full-profile form if its inherited values changed while it was open.
+    const revision = assistantFields.some(key => defaults[key] !== platformAssistant[key])
+      ? createHash('sha256').update(JSON.stringify(defaults)).digest().readUIntBE(0, 6) : 0
+    return {
+      profile, version: (saved?.version ?? 0) + revision,
+      notifications: saved?.notifications ?? { proactive: true, quiet: false, from: '22:00', until: '08:00', zone: 'Asia/Shanghai' },
+    }
+  }
+
+  private saveSettings(owner: string, value: Settings): StoredSettings {
+    const saved = this.get(owner, 'settings', owner)
+    const defaults = this.defaults(this.account(owner))
+    const prior = customized(saved)
+    const fields = assistantFields.filter(key => {
+      const next = value.profile[key]
+      if (prior.includes(key) && next === saved?.profile[key]) return true
+      return next && next !== defaults[key]
+    })
+    const profile = { ...value.profile, ...platformAssistant }
+    for (const key of fields) profile[key] = value.profile[key]
+    return { profile, notifications: value.notifications, version: (saved?.version ?? 0) + 1, customized: fields }
   }
 
   get<K extends Kind>(owner: string, kind: K, id: string): Rows[K] | undefined {
@@ -110,7 +165,8 @@ export class Store {
   put<K extends Kind>(owner: string, kind: K, value: Rows[K]) {
     const id = 'id' in value ? value.id : owner
     this.services.db.prepare(`INSERT INTO personal_entries VALUES (?,?,?,?)
-      ON CONFLICT(owner,kind,id) DO UPDATE SET data=excluded.data`).run(owner, kind, id, JSON.stringify(value))
+      ON CONFLICT(owner,kind,id) DO UPDATE SET data=excluded.data`)
+      .run(owner, kind, id, JSON.stringify('profile' in value ? this.saveSettings(owner, value) : value))
     this.services.notify(owner, 'personal', id)
   }
 

@@ -94,12 +94,12 @@ export function SaveForm({ view, path, value, done, success, label, children, ca
   </form>
 }
 
-export function TextField({ label, name, initial, max = 80, multiline, placeholder }: {
-  label: string; name: string; initial?: string; max?: number; multiline?: boolean; placeholder?: string
+export function TextField({ label, name, initial, max = 80, multiline, placeholder, optional, rows = 5 }: {
+  label: string; name: string; initial?: string; max?: number; multiline?: boolean; placeholder?: string; optional?: boolean; rows?: number
 }) {
-  const attrs = { name, required: true, className: 'cm-input', defaultValue: initial, maxLength: max, placeholder }
+  const attrs = { name, required: !optional, className: 'cm-input', defaultValue: initial, maxLength: max, placeholder }
   return <Field className="cm-field"><FieldLabel>{label}</FieldLabel>
-    {multiline ? <Textarea rows={5} {...attrs} /> : <Input {...attrs} />}
+    {multiline ? <Textarea rows={rows} {...attrs} /> : <Input {...attrs} />}
   </Field>
 }
 
@@ -117,11 +117,11 @@ export function Quantity({ label, initial, max, min = 0 }: {
   </Field>
 }
 
-export function Choice({ label, name, options, initial, change }: {
-  label: string; name: string; options: [string, string][]; initial?: string; change?: (value: string) => void
+export function Choice({ label, name, options, initial, value, change }: {
+  label: string; name: string; options: [string, string][]; initial?: string; value?: string; change?: (value: string) => void
 }) {
   return <Field className="cm-field"><FieldLabel>{label}</FieldLabel>
-    <Select name={name} defaultValue={initial} required placeholder="请选择" items={options.map(([value, label]) => ({ value, label }))}
+    <Select name={name} defaultValue={initial} value={value} required placeholder="请选择" items={options.map(([value, label]) => ({ value, label }))}
       onValueChange={value => { if (value !== null) change?.(value) }}>
       <SelectTrigger className="cm-input cm-between"><SelectValue /><ChevronDown size={16} aria-hidden="true" /></SelectTrigger>
       <SelectContent className="cm-dropdown">
