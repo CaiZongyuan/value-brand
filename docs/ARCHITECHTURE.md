@@ -38,7 +38,7 @@ flowchart TB
 | 建议位置 | 对外接口与约束 |
 | --- | --- |
 | `apps/web`、`apps/desktop`、`apps/mobile` | 启动同一 React 应用，提供各宿主的安全存储、网络、文件、通知与设备操作适配器 |
-| `packages/ui`、`packages/app` | UI SDK + shadcn、Tailwind CSS 4。共享会话、群、任务和管理面板。窄屏与桌面改变导航布局 |
+| `packages/ui`、`apps/web` | UI SDK、共享样式组件、Kubai Line、Tailwind CSS 4。共享会话、群、任务和管理面板。窄屏与桌面改变导航布局 |
 | `packages/contracts` | 定义运行时可验证的请求、事件、返回值与错误类型。各端从此处消费协议，协议变更附兼容性用例 |
 | `packages/client-runtime` | 连接、登录态、草稿、待发队列、变更游标、重连和本机缓存。页面调用界面行为，连接状态统一维护 |
 | `apps/server` | Hono 入口、Better Auth 挂载、模块装配、SQLite 迁移、生命周期与健康检查 |
@@ -53,7 +53,7 @@ flowchart TB
 
 三端的视觉契约由 [tokens.css](../packages/ui/tokens.css) 定义。组件从 [controls.tsx](../packages/ui/controls.tsx) 和 [Kubai Line 图标](../packages/ui/icons.tsx) 取用，业务模块只定义场景布局与组合。以 4px 为间距单位，嵌套圆角取外层半径减内缩距离，下限 4px。连续圆角按渲染引擎能力启用，胶囊和圆形保持圆弧。界面文案通过 [语言入口](../packages/ui/i18n.ts) 在渲染时选择，时间和数字复用同一地区设置。
 
-- React 19 + Vite 产物由 Web、Electron 和 Capacitor 加载。UI SDK 提供行为，shadcn 提供样式化组件。复用登录、列表、输入框、Markdown、工具卡和任务页。在 UI 测试中用 `createAgent` 检查控件标签、动作与确认。应用的模型工具由 Server 另行授权。
+- React 19 + Vite 产物由 Web、Electron 和 Capacitor 加载。UI SDK 提供行为，项目组件层集中定义样式与变体。复用登录、列表、输入框、Markdown、工具卡和任务页。在 UI 测试中用 `createAgent` 检查控件标签、动作与确认。应用的模型工具由 Server 另行授权。
 - Electron 渲染进程开启上下文隔离和沙箱。预加载层只公开声明过的原生操作。Android 使用 Capacitor 插件接入 Kotlin。宿主加载随应用发布的界面，远端实例只提供应用数据和受支持的配置。
 - 客户端将会话材料交给 Web 安全 Cookie 或原生安全存储适配器。草稿和缓存以实例、账号、会话区分。账号切换使旧请求失效，迟到的异步结果只能被匹配的登录会话接收。
 - Android 在键盘可见时由一个适配器处理窗口缩放与安全区，测试中文输入法、返回手势、附图、长列表滚动和弱网恢复。设备推送携带最少唤醒信息，恢复后通过业务接口取消息。
