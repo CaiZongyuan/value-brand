@@ -1,4 +1,4 @@
-import type { TranscriptContext } from '@earendil-works/pi-ai'
+import { getSystemMessageText, type TranscriptContext } from '@earendil-works/pi-ai'
 import type { RunInsights } from '../contracts/agent.ts'
 import type { Message } from '../contracts/index.ts'
 import { type App, type Run, type Services, UserError } from '../contracts/server.ts'
@@ -21,7 +21,7 @@ function contextSize({ messages }: TranscriptContext): RunInsights['context'] {
   const input = messages.findLastIndex(item => item.role === 'user')
   for (const [index, item] of messages.entries()) {
     if (item.role === 'system') {
-      size.instructions += estimate(item.content)
+      size.instructions += estimate(getSystemMessageText(item))
       if (item.toolsAdded) size.tools += estimate(item.toolsAdded)
     } else if (index === input) size.input += estimate(item.content)
     else if (item.role === 'toolResult') size.tools += estimate(item.content)
@@ -82,14 +82,19 @@ export function createInsights({ db }: Services, accounts: Accounts, app?: App) 
       return model
     }
     function attempt(transcript: TranscriptContext, outputLimit: number) {
-      check()
+      const selected = check()
       const body = transcript.messages.map(({ role, content }) => ({ role, content }))
       progress.context = contextSize(transcript)
       progress.summary = '正在生成回复'
       save()
       // Reserve by UTF-8 byte size plus framing, independently of the approximate UI token breakdown.
       const bound = Buffer.byteLength(JSON.stringify(transcript.messages)) + 256
-      return usage.reserve(progress.model, digest(body), bound, outputLimit)
+      // Pi enforces a minimum of 16 for Responses. Budget-based Claude thinking also needs answer room.
+      let minOutput = selected.api === 'openai-responses' ? 16 : 1
+      if (selected.api === 'anthropic-messages' && progress.reasoning !== 'off' && !selected.compat?.forceAdaptiveThinking) {
+        minOutput = 2048
+      }
+      return usage.reserve(progress.model, digest(body), bound, outputLimit, minOutput)
     }
     function updateTokens() {
       const totals = usage.totals()
@@ -97,6 +102,7 @@ export function createInsights({ db }: Services, accounts: Accounts, app?: App) 
       progress.outputTokens = totals.unknown ? null : totals.outputTokens
       progress.totalTokens = totals.unknown ? null : totals.totalTokens
       if (totals.unknown) progress.errorCode = 'settlement_unknown'
+      else if (progress.errorCode === 'settlement_unknown') delete progress.errorCode
     }
     function settle(...args: Parameters<typeof usage.settle>) {
       usage.settle(...args)
@@ -133,7 +139,7 @@ export function createInsights({ db }: Services, accounts: Accounts, app?: App) 
       }
       save()
     }
-    return { check, attempt, settle, token, tool, finish, catalog, reasoning: progress.reasoning,
+    return { check, attempt, settle, token, tool, finish, reconcile: usage.reconcile, catalog, reasoning: progress.reasoning,
       credentials: () => accounts.credentials(subject, check()) }
   }
 }

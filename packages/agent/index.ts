@@ -68,7 +68,7 @@ export function createAgent(services: Services, app?: import('../contracts/serve
   const active = new Map<string, Promise<string>>()
   const shutdown = new AbortController()
 
-  async function execute(run: Run, onText: (text: string) => void, signal: AbortSignal, insight: Insight, usage?: RunUsage) {
+  async function execute(run: Run, onText: (text: string) => void, signal: AbortSignal, insight: Insight, usage: RunUsage) {
     const stop = new AbortController()
     const cancelled = AbortSignal.any([signal, stop.signal, shutdown.signal])
     const validate = () => {
@@ -85,7 +85,7 @@ export function createAgent(services: Services, app?: import('../contracts/serve
     }
     check()
     const { model, models } = createModel(run.source.text, insight, check, error => stop.abort(error))
-    if (usage) usage.model = model.provider + '/' + model.id
+    usage.model = model.provider + '/' + model.id
     const context = contextFor(services, run)
     const calendarRequest = context.tools.some(t => t.name === 'propose_calendar') &&
       /日历|日程/.test(run.source.text) && /创建|添加|加入|加到|加进|写[入进到]|安排|记[到进]|放[到进]/.test(run.source.text)
@@ -211,13 +211,17 @@ export function createAgent(services: Services, app?: import('../contracts/serve
     } finally {
       clearTimeout(timeout)
       clearInterval(recheck)
-      if (usage && harness && !shutdown.signal.aborted) {
-        await measure(harness, usage).catch(() => console.warn('未能读取模型用量'))
-      }
       try {
-        await harness?.close(background)
+        if (harness && !shutdown.signal.aborted) {
+          await measure(harness, usage).catch(() => console.warn('未能读取模型用量'))
+          insight.reconcile(usage)
+        }
       } finally {
-        await sandbox.close()
+        try {
+          await harness?.close(background)
+        } finally {
+          await sandbox.close()
+        }
       }
     }
   }
@@ -232,7 +236,7 @@ export function createAgent(services: Services, app?: import('../contracts/serve
     }
     shutdown.signal.throwIfAborted()
     const record = services.community ? services.communityModule?.recordUsage : undefined
-    const usage: RunUsage | undefined = record && {
+    const usage: RunUsage = {
       runId: digest(run.id), status: 'failed', model: '',
       inputTokens: null, outputTokens: null, totalTokens: null, cost: null,
     }
@@ -244,16 +248,16 @@ export function createAgent(services: Services, app?: import('../contracts/serve
     try {
       const answer = await work
       insight.finish('succeeded')
-      if (usage) usage.status = 'succeeded'
+      usage.status = 'succeeded'
       return answer
     } catch (error) {
       const stopped = signal.aborted || (error instanceof Error && error.name === 'AbortError')
       if (!shutdown.signal.aborted) insight.finish(stopped ? 'stopped' : 'failed', error)
-      if (usage && stopped) usage.status = 'stopped'
+      if (stopped) usage.status = 'stopped'
       throw error
     } finally {
       active.delete(run.id)
-      if (usage && record && !shutdown.signal.aborted) {
+      if (record && !shutdown.signal.aborted) {
         try {
           record(usage)
         } catch {
