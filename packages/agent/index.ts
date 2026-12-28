@@ -57,7 +57,7 @@ async function missingCalendarReceipt(root: Conversation) {
   return !messages.some(item => item.role === 'toolResult' && item.toolName === 'propose_calendar' && !item.isError)
 }
 
-export function createAgent(services: Services) {
+export function createAgent(services: Services, app?: import('../contracts/server.ts').App) {
   const directory = join(services.dir, 'agent')
   mkdirSync(directory, { recursive: true })
   const active = new Map<string, Promise<string>>()

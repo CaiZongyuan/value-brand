@@ -91,7 +91,7 @@ export async function createApplication(dir: string, startWorkers = true) {
     const { createCommunity } = await import('../../modules/community/index.ts')
     services.communityModule = createCommunity(app, services)
   }
-  const agent = createAgent(services)
+  const agent = createAgent(services, app)
   services.respond = agent.respond
   services.chat = createChat(app, services)
   const valid = services.chat.valid.bind(services.chat)
