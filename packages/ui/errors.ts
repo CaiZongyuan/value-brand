@@ -2,6 +2,14 @@ import { t } from './i18n'
 
 // Only translate known service and host errors. Preserve user and provider text.
 const translatedErrors = new Map([
+  ['目标设备已离线，请重新选择设备', 'The device is offline. Choose another device.'],
+  ['目标设备未登录或已失效，请重新选择设备', 'This device is no longer signed in. Choose another device.'],
+  ['目标设备已停用，请重新选择设备', 'This device was disabled. Choose another device.'],
+  ['设备执行失败，请重试或选择服务端', 'Device execution failed. Retry or choose the server.'],
+  ['等待设备超时，请打开目标设备后重试或选择服务端', 'The device didn’t respond. Open Vivian on that device or choose the server.'],
+  ['该步骤需要原设备确认并返回结果。', 'This step needs confirmation on the original device.'],
+  ['设备任务执行超时，请重试', 'This device task timed out. Try again.'],
+  ['正在恢复设备执行', 'Resuming device task'],
   ['正在准备上下文', 'Preparing context'],
   ['正在生成回复', 'Writing a reply'],
   ['正在调用工具', 'Using a tool'],

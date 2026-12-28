@@ -179,6 +179,7 @@ export async function dispatchDevice(services: Services, run: Run, execution: Ex
   }
 
   async function complete() {
+    insight.handoff()
     while (!journal.finished) {
       refresh()
       journal.ready()

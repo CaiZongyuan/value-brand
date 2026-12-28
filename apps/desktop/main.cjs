@@ -2,6 +2,8 @@ const { app, BrowserWindow, ipcMain, net, Notification, protocol, safeStorage, s
 const { existsSync, readFileSync, renameSync, rmSync, writeFileSync } = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
+const { installDeviceBridge, clearDeviceSession } = require('./device.cjs')
+const { installUpdates } = require('./update.cjs')
 
 const entry = 'app://localhost/index.html'
 const allowLoopback = !app.isPackaged || app.commandLine.hasSwitch('local-server')
@@ -61,6 +63,7 @@ function createWindow() {
   contents.on('will-frame-navigate', event => event.preventDefault())
   contents.on('will-attach-webview', event => event.preventDefault())
   mainWindow.on('closed', () => {
+    clearDeviceSession()
     clearNotifications()
     mainWindow = null
   })
@@ -126,6 +129,7 @@ function installBridge() {
     return result
   })
   handle('host:save-session', async value => {
+    clearDeviceSession()
     clearNotifications()
     if (value === null) {
       rmSync(file, { force: true })
@@ -151,6 +155,8 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionCheckHandler(permitted)
   session.defaultSession.setPermissionRequestHandler((contents, permission, callback) => callback(permitted(contents, permission)))
   installBridge()
+  installDeviceBridge(trusted)
+  installUpdates(trusted)
   createWindow()
   app.on('activate', () => {
     if (!mainWindow) createWindow()

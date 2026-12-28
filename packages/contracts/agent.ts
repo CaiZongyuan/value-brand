@@ -14,6 +14,7 @@ export type AgentSettings = AgentPreferences & {
 
 export type RunInsights = {
   runId: string
+  runtime?: 'server' | 'device' | 'handoff'
   model: string
   reasoning: Reasoning
   status: 'running' | 'succeeded' | 'failed' | 'stopped'

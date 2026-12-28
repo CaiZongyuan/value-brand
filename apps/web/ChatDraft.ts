@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { HttpError } from '../../packages/client-runtime'
 import { jsonPost, type Api, type Attachment, type Draft, type Message } from '../../packages/contracts'
 
 type Contents = {
@@ -8,6 +9,7 @@ type Contents = {
   replyTo?: string
 }
 type Snapshot = Contents & {
+  execution?: Draft['execution']
   clientMessageId?: string
   pending?: boolean
   sendError?: unknown
@@ -28,6 +30,7 @@ function restore(key: string): Snapshot {
       mentions: Array.isArray(draft.mentions) ? draft.mentions.filter(id => typeof id === 'string') : [],
       replyTo: draft.replyTo,
       clientMessageId: draft.clientMessageId,
+      execution: draft.execution,
     }
   } catch {
     return empty()
@@ -49,10 +52,10 @@ function createDraft(api: Api, key: string) {
     listeners.forEach(listener => listener())
   }
   function save(next: Snapshot) {
-    const { text, mentions, replyTo, attachments, clientMessageId } = next
+    const { text, mentions, replyTo, attachments, clientMessageId, execution } = next
     try {
       if (text || mentions.length || replyTo || attachments.length) {
-        localStorage.setItem(key, JSON.stringify({ text, mentions, replyTo, attachments, clientMessageId }))
+        localStorage.setItem(key, JSON.stringify({ text, mentions, replyTo, attachments, clientMessageId, execution }))
       } else if (!state.pending || restore(key).clientMessageId === state.clientMessageId) {
         localStorage.removeItem(key)
       }
@@ -63,15 +66,16 @@ function createDraft(api: Api, key: string) {
   }
   function edit(changes: Partial<Contents>) {
     if (state.pending) return
-    save({ ...state, ...changes, clientMessageId: undefined, sendError: undefined })
+    save({ ...state, ...changes, clientMessageId: undefined, execution: undefined, sendError: undefined })
   }
-  async function send(path: string) {
+  async function send(path: string, target?: Draft['execution']) {
     if (state.pending || state.uploading || state.uploadError) return
     const { text, mentions, attachments, replyTo } = state
     if (!text.trim() && !attachments.length) return
     const draft = {
       text: text.trim(), mentions, attachments, replyTo,
       clientMessageId: state.clientMessageId || crypto.randomUUID(),
+      execution: state.clientMessageId ? state.execution : target,
     }
     save({ ...draft, pending: true })
     try {
@@ -79,7 +83,10 @@ function createDraft(api: Api, key: string) {
       save(empty())
       return message
     } catch (sendError) {
-      update({ ...state, pending: false, sendError })
+      // A rejected target was never enqueued. A lost receipt must retry the exact original destination.
+      if (draft.execution && sendError instanceof HttpError && [403, 409].includes(sendError.status)) {
+        save({ ...state, pending: false, clientMessageId: undefined, execution: undefined, sendError })
+      } else update({ ...state, pending: false, sendError })
     }
   }
   async function upload(files: File[]) {

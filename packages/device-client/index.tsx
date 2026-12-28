@@ -1,0 +1,462 @@
+import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
+import { Radio, RadioGroup } from '@ui-sdk/react/radio'
+import type { DeviceAdapters } from '../device-ui'
+import type { ViewProps } from '../contracts'
+import type {
+  DeviceInfo,
+  DevicePlatform,
+  DeviceRegistration,
+  DeviceRunner,
+  ExecutionTarget,
+} from '../contracts/device'
+import { platform } from '../../apps/mobile/bridge'
+import { Button, IconButton, Input, Modal } from '../ui/controls'
+import { t } from '../ui/i18n'
+import { Check, ChevronRight, LoaderCircle, Monitor, RefreshCw, Server, Smartphone } from '../ui/icons'
+import { createDeviceHost, type HostState, type HostStatus } from './host'
+import './device.css'
+
+const Approval = lazy(async () => ({ default: (await import('../device-ui')).DeviceApproval }))
+const DataSettings = lazy(async () => ({ default: (await import('../device-ui')).DeviceDataSettings }))
+
+const desktop = () => import('../../apps/desktop/device-client')
+const phone = () => import('../../apps/mobile/device-tools')
+const mobile = platform === 'android' || platform === 'ios'
+const adapters: DeviceAdapters =
+  platform === 'desktop'
+    ? {
+        chooseFolder: async () => (await desktop()).chooseFolder(),
+        forgetFolder: async () => (await desktop()).forgetFolder(),
+        listFolder: async () => (await desktop()).listFolder(),
+        readFile: async (path) => (await desktop()).readFile(path),
+      }
+    : mobile
+      ? {
+          readBusy: async (date) => (await phone()).readBusy(date),
+          readToday: async () => (await phone()).readToday(),
+        }
+      : {}
+
+const runner: DeviceRunner = async (...args) => {
+  const run =
+    platform === 'desktop'
+      ? (await desktop()).runDesktop
+      : (await import('../device-runtime/browser')).runBrowser
+  args[3].throwIfAborted()
+  return run(...args)
+}
+
+function registration(name: string): DeviceRegistration {
+  const tools: DeviceRegistration['tools'] = ['device_time', 'device_notes']
+  if (mobile) tools.push('calendar_busy', 'health_today')
+  if (platform === 'desktop') tools.push('folder_list', 'folder_read')
+  return { platform, name, tools }
+}
+
+function platformName(value: DevicePlatform) {
+  return { desktop: t('桌面端', 'Desktop'), android: 'Android', ios: 'iOS', web: t('浏览器', 'Browser') }[
+    value
+  ]
+}
+function statusLabel(status: HostStatus) {
+  return {
+    online: t('在线，等待任务', 'Ready for tasks'),
+    connecting: t('正在连接…', 'Connecting…'),
+    waiting: t('等待你的确认', 'Waiting for approval'),
+    running: t('本机正在执行', 'Running on this device'),
+    offline: t('暂时离线，等待重连', 'Offline · Reconnecting…'),
+    'other-tab': t('另一标签页正在接收任务', 'Another tab is receiving tasks'),
+  }[status]
+}
+
+type Choice = { target: ExecutionTarget; label: string }
+type Context = {
+  view: ViewProps
+  storageKey: string
+  state: HostState
+  enabled: boolean
+  name: string
+  update: (enabled: boolean, name: string) => void
+  choices: Map<string, Choice>
+  choose: (room: string, choice?: Choice) => void
+  wake: () => void
+}
+const DeviceContext = createContext<Context | null>(null)
+
+export function DeviceProvider({
+  view,
+  storageKey,
+  signal,
+  children,
+}: {
+  view: ViewProps
+  storageKey: string
+  signal: number
+  children: ReactNode
+}) {
+  const key = 'vb-device:' + storageKey
+  const [enabled, setEnabled] = useState(() => localStorage.getItem(key) === 'on')
+  const [name, setName] = useState(() => localStorage.getItem(key + ':name') || platformName(platform))
+  const [state, change] = useState<HostState>({ status: 'offline' })
+  const [choices, setChoices] = useState(new Map<string, Choice>())
+  const host = useRef<ReturnType<typeof createDeviceHost> | undefined>(undefined)
+  const { api, toast } = view
+  useEffect(() => {
+    if (!enabled) {
+      change({ status: 'offline' })
+      return
+    }
+    const instance = createDeviceHost({
+      api,
+      identity: storageKey,
+      registration: registration(name),
+      runner,
+      change,
+      failed: (error) =>
+        toast(error instanceof Error ? error.message : t('设备执行失败', 'Device execution failed')),
+    })
+    host.current = instance
+    return () => {
+      host.current = undefined
+      instance.close()
+    }
+  }, [api, toast, enabled, name, storageKey])
+  useEffect(() => {
+    if (signal) host.current?.wake()
+  }, [signal])
+  function update(next: boolean, value: string) {
+    const clean = value.trim() || platformName(platform)
+    localStorage.setItem(key, next ? 'on' : 'off')
+    localStorage.setItem(key + ':name', clean)
+    if (!next) {
+      setChoices(
+        (current) =>
+          new Map([...current].filter(([, choice]) => choice.target.deviceId !== state.device?.id)),
+      )
+      if (platform === 'desktop') void adapters.forgetFolder?.().catch(() => {})
+    }
+    setEnabled(next)
+    setName(clean)
+  }
+  function choose(room: string, choice?: Choice) {
+    setChoices((previous) => {
+      const next = new Map(previous)
+      if (choice) next.set(room, choice)
+      else next.delete(room)
+      return next
+    })
+  }
+  const approval = state.approval
+  return (
+    <DeviceContext.Provider
+      value={{
+        view,
+        storageKey,
+        state,
+        enabled,
+        name,
+        update,
+        choices,
+        choose,
+        wake: () => host.current?.wake(),
+      }}
+    >
+      {children}
+      {approval && (
+        <Suspense
+          fallback={
+            <div role="status" className="vb-toast">
+              {t('正在打开确认…', 'Opening approval…')}
+            </div>
+          }
+        >
+          <Approval
+            {...approval}
+            key={approval.job.runId + ':' + approval.call.id}
+            platform={platform}
+            storageKey={storageKey}
+            adapters={adapters}
+          />
+        </Suspense>
+      )}
+    </DeviceContext.Provider>
+  )
+}
+
+export function useDestination(room: string) {
+  const context = useContext(DeviceContext)
+  const choice = context?.choices.get(room)
+  return { target: choice?.target, label: choice?.label, wake: context?.wake }
+}
+
+export function ExecutionNote({
+  room,
+  retry,
+  target,
+}: {
+  room: string
+  retry: boolean
+  target?: ExecutionTarget
+}) {
+  const device = useContext(DeviceContext)
+  if (!device) return null
+  const choice = device.choices.get(room)
+  const route = retry ? target : choice?.target
+  if (!route) return null
+  const local = route.deviceId === device.state.device?.id
+  const name = local
+    ? device.name
+    : choice?.target.deviceId === route.deviceId
+      ? choice.label
+      : t('原设备', 'Original device')
+  const active = local && device.state.job?.roomId === room
+  return (
+    <div className="vb-execution-note" role="status">
+      <Monitor size={16} />
+      <span>{name}</span>
+      {active
+        ? statusLabel(device.state.status)
+        : route.allowHandoff
+          ? t('允许服务器接续', 'Handoff enabled')
+          : t('仅此设备', 'Device only')}
+    </div>
+  )
+}
+
+function ToggleHost({ device }: { device: Context }) {
+  const { enabled, name, update, state } = device
+  const [confirm, setConfirm] = useState(false)
+  return (
+    <>
+      <label className="vb-device-toggle">
+        <span>
+          {t('允许本机执行', 'Run on this device')}
+          <small>
+            {enabled
+              ? statusLabel(state.status)
+              : t('接收同一账号分配的私聊任务', 'Accept private tasks from your account')}
+          </small>
+        </span>
+        <Switch
+          checked={enabled}
+          aria-label={t('允许本机执行', 'Run on this device')}
+          onCheckedChange={(checked) => {
+            if (!checked && state.job) setConfirm(true)
+            else update(checked, name)
+          }}
+        >
+          <SwitchThumb />
+        </Switch>
+      </label>
+      {confirm && (
+        <Modal title={t('停止本机执行？', 'Stop this device?')} onClose={() => setConfirm(false)}>
+          <p>{t('本机正在处理的任务会停止。', 'The current device task will stop.')}</p>
+          <div className="vb-actions">
+            <Button onClick={() => setConfirm(false)}>{t('取消', 'Cancel')}</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setConfirm(false)
+                update(false, name)
+              }}
+            >
+              {t('停止并关闭', 'Stop and disable')}
+            </Button>
+          </div>
+        </Modal>
+      )}
+    </>
+  )
+}
+
+export function DeviceSettings() {
+  const device = useContext(DeviceContext)
+  const [open, setOpen] = useState(false)
+  const [input, setInput] = useState('')
+  if (!device) return null
+  const label = t('本机与隐私', 'Device and privacy')
+  return (
+    <>
+      <Button
+        className="vb-device-entry"
+        variant="ghost"
+        onClick={() => {
+          setInput(device.name)
+          setOpen(true)
+        }}
+      >
+        {mobile ? <Smartphone /> : <Monitor />}
+        {label}
+        <span>{device.enabled ? device.name : t('未启用', 'Off')}</span>
+        <ChevronRight />
+      </Button>
+      {open && (
+        <Modal title={label} onClose={() => setOpen(false)}>
+          <div className="vb-device-panel">
+            <ToggleHost device={device} />
+            <label>
+              {t('设备名', 'Device name')}
+              <Input
+                name="device-name"
+                autoComplete="off"
+                value={input}
+                onValueChange={setInput}
+                maxLength={64}
+                disabled={!!device.state.job}
+              />
+            </label>
+            {input.trim() !== device.name && (
+              <Button
+                disabled={!input.trim() || !!device.state.job}
+                onClick={() => device.update(device.enabled, input)}
+              >
+                {t('保存名称', 'Save name')}
+              </Button>
+            )}
+            <p className="vb-muted">
+              {t(
+                '设备运行助手循环，模型仍通过服务器调用。本机备注、文件、健康与日历数据由你核对后分享。',
+                'This device runs the agent loop. Model requests use your server. Review local notes, files, health and calendar data before sharing.',
+              )}
+            </p>
+            <Suspense fallback={<LoaderCircle className="vb-spin" />}>
+              <DataSettings storageKey={device.storageKey} platform={platform} adapters={adapters} />
+            </Suspense>
+          </div>
+        </Modal>
+      )}
+    </>
+  )
+}
+
+function Picker({ device, room, close }: { device: Context; room: string; close: () => void }) {
+  const previous = device.choices.get(room)
+  const [selected, select] = useState(previous?.target.deviceId || '')
+  const [handoff, allow] = useState(previous?.target.allowHandoff ?? false)
+  const [rows, setRows] = useState<DeviceInfo[]>()
+  const [refresh, reload] = useState(0)
+  const [error, fail] = useState('')
+  const { api } = device.view
+  const self = device.state.device?.id
+  const online = device.enabled && !!self && !['offline', 'connecting'].includes(device.state.status)
+  useEffect(() => {
+    const controller = new AbortController()
+    fail('')
+    api<DeviceInfo[]>('/api/devices', {
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+    })
+      .then((next) => {
+        if (!controller.signal.aborted) setRows(next)
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) fail(t('设备列表暂不可用', 'Device list unavailable'))
+      })
+    return () => controller.abort()
+  }, [api, refresh, self, online])
+  const devices = rows?.filter((row) => row.id !== self) ?? []
+  if (device.state.device) devices.unshift({ ...device.state.device, online })
+  const selectedDevice = devices.find((row) => selected === row.id && row.online)
+  const title = t('执行位置', 'Run on')
+  return (
+    <Modal title={title} onClose={close}>
+      <div className="vb-device-panel">
+        <ToggleHost device={device} />
+        <div className="vb-device-list-heading">
+          {t('当前对话', 'This conversation')}
+          <IconButton aria-label={t('刷新设备', 'Refresh devices')} onClick={() => reload((v) => v + 1)}>
+            <RefreshCw />
+          </IconButton>
+        </div>
+        {error && (
+          <p className="vb-error" role="alert">
+            {error}
+          </p>
+        )}
+        <RadioGroup
+          aria-label={title}
+          value={selected}
+          onValueChange={(value) => select(value ?? '')}
+          className="vb-device-options"
+        >
+          <Radio value="">
+            <Server />
+            <span>{t('服务器', 'Server')}</span>
+            {!selected && <Check />}
+          </Radio>
+          {devices.map((row) => (
+            <Radio key={row.id} value={row.id} disabled={!row.online}>
+              {row.platform === 'android' || row.platform === 'ios' ? <Smartphone /> : <Monitor />}
+              <span>
+                {row.name}
+                {row.id === self && t('（本机）', ' (this device)')}
+                <small>
+                  {platformName(row.platform)} · {row.online ? t('在线', 'Online') : t('离线', 'Offline')}
+                </small>
+              </span>
+              {selected === row.id && <Check />}
+            </Radio>
+          ))}
+        </RadioGroup>
+        {selected && (
+          <label className="vb-device-toggle">
+            <span>
+              {t('允许服务器接续', 'Allow server handoff')}
+              <small>
+                {t(
+                  '离开设备后继续可用步骤。本机工具仍需在设备上确认。',
+                  'Continue eligible steps when you leave. Local tools still need the device.',
+                )}
+              </small>
+            </span>
+            <Switch checked={handoff} onCheckedChange={allow}>
+              <SwitchThumb />
+            </Switch>
+          </label>
+        )}
+        <Button
+          variant="primary"
+          disabled={!!selected && !selectedDevice}
+          onClick={() => {
+            device.choose(
+              room,
+              selectedDevice
+                ? {
+                    target: { deviceId: selectedDevice.id, allowHandoff: handoff },
+                    label: selectedDevice.name,
+                  }
+                : undefined,
+            )
+            close()
+          }}
+        >
+          {t('应用到后续消息', 'Apply to new messages')}
+        </Button>
+      </div>
+    </Modal>
+  )
+}
+
+export function Destination({ room }: { room: string }) {
+  const device = useContext(DeviceContext)
+  const [open, setOpen] = useState(false)
+  if (!device) return null
+  const choice = device.choices.get(room)
+  const label = choice?.label ?? t('服务器', 'Server')
+  return (
+    <>
+      <Button
+        className="vb-destination"
+        variant="ghost"
+        aria-label={t('执行位置', 'Run on')}
+        title={label}
+        data-local={!!choice || undefined}
+        onClick={() => setOpen(true)}
+      >
+        {choice ? <Monitor /> : <Server />}
+        <span>{label}</span>
+      </Button>
+      {open && <Picker device={device} room={room} close={() => setOpen(false)} />}
+    </>
+  )
+}

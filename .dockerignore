@@ -3,7 +3,8 @@
 !pnpm-*.yaml
 !tsconfig.json
 !apps/web/**
-!apps/mobile/bridge.ts
+!apps/mobile/*.ts
+!apps/desktop/device-client.ts
 !apps/server/**
 !packages/**
 !modules/**

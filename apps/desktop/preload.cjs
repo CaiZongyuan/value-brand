@@ -1,6 +1,9 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
 if (process.isMainFrame) {
+  contextBridge.exposeInMainWorld('vivianUpdates', {
+    update: (action, enabled) => ipcRenderer.invoke('host:update', action, enabled),
+  })
   contextBridge.exposeInMainWorld('valueBrand', {
     defaultServerUrl: ipcRenderer.sendSync('host:config'),
     readSession: () => ipcRenderer.invoke('host:read-session'),

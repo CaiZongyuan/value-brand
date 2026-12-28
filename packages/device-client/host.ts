@@ -1,0 +1,242 @@
+import { HttpError } from '../client-runtime'
+import { jsonPost, type Api } from '../contracts'
+import type {
+  DeviceCall,
+  DeviceInfo,
+  DeviceJob,
+  DeviceOutcome,
+  DeviceRegistration,
+  DeviceRunner,
+  DeviceStep,
+  DeviceStepResult,
+} from '../contracts/device'
+
+export type HostStatus = 'connecting' | 'online' | 'running' | 'waiting' | 'offline' | 'other-tab'
+export type Approval = { job: DeviceJob; call: DeviceCall; resolve: (value: DeviceOutcome) => void }
+export type HostState = { status: HostStatus; device?: DeviceInfo; job?: DeviceJob; approval?: Approval }
+
+type Options = {
+  api: Api
+  identity: string
+  registration: DeviceRegistration
+  runner: DeviceRunner
+  change: (state: HostState) => void
+  failed: (error: unknown) => void
+}
+
+function route(job: DeviceJob, action: string) {
+  return '/api/device-runs/' + encodeURIComponent(job.runId) + '/' + action
+}
+
+function claim(job: DeviceJob) {
+  return { deviceId: job.deviceId, lease: job.lease }
+}
+
+// A host owns at most one lease. The registration and all credentials stay outside the runner.
+export function createDeviceHost({ api, identity, registration, runner, change, failed }: Options) {
+  let device: DeviceInfo | undefined
+  let active: { job: DeviceJob; controller: AbortController } | undefined
+  let lifetime: AbortController | undefined
+  let next: ReturnType<typeof setTimeout> | undefined
+  let polling = false
+  let ownsDevice = false
+  let requested = false
+  let stopped = false
+
+  function release(job: DeviceJob, reason: 'background' | 'disabled' | 'failed') {
+    return api(route(job, 'release'), { ...jsonPost({ ...claim(job), reason }), keepalive: true }).catch(
+      () => {},
+    )
+  }
+
+  function wake() {
+    if (!lifetime || !ownsDevice || stopped || active) return
+    if (polling) {
+      requested = true
+      return
+    }
+    clearTimeout(next)
+    next = setTimeout(poll, 0)
+  }
+
+  async function poll() {
+    if (!lifetime || !ownsDevice || polling || active || stopped) return
+    const { signal } = lifetime
+    polling = true
+    requested = false
+    try {
+      const timeout = AbortSignal.any([signal, AbortSignal.timeout(12000)])
+      if (!device) {
+        const info = await api<DeviceInfo>('/api/devices/register', {
+          ...jsonPost(registration),
+          signal: timeout,
+        })
+        signal.throwIfAborted()
+        device = info
+      }
+      const { job } = await api<{ job: DeviceJob | null }>(
+        '/api/devices/' + encodeURIComponent(device.id) + '/claim',
+        {
+          ...jsonPost({}),
+          signal: timeout,
+        },
+      )
+      signal.throwIfAborted()
+      if (!job) change({ device, status: 'online' })
+      else if (job.deviceId === device.id) void run(job)
+    } catch (error) {
+      if (signal.aborted) return
+      if (error instanceof HttpError && [403, 404].includes(error.status)) device = undefined
+      change({ status: 'offline', device })
+    } finally {
+      polling = false
+      if (lifetime && ownsDevice && !active && !stopped)
+        next = setTimeout(poll, requested || signal.aborted ? 0 : 12000)
+    }
+  }
+
+  async function run(job: DeviceJob) {
+    const controller = new AbortController()
+    const signal = controller.signal
+    active = { job, controller }
+    change({ status: 'running', device, job })
+    let finished = false
+    let heartbeat: ReturnType<typeof setTimeout>
+    async function ping() {
+      if (signal.aborted || finished) return
+      try {
+        await api(route(job, 'ping'), {
+          ...jsonPost(claim(job)),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(6500)]),
+        })
+        if (!signal.aborted && !finished) heartbeat = setTimeout(ping, 6000)
+      } catch {
+        // Reclaim over the authenticated channel before continuing after a lost lease.
+        controller.abort()
+      }
+    }
+    heartbeat = setTimeout(ping, 6000)
+
+    async function step(request: DeviceStep) {
+      signal.throwIfAborted()
+      const data = await api<DeviceStepResult>(route(job, 'step'), {
+        ...jsonPost({ ...claim(job), step: request }),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(125000)]),
+      })
+      signal.throwIfAborted()
+      if (data.kind === 'done') finished = true
+      return data
+    }
+    async function local(call: DeviceCall): Promise<DeviceOutcome> {
+      signal.throwIfAborted()
+      if (document.hidden || !registration.tools.some((name) => name === call.name)) {
+        return { error: true, text: 'Device tool unavailable' }
+      }
+      if (call.name === 'device_time') {
+        const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+        return {
+          text: JSON.stringify({ now: new Date().toISOString(), zone, local: new Date().toLocaleString() }),
+        }
+      }
+      return new Promise<DeviceOutcome>((resolve, reject) => {
+        const abort = () => reject(signal.reason)
+        signal.addEventListener('abort', abort, { once: true })
+        const approval: Approval = {
+          job,
+          call,
+          resolve(value) {
+            if (signal.aborted || document.hidden) return
+            signal.removeEventListener('abort', abort)
+            change({ status: 'running', device, job })
+            resolve(value)
+          },
+        }
+        change({ status: 'waiting', device, job, approval })
+      })
+    }
+    try {
+      await runner(job, identity + ':' + job.deviceId, { step, local }, signal)
+      if (!finished && !signal.aborted) throw new Error('Incomplete device run')
+    } catch (error) {
+      if (signal.aborted || finished) return
+      if (error instanceof DOMException && error.name === 'InvalidStateError') return
+      if (error instanceof HttpError && [401, 403, 409].includes(error.status)) return
+      failed(error)
+      await release(job, 'failed')
+    } finally {
+      clearTimeout(heartbeat)
+      controller.abort()
+      if (active?.controller === controller) {
+        active = undefined
+        if (lifetime && !stopped) {
+          change({ device, status: 'online' })
+          next = setTimeout(poll, finished ? 0 : 1500)
+        }
+      }
+    }
+  }
+
+  function pause(reason: 'background' | 'disabled') {
+    if (!lifetime) return
+    lifetime.abort()
+    lifetime = undefined
+    const owned = ownsDevice
+    ownsDevice = false
+    clearTimeout(next)
+    const previous = active
+    active = undefined
+    previous?.controller.abort()
+    if (previous) void release(previous.job, reason)
+    else if (device && owned)
+      void api('/api/devices/' + encodeURIComponent(device.id) + '/offline', {
+        ...jsonPost({}),
+        keepalive: true,
+      }).catch(() => {})
+    if (!stopped) change({ status: 'offline', device })
+  }
+  function visible() {
+    if (document.hidden) return pause('background')
+    if (lifetime || stopped) return
+    lifetime = new AbortController()
+    const { signal } = lifetime
+    change({ status: 'connecting', device })
+    if (registration.platform !== 'web' || !navigator.locks) {
+      ownsDevice = true
+      return wake()
+    }
+    // Browser tabs sharing a session share a device, so only one tab may claim work.
+    change({ status: 'other-tab' })
+    void navigator.locks
+      .request('vivian-device:' + identity, { signal }, async () => {
+        if (signal.aborted) return
+        ownsDevice = true
+        change({ status: 'connecting', device })
+        wake()
+        await new Promise<void>((resolve) =>
+          signal.addEventListener('abort', () => resolve(), { once: true }),
+        )
+      })
+      .catch((error) => {
+        if (!signal.aborted) failed(error)
+      })
+  }
+  function hide() {
+    pause('background')
+  }
+  document.addEventListener('visibilitychange', visible)
+  window.addEventListener('pagehide', hide)
+  window.addEventListener('pageshow', visible)
+  window.addEventListener('online', wake)
+  visible()
+  return {
+    wake,
+    close() {
+      stopped = true
+      document.removeEventListener('visibilitychange', visible)
+      window.removeEventListener('pagehide', hide)
+      window.removeEventListener('pageshow', visible)
+      window.removeEventListener('online', wake)
+      pause('disabled')
+    },
+  }
+}

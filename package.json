@@ -16,10 +16,14 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "vivian": "tsx scripts/vivian.ts",
     "bench": "tsx scripts/bench.ts",
+    "bench:android": "tsx scripts/bench-android.ts",
     "test": "vitest run",
     "routes": "hono routes apps/server/index.ts",
     "smoke": "hono batch tests/smoke.jsonl apps/server/index.ts --compact",
     "desktop": "node scripts/desktop.mjs",
+    "build:runtime": "node apps/desktop/build-runtime.mjs",
+    "package:desktop": "node apps/desktop/package.mjs",
+    "ios": "node apps/mobile/ios.mjs",
     "android": "node apps/mobile/build.mjs debug"
   },
   "dependencies": {

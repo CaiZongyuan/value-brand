@@ -1,0 +1,40 @@
+.vb-device-entry { justify-content: start; padding-inline: 0; font-size: var(--text-base) }
+.vb-device-entry span { margin-inline-start: auto; font-size: var(--text-sm); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.vb-device-panel { display: grid; gap: var(--s4); grid-template-columns: minmax(0, 1fr); font-size: var(--text-sm) }
+.vb-device-panel label > input { margin-top: var(--s2) }
+.vb-device-toggle, .vb-device-list-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: var(--s11);
+  gap: var(--s3);
+  font-weight: 500;
+}
+.vb-device-toggle { cursor: pointer }
+.vb-device-panel small { color: var(--muted); font-size: var(--text-xs); display: block; font-weight: 400 }
+.vb-device-list-heading { border-top: 1px solid var(--line); padding-top: var(--s3); margin-bottom: calc(-1 * var(--s2)) }
+.vb-device-options { display: grid; gap: var(--s1); min-width: 0 }
+.vb-device-options [data-slot='radio'] {
+  display: flex;
+  align-items: center;
+  min-height: var(--s12);
+  padding: var(--s3);
+  gap: var(--s3);
+  border-radius: var(--r-md);
+  corner-shape: superellipse(1.25);
+  text-align: start;
+}
+.vb-device-options [data-slot='radio'] span { flex: 1; overflow-wrap: anywhere }
+@media (hover: hover) {
+  .vb-device-options [data-slot='radio']:not([data-disabled]):hover { background: var(--wash) }
+}
+.vb-device-options [data-checked] { background: var(--peach); color: var(--accent) }
+.vb-destination { min-width: var(--hit); padding-inline: var(--s2); color: var(--muted) }
+.vb-destination span { overflow: hidden; max-width: 144px; text-overflow: ellipsis; white-space: nowrap }
+.vb-destination[data-local] { color: var(--accent); background: var(--peach) }
+.vb-execution-note { display: flex; align-items: center; gap: var(--s2); padding-inline: var(--s2); font-size: var(--text-xs); color: var(--muted); white-space: nowrap }
+.vb-execution-note span { min-width: 0; text-overflow: ellipsis; overflow: hidden; color: var(--accent) }
+@media (max-width: 600px) {
+  .vb-destination { flex: none; width: var(--hit); height: var(--hit); padding: 0 }
+  .vb-destination span { display: none }
+}

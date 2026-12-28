@@ -7,6 +7,7 @@ import {
 import type { Conversation, Message, ViewProps } from '../../packages/contracts'
 import { AgentBar, isQueued } from '../../packages/agent-ui'
 import { Companion } from '../../packages/companion'
+import { ExecutionNote } from '../../packages/device-client'
 import { Button, IconButton, Textarea } from '../../packages/ui/controls'
 import {
   ArrowUp, AtSign, CalendarDays, Compass, FileText, HandHeart, LoaderCircle,
@@ -167,6 +168,7 @@ export function ChatComposer({
           onReject={() => view.toast(t('最多 64 个附件，每个文件需非空且不超过 8 MiB。', 'Attach up to 64 files, each between 1 byte and 8 MiB.'))}
         >
           <FileInputDropzone className="vb-compose-box" pasteTarget={() => input.current}>
+            {personal && <ExecutionNote room={room.id} retry={!!clientMessageId} target={state.execution} />}
             <div className="vb-compose-context" ref={context}>
               {replyTo && (
                 <div className="vb-reply" data-missing={missingReply && loaded}>
@@ -209,7 +211,7 @@ export function ChatComposer({
                 </div>
               )}
               {pending && <div className="vb-compose-note" role="status">{t('正在发送…', 'Sending…')}</div>}
-              {retry && (
+              {(retry || !!sendError) && (
                 <div className="vb-compose-note" role="alert">
                   {sendError ? t('发送失败 · ', 'Send failed · ') + chatError(sendError) : t('尚未确认送达，可重试', 'Delivery unconfirmed. Retry to check.')}
                 </div>

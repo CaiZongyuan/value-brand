@@ -11,6 +11,7 @@ import { Bloom } from './ui'
 import { draftKey, useChatDraft } from './ChatDraft'
 import { ChatComposer } from './ChatComposer'
 import { ChatMessage, chatError } from './ChatMessage'
+import { useDestination } from '../../packages/device-client'
 
 const Handoff = lazy(async () => ({ default: (await import('../../modules/community/view')).Handoff }))
 
@@ -152,6 +153,7 @@ export function Chat(props: Props) {
 function RoomChat({ view, client, room, openGroup, draftKey }: Props & { draftKey: string }) {
   const { api, user, refresh, toast } = view
   const personal = room.kind === 'main' || room.kind === 'topic'
+  const { target, wake } = useDestination(room.id)
   const path = '/api/conversations/' + encodeURIComponent(room.id) + '/messages'
   const { entries, error, received, retry } = useMessages(view, path)
   const { feed, onScroll, latest, paused, changed } = useFeed(entries, room, view)
@@ -269,7 +271,8 @@ function RoomChat({ view, client, room, openGroup, draftKey }: Props & { draftKe
           controlling={!!controlling}
           send={async () => {
             latest()
-            const sent = await draft.send(path)
+            const sent = await draft.send(path, personal ? target : undefined)
+            if (sent && personal) wake?.()
             if (sent) received(sent)
           }}
         />

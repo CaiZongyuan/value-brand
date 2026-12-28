@@ -1,6 +1,7 @@
 import { lazy, Suspense, useState } from 'react'
 import { AgentControlsSettings } from '../../packages/agent-ui'
 import { CompanionSettings } from '../../packages/companion'
+import { DeviceSettings } from '../../packages/device-client'
 import type { ViewProps } from '../../packages/contracts'
 import { Button, Modal } from '../../packages/ui/controls'
 import { ChevronRight, HandHeart } from '../../packages/ui/icons'
@@ -9,6 +10,9 @@ import { platform } from '../mobile/bridge'
 import { useChatDraft } from './ChatDraft'
 
 const HealthPanel = lazy(async () => ({ default: (await import('../../packages/health')).HealthPanel }))
+const UpdateSettings = lazy(async () => ({
+  default: (await import('../../packages/updates')).UpdateSettings,
+}))
 
 function PhoneHealth({ view, mainKey, mainId }: { view: ViewProps; mainKey: string; mainId: string }) {
   const [open, setOpen] = useState(false)
@@ -45,8 +49,14 @@ export function AssistantSettings(props: { view: ViewProps; mainKey: string; mai
   return (
     <section className="vb-assistant-settings" aria-label={t('助手与设备', 'Assistant and device')}>
       <CompanionSettings />
+      <DeviceSettings />
       {(platform === 'android' || platform === 'ios') && <PhoneHealth {...props} />}
       <AgentControlsSettings />
+      {(platform === 'desktop' || platform === 'android') && (
+        <Suspense>
+          <UpdateSettings />
+        </Suspense>
+      )}
     </section>
   )
 }

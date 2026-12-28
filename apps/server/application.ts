@@ -14,6 +14,7 @@ import { createPersonal } from '../../packages/personal/index.ts'
 import { createFiles } from '../../packages/files/index.ts'
 import { createAgent } from '../../packages/agent/index.ts'
 import { openNewApi } from '../../packages/new-api/index.ts'
+import { createDeviceBroker } from '../../packages/devices/index.ts'
 
 export async function createApplication(dir: string, startWorkers = true) {
   mkdirSync(dir, { recursive: true })
@@ -92,6 +93,7 @@ export async function createApplication(dir: string, startWorkers = true) {
     const { createCommunity } = await import('../../modules/community/index.ts')
     services.communityModule = createCommunity(app, services)
   }
+  services.devices = createDeviceBroker(app, services)
   const agent = createAgent(services, app, openNewApi)
   services.respond = agent.respond
   services.chat = createChat(app, services)
@@ -110,6 +112,7 @@ export async function createApplication(dir: string, startWorkers = true) {
   async function close() {
     services.personal.close()
     services.chat.close()
+    services.devices?.close()
     await agent.close()
     services.files.close()
     services.communityModule?.close()

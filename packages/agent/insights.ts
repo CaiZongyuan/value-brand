@@ -62,7 +62,8 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
     const startedAt = Number(previous?.startedAt ?? Date.now())
     const selected = accounts.selection(subject)
     const progress: Progress = previous ? JSON.parse(String(previous.progress)) : {
-      runId: run.id, model: selected.model?.id ?? '', reasoning: selected.reasoning, status: 'running',
+      runId: run.id, runtime: run.execution ? 'device' : 'server',
+      model: selected.model?.id ?? '', reasoning: selected.reasoning, status: 'running',
       contextWindow: selected.model?.contextWindow ?? 0, context: { instructions: 0, history: 0, input: 0, tools: 0 },
       inputTokens: null, outputTokens: null, totalTokens: null, durationMs: 0, firstTokenMs: null,
       steps: {}, summary: '正在准备上下文',
@@ -185,7 +186,11 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
       }
       save()
     }
-    return { check, attempt, settle, reject: usage.reject, readAttachment, token, tool, finish, reconcile, catalog, reasoning: progress.reasoning,
+    function handoff() {
+      progress.runtime = 'handoff'
+      save()
+    }
+    return { check, attempt, settle, reject: usage.reject, readAttachment, token, tool, finish, handoff, reconcile, catalog, reasoning: progress.reasoning,
       credentials: () => accounts.credentials(subject, check()) }
   }
 }

@@ -19,7 +19,7 @@ const release = credentials.extend({ reason: z.enum(['background', 'disabled', '
 const operation = credentials.extend({
   step: z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('generate'), round: z.number().int().nonnegative() }),
-    z.strictObject({ kind: z.literal('tool'), callId: id,
+    z.strictObject({ kind: z.literal('tool'), callId: z.string().min(1).max(512).refine(value => !value.includes('\0')),
       local: z.strictObject({ text: z.string().max(100_000), error: z.boolean().optional() }).optional() }),
     z.strictObject({ kind: z.literal('finish') }),
   ]),

@@ -3,29 +3,32 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { createClient, HttpError, serverUrl } from '../packages/client-runtime/index.ts'
 import { jsonPost, type Api, type Conversation, type Message } from '../packages/contracts/index.ts'
 import type { AgentSettings } from '../packages/contracts/agent.ts'
+import type { ExecutionTarget } from '../packages/contracts/device.ts'
 import type { Dashboard } from '../packages/personal/types.ts'
 
 const help = `Usage: pnpm vivian <command> [argument] [--server URL] [--demo user1|user2|admin]
 
   status               Server health and capabilities
   tools                Search providers and discovered read-only MCP tools
+  devices              List registered devices on this account
   groups               Joined groups, member and unread counts
   skills | tasks       Personal skills or scheduled work
   models               Available models, reasoning levels and usage
   model ID [--reasoning off|low|medium|high]
   run ID               Inspect a run you requested
   ask "question"       Send to your private assistant and wait for its reply
+                       Use --device ID to choose a device and --handoff to allow server continuation
   search "keywords"    Ask the assistant for a sourced web search
 
 Use VIVIAN_SERVER, VIVIAN_TOKEN or VIVIAN_EMAIL and VIVIAN_PASSWORD.
 --demo is restricted to local development. Use --request-id ID for safe send retries.`
 
-async function ask(api: Api, text: string, requestId: string) {
+async function ask(api: Api, text: string, requestId: string, execution?: ExecutionTarget) {
   const rooms = await api<Conversation[]>('/api/conversations')
   const main = rooms.find((room) => room.kind === 'main')
   if (!main) throw new Error('No personal assistant conversation is available.')
   const path = '/api/conversations/' + encodeURIComponent(main.id) + '/messages'
-  const source = await api<Message>(path, jsonPost({ text, clientMessageId: requestId }))
+  const source = await api<Message>(path, jsonPost({ text, clientMessageId: requestId, execution }))
   const deadline = performance.now() + 185_000
   let interval = 120
   while (performance.now() < deadline) {
@@ -55,6 +58,8 @@ async function main() {
       demo: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
       reasoning: { type: 'string' },
+      device: { type: 'string' },
+      handoff: { type: 'boolean' },
       'request-id': { type: 'string' },
     },
   })
@@ -66,7 +71,15 @@ async function main() {
   if (!local && !server.startsWith('https:')) throw new Error('Use HTTPS for a remote server.')
   const client = createClient(server)
   if (command === 'status') return client.api('/api/server-info')
-  if (!['groups', 'skills', 'tasks', 'models', 'model', 'tools', 'ask', 'search', 'run'].includes(command)) {
+  if (values.handoff && !values.device) throw new Error('Choose a device for --handoff.')
+  if (values.device !== undefined && (!values.device.trim() || !['ask', 'search'].includes(command))) {
+    throw new Error('Use --device ID with ask or search.')
+  }
+  if (
+    !['devices', 'groups', 'skills', 'tasks', 'models', 'model', 'tools', 'ask', 'search', 'run'].includes(
+      command,
+    )
+  ) {
     throw new Error('Unknown command. Run pnpm vivian --help.')
   }
   if (!input && ['ask', 'search', 'model', 'run'].includes(command))
@@ -97,6 +110,8 @@ async function main() {
   const { api } = createClient(server, token)
   try {
     switch (command) {
+      case 'devices':
+        return await api('/api/devices')
       case 'tools':
         return await api('/api/tools/status')
       case 'run':
@@ -137,7 +152,10 @@ async function main() {
         console.error('Request ID ' + requestId)
         const question =
           command === 'search' ? '请使用 web_search 联网搜索，注明标题与来源网址。检索词：' + input : input
-        return await ask(api, question, requestId)
+        const target = values.device
+          ? { deviceId: values.device.trim(), allowHandoff: !!values.handoff }
+          : undefined
+        return await ask(api, question, requestId, target)
       }
     }
   } finally {

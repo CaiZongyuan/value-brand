@@ -27,6 +27,7 @@ type Props = {
 
 export function chatError(reason: unknown) {
   if (reason instanceof HttpError) {
+    if (reason.message.startsWith('The device ') || reason.message.startsWith('This device ')) return reason.message
     if (!reason.status) return t('请检查网络后重试', 'Check your connection and try again')
     if (reason.status === 413) return t('每个附件最大 8 MiB', 'Each file must be 8 MiB or smaller')
     if (reason.status === 415) return t(reason.message, 'Choose a text file, PDF, PNG, JPEG, GIF or WebP image')
@@ -150,6 +151,7 @@ export function ChatMessage({ message, quote, userId, names, group, client, toas
           {agent ? <Bloom /> : <span className="vb-initial" aria-hidden="true">{Array.from(who)[0]}</span>}
           <strong>{who}</strong>
           {agent && <small>AI</small>}
+          {agent && message.execution && <small>{t('设备任务', 'Device task')}</small>}
           <Timestamp at={message.createdAt} />
         </div>
       )}

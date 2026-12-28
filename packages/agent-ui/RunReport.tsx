@@ -51,6 +51,10 @@ export default function RunReport({ run }: { run: RunInsights }) {
           <strong role="status" data-run={run.status}>{status[run.status]}</strong>
         </div>
         {run.summary && <p>{localizeError(run.summary)}</p>}
+        {run.runtime && <div className="vb-agent-pair">
+          <span>{t('执行位置', 'Execution')}</span>
+          <strong>{{ server: t('服务器', 'Server'), device: t('设备', 'Device'), handoff: t('服务器接续', 'Server handoff') }[run.runtime]}</strong>
+        </div>}
         {run.errorCode && <p className="vb-error">{t('错误代码 ', 'Error code ')}{run.errorCode}</p>}
         <dl className="vb-run-metrics">
           <div><dt>{t('首字耗时', 'First token')}</dt><dd>{duration(run.firstTokenMs)}</dd></div>
