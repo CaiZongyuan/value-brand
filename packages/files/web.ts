@@ -1,5 +1,5 @@
 import { UserError } from '../contracts/server.ts'
-import { publicUrl, requestPublic, type Access } from './network.ts'
+import { checkPublicInput, publicUrl, requestPublic, requestSearch, textResult, type Access } from './network.ts'
 
 async function page(target: URL, access: Access) {
   let url = target
@@ -50,7 +50,8 @@ function plainText(html: string) {
 export async function readWebpage(url: string, access: Access) {
   const pageData = await page(publicUrl(url), access)
   const text = pageData.mime.includes('html') ? plainText(pageData.text) : pageData.text
-  return JSON.stringify({ source: pageData.url, text: text.slice(0, 12000), truncated: text.length > 12000 })
+  if (!text.trim()) throw new UserError('网页没有可读取的正文，请更换公开来源。', 502)
+  return textResult(pageData.url, text, 12000)
 }
 
 function rssField(item: string, name: string) {
@@ -60,23 +61,89 @@ function rssField(item: string, name: string) {
   return decode(item.slice(start + name.length + 2, end).replace(/^<!\[CDATA\[|\]\]>$/g, '').trim())
 }
 
-export async function searchWeb(query: string, access: Access) {
-  const endpoint = new URL('https://www.bing.com/search')
-  endpoint.searchParams.set('format', 'rss')
-  endpoint.searchParams.set('q', query)
-  const { text } = await page(endpoint, access)
-  if (!text.includes('<rss')) throw new UserError('搜索服务未返回可用资料，请稍后重试或提供网址。')
-  const results = []
-  for (const item of text.split('<item>', 21).slice(1)) {
-    const title = plainText(rssField(item, 'title')).slice(0, 180)
-    const snippet = plainText(rssField(item, 'description')).slice(0, 500)
+const sources = { bing: 'Bing', duckduckgo: 'DuckDuckGo' }
+type Provider = keyof typeof sources
+type Result = { title: string; url: string; snippet: string }
+
+export function searchProviders() {
+  const configured = process.env.WEB_SEARCH_PROVIDERS ?? 'bing,duckduckgo'
+  const names = configured.split(',').map(value => value.trim().toLowerCase())
+  return [...new Set(names)].filter((name): name is Provider => Object.hasOwn(sources, name))
+}
+
+function bingResults(text: string): Result[] {
+  if (!text.includes('<rss')) return []
+  return text.split('<item>', 21).slice(1).map(item => ({
+    title: rssField(item, 'title'), url: rssField(item, 'link'), snippet: rssField(item, 'description'),
+  }))
+}
+
+function duckResults(text: string) {
+  const results = new Map<string, Result>()
+  for (const anchor of text.split(/<a\s/i, 200).slice(1)) {
+    const end = anchor.indexOf('>')
+    const close = anchor.indexOf('</a>')
+    if (end < 0 || close < end) continue
+    const attributes = anchor.slice(0, end)
+    const kind = /\bclass=["']result__(a|snippet)["']/i.exec(attributes)?.[1]
+    const href = /\bhref=["']([^"']+)["']/i.exec(attributes)?.[1]
+    if (!kind || !href || !/^(?:https?:)?\/\//i.test(href)) continue
+    const link = URL.parse(decode(href), 'https://duckduckgo.com')
+    if (!link) continue
+    const url = link.hostname === 'duckduckgo.com' && link.pathname === '/l/'
+      ? link.searchParams.get('uddg') : link.href
+    if (!url) continue
+    const content = anchor.slice(end + 1, close)
+    if (kind === 'a') results.set(url, { title: content, url, snippet: '' })
+    const result = results.get(url)
+    if (result && kind === 'snippet') result.snippet = content
+  }
+  return [...results.values()]
+}
+
+function publicResults(items: Result[]) {
+  const results: Result[] = []
+  for (const item of items) {
     try {
-      const url = publicUrl(rssField(item, 'link')).href
-      if (title) results.push({ title, url, snippet })
+      const url = publicUrl(item.url).href
+      const title = plainText(item.title).slice(0, 180)
+      if (!title || results.some(result => result.url === url)) continue
+      const snippet = plainText(item.snippet).slice(0, 500)
+      const result = { title, url, snippet }
+      if (Buffer.byteLength(JSON.stringify([...results, result])) <= 23000) results.push(result)
     } catch {
-      // A malformed or non-public result must not invalidate the other sources.
+      // One malformed or non-public link must not invalidate other sources.
     }
     if (results.length === 5) break
   }
-  return JSON.stringify({ source: 'Bing', results })
+  return results
+}
+
+export async function searchWeb(query: string, access: Access) {
+  checkPublicInput(query)
+  const failures: string[] = []
+  for (const provider of searchProviders()) {
+    access.check()
+    const source = sources[provider]
+    const timeout = AbortSignal.timeout(5000)
+    const signal = AbortSignal.any([access.signal, timeout])
+    try {
+      const response = await requestSearch(provider, query, { signal, check: access.check })
+      if (response.status !== 200) {
+        failures.push(`${source} HTTP ${response.status}`)
+        continue
+      }
+      const text = await response.text()
+      access.check()
+      const results = publicResults(provider === 'bing' ? bingResults(text) : duckResults(text))
+      if (results.length) return JSON.stringify({ source, results, failures: failures.length ? failures : undefined })
+      failures.push(`${source} 无可核对的结果`)
+    } catch (error) {
+      access.check()
+      const reason = error instanceof UserError ? error.message : '连接失败'
+      failures.push(`${source} ${timeout.aborted ? '超时' : reason}`)
+    }
+  }
+  if (!failures.length) throw new UserError('未启用搜索来源，请联系管理员。', 503)
+  throw new UserError(`搜索失败（${failures.join('，')}）。请更换关键词、稍后重试或提供公开网址。`, 502)
 }

@@ -23,6 +23,8 @@ for (const subnet of [
 reserved.addAddress('168.63.129.16') // Azure platform virtual IP
 const globalIPv6 = new BlockList()
 globalIPv6.addSubnet('2000::', 3, 'ipv6')
+const proxyRange = new BlockList()
+proxyRange.addSubnet('198.18.0.0', 15)
 
 function isPublic(address: string) {
   if (isIP(address) === 4) return !reserved.check(address)
@@ -31,10 +33,26 @@ function isPublic(address: string) {
 
 const blocked = () => new UserError('仅支持公开网站的标准地址。', 403)
 
+export function serverSecrets() {
+  const { MODEL_API_KEY, MCP_TOKEN, BETTER_AUTH_SECRET, CENTRIFUGO_API_KEY, CENTRIFUGO_TOKEN_SECRET } = process.env
+  return [MODEL_API_KEY, MCP_TOKEN, BETTER_AUTH_SECRET, CENTRIFUGO_API_KEY, CENTRIFUGO_TOKEN_SECRET]
+}
+
+// Only public keywords and parameters may leave the instance, including on retries and redirects.
+export function checkPublicInput(input: string) {
+  const decoded = new URLSearchParams('v=' + input.replaceAll('&', '%26')).get('v')!
+  if (serverSecrets().some(secret => secret && (input.includes(secret) || decoded.includes(secret)))
+    || /https?:\/\/[^\s/?#]+@/i.test(decoded) || /\bbearer\s+\S+/i.test(decoded)
+    || /\b(?:access[_-]?token|authorization|api[_-]?key|password|token|signature|x-amz-signature|cookie)\s*[:=]\s*\S+/i.test(decoded)) {
+    throw new UserError('请移除凭据或私密参数后再查询。', 403)
+  }
+}
+
 export function publicUrl(input: string, base?: URL) {
   const url = URL.parse(input, base)
   if (!url || url.href.length > 4096 || !['http:', 'https:'].includes(url.protocol)
     || url.port || url.username || url.password) throw blocked()
+  checkPublicInput(url.href)
   const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '')
   if (isIP(host)) {
     if (!isPublic(host)) throw blocked()
@@ -45,7 +63,8 @@ export function publicUrl(input: string, base?: URL) {
   return url
 }
 
-async function resolvePublic(host: string, signal: AbortSignal) {
+async function resolvePublic(host: string, signal: AbortSignal, fixedSearch: boolean) {
+  signal.throwIfAborted()
   const family = isIP(host)
   if (family) return { address: host, family }
   let abort: () => void
@@ -55,7 +74,10 @@ async function resolvePublic(host: string, signal: AbortSignal) {
   })
   try {
     const addresses = await Promise.race([lookup(host, { all: true }), cancelled])
-    if (!addresses.length || addresses.some(({ address }) => !isPublic(address))) throw blocked()
+    if (!addresses.length) throw blocked()
+    if (addresses.every(({ address, family }) => family === 4 && proxyRange.check(address))) {
+      if (!fixedSearch) throw new UserError('DNS 返回代理保留地址，请更换公开来源或检查网络解析。', 403)
+    } else if (addresses.some(({ address }) => !isPublic(address))) throw blocked()
     return addresses[0]
   } finally {
     signal.removeEventListener('abort', abort!)
@@ -65,13 +87,48 @@ async function resolvePublic(host: string, signal: AbortSignal) {
 const maxResponse = 1024 * 1024
 const tooLarge = () => new UserError('资料超过读取上限，请缩小查询范围。', 413)
 
+// Pi limits the serialized tool result to 24,000 UTF-8 bytes, including JSON escaping.
+export function textResult(source: string, text: string, limit: number) {
+  const result = (end: number) => JSON.stringify({ source, text: text.slice(0, end), truncated: text.length > end })
+  let end = Math.min(limit, text.length)
+  while (end > 0 && Buffer.byteLength(result(end)) > 24000) end = Math.floor(end * 0.9)
+  if (/[\ud800-\udbff]/.test(text.charAt(end - 1))) end--
+  return result(end)
+}
+
+type Post = { headers: Headers; body: string }
+
+// The proxy exception is confined to these exact HTTPS GETs. Never connect to a URL from a Location header.
+export async function requestSearch(provider: 'bing' | 'duckduckgo', query: string, access: Access) {
+  checkPublicInput(query)
+  const bing = provider === 'bing'
+  const url = new URL(bing ? 'https://www.bing.com/search?format=rss' : 'https://html.duckduckgo.com/html/')
+  url.searchParams.set('q', query)
+  const response = await send(url, access, true)
+  if (bing && [301, 302, 303, 307, 308].includes(response.status)) {
+    const location = URL.parse(response.headers.get('location') ?? '')
+    const regional = new URL(url)
+    regional.hostname = 'cn.bing.com'
+    if (location && location.origin === regional.origin && location.pathname === regional.pathname
+      && !location.username && !location.password && location.searchParams.toString() === regional.searchParams.toString()) {
+      return send(regional, access, true)
+    }
+  }
+  return response
+}
+
 // Public pages use GET. Only the server-configured model and MCP adapters send JSON.
-export async function requestPublic(target: URL, access: Access, post?: { headers: Headers; body: string }) {
+export async function requestPublic(target: URL, access: Access, post?: Post) {
   const url = publicUrl(target.href)
   if (post && url.protocol !== 'https:') throw blocked()
+  return send(url, access, false, post)
+}
+
+async function send(url: URL, access: Access, fixedSearch: boolean, post?: Post) {
   access.check()
-  const { address, family } = await resolvePublic(url.hostname.replace(/^\[|\]$/g, ''), access.signal)
+  const { address, family } = await resolvePublic(url.hostname.replace(/^\[|\]$/g, ''), access.signal, fixedSearch)
   access.check()
+  access.signal.throwIfAborted()
   const request = url.protocol === 'https:' ? https.request : http.request
   const headers = new Headers(post?.headers)
   headers.set('accept-encoding', 'identity')
@@ -80,7 +137,7 @@ export async function requestPublic(target: URL, access: Access, post?: { header
     const req = request(url, {
       method: post ? 'POST' : 'GET', headers: Object.fromEntries(headers), signal: access.signal,
       // Preserve Host and TLS verification, but never resolve the name again or reuse another socket.
-      agent: false, family,
+      agent: false, family, rejectUnauthorized: true,
       lookup: (_host, _options, callback) => callback(null, address, family),
     }, resolve)
     req.on('error', reject)
@@ -88,6 +145,7 @@ export async function requestPublic(target: URL, access: Access, post?: { header
   })
 
   try {
+    access.check()
     const status = response.statusCode ?? 500
     const headers = new Headers()
     for (const name of ['content-type', 'location', 'mcp-session-id']) {
