@@ -36,7 +36,7 @@ export function authorize(services: Services, run: Run) {
   }
 }
 
-export function contextFor(services: Services, run: Run): AgentContext {
+export function contextFor(services: Services, run: Run, readAttachment?: Run['readAttachment']): AgentContext {
   const modules: AgentContext[] = []
   const personal = personalRun(run)
   if (personal) modules.push(services.personal.context(run))
@@ -44,7 +44,7 @@ export function contextFor(services: Services, run: Run): AgentContext {
   const profile = personal ? services.personal.profile?.(run.requester) : undefined
   const style = profile?.tone && profile.tone !== '温和、简洁' ? '按本人的沟通风格偏好回复。' : '语气温和简洁。'
   if (services.community && services.communityModule) modules.push(services.communityModule.context(run))
-  modules.push(services.files.context(run))
+  modules.push(services.files.context({ ...run, readAttachment }))
   const scope = {
     private: '只在本次授权的私人对话内协助用户。',
     group: '回复面向全群。只使用本群共享信息，涉及私人资料请当事人转到本人私聊。',

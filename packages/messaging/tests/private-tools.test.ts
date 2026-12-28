@@ -147,8 +147,6 @@ it('exposes live group counts and a selected skill through Pi, with neither tool
   })
   const directory = mkdtempDisposableSync(join(import.meta.dirname, '.test-'))
   services.dir = directory.path
-  const agent = createAgent(services)
-  services.respond = agent.respond
   const model = vi.fn<typeof fetch>()
   function reply(content: string, input?: object) {
     const delta = input ? { tool_calls: [{ index: 0, type: 'function', id: 'call-' + content,
@@ -159,11 +157,15 @@ it('exposes live group counts and a selected skill through Pi, with neither tool
     }))
   }
   const prompt = (index: number) => JSON.parse(String(model.mock.calls[index][1]?.body))
+  vi.stubEnv('MODEL_GATEWAY', 'direct')
+  vi.stubEnv('MODEL_CATALOG', '')
   vi.stubEnv('MODEL_PROVIDER', 'openai')
   vi.stubEnv('MODEL_BASE_URL', 'http://127.0.0.1:9999/v1')
   vi.stubEnv('MODEL_ID', 'test')
   vi.stubEnv('MODEL_API_KEY', '')
   vi.stubGlobal('fetch', model)
+  const agent = createAgent(services)
+  services.respond = agent.respond
   try {
     reply('list_my_groups', { view: 'count' })
     reply('personal_skill', skill)

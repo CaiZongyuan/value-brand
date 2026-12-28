@@ -7,6 +7,7 @@ import type { AccountPolicy, AccountReport, ModelAccount, RunInsights } from '..
 import type { ModelGateway, OpenGateway } from '../contracts/gateway.ts'
 import type { Message, User } from '../contracts/index.ts'
 import { type AppEnv, type Run, type Services, type ToolSpec, UserError } from '../contracts/server.ts'
+import { createNotify, mountRealtime } from '../auth/sync.ts'
 import { fixture as messaging } from '../messaging/tests/fixture.ts'
 import { createAgent } from './index.ts'
 
@@ -38,8 +39,9 @@ function setup() {
   const community = vi.fn(({ scope }: Run) => scope === 'ops'
     ? { instructions: '内部标记', tools: [report] }
     : { instructions: '公开标记', tools: [search] })
+  const db = new DatabaseSync(':memory:')
   const services = {
-    db: new DatabaseSync(':memory:'), dir: dir.path, community: true, users: () => [user], chat: { valid },
+    db, notify: createNotify(db), dir: dir.path, community: true, users: () => [user], chat: { valid },
     personal: { context: personal, observe }, communityModule: { context: community },
     files: { context: () => ({ instructions: '附件标记', tools: [] }) },
   } as unknown as Services
@@ -406,6 +408,7 @@ async function api(mode: 'direct' | 'new-api' = 'direct', openGateway?: OpenGate
     if (!(error instanceof UserError)) throw error
     return c.json({ error: error.message }, error.status as 400)
   })
+  mountRealtime(app, services)
   fixture.agent = createAgent(services, app, openGateway)
   async function send<T>(actor: User, path: string, body?: object, status = 200) {
     const result = await app.request(path, { headers: { user: actor.id, 'Content-Type': 'application/json' },
@@ -485,6 +488,31 @@ it('reserves before dispatch, rejects concurrent overspend, and accounts by UTC 
   expect(await reopened.insight('plan:pending')).toEqual(original)
 })
 
+it('publishes committed settings for other sessions once, without notifying unrelated users', async () => {
+  const host = await api()
+  const prefs = { model: 'reason', reasoning: 'low' }
+  await host.send(member, settingsPath, prefs, 403)
+  await host.configure(policy)
+  await host.configure(policy)
+  await host.send(member, settingsPath, prefs)
+  await host.send(member, settingsPath, prefs)
+  const settings = { kind: 'agent', key: 'settings' }
+  expect(await host.send(member, '/api/sync')).toEqual({
+    changes: [{ seq: 1, ...settings }, { seq: 2, ...settings }], cursor: 2, more: false,
+  })
+  expect(await host.send(member, '/api/sync?after=1')).toMatchObject({ changes: [{ seq: 2, ...settings }] })
+  expect(await host.send(peer, '/api/sync')).toMatchObject({ changes: [] })
+  expect(await host.send(user, '/api/sync')).toMatchObject({ changes: [{ kind: 'agent', key: 'model-accounts' }] })
+  const notify = fixture.services.notify
+  fixture.services.notify = (...args) => {
+    notify(...args)
+    throw new UserError('写入中断', 503)
+  }
+  await host.send(member, settingsPath, { model: 'fast', reasoning: 'off' }, 503)
+  expect(await host.send(member, settingsPath)).toMatchObject(prefs)
+  expect(await host.send(member, '/api/sync?after=2')).toMatchObject({ changes: [] })
+})
+
 it('tracks safe tool timings live and halts a second model call when the assignment is revoked', async () => {
   const host = await api()
   let finish!: (value: string) => void
@@ -525,6 +553,56 @@ function gateway() {
     credentials: vi.fn(async () => ({ apiKey: 'gateway-secret', baseUrl: 'https://private-gateway.test/v1' })),
   } satisfies ModelGateway
 }
+
+it.each([
+  { first: 'agent:alice', second: 'agent:events', payer: { kind: 'user', id: 'alice' } },
+  { first: 'agent:events', second: 'agent:alice', payer: { kind: 'community', id: 'community' } },
+])('inherits the budget of $first for $second on a collaboration, including replay', async ({ first, second, payer }) => {
+  const remote = gateway()
+  await api('new-api', () => remote)
+  const chat = messaging()
+  fixture.services.chat = chat.chat
+  chat.services.respond = fixture.agent.respond
+  request.mockImplementation(async () => metered())
+  try {
+    const group = await chat.create({ kind: 'group', delegateId: 'agent:alice', memberIds: ['agent:events'] })
+    const task = { clientRequestId: 'two', text: '安排看展', agentIds: [first, second] }
+    const path = 'conversations/' + group.id + '/collaborations'
+    const sent = await chat.request(chat.alice, path, task)
+    await expect.poll(async () => (await chat.messages(group.id)).map(m => m.status)).toEqual(['sent', 'sent', 'sent'])
+    expect(await chat.request(chat.alice, path, task)).toEqual(sent)
+    expect(remote.credentials.mock.calls).toEqual([[payer, 'fast'], [payer, 'fast']])
+    expect(fixture.services.db.prepare('SELECT subject,totalTokens FROM agent_model_calls ORDER BY id').all())
+      .toEqual([{ subject: payer.id, totalTokens: 30 }, { subject: payer.id, totalTokens: 30 }])
+  } finally {
+    chat.chat.close()
+    chat.db.close()
+  }
+})
+
+it('holds the gateway slot while checking the live Quota floor and releases preflight failures', async () => {
+  vi.stubEnv('NEW_API_MIN_QUOTA', '5')
+  const remote = gateway()
+  const host = await api('new-api', () => remote)
+  await host.configure(policy)
+  remote.balance.mockClear()
+  let resolve!: (quota: number) => void
+  remote.balance.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+  const first = expect(host.ask(personal('first'))).rejects.toMatchObject({ code: 'quota_exhausted' })
+  await vi.waitFor(() => expect(resolve).toBeDefined())
+  await expect(host.ask(personal('second'))).rejects.toMatchObject({ code: 'rate_limited' })
+  expect(remote.balance).toHaveBeenCalledOnce()
+  resolve(1)
+  await first
+  expect(remote.credentials).not.toHaveBeenCalled()
+  expect(request).not.toHaveBeenCalled()
+  expect(fixture.services.db.prepare('SELECT state,reserved FROM agent_model_calls').all())
+    .toEqual([{ state: 'rejected', reserved: 0 }])
+  remote.balance.mockResolvedValueOnce(5)
+  request.mockResolvedValueOnce(metered())
+  await expect(host.ask(personal('after'))).resolves.toBe('私人答案')
+  expect(await host.insight('after')).toMatchObject({ totalTokens: 30 })
+})
 
 it('routes only through the gateway with per-subject credentials and idempotent policy changes', async () => {
   const remote = gateway()

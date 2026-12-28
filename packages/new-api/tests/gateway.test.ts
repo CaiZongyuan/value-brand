@@ -15,6 +15,7 @@ beforeEach(() => {
   vi.stubEnv('MODEL_GATEWAY', 'new-api')
   vi.stubEnv('NEW_API_ADMIN_TOKEN', 'admin-secret')
   vi.stubEnv('NEW_API_URL', origin)
+  vi.stubEnv('NEW_API_MIN_QUOTA', undefined)
   vi.stubEnv('NEW_API_ENCRYPTION_KEY', encryptionKey)
   vi.stubEnv('NEW_API_PREVIOUS_ENCRYPTION_KEY', undefined)
 })
@@ -25,13 +26,14 @@ afterEach(() => {
 })
 
 // Faults occur after the remote side effect. Any second write shows up in the counters.
-function remote() {
+function remote(prefix = '') {
   const user = { username: '', id: 41, status: 1, role: 1, quota: 0 }
   const state = { users: 0, tokens: 0, grants: 0, fault: '', password: '', user }
   let token: object | undefined
   const success = (data?: unknown) => Response.json({ success: true, data })
   const network = vi.fn(async (url: string, options: RequestInit) => {
-    const path = new URL(url).pathname
+    if (!url.startsWith(origin + prefix + '/api/')) throw new Error('unexpected management endpoint')
+    const path = new URL(url).pathname.slice(prefix.length)
     const body = JSON.parse(String(options.body ?? '{}'))
     const auth = new Headers(options.headers).get('authorization')
     const expected = path === '/api/user/login' ? null : path.startsWith('/api/token/') ? 'Bearer private-session' : 'Bearer admin-secret'
@@ -79,6 +81,23 @@ it.each(['direct', 'mock', undefined])('keeps %s independent of gateway setup', 
   await expect(gateway.credentials(subject, 'm')).rejects.toMatchObject({ status: 503 })
   expect(db.prepare('SELECT name FROM sqlite_schema').all()).toEqual([])
   expect(network).not.toHaveBeenCalled()
+})
+
+it('uses one proxy prefix for management and model credentials and checks Quota once', async () => {
+  vi.stubEnv('NEW_API_URL', origin + '/tenant/gateway/v1/')
+  vi.stubEnv('NEW_API_MIN_QUOTA', '5')
+  const { state, network } = remote('/tenant/gateway')
+  const gateway = openNewApi(db)
+  await gateway.configure(subject, policy)
+  network.mockClear()
+  expect(await gateway.prepareCall!(subject, 'm', 31)).toBeNull()
+  expect(network).toHaveBeenCalledOnce()
+  expect(network.mock.calls[0][0]).toBe(origin + '/tenant/gateway/api/user/41')
+  expect(await gateway.credentials(subject, 'm')).toEqual({ apiKey: 'sk-' + key, baseUrl: origin + '/tenant/gateway/v1' })
+  state.user.quota = 1
+  await expect(gateway.credentials(subject, 'm')).rejects.toThrow('额度不足')
+  expect(await gateway.prepareCall!(subject, 'm', 1)).toBeNull()
+  expect(await gateway.balance(subject)).toBe(1)
 })
 
 it.each(['/api/user/', '/api/token/'])('reconciles a lost %s response without duplicating accounts or keys', async path => {

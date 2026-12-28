@@ -18,6 +18,12 @@ type Job = {
 type Collaboration = { rootId: string; summaryId: string }
 type Task = { clientRequestId: string; agentIds: [string, string]; text: string }
 
+declare module '../contracts/server.ts' {
+  interface Run {
+    collaborationRootId?: string
+  }
+}
+
 function failure(error: unknown) {
   if (error instanceof UserError) return error.message
   if (error instanceof Error && error.name === 'TimeoutError') return '模型响应超时，请重试。'
@@ -166,7 +172,8 @@ export function createRuns(store: Store) {
         work.agentId !== run.agent.id || work.requesterId !== run.requester.id ||
         work.sourceId !== run.source.id || work.audienceVersion !== run.audienceVersion) return false
     const access = permitted(work)
-    return !!access && access.user.role === run.requester.role && run.scope === scope(access.room)
+    return !!access && access.user.role === run.requester.role && run.scope === scope(access.room) &&
+      run.collaborationRootId === access.chain?.rootId
   }
 
   function scope(room: Room): Run['scope'] {
@@ -243,6 +250,7 @@ export function createRuns(store: Store) {
     return {
       id: work.id, conversationId: work.roomId, requester: { ...access.user },
       source: chain ? taskInput(source, chain, work, sharedFrom) : source,
+      ...(chain && { collaborationRootId: chain.rootId }),
       agent: store.participant(work.agentId), scope: scope(room), history: messages,
       audienceVersion: work.audienceVersion,
     }

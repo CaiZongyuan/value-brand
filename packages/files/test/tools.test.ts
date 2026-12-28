@@ -2,8 +2,11 @@ import { EventEmitter } from 'node:events'
 import type { RequestOptions } from 'node:https'
 import { Readable } from 'node:stream'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createInsights } from '../../agent/insights.ts'
+import type { Attachment } from '../../contracts/index.ts'
 import { UserError } from '../../contracts/server.ts'
-import { fixture, run } from './app.ts'
+import { createAccounts } from '../../model-gateway/accounts.ts'
+import { alice, bob, fixture, run } from './app.ts'
 
 const { lookup, request } = vi.hoisted(() => ({ lookup: vi.fn(), request: vi.fn() }))
 vi.mock('node:dns/promises', () => ({ lookup }))
@@ -28,6 +31,8 @@ beforeEach(() => {
   vi.stubEnv('MCP_TOOLS', undefined)
   vi.stubEnv('MCP_TOKEN', 'synthetic-mcp-token')
   vi.stubEnv('MODEL_API_KEY', 'synthetic-model-key')
+  vi.stubEnv('MODEL_GATEWAY', 'direct')
+  vi.stubEnv('MODEL_CATALOG', '')
   vi.stubEnv('MODEL_BASE_URL', 'https://models.example.com/v1')
   vi.stubEnv('MODEL_ID', 'vision')
   vi.stubEnv('MODEL_PROVIDER', 'openai')
@@ -268,7 +273,14 @@ it('cancels DNS promptly and suppresses provider errors containing credentials',
   await expect(read(input)).rejects.toMatchObject({ status: 502, message: expect.not.stringContaining('synthetic-model-key') })
 })
 
-it('downloads the original image and passes just the selected media to the configured model', async () => {
+function mediaRun(file: Attachment) {
+  const current = { ...run([file]), id: crypto.randomUUID() }
+  const accounts = createAccounts({ ...f.services, users: () => [alice, bob], notify: vi.fn() })
+  const insight = createInsights(f.services, accounts)(current)
+  return { ...current, readAttachment: insight.readAttachment }
+}
+
+it('downloads the original image and meters just the selected media once per run', async () => {
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')
   const image = await (await f.upload('车票.png', png)).json()
   const download = await f.get('/api/files/' + image.id)
@@ -277,9 +289,10 @@ it('downloads the original image and passes just the selected media to the confi
   const posted: string[] = []
   respond = (_url, _options, body) => {
     posted.push(body!)
-    return reply(JSON.stringify({ choices: [{ message: { content: '车票 synthetic-model-key' } }] }))
+    return reply(JSON.stringify({ choices: [{ message: { content: '车票 synthetic-model-key' } }],
+      usage: { prompt_tokens: 51, completion_tokens: 4, prompt_tokens_details: { cached_tokens: 10 } } }))
   }
-  const read = f.use('read_attachment', run([image]))
+  const read = f.use('read_attachment', mediaRun(image))
   const output = await read({ id: image.id })
   expect(output).toContain('车票')
   expect(output).not.toContain('synthetic-model-key')
@@ -287,18 +300,59 @@ it('downloads the original image and passes just the selected media to the confi
   expect(posted[0]).toContain('data:image/png;base64,' + png.toString('base64'))
   expect(posted[0]).not.toContain('请安排行程')
   expect(posted[0]).not.toContain('synthetic-model-key')
+  expect(await read({ id: image.id, offset: 1 })).toContain('票')
+  expect(request).toHaveBeenCalledOnce()
   vi.stubEnv('MODEL_PROVIDER', 'anthropic')
   const pdf = await (await f.upload('行程.pdf', '%PDF-1.7\n')).json()
   respond = (_url, _options, body) => {
     posted.push(body!)
-    return reply(JSON.stringify({ content: [{ type: 'text', text: '周日出发' }] }))
+    return reply(JSON.stringify({ content: [{ type: 'text', text: '周日出发' }],
+      usage: { input_tokens: 20, output_tokens: 3, cache_read_input_tokens: 8, cache_creation_input_tokens: 4 } }))
   }
-  expect(await f.use('read_attachment', run([pdf]))({ id: pdf.id })).toContain('周日出发')
+  expect(await f.use('read_attachment', mediaRun(pdf))({ id: pdf.id })).toContain('周日出发')
   expect(JSON.parse(posted[1]).messages[0].content[0].type).toBe('document')
   expect(request.mock.calls[1][0].href).toBe('https://models.example.com/v1/messages')
+  expect(f.db.prepare('SELECT subject,state,inputTokens,totalTokens FROM agent_model_calls ORDER BY id').all()).toEqual([
+    { subject: alice.id, state: 'settled', inputTokens: 51, totalTokens: 55 },
+    { subject: alice.id, state: 'settled', inputTokens: 32, totalTokens: 35 },
+  ])
   vi.stubEnv('MODEL_BASE_URL', 'https://127.0.0.1/v1')
-  await expect(read({ id: image.id })).rejects.toThrow(UserError)
+  await expect(f.use('read_attachment', mediaRun(image))({ id: image.id })).rejects.toThrow(UserError)
   expect(request).toHaveBeenCalledTimes(2)
+})
+
+it.each(['new-api', 'mock'])('never sends binary attachments to direct credentials in %s mode', async mode => {
+  vi.stubEnv('MODEL_GATEWAY', mode)
+  const pdf = await (await f.upload('行程.pdf', '%PDF-1.7\n')).json()
+  await expect(f.use('read_attachment', run([pdf]))({ id: pdf.id })).rejects.toThrow('未获')
+  await expect(f.use('read_attachment', mediaRun(pdf))({ id: pdf.id })).rejects.toThrow('暂不支持')
+  expect(lookup).not.toHaveBeenCalled()
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('honors assignment and revocation and holds the input window for unreported visual usage', async () => {
+  vi.stubEnv('MODEL_CATALOG', JSON.stringify([{ id: 'vision' }, { id: 'assigned', contextWindow: 4096, maxTokens: 800 }]))
+  const pdf = await (await f.upload('行程.pdf', '%PDF-1.7\n')).json()
+  const policy = { enabled: true, version: 1, allowedModels: ['assigned'], monthlyTokens: 4200 }
+  const setPolicy = (change: object) => f.db.prepare('INSERT OR REPLACE INTO agent_policies VALUES(?,?)')
+    .run(alice.id, JSON.stringify({ ...policy, ...change }))
+  const old = mediaRun(pdf)
+  setPolicy({ monthlyTokens: 0 })
+  await expect(f.use('read_attachment', old)({ id: pdf.id })).rejects.toThrow('无权')
+  await expect(f.use('read_attachment', mediaRun(pdf))({ id: pdf.id })).rejects.toThrow('Token 不足')
+  expect(request).not.toHaveBeenCalled()
+  setPolicy({})
+  let posted: string | undefined
+  respond = (_url, _options, body) => {
+    posted = body
+    return reply(JSON.stringify({ choices: [{ message: { content: '可读内容' } }] }))
+  }
+  await f.use('read_attachment', mediaRun(pdf))({ id: pdf.id })
+  expect(JSON.parse(posted!)).toMatchObject({ model: 'assigned', max_tokens: 104 })
+  expect(f.db.prepare('SELECT state,reserved,totalTokens FROM agent_model_calls').get())
+    .toEqual({ state: 'unknown', reserved: 4200, totalTokens: null })
+  await expect(f.use('read_attachment', mediaRun(pdf))({ id: pdf.id })).rejects.toThrow('Token 不足')
+  expect(request).toHaveBeenCalledOnce()
 })
 
 it('checks the MCP allowlist and read-only annotation on real SDK calls, and redacts echoed tokens', async () => {
