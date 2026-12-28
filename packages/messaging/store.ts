@@ -22,12 +22,16 @@ type StoredMessage = Omit<Message, 'sender' | 'attachments' | 'mentions' | 'runI
   runId: string | null
   replyTo: string | null
   toolSteps: string
+  deviceId: string | null
+  allowHandoff: number | null
 }
 
-const selectMessage = `SELECT m.*, (
+// Source and regenerated replies share the target locked by the original send.
+const selectMessage = `SELECT m.*, target.deviceId, target.allowHandoff, (
   SELECT json_group_array(json_object('name',s.name,'status',s.status) ORDER BY s.rowid)
   FROM chat_tool_steps s WHERE s.runId=m.runId
-) AS toolSteps FROM chat_messages m`
+) AS toolSteps FROM chat_messages m LEFT JOIN chat_execution target
+  ON target.sourceId=CASE WHEN m.runId IS NULL THEN m.id ELSE m.replyTo END`
 
 function decode(row: StoredMessage): Message {
   const attachments = JSON.parse(row.attachments)
@@ -36,6 +40,7 @@ function decode(row: StoredMessage): Message {
     createdAt: row.createdAt, text: row.runId ? replyBody(row.text) : row.text, status: row.status,
     sender: JSON.parse(row.sender), mentions: JSON.parse(row.mentions),
     ...(row.runId && { runId: row.runId }),
+    ...(row.deviceId && { execution: { deviceId: row.deviceId, allowHandoff: !!row.allowHandoff } }),
     ...(row.replyTo && { replyTo: row.replyTo }),
     ...(attachments.length && { attachments }),
     ...(row.toolSteps !== '[]' && { toolSteps: JSON.parse(row.toolSteps) }),
@@ -78,6 +83,9 @@ export class Store {
         text TEXT NOT NULL, status TEXT NOT NULL, mentions TEXT NOT NULL, attachments TEXT NOT NULL,
         replyTo TEXT REFERENCES chat_messages, runId TEXT UNIQUE, clientId TEXT, fingerprint TEXT,
         UNIQUE(conversationId,seq), UNIQUE(conversationId,senderId,clientId)
+      );
+      CREATE TABLE IF NOT EXISTS chat_execution (
+        sourceId TEXT PRIMARY KEY REFERENCES chat_messages, deviceId TEXT NOT NULL, allowHandoff INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS attachment_access (
         attachment_id TEXT, user_id TEXT, room_id TEXT, PRIMARY KEY(attachment_id,user_id,room_id)
@@ -215,6 +223,10 @@ export class Store {
         options.runId ? 'streaming' : 'sent', JSON.stringify(draft.mentions ?? []),
         JSON.stringify(draft.attachments ?? []), draft.replyTo ?? null, options.runId ?? null,
         options.clientId ?? null, options.fingerprint ?? null)
+    if (draft.execution) {
+      this.db.prepare('INSERT INTO chat_execution (sourceId,deviceId,allowHandoff) VALUES (?,?,?)')
+        .run(id, draft.execution.deviceId, Number(draft.execution.allowHandoff))
+    }
     for (const attachment of draft.attachments ?? []) {
       this.db.prepare(`INSERT OR IGNORE INTO attachment_access(attachment_id,user_id,room_id)
         SELECT ?,participantId,roomId FROM chat_members WHERE roomId=? AND kind='human' AND endSeq IS NULL`)
