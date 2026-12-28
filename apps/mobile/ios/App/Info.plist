@@ -25,7 +25,7 @@
     <key>NSHealthShareUsageDescription</key>
     <string>在本机预览今天的步数、步行和跑步距离与睡眠时长。由你确认要分享给私人助手的内容。</string>
     <key>NSCalendarsFullAccessUsageDescription</key>
-    <string>把你确认的日程写入 Vivian 本机日历，并在重试时核对已有日程，避免重复添加。</string>
+    <string>在本机预览你所选日期的忙碌时段。你也可以确认将日程写入 Vivian 本机日历，重试时会核对已有日程以避免重复添加。</string>
     <key>NSCameraUsageDescription</key>
     <string>拍摄你要添加到对话的照片。</string>
     <key>NSMicrophoneUsageDescription</key>
