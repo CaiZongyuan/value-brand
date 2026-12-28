@@ -1,11 +1,10 @@
 import { useState } from 'react'
 import type { ViewProps } from '../../packages/contracts/index.ts'
 import { Button } from '../../packages/ui/controls'
-import { getLocale, t } from '../../packages/ui/i18n'
-import { Plus, RefreshCw } from '../../packages/ui/icons'
-import type { AssistantOverview, AssistantTemplate, ModelUsage } from './model.ts'
+import { t } from '../../packages/ui/i18n'
+import { Plus } from '../../packages/ui/icons'
+import type { AssistantOverview, AssistantTemplate } from './model.ts'
 import { Choice, Loading, LongText, SaveForm, TextField, usePage } from './controls.tsx'
-import { number } from './labels.tsx'
 
 function scopeLabel(scope: AssistantTemplate['scope']) {
   return { default: t('社群默认', 'Community defaults'), group: t('分组模板', 'Group template'), user: t('个人配置', 'Individual settings') }[scope]
@@ -107,45 +106,4 @@ export function Assistants({ view }: { view: ViewProps }) {
     {(['default', 'group', 'user'] as const).map(scope => <TemplateSection key={scope} view={view} scope={scope}
       items={data.filter(item => item.template.scope === scope)} />)}
   </div>
-}
-
-export function Usage({ view }: { view: ViewProps }) {
-  const { data, error, retry } = usePage<ModelUsage[]>(view, '/api/community/admin/usage')
-  if (!data) return <Loading error={error} retry={retry} />
-  const total = (field: 'succeeded' | 'failed' | 'stopped') => number(data.reduce((sum, row) => sum + row[field], 0))
-  const success = t('成功', 'Succeeded')
-  const failed = t('失败', 'Failed')
-  const stopped = t('已停止', 'Stopped')
-  const locale = getLocale()
-  return <>
-    {error && <Loading error={error} retry={retry} />}
-    <div className="cm-between">
-      <h2>{t('最近 30 天', 'Last 30 days')}</h2>
-      <Button onClick={view.refresh}><RefreshCw size={16} aria-hidden="true" />{t('刷新用量', 'Refresh usage')}</Button>
-    </div>
-    {!data.length ? <p className="cm-meta">{t('此期间暂无已结束的助手运行。', 'No completed runs in this period.')}</p> : <>
-      <dl className="cm-summary">
-        <div><dt>{success}</dt><dd>{total('succeeded')}</dd></div>
-        <div><dt>{failed}</dt><dd>{total('failed')}</dd></div>
-        <div><dt>{stopped}</dt><dd>{total('stopped')}</dd></div>
-      </dl>
-      {data.map(row => <article className="cm-line" key={row.model}>
-        <div className="cm-between">
-          <h3>{row.model || t('未载入模型', 'No model loaded')}</h3>
-          <span className="cm-meta">{success} {number(row.succeeded)} · {failed} {number(row.failed)} · {stopped} {number(row.stopped)}</span>
-        </div>
-        <dl className="cm-usage">
-          <div><dt>{t('输入令牌', 'Input tokens')}</dt><dd>{row.inputTokens?.toLocaleString(locale)}</dd></div>
-          <div><dt>{t('输出令牌', 'Output tokens')}</dt><dd>{row.outputTokens?.toLocaleString(locale)}</dd></div>
-          <div><dt>{t('令牌总量', 'Total tokens')}</dt><dd>{row.totalTokens?.toLocaleString(locale)}</dd></div>
-          <div><dt>{t('费用（美元）', 'Cost (USD)')}</dt><dd>{row.cost?.toLocaleString(locale, { maximumFractionDigits: 12 })}</dd></div>
-        </dl>
-        {row.metered < row.succeeded + row.failed + row.stopped && <p className="cm-meta">{t(
-          '仅 ' + number(row.metered) + ' 次运行返回了令牌用量。', 'Runs reporting token usage · ' + number(row.metered),
-        )}</p>}
-      </article>)}
-      <p className="cm-footnote">{t('来源 · Pi 运行记录。按运行编号去重，合计各轮模型用量，输入含缓存。未知用量或费用留空。',
-        'Source · Pi run logs. Usage is summed across turns and deduplicated by run ID. Input includes cached tokens. Unknown usage and costs are left blank.')}</p>
-    </>}
-  </>
 }

@@ -9,7 +9,9 @@ import type { Entry, Member, Ticket, Workspace } from './model.ts'
 import { dateLabel, errorMessage, number, statusLabel } from './labels.tsx'
 import { CheckOption, Choice, Loading, LongText, Modal, Quantity, SaveForm, TextField, chat, uid, usePage } from './controls.tsx'
 import { SharedContent } from './handoff.tsx'
-import { Assistants, Usage } from './operations.tsx'
+import { Assistants } from './operations.tsx'
+import { Requests, Usage } from './statistics.tsx'
+import { ModelAccounts } from './ModelAccounts.tsx'
 import { Analysis } from './analysis.tsx'
 
 function Review({ view, ticket, close }: { view: ViewProps; ticket: Ticket; close: () => void }) {
@@ -229,13 +231,17 @@ export function Admin({ view }: { view: ViewProps }) {
         <TabsTab value="members">{t('会员管理', 'Members')}</TabsTab>
         <TabsTab value="content">{t('内容配置', 'Content')}</TabsTab>
         <TabsTab value="assistants">{t('助手配置', 'Assistants')}</TabsTab>
+        <TabsTab value="accounts">{t('模型账户', 'Model accounts')}</TabsTab>
         <TabsTab value="usage">{t('运行与用量', 'Runs & usage')}</TabsTab>
       </TabsList>
       <TabsPanel value="analysis"><Analysis view={view} report={data.report} month={month} setMonth={setMonth} failed={!!error} /></TabsPanel>
-      <TabsPanel value="inbox"><Inbox view={view} tickets={data.tickets} /></TabsPanel>
+      <TabsPanel value="inbox">
+        <Requests view={view} tickets={data.tickets}>{tickets => <Inbox view={view} tickets={tickets} />}</Requests>
+      </TabsPanel>
       <TabsPanel value="members"><Members view={view} data={data} /></TabsPanel>
       <TabsPanel value="content"><Content view={view} data={data} /></TabsPanel>
       <TabsPanel value="assistants"><Assistants view={view} /></TabsPanel>
+      <TabsPanel value="accounts"><ModelAccounts view={view} /></TabsPanel>
       <TabsPanel value="usage"><Usage view={view} /></TabsPanel>
     </Tabs>
   </>

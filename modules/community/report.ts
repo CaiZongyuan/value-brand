@@ -1,7 +1,37 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { UserError } from '../../packages/contracts/server.ts'
-import { monthStart, previousMonth } from './database.ts'
-import { timeZone, type Attendance, type Evidence, type Report } from './model.ts'
+import { localTime, monthStart, previousMonth } from './database.ts'
+import { timeZone, type Attendance, type Evidence, type Report, type ReportWindow, type RequestSummary } from './model.ts'
+
+export const dayMs = 86400000
+
+export function reportWindow(days = '30'): ReportWindow {
+  if (!['7', '30', '90'].includes(days)) throw new UserError('请求数据格式有误')
+  const until = Date.now()
+  const today = Date.parse(localTime(until).slice(0, 10) + 'T00:00:00+08:00')
+  return { days: Number(days), from: today - (Number(days) - 1) * dayMs, until, timeZone }
+}
+
+export function requestSummary(db: DatabaseSync, advisorId: string, days = 'all'): RequestSummary {
+  const range: ReportWindow = days === 'all' ? { days: 0, from: 0, until: Date.now(), timeZone } : reportWindow(days)
+  const row = db.prepare(`WITH assigned AS (
+      SELECT status, createdAt, (SELECT min(sentAt) FROM community_replies WHERE requestId=t.id) AS firstReply
+      FROM community_requests t WHERE advisorId=? AND roomId IS NOT NULL AND createdAt BETWEEN ? AND ?
+    ), times AS (
+      SELECT status, createdAt, CASE WHEN firstReply BETWEEN createdAt AND ? THEN firstReply-createdAt END AS delay
+      FROM assigned
+    )
+    SELECT count(*) AS total, count(*) FILTER (WHERE status='待接手') AS pending,
+      count(*) FILTER (WHERE status='跟进中') AS active, count(*) FILTER (WHERE status='已办结') AS resolved,
+      min(createdAt) FILTER (WHERE status='待接手') AS oldestPending,
+      count(delay) AS replied, avg(delay) AS meanReplyMs
+    FROM times`).get(advisorId, range.from, range.until, range.until)!
+  return {
+    ...range, total: Number(row.total), replied: Number(row.replied),
+    counts: { 待接手: Number(row.pending), 跟进中: Number(row.active), 已办结: Number(row.resolved) },
+    oldestPending: row.oldestPending as number | null, meanReplyMs: row.meanReplyMs as number | null,
+  }
+}
 
 export function attendanceReport(db: DatabaseSync, month = previousMonth()): Report {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new UserError('统计月份请使用 YYYY-MM 格式。')

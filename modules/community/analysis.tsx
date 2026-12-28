@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Meter, MeterIndicator, MeterTrack, MeterValue } from '@ui-sdk/react/meter'
 import type { ViewProps } from '../../packages/contracts/index.ts'
 import { Button, Input } from '../../packages/ui/controls'
 import { getLocale, t } from '../../packages/ui/i18n'
@@ -21,7 +22,10 @@ function Categories({ report, view }: { report: Report; view: ViewProps }) {
         <td data-label={registrations}>{number(item.registrations)}</td>
         <td data-label={attendance}>{item.checkedIn === null ? t('缺失', 'Missing') : number(item.checkedIn)}</td>
         <td data-label={rate} className={report.lowest.includes(item.category) ? 'cm-accent' : undefined}>
-          {item.rate === null ? quality[item.quality] : percentage(item.rate)}
+          {item.rate === null ? quality[item.quality] :
+            <Meter value={item.rate} max={1} format={percentage} className="cm-rate" aria-label={item.category + ' · ' + rate}>
+              <MeterTrack className="cm-bar"><MeterIndicator /></MeterTrack><MeterValue />
+            </Meter>}
         </td>
       </tr>)}</tbody>
     </table>

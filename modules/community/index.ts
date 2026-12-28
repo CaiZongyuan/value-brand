@@ -4,10 +4,10 @@ import { UserError, type App, type AppEnv, type Community, type Services } from 
 import type { ServicesPage, Workspace } from './model.ts'
 import { initialize, memberFor, person, requireChange, reserve, upcoming, visibleEntries, write } from './database.ts'
 import { handoffSchema, sendReply, submit, tickets, updateTicket } from './requests.ts'
-import { attendanceReport } from './report.ts'
+import { attendanceReport, requestSummary } from './report.ts'
 import { agentContext } from './context.ts'
 import { assistantTemplates, saveTemplate, templateSchema } from './assistants.ts'
-import { recordUsage, usageReport } from './usage.ts'
+import { recordUsage, usageReport, usageTrends } from './usage.ts'
 
 const version = z.int().nonnegative()
 const shortText = z.string().trim().min(1).max(80)
@@ -88,6 +88,14 @@ export function createCommunity(app: App, services: Services): Community {
   app.get('/api/community/admin/usage', c => {
     current(c, true)
     return c.json(usageReport(db))
+  })
+  app.get('/api/community/admin/usage/trends', c => {
+    current(c, true)
+    return c.json(usageTrends(db, c.req.query('days')))
+  })
+  app.get('/api/community/admin/requests/summary', c => {
+    const advisor = current(c, true)
+    return c.json(requestSummary(db, advisor.id, c.req.query('days')))
   })
   app.post('/api/community/admin/members/:id', async c => {
     const input = await read(c, z.strictObject({ groupName: z.string().trim().min(1).max(40), advisorId: z.string(), version }))

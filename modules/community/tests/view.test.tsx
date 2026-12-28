@@ -3,9 +3,11 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import type { AccountPolicy, AccountReport, ModelAccount } from '../../../packages/contracts/agent.ts'
 import type { Api, Message, ViewProps } from '../../../packages/contracts/index.ts'
 import { setLocale } from '../../../packages/ui/i18n'
 import CommunityView, { Handoff } from '../view.tsx'
+import { ModelAccounts } from '../ModelAccounts.tsx'
 import { attachment, fixture } from './fixture.ts'
 
 Object.assign(globalThis, { __UI_SDK_STRICT__: true })
@@ -126,6 +128,8 @@ test('管理面板报表、草稿预览与真人修改后发送', async () => {
   expect(screen.getByText('数据不完整')).toBeTruthy()
   expect(screen.getByText('不适用')).toBeTruthy()
   expect(screen.getByText('到场率最低 · 沙龙 60%')).toBeTruthy()
+  expect(screen.getAllByRole('meter')).toHaveLength(2)
+  expect(screen.getByRole('meter', { name: '展览 · 到场率' }).getAttribute('aria-valuetext')).toBe('80%')
   controls('运营助手', '管理面板', '统计月份')
   await step('管理面板', 'setValue', '服务请求')
   await user.click(await screen.findByRole('button', { name: '审阅草稿' }))
@@ -213,6 +217,173 @@ test('键盘进入运行与用量，按模型显示已返回的令牌，未知�
   expect(await screen.findByText('openai/test')).toBeTruthy()
   expect(screen.getByText('令牌总量').nextElementSibling?.textContent).toBe('20')
   expect(screen.getByText('费用（美元）').nextElementSibling?.textContent).toBe('')
+  controls('运行统计时段')
+  await step('运行统计时段', 'setValue', '7 天')
+  const trend = await screen.findByRole('table', { name: '运行与 Token 趋势' })
+  expect(trend.querySelectorAll('tbody tr')).toHaveLength(7)
+  expect(trend.querySelector('tbody tr:last-child')?.textContent).toContain('20')
+})
+
+test('按工单状态与时段筛选可处理列表，显示首响的有效样本', async () => {
+  const view = props('lin')
+  const input = { advisorId: 'lin', confirmed: true, quotes: [], attachments: [] }
+  await env.request('an', '/requests', { ...input, id: 'request-one-0001', summary: '三人看展' })
+  await env.request('an', '/requests', { ...input, id: 'request-two-0002', summary: '两人茶会' })
+  await env.request('lin', '/admin/requests/request-two-0002/reply', { text: '收到', version: 1, confirmed: true })
+  render(<CommunityView {...view} section="admin" />)
+  await screen.findByRole('table')
+  await step('管理面板', 'setValue', '服务请求')
+  await screen.findByText('已记录 1 / 2 件', { exact: false })
+  controls('请求统计时段', '筛选请求 · 待接手', '筛选请求 · 跟进中', '筛选请求 · 已办结')
+  await step('请求统计时段', 'setValue', '30 天')
+  await screen.findByText('已记录 1 / 2 件', { exact: false })
+  await step('筛选请求 · 待接手')
+  expect(screen.getByText('三人看展')).toBeTruthy()
+  expect(screen.queryByText('两人茶会')).toBeNull()
+  await step('筛选请求 · 已办结')
+  expect(screen.getByText('筛选范围内暂无请求。')).toBeTruthy()
+  await step('查看全部状态')
+  expect(screen.getByText('两人茶会')).toBeTruthy()
+})
+
+function modelView(mode: AccountReport['mode'] = 'new-api') {
+  const view = props('lin')
+  const base = { enabled: true, allowedModels: ['a'], version: 3, usedTokens: 2, monthlyTokens: 100, remainingQuota: null }
+  const report: AccountReport = {
+    mode, period: '2027-01', models: ['a', 'b'].map(id => ({ id, label: id.toUpperCase(), levels: ['off'], contextWindow: 1000 })),
+    accounts: [
+      { ...base, id: 'user:lin', kind: 'user', name: '林顾问', role: 'admin' },
+      { ...base, id: 'user:an', kind: 'user', name: '安然', role: 'user', monthlyTokens: null },
+      { ...base, id: 'community', kind: 'community', name: '公共助手', remainingQuota: 0 },
+      { ...base, id: 'operations', kind: 'operations', name: '运营助手', monthlyTokens: 0 },
+    ],
+  }
+  const save = vi.fn(async (id: string, update: AccountPolicy): Promise<ModelAccount> => {
+    const account = report.accounts.find(row => row.id === id)!
+    return { ...account, ...update, version: update.version + 1 }
+  })
+  const read = vi.fn(() => structuredClone(report))
+  const communityApi = view.api
+  view.api = async <T,>(path: string, init?: RequestInit) => {
+    if (path === '/api/admin/model-accounts') return read() as T
+    if (path.startsWith('/api/admin/model-accounts/') && init?.method === 'POST') {
+      return await save(decodeURIComponent(path.split('/').at(-1)!), JSON.parse(String(init.body))) as T
+    }
+    return communityApi<T>(path, init)
+  }
+  return { view, report, save, read }
+}
+
+test('管理员个人模型、启停、零月限额及负额度经二次核对并确认，双击只提交一次', async () => {
+  const { view, save } = modelView()
+  const user = userEvent.setup()
+  render(<CommunityView {...view} section="admin" />)
+  await screen.findByRole('table')
+  await step('管理面板', 'setValue', '模型账户')
+  await screen.findByText('个人 · 管理员 · user:lin')
+  expect(screen.getAllByText('网关余额 · 待核对')).toHaveLength(3)
+  expect(screen.getByText('网关余额 · 0 Quota')).toBeTruthy()
+  controls('刷新账户', '搜索账户名称、编号或类型', '配置账户 · 安然 · user:an', '配置账户 · 公共助手 · community', '配置账户 · 运营助手 · operations')
+  const trigger = screen.getByRole('button', { name: '配置账户 · 林顾问 · user:lin' })
+  await user.click(trigger)
+  controls('启用模型访问', 'A · a', 'B · b', '每月 Token 限额', '调整网关额度（Quota）', '核对变更')
+  for (const name of ['启用模型访问', 'A · a', 'B · b']) {
+    screen.getByRole('checkbox', { name }).focus()
+    await user.keyboard(' ')
+  }
+  await step('每月 Token 限额', 'setValue', '-1')
+  expect(screen.getByText('请输入非负整数。')).toBeTruthy()
+  await step('每月 Token 限额', 'setValue', '0')
+  await step('调整网关额度（Quota）', 'setValue', '2.5')
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '核对变更' }).disabled).toBe(true)
+  await step('调整网关额度（Quota）', 'setValue', '-20')
+  await step('核对变更')
+  expect(screen.getByText('已启用 → 已停用')).toBeTruthy()
+  expect(screen.getByText('a → b')).toBeTruthy()
+  await step('返回修改')
+  expect(screen.getByDisplayValue('-20')).toBeTruthy()
+  await step('核对变更')
+  controls('确认应用配置')
+  expect((await agent.act({ steps: [{ ref: '确认应用配置', action: 'press', args: [] }] })).ok).toBe(false)
+  expect(save).not.toHaveBeenCalled()
+  approve = true
+  let complete!: (account: ModelAccount) => void
+  save.mockImplementationOnce(() => new Promise(resolve => { complete = resolve }))
+  const saving = step('确认应用配置')
+  await user.click(await screen.findByRole('button', { name: '提交中…' }))
+  expect(save).toHaveBeenCalledTimes(1)
+  expect(save).toHaveBeenCalledWith('user:lin', {
+    enabled: false, allowedModels: ['b'], version: 3, monthlyTokens: 0, quotaDelta: -20, operationId: expect.any(String),
+  })
+  complete({ id: 'user:lin', name: '林顾问', kind: 'user', enabled: false, allowedModels: ['b'],
+    monthlyTokens: 0, usedTokens: 2, remainingQuota: null, version: 4 })
+  await saving
+  await waitFor(() => expect(view.refresh).toHaveBeenCalledTimes(1))
+  await waitFor(() => expect(document.activeElement).toBe(trigger))
+})
+
+test('空白模板拒绝普通成员，直连与模拟模式隐藏 Quota，过期版本无法确认', async () => {
+  const { view, save, read, report } = modelView('direct')
+  view.community = false
+  setLocale('en')
+  const { rerender } = render(<ModelAccounts view={{ ...view, user: env.getUser('an') }} />)
+  expect(read).not.toHaveBeenCalled()
+  rerender(<ModelAccounts view={view} />)
+  await screen.findByText('Direct · 2027-01 · Monthly tokens used / limit')
+  await step('Search by account, ID or type', 'setValue', 'community')
+  expect(screen.queryByText('安然')).toBeNull()
+  await step('Configure account · 公共助手 · community')
+  expect(screen.queryByText(/quota|balance/i)).toBeNull()
+  await step('Monthly token limit', 'setValue', '')
+  await step('Review changes')
+  expect(screen.getByText('100 → Unlimited')).toBeTruthy()
+  report.accounts[2].version++
+  report.mode = 'mock'
+  rerender(<ModelAccounts view={{ ...view, revision: 1 }} />)
+  await screen.findByText(/The models or account settings changed/)
+  expect(screen.queryByRole('button', { name: 'Confirm changes' })).toBeNull()
+  await step('Back to accounts')
+  await step('Configure account · 公共助手 · community')
+  expect(screen.queryByText(/quota|balance/i)).toBeNull()
+  await step('Cancel')
+  expect(save).not.toHaveBeenCalled()
+})
+
+test('网关回执未知时须人工重试同一操作，冲突后关闭旧提交入口', async () => {
+  const { view, save } = modelView()
+  save.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409 }))
+  render(<ModelAccounts view={view} />)
+  await screen.findByText('已达月限额')
+  await step('配置账户 · 运营助手 · operations')
+  await step('调整网关额度（Quota）', 'setValue', '+500')
+  await step('核对变更')
+  approve = true
+  await step('确认应用配置')
+  expect((await screen.findByRole('alert')).textContent).toContain('提交结果待核对')
+  expect(save).toHaveBeenCalledTimes(1)
+  await step('重试同一操作')
+  expect(save.mock.calls[1]).toEqual(save.mock.calls[0])
+  expect(save.mock.calls[1][1].quotaDelta).toBe(500)
+  expect(screen.queryByRole('button', { name: '重试同一操作' })).toBeNull()
+  expect(view.toast).not.toHaveBeenCalled()
+})
+
+test('直连模式保存个人账户不限额且省略 Quota，撤权刷新清除账户列表及编辑框', async () => {
+  const { view, save } = modelView('direct')
+  const { rerender } = render(<ModelAccounts view={view} />)
+  await screen.findByText('林顾问')
+  await step('配置账户 · 林顾问 · user:lin')
+  await step('每月 Token 限额', 'setValue', '')
+  await step('核对变更')
+  approve = true
+  await step('确认应用配置')
+  expect(save.mock.calls[0][1]).toStrictEqual({ operationId: expect.any(String), version: 3, enabled: true, allowedModels: ['a'], monthlyTokens: null })
+  await step('配置账户 · 安然 · user:an')
+  const revoked = async () => { throw Object.assign(new Error('仅管理员可访问。'), { status: 403 }) }
+  rerender(<ModelAccounts view={{ ...view, api: revoked, revision: 1 }} />)
+  await screen.findByText('仅管理员可访问。')
+  expect(screen.queryByText('林顾问')).toBeNull()
+  expect(screen.queryByRole('dialog')).toBeNull()
 })
 
 test('运营人员配置指定分组资料，取消与保存都可操作', async () => {

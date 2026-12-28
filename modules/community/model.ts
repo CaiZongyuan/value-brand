@@ -27,6 +27,18 @@ export type ModelUsage = {
   totalTokens: number | null
   cost: number | null
 }
+export type ReportWindow = { days: number; from: number; until: number; timeZone: typeof timeZone }
+export type UsageTrends = ReportWindow & {
+  models: ModelUsage[]
+  periods: { start: number; end: number; runs: number; metered: number; tokens: number | null }[]
+}
+export type RequestSummary = ReportWindow & {
+  total: number
+  counts: Record<Ticket['status'], number>
+  oldestPending: number | null
+  replied: number
+  meanReplyMs: number | null
+}
 export type Entry = {
   id: string
   kind: 'benefit' | 'guide'

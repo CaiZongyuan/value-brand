@@ -3,7 +3,7 @@ import { Hono } from 'hono'
 import { UserError, type AppEnv } from '../../../packages/contracts/server.ts'
 import { createCommunity } from '../index.ts'
 import { attachment, fixture } from './fixture.ts'
-import type { ServicesPage, Workspace } from '../model.ts'
+import type { RequestSummary, ServicesPage, UsageTrends, Workspace } from '../model.ts'
 
 let env: ReturnType<typeof fixture>
 beforeEach(() => {
@@ -20,6 +20,68 @@ const workspace = async (user = 'lin'): Promise<Workspace> => (await env.request
 const signal = new AbortController().signal
 const handoff = { id: 'user-operation-01', confirmed: true, advisorId: 'lin', summary: '三人，需要无障碍通道，希望下午场', quotes: ['周六'], attachments: [attachment] }
 const path = '/admin/requests/' + handoff.id
+
+test('统计重新检查管理员、模块和时间范围，普通成员无法指定顾问越权', async () => {
+  const endpoints = ['/admin/requests/summary', '/admin/usage/trends']
+  for (const endpoint of endpoints) {
+    expect((await env.request('an', endpoint + '?advisorId=lin')).status).toBe(403)
+    expect((await env.request('lin', endpoint + '?days=365')).status).toBe(400)
+    expect((await env.request('lin', endpoint)).status).toBe(200)
+  }
+  env.getUser('lin').role = 'user'
+  for (const endpoint of endpoints) expect((await env.request('lin', endpoint)).status).toBe(403)
+  env.module.close()
+  for (const endpoint of endpoints) expect((await env.request('wu', endpoint)).status).toBe(404)
+})
+
+test('请求统计仅按本人已转交工单汇总，首响仅计首次发送成功，排除草稿和未确认回执', async () => {
+  const summary = async (user = 'lin', days = 'all'): Promise<RequestSummary> =>
+    (await env.request(user, '/admin/requests/summary?advisorId=lin&days=' + days)).json()
+  const created = Date.now()
+  await env.request('an', '/requests', handoff)
+  vi.setSystemTime(created + 90_000)
+  await env.request('lin', path + '/reply', { version: 1, text: '收到您的需求', confirmed: true })
+  vi.setSystemTime(created + 600_000)
+  await env.request('lin', path + '/reply', { version: 2, text: '已确认', confirmed: true })
+  const second = 'second-operation-02'
+  await env.request('an', '/requests', { ...handoff, id: second })
+  env.db.prepare('UPDATE community_requests SET draft=? WHERE id=?').run('未发送的草稿', second)
+  env.db.prepare('INSERT INTO community_replies VALUES (?,1,?,?,NULL)').run(second, '未确认的回执', Date.now())
+  env.db.exec(`INSERT INTO community_requests (id, memberId, advisorId, share, createdAt) VALUES ('pending','an','lin','{}',1)`)
+  const report = await summary()
+  expect(report).toMatchObject({
+    total: 2, counts: { 待接手: 1, 跟进中: 1, 已办结: 0 }, oldestPending: Date.now(), replied: 1, meanReplyMs: 90_000,
+  })
+  expect(JSON.stringify(report)).not.toMatch(/林顾问|安然|an-lin|user-operation|三人|周六|票根|收到您的需求|草稿|回执/)
+  expect(await summary('wu')).toMatchObject({ total: 0, oldestPending: null, replied: 0, meanReplyMs: null })
+  vi.setSystemTime(new Date('2027-01-08T00:00+08:00'))
+  expect(await summary('lin', '7')).toMatchObject({ total: 0, meanReplyMs: null })
+  expect(await summary('lin', '30')).toMatchObject({ total: 2, replied: 1 })
+})
+
+test('运行趋势按北京时间切分，去重并区分空区间、已知零、未上报和部分计量', async () => {
+  const record = (time: string, runId: string, totalTokens: number | null) => {
+    vi.setSystemTime(new Date(time + '+08:00'))
+    env.module.recordUsage!({ runId, status: 'succeeded', model: 'test-v1', inputTokens: totalTokens, outputTokens: 0, totalTokens, cost: null })
+  }
+  record('2026-12-25T23:59:59', 'outside', 99)
+  record('2026-12-26T00:00:00', 'first-private-id', 0)
+  record('2026-12-27T07:01:00', 'unknown', null)
+  record('2027-01-01T00:00:00', 'last', 40)
+  record('2027-01-01T00:01:00', 'last', 40)
+  record('2027-01-01T00:02:00', 'missing', null)
+  const report: UsageTrends = await (await env.request('lin', '/admin/usage/trends?days=7')).json()
+  expect(report.periods).toHaveLength(7)
+  expect(report.periods[0]).toMatchObject({ start: Date.parse('2026-12-26T00:00+08:00'), runs: 1, tokens: 0, metered: 1 })
+  expect(report.periods[1]).toMatchObject({ runs: 1, tokens: null, metered: 0 })
+  expect(report.periods[2]).toMatchObject({ runs: 0, tokens: null, metered: 0 })
+  expect(report.periods.at(-1)).toMatchObject({ end: Date.now(), runs: 2, tokens: 40, metered: 1 })
+  expect(report.models).toMatchObject([{ model: 'test-v1', succeeded: 4, metered: 2, totalTokens: 40, cost: null }])
+  expect(JSON.stringify(report)).not.toContain('first-private-id')
+  const month: UsageTrends = await (await env.request('lin', '/admin/usage/trends?days=30')).json()
+  expect(month.periods).toHaveLength(6)
+  expect(month.periods.map(period => period.runs)).toEqual([0, 0, 0, 0, 3, 2])
+})
 
 test('活动可约三人，同版本重试、并发修改、取消和重启均保留正确余量', async () => {
   const book = (seats: number, version: number) => env.request('an', '/events/gallery/book', { seats, version })
