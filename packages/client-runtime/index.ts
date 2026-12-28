@@ -64,7 +64,7 @@ export function createClient(server: string, token?: string, onExpire?: () => vo
       })
     } catch (error) {
       if (init.signal?.aborted) throw error
-      throw new HttpError(t('暂时无法连接服务，请检查网络后重试', 'Couldn’t connect. Check your network and try again.'), 0)
+      throw new HttpError(localizeError('暂时无法连接服务，请检查网络后重试'), 0)
     }
     if (!response.ok) {
       if (response.status === 401) onExpire?.()

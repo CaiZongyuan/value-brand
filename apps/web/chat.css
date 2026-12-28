@@ -172,16 +172,6 @@
   font-size: var(--text-sm);
   line-height: 1.5;
 }
-.vb-chat [data-ui-icon] {
-  display: inline-grid;
-  place-items: center;
-  width: var(--hit);
-  height: var(--hit);
-  min-height: var(--hit);
-  padding: 0;
-  flex: none;
-  border-radius: var(--r-md);
-}
 .vb-chat .vb-submit {
   background: var(--accent);
   color: var(--on-accent);

@@ -2,6 +2,7 @@ import { t } from './i18n'
 
 // Only translate known service and host errors. Preserve user and provider text.
 const translatedErrors = new Map([
+  ['暂时无法连接服务，请检查网络后重试', 'Check your connection and try again.'],
   ['请输入邮箱和密码', 'Enter your email and password.'],
   ['登录过于频繁，请稍后再试', 'Too many sign-in attempts. Try again later.'],
   ['当前来源无法登录', 'Sign-in is unavailable from this site.'],
@@ -86,7 +87,7 @@ const translatedErrors = new Map([
   ['截止时间应晚于下次执行时间', 'Set the deadline after the next run.'],
   ['请至少列出两个具体步骤', 'List at least two specific steps.'],
   ['已完成的步骤会保留，请只填写剩余步骤', 'Completed steps are saved. Enter only the remaining steps.'],
-  ['请移除密码、验证码和访问凭据', 'Remove passwords, verification codes and credentials.'],
+  ['请移除密码、验证码和访问凭据', 'Remove passwords, verification codes and access credentials.'],
   ['会话不存在或已关闭', 'This chat is unavailable or closed.'],
   ['无权访问该会话', 'You no longer have access to this chat.'],
   ['无权私聊该助手', 'You can’t message this assistant directly.'],

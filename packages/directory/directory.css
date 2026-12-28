@@ -1,5 +1,3 @@
-@import '@ui-sdk/core/layer.css';
-
 .dir-root, .dir-confirm, .dir-task {
   min-width: 0;
   color: var(--fg);
@@ -73,28 +71,15 @@
 .dir-form .dir-footer :focus { scroll-margin-block-end: var(--s1); }
 .dir-confirm .vb-modal-body { display: grid; gap: var(--s3); }
 .dir-confirm [data-slot='alert-dialog-title'] { margin: 0; }
-.dir-tabs {
-  gap: var(--s6);
-  margin-block: var(--s5) var(--s3);
-  border-block-end: 1px solid var(--line);
-}
-
+.dir-tabs { margin-block: var(--s5) var(--s3); }
 .dir-tabs button, .dir-filter {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: var(--control);
   gap: var(--s1);
-  padding: 0 var(--s2);
-  font: 500 var(--text-sm)/1.4 var(--sans);
-  color: var(--muted);
-  background: transparent;
-  border: 0;
-  cursor: pointer;
+  padding-inline: var(--s2);
 }
-
-.dir-tabs button { border-block-end: 2px solid transparent; }
-.dir-tabs button[data-selected] { color: var(--fg); border-color: var(--accent); }
+.dir-filter { min-height: var(--control); color: var(--muted); font: 500 var(--text-sm)/1.4 var(--sans); }
 .dir-tools { margin-block: var(--s3); }
 .dir-filters { gap: var(--s1); }
 .dir-filter { padding-inline: var(--s3); border-radius: var(--r-md); }
@@ -219,7 +204,7 @@
   min-height: var(--control);
 }
 
-.dir-form :is([data-slot='radio'], [data-slot='checkbox']) {
+.dir-form [data-slot='radio'] {
   display: grid;
   place-items: center;
   flex: none;
@@ -230,14 +215,13 @@
 }
 
 .dir-form [data-slot='radio'] { border-radius: 50%; }
-.dir-form [data-checked]:is([data-slot='radio'], [data-slot='checkbox']) {
+.dir-form [data-checked][data-slot='radio'] {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--on-accent);
 }
 
 .dir-form [data-slot='radio-indicator'] { width: var(--s2); height: var(--s2); border-radius: 50%; background: var(--on-accent); }
-.dir-form [data-slot='checkbox-indicator'] { display: flex; }
 .dir-form [data-slot='checkbox-group'] { max-height: clamp(160px, 36dvh, 320px); overflow-y: auto; padding: var(--s1); }
 .dir-form [data-slot='checkbox-group']:empty { display: none; }
 .dir-form .dir-row { padding: var(--s2); }

@@ -49,8 +49,8 @@ export function usePreferences() {
         new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }),
       )
     }
-    window.addEventListener('value-brand-back', dismissLayer, true)
-    return () => window.removeEventListener('value-brand-back', dismissLayer, true)
+    window.addEventListener('value-brand-back', dismissLayer)
+    return () => window.removeEventListener('value-brand-back', dismissLayer)
   }, [])
 }
 

@@ -147,7 +147,7 @@ export function GroupForm(props: DirectoryProps & { room?: Conversation; heading
       {!room && (
         <Field name="title">
           <FieldLabel>{t('群名', 'Group name')}</FieldLabel>
-          <Input required autoFocus maxLength={200} value={title} placeholder={t('例如，周六看展', 'Saturday at the gallery')}
+          <Input required autoFocus={!window.matchMedia?.('(pointer: coarse)').matches} maxLength={200} value={title} placeholder={t('例如，周六看展', 'Saturday at the gallery')}
             onValueChange={setTitle} />
         </Field>
       )}

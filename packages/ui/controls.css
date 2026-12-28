@@ -94,6 +94,43 @@
   box-shadow: 0 0 0 var(--s1) var(--focus);
 }
 :where([data-slot='input'], .vb-field, [data-slot='textarea'])[aria-invalid='true'] { border-color: var(--danger) }
+:where([data-slot='checkbox']) {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--s5);
+  height: var(--s5);
+  padding: 0;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: var(--r-xs);
+}
+:where([data-slot='checkbox'][data-checked]) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+:where([data-slot='checkbox-indicator']) { display: flex }
+:where([data-slot='tabs-list']) {
+  display: flex;
+  gap: var(--s6);
+  border-block-end: 1px solid var(--line);
+}
+:where([data-slot='tabs-tab']) {
+  min-width: 0;
+  min-height: var(--s11);
+  padding-block: var(--s2);
+  font: 500 var(--text-sm)/1.4 var(--sans);
+  color: var(--muted);
+  border-block-end: 2px solid transparent;
+  text-wrap: balance;
+  transition: color var(--fast) var(--ease), border-color var(--normal) var(--ease);
+}
+:where([data-slot='tabs-tab'][data-selected]) { color: var(--accent); border-color: currentColor; font-weight: 600 }
+[data-slot='tabs-tab']:focus-visible { outline-offset: calc(-1 * var(--s1)) }
+@media (hover: hover) {
+  [data-slot='tabs-tab']:not([data-selected]):hover { color: var(--fg) }
+}
 .vb-error { color: var(--danger); font-size: var(--text-sm); overflow-wrap: anywhere }
 .vb-muted { color: var(--muted) }
 .vb-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s5) }
