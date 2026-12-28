@@ -30,7 +30,8 @@ function configuredProvider(input: string, run: Insight, refuse: (error: unknown
   const model: Model<typeof api> = {
     id, name: choice.label, provider, baseUrl, api, reasoning: thinking || glm || useTemplate,
     input: ['text'], contextWindow: choice.contextWindow, maxTokens: choice.maxTokens,
-    thinkingLevelMap: choice.thinkingLevelMap,
+    thinkingLevelMap: thinking && choice.levels.includes('off')
+      ? { off: 'none', ...choice.thinkingLevelMap } : choice.thinkingLevelMap,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     compat: anthropic ? { supportsMessageThreads: false, forceAdaptiveThinking: choice.compat?.forceAdaptiveThinking }
       : api === 'openai-responses' ? { supportsStore: false } : {

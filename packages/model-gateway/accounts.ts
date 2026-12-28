@@ -70,6 +70,7 @@ export function createAccounts(services: Services, app?: App, openGateway?: Open
   } catch {
     // A failed adapter is unavailable for every call. Never load a second provider as a fallback.
   }
+  const byId = new Map(config?.models.map(model => [model.id, model]))
   function catalog() {
     if (!config) throw new UserError('模型目录配置有误，请联系管理员。', 503)
     return config
@@ -98,7 +99,7 @@ export function createAccounts(services: Services, app?: App, openGateway?: Open
       return { enabled: true, allowedModels: allowed.map(m => m.id), monthlyTokens: null, version: 0 }
     }
     const current: Policy = JSON.parse(String(row.policy))
-    current.allowedModels = current.allowedModels.filter(id => models.some(m => m.id === id))
+    current.allowedModels = current.allowedModels.filter(id => byId.has(id))
     return current
   }
 
@@ -113,7 +114,7 @@ export function createAccounts(services: Services, app?: App, openGateway?: Open
 
   function selection(subject: GatewaySubject & { role?: User['role'] }) {
     const current = policy(subject)
-    const models = current.allowedModels.flatMap(id => catalog().models.filter(model => model.id === id))
+    const models = current.allowedModels.map(id => byId.get(id)!)
     const saved = subject.kind === 'user' ? db.prepare('SELECT model,reasoning FROM agent_preferences WHERE userId=?')
       .get(subject.id) : undefined
     const model = models.find(item => item.id === saved?.model) ?? models[0]
@@ -167,10 +168,10 @@ export function createAccounts(services: Services, app?: App, openGateway?: Open
     return { ...subject, ...policy(subject), usedTokens: totals(subject.id, month).used, remainingQuota }
   }
 
-  const configuring = new Set<string>()
+  const configuring = new Map<string, Promise<ModelAccount>>()
   async function configure(actor: User, subject: Subject, input: AccountPolicy): Promise<ModelAccount> {
-    const { mode, models } = catalog()
-    const { operationId, quotaDelta, allowedModels, enabled, monthlyTokens, version } = input
+    const { mode } = catalog()
+    const { operationId, quotaDelta, allowedModels, version } = input
     const request = JSON.stringify(input)
     const prior = db.prepare('SELECT * FROM agent_policy_changes WHERE operationId=?').get(operationId)
     if (prior) {
@@ -178,9 +179,11 @@ export function createAccounts(services: Services, app?: App, openGateway?: Open
         throw new UserError('操作编号已用于其他请求。', 409)
       }
       if (prior.result) return JSON.parse(String(prior.result))
+      const active = configuring.get(operationId)
+      if (active) return active
     }
-    if (configuring.has(operationId) || policy(subject).version !== version) throw new UserError('配置已变更，请刷新后重试。', 409)
-    if (new Set(allowedModels).size !== allowedModels.length || allowedModels.some(id => !models.some(model => model.id === id))) {
+    if (policy(subject).version !== version) throw new UserError('配置已变更，请刷新后重试。', 409)
+    if (new Set(allowedModels).size !== allowedModels.length || allowedModels.some(id => !byId.has(id))) {
       throw new UserError('请选择目录中的可用模型。')
     }
     if (mode !== 'new-api' && quotaDelta !== undefined) throw new UserError('只有网关模式可调整加权额度。')
@@ -190,31 +193,37 @@ export function createAccounts(services: Services, app?: App, openGateway?: Open
         VALUES (?,?,?,?,?,?)`).run(operationId, subject.id, actor.id, mode, request, Date.now())
       if (!inserted.changes) throw new UserError('上一笔账号变更待核对。', 409)
     }
-    configuring.add(operationId)
+    const work = applyPolicy(subject, input)
+    configuring.set(operationId, work)
     try {
-      // An uncertain remote write retains the intent. Only that exact operation may resume it.
-      if (adapter) {
-        try {
-          await adapter.configure({ kind: subject.kind, id: subject.id }, { operationId, enabled, allowedModels, quotaDelta })
-        } catch {
-          throw unavailable()
-        }
-      }
-      const next: Policy = { enabled, monthlyTokens, allowedModels, version: version + 1 }
-      const result = { ...await account(subject, period()), ...next }
-      db.exec('BEGIN IMMEDIATE')
-      try {
-        db.prepare('INSERT OR REPLACE INTO agent_policies(subject,policy) VALUES (?,?)').run(subject.id, JSON.stringify(next))
-        db.prepare('UPDATE agent_policy_changes SET result=? WHERE operationId=?').run(JSON.stringify(result), operationId)
-        db.exec('COMMIT')
-      } catch (error) {
-        db.exec('ROLLBACK')
-        throw error
-      }
-      return result
+      return await work
     } finally {
       configuring.delete(operationId)
     }
+  }
+
+  async function applyPolicy(subject: Subject, input: AccountPolicy): Promise<ModelAccount> {
+    const { operationId, quotaDelta, allowedModels, enabled, monthlyTokens, version } = input
+    // An uncertain remote write retains the intent. Only that exact operation may resume it.
+    if (adapter) {
+      try {
+        await adapter.configure({ kind: subject.kind, id: subject.id }, { operationId, enabled, allowedModels, quotaDelta })
+      } catch {
+        throw unavailable()
+      }
+    }
+    const next: Policy = { enabled, monthlyTokens, allowedModels, version: version + 1 }
+    const result = { ...await account(subject, period()), ...next }
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.prepare('INSERT OR REPLACE INTO agent_policies(subject,policy) VALUES (?,?)').run(subject.id, JSON.stringify(next))
+      db.prepare('UPDATE agent_policy_changes SET result=? WHERE operationId=?').run(JSON.stringify(result), operationId)
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    return result
   }
 
   app?.get('/api/agent/settings', async c => c.json(await settings(c.get('user'))))
@@ -224,7 +233,7 @@ export function createAccounts(services: Services, app?: App, openGateway?: Open
     const user = c.get('user')
     const { model, reasoning } = parsed.data
     check(userSubject(user), model)
-    if (!catalog().models.find(item => item.id === model)?.levels.includes(reasoning)) throw denied()
+    if (!byId.get(model)?.levels.includes(reasoning)) throw denied()
     db.prepare('INSERT OR REPLACE INTO agent_preferences(userId,model,reasoning) VALUES (?,?,?)').run(user.id, model, reasoning)
     return c.json(await settings(user))
   })

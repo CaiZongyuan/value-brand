@@ -393,7 +393,7 @@ async function api(mode: 'direct' | 'new-api' = 'direct', openGateway?: OpenGate
   vi.stubEnv('MODEL_API_KEY', 'direct-secret')
   vi.stubEnv('MODEL_CATALOG', JSON.stringify([
     { id: 'fast', levels: ['off'] },
-    { id: 'reason', label: '智能', contextWindow: 65536, levels: ['low', 'high'], thinkingLevelMap: { high: 'high' } },
+    { id: 'reason', label: '智能', contextWindow: 65536, levels: ['off', 'low', 'high'], thinkingLevelMap: { high: 'high' } },
   ]))
   const app = new Hono<AppEnv>()
   const { services } = fixture
@@ -530,7 +530,8 @@ it('routes only through the gateway with per-subject credentials and idempotent 
   const remote = gateway()
   const host = await api('new-api', () => remote)
   const grant = { ...policy, quotaDelta: 150 }
-  const result = await host.configure(grant)
+  const [result, duplicate] = await Promise.all([host.configure(grant), host.configure(grant)])
+  expect(duplicate).toEqual(result)
   expect(result.remainingQuota).toBe(91)
   expect(await host.configure(grant)).toEqual(result)
   expect(remote.configure).toHaveBeenCalledExactlyOnceWith({ id: member.id, kind: 'user' },
@@ -605,6 +606,10 @@ it('settles all rounds once, records only public events and applies a preference
   await host.ask(personal('next'))
   expect(payload(2)).toMatchObject({ model: 'reason', reasoning_effort: 'low' })
   expect(await host.send(member, settingsPath)).toMatchObject({ usedTokens: 90 })
+  await host.send(member, settingsPath, { model: 'reason', reasoning: 'off' })
+  request.mockResolvedValueOnce(metered())
+  await host.ask(personal('off'))
+  expect(payload(3)).toMatchObject({ model: 'reason', reasoning_effort: 'none' })
   for (const table of ['agent_runs', 'agent_model_calls', 'agent_policy_changes']) {
     const data = fixture.services.db.prepare('SELECT * FROM ' + table).all()
     expect(JSON.stringify(data)).not.toMatch(/私人|隐藏思考|偏好标记|https?:|secret/)
