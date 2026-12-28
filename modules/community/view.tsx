@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import type { ViewProps } from '../../packages/contracts/index.ts'
 import { Button } from '../../packages/ui/controls'
@@ -8,12 +8,13 @@ import { timeZone, type Activity, type ServicesPage } from './model.ts'
 import { dateLabel, number, statusLabel } from './labels.tsx'
 import { Loading, Quantity, SaveForm, chat, usePage } from './controls.tsx'
 import { SharedContent, Transfer } from './handoff.tsx'
-import { Admin } from './admin.tsx'
 // Unsplash License · https://images.unsplash.com/photo-1518998053901-5348d3961a04
 import gallery from './gallery.jpg'
 import './community.css'
 
 export { Handoff } from './handoff.tsx'
+
+const Admin = lazy(async () => ({ default: (await import('./admin.tsx')).Admin }))
 
 function Booking({ event, view, close }: { event: Activity; view: ViewProps; close: () => void }) {
   const [cancel, setCancel] = useState(false)
@@ -133,6 +134,10 @@ function Services({ view }: { view: ViewProps }) {
 export default function CommunityView(props: ViewProps & { section: 'services' | 'admin' }) {
   if (!props.community || (props.section === 'admin' && props.user.role !== 'admin')) return null
   return <div className="cm-page cm-scope" key={props.user.id + ':' + props.section}>
-    <div className="cm-wrap">{props.section === 'services' ? <Services view={props} /> : <Admin view={props} />}</div>
+    <div className="cm-wrap">{props.section === 'services' ? <Services view={props} /> :
+      <Suspense fallback={<p role="status">{t('正在读取管理面板…', 'Loading admin panel…')}</p>}>
+        <Admin view={props} />
+      </Suspense>}
+    </div>
   </div>
 }
