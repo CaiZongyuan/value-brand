@@ -59,6 +59,9 @@ importers:
       jose:
         specifier: ^6.1.0
         version: 6.3.1
+      kubai-icons-react:
+        specifier: 0.36.0
+        version: 0.36.0(react@19.3.1)
       lucide-react:
         specifier: latest
         version: 1.96.0(@types/react@19.3.4)(react@19.3.1)
@@ -2159,6 +2162,14 @@ packages:
   kleur@4.1.5:
     resolution: {integrity: sha512-o+NO+8WrRiQEE4/7nwRJhN1HWpVmJm511pBHUxPLtp0BUISzlBplORYSmTclCnJvQq2tKu/sgl3xVpkc7ZWuQQ==}
     engines: {node: '>=6'}
+
+  kubai-icons-react@0.36.0:
+    resolution: {integrity: sha512-4i8No1887Fc2cTzgl/sSEuR0ennaIDLEQV/BROOmJouByVEJgwsyQFVgwNfbIAh6NImu9QZU1cRusXwChGS5TQ==}
+    peerDependencies:
+      react: '>=18'
+
+  kubai-icons@0.36.0:
+    resolution: {integrity: sha512-j5UYGnTFMxBVE8c6M+WxZLE5yOxgf/rYuSCoUjxVa70chCyHCDK8cSsKSNs57qGe0vJ7HCNPLdyq9noQz04jBw==}
 
   kysely@0.29.10:
     resolution: {integrity: sha512-iA90P/U8gpUd2LNn3rm4Y+aZnOdBkN+AWzHHgBPe8tVNC3BtOvmMY1uYngwFSK/bZ71a9b6EXY8hoEwAt2rgNA==}
@@ -5094,6 +5105,13 @@ snapshots:
   kleur@3.0.3: {}
 
   kleur@4.1.5: {}
+
+  kubai-icons-react@0.36.0(react@19.3.1):
+    dependencies:
+      kubai-icons: 0.36.0
+      react: 19.3.1
+
+  kubai-icons@0.36.0: {}
 
   kysely@0.29.10: {}
 

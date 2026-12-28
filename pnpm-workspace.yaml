@@ -9,3 +9,5 @@ allowBuilds:
   sharp: true
 minimumReleaseAgeExclude:
   - centrifuge@5.9.1
+  - kubai-icons-react@0.36.0
+  - kubai-icons@0.36.0
