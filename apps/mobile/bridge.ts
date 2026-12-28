@@ -34,28 +34,30 @@ const calendar = registerPlugin<{
   writeCalendar(event: Omit<CalendarEvent, 'start' | 'end'> & { start: number; end: number }): Promise<{ receipt: string }>
 }>('ValueBrandCalendar')
 
-export const platform = desktop ? 'desktop' : Capacitor.getPlatform() === 'android' ? 'android' : 'web'
+const device = Capacitor.getPlatform()
+export const platform = desktop ? 'desktop' : device === 'android' || device === 'ios' ? device : 'web'
+const isMobile = platform === 'android' || platform === 'ios'
 const debugAndroid = platform === 'android' && location.protocol === 'http:'
 export const defaultServerUrl: string = import.meta.env?.VITE_SERVER_URL || desktop?.defaultServerUrl ||
   (debugAndroid ? 'http://10.0.2.2:4310' : '')
 
 export function updateAppearance(dark: boolean, background: string) {
-  if (platform === 'android') void mobile.updateAppearance({ dark, background }).catch(() => {})
+  if (isMobile) void mobile.updateAppearance({ dark, background }).catch(() => {})
 }
 
 export async function readSession(): Promise<string | null> {
   if (desktop) return desktop.readSession()
-  if (platform === 'android') return (await mobile.readSession()).value ?? null
+  if (isMobile) return (await mobile.readSession()).value ?? null
   return null
 }
 
 export async function saveSession(value: string | null): Promise<void> {
   if (desktop) return desktop.saveSession(value)
-  if (platform === 'android') return mobile.saveSession({ value })
+  if (isMobile) return mobile.saveSession({ value })
 }
 
 export async function saveAttachment(blob: Blob, name: string): Promise<void> {
-  if (platform === 'android') {
+  if (isMobile) {
     const data = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader()
       reader.onerror = () => reject(new Error(t('无法读取附件', 'Couldn’t read the attachment.')))
@@ -73,7 +75,7 @@ export async function saveAttachment(blob: Blob, name: string): Promise<void> {
 }
 
 export async function writeCalendar(event: CalendarEvent & { expires?: number }): Promise<string> {
-  if (platform !== 'android') throw new Error(t('请在 Android 手机上确认写入日历', 'Confirm this calendar event on your Android phone.'))
+  if (!isMobile) throw new Error(t('请在手机上确认写入日历', 'Confirm this calendar event on your phone.'))
   const start = Date.parse(event.start)
   const end = Date.parse(event.end)
   if (!event.id?.trim() || !event.title?.trim() || !(start < end)) {
@@ -88,7 +90,7 @@ export async function showNotification(roomId: string): Promise<boolean> {
   if (!roomId) return false
   try {
     if (desktop) return await desktop.showNotification(roomId, getLocale())
-    if (platform === 'android') return (await mobile.showNotification({ roomId, locale: getLocale() })).shown
+    if (isMobile) return (await mobile.showNotification({ roomId, locale: getLocale() })).shown
   } catch {
     return false
   }
@@ -97,7 +99,7 @@ export async function showNotification(roomId: string): Promise<boolean> {
 
 export function onNotification(openRoom: OpenRoom): () => void {
   if (desktop) return desktop.onNotification(openRoom)
-  if (platform !== 'android') return () => {}
+  if (!isMobile) return () => {}
   let active = true
   let subscription: PluginListenerHandle | undefined
   async function receive() {

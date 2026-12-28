@@ -1,0 +1,17 @@
+{
+  "appName": "Vivian",
+  "server": { "hostname": "localhost", "iosScheme": "app", "allowNavigation": [] },
+  "loggingBehavior": "none",
+  "ios": {
+    "contentInset": "never",
+    "allowsLinkPreview": false,
+    "handleApplicationNotifications": false,
+    "webContentsDebuggingEnabled": false
+  },
+  "plugins": {
+    "CapacitorHttp": { "disabled": true },
+    "CapacitorCookies": { "disabled": true },
+    "SystemBars": { "disabled": true }
+  },
+  "packageClassList": []
+}

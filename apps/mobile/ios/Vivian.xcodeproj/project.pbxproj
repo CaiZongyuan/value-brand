@@ -1,0 +1,235 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 60;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A11000000000000000000001 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000001; };
+		A11000000000000000000002 /* SessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000002; };
+		A11000000000000000000003 /* HostPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000003; };
+		A11000000000000000000004 /* DocumentsPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000004; };
+		A11000000000000000000005 /* CalendarPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000005; };
+		A11000000000000000000006 /* HealthPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000006; };
+		A11000000000000000000007 /* public in Resources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000007; };
+		A11000000000000000000008 /* capacitor.config.json in Resources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000008; };
+		A11000000000000000000009 /* Capacitor in Frameworks */ = {isa = PBXBuildFile; productRef = A81000000000000000000002; };
+		A11000000000000000000010 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000010; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		A21000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
+		A21000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionStore.swift; sourceTree = "<group>"; };
+		A21000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostPlugin.swift; sourceTree = "<group>"; };
+		A21000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentsPlugin.swift; sourceTree = "<group>"; };
+		A21000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CalendarPlugin.swift; sourceTree = "<group>"; };
+		A21000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthPlugin.swift; sourceTree = "<group>"; };
+		A21000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
+		A21000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = text.json; path = capacitor.config.json; sourceTree = "<group>"; };
+		A21000000000000000000009 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A21000000000000000000011 = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Vivian.entitlements; sourceTree = "<group>"; };
+		A21000000000000000000012 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Vivian.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A21000000000000000000013 = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		A21000000000000000000014 = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXVariantGroup section */
+		A21000000000000000000010 /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (A21000000000000000000013, A21000000000000000000014, );
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A31000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A11000000000000000000001 /* App.swift */,
+				A11000000000000000000002 /* SessionStore.swift */,
+				A11000000000000000000003 /* HostPlugin.swift */,
+				A11000000000000000000004 /* DocumentsPlugin.swift */,
+				A11000000000000000000005 /* CalendarPlugin.swift */,
+				A11000000000000000000006 /* HealthPlugin.swift */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A31000000000000000000002 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (A11000000000000000000007, A11000000000000000000008, A11000000000000000000010, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A31000000000000000000003 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (A11000000000000000000009, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A41000000000000000000001 = {
+			isa = PBXGroup;
+			children = (A41000000000000000000002, A41000000000000000000003, );
+			sourceTree = "<group>";
+		};
+		A41000000000000000000002 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				A21000000000000000000001, A21000000000000000000002, A21000000000000000000003,
+				A21000000000000000000004, A21000000000000000000005, A21000000000000000000006,
+				A21000000000000000000007, A21000000000000000000008, A21000000000000000000009,
+				A21000000000000000000010, A21000000000000000000011,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		A41000000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (A21000000000000000000012, );
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A51000000000000000000001 /* Vivian */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A61000000000000000000002;
+			buildPhases = (
+				A31000000000000000000001 /* Sources */,
+				A31000000000000000000003 /* Frameworks */,
+				A31000000000000000000002 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = Vivian;
+			packageProductDependencies = (A81000000000000000000002, );
+			productName = Vivian;
+			productReference = A21000000000000000000012;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A51000000000000000000002 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				TargetAttributes = {
+					A51000000000000000000001 = {
+						ProvisioningStyle = Automatic;
+						SystemCapabilities = {com.apple.HealthKit = {enabled = 1; }; };
+					};
+				};
+			};
+			buildConfigurationList = A61000000000000000000001;
+			compatibilityVersion = "Xcode 15.0";
+			developmentRegion = en;
+			knownRegions = (en, "zh-Hans", Base, );
+			mainGroup = A41000000000000000000001;
+			packageReferences = (A81000000000000000000001, );
+			productRefGroup = A41000000000000000000003;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (A51000000000000000000001 /* Vivian */, );
+		};
+/* End PBXProject section */
+
+/* Begin XCConfigurationList section */
+		A61000000000000000000001 /* Project configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (A71000000000000000000001, A71000000000000000000002, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A61000000000000000000002 /* Target configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (A71000000000000000000003, A71000000000000000000004, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCBuildConfiguration section */
+		A71000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		A71000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+			};
+			name = Release;
+		};
+		A71000000000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = App/Vivian.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = App/Info.plist;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.valuebrand.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A71000000000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = App/Vivian.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = App/Info.plist;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.valuebrand.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		A81000000000000000000001 /* @capacitor/ios */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../../../node_modules/@capacitor/ios";
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A81000000000000000000002 /* Capacitor */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A81000000000000000000001;
+			productName = Capacitor;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = A51000000000000000000002;
+}

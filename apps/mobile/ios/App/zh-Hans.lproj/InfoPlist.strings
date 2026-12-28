@@ -1,0 +1,5 @@
+"NSHealthShareUsageDescription" = "在本机预览今天的步数、步行和跑步距离与睡眠时长。由你确认要分享给私人助手的内容。";
+"NSCalendarsFullAccessUsageDescription" = "把你确认的日程写入 Vivian 本机日历，并在重试时核对已有日程，避免重复添加。";
+"NSCameraUsageDescription" = "拍摄你要添加到对话的照片。";
+"NSMicrophoneUsageDescription" = "为你拍摄的视频录制声音。";
+"NSPhotoLibraryUsageDescription" = "选取你要添加到对话的照片。";

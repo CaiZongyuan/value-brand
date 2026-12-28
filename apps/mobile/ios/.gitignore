@@ -1,0 +1,6 @@
+/App/public/
+/App/.sync-*/
+/DerivedData/
+xcuserdata/
+*.xcuserstate
+*.xcworkspace/

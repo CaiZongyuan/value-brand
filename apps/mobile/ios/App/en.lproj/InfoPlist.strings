@@ -1,0 +1,5 @@
+"NSHealthShareUsageDescription" = "Preview today's steps, walking and running distance, and sleep on this device. You choose what to share with your private assistant.";
+"NSCalendarsFullAccessUsageDescription" = "Add approved events to the local Vivian calendar and check earlier entries to avoid duplicates on retry.";
+"NSCameraUsageDescription" = "Take a photo to attach to your conversation.";
+"NSMicrophoneUsageDescription" = "Record sound with your video.";
+"NSPhotoLibraryUsageDescription" = "Choose photos to attach to your conversation.";
