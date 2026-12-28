@@ -38,6 +38,7 @@ export function contextFor(services: Services, run: Run): AgentContext {
   const modules: AgentContext[] = []
   const personal = personalRun(run)
   if (personal) modules.push(services.personal.context(run))
+  if (personal && services.chat.context) modules.push(services.chat.context(run))
   const profile = personal ? services.personal.profile?.(run.requester) : undefined
   const style = profile?.tone && profile.tone !== '温和、简洁' ? '按本人的沟通风格偏好回复。' : '语气温和简洁。'
   if (services.community && services.communityModule) modules.push(services.communityModule.context(run))

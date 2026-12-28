@@ -1,0 +1,20 @@
+.dir-proposal {
+  display: grid;
+  gap: 14px;
+  max-width: 540px;
+  padding: 18px;
+  margin-block: 16px;
+  background: var(--panel, #fffefa);
+  border: 1px solid var(--line, #e4ded6);
+  border-radius: 18px;
+}
+
+.dir-proposal .dir-row { margin-top: 8px; }
+.dir-proposal small { color: var(--muted, #6b6259); }
+.dir-proposal p.dir-message {
+  margin-block: 6px;
+  padding: 12px 14px;
+  background: var(--dir-tint);
+  border-radius: 12px;
+  white-space: pre-wrap;
+}

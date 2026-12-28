@@ -206,13 +206,20 @@ it('runs distinct agents concurrently and prevents late writes when the audience
   const before = await messages(id)
   expect(calls.map(r => r.agent.id)).toEqual(mentions)
   controls[0].partial('片段')
+  chat.recordToolStep!(calls[0], 1, { name: 'web_search', status: 'running' })
+  const active = (await messages(id))[1]
+  expect(active.toolSteps).toEqual([{ name: 'web_search', status: 'running' }])
+  chat.recordToolStep!(calls[0], 1, { name: 'web_search', status: 'running' })
+  expect((await messages(id))[1].version).toBe(active.version)
   await decide(bob, 'bob')
   expect(controls.every(c => c.signal.aborted)).toBe(true)
+  chat.recordToolStep!(calls[0], 1, { name: 'web_search', status: 'done' })
   for (const control of controls) {
     control.partial('迟到')
     control.finish('不应发布')
   }
   expect(await messages(id, bob)).toEqual([])
+  expect((await messages(id))[1].toolSteps).toEqual([{ name: 'web_search', status: 'failed' }])
   expect((await messages(id)).slice(1)).toMatchObject([{ status: 'stopped', text: '片段' }, { status: 'stopped', text: '' }])
   await request(alice, 'runs/' + before[1].runId + '/retry', {}, 403)
   chat.send(bob, id, { text: '新问题', clientMessageId: '2', mentions: ['agent:alice'] })

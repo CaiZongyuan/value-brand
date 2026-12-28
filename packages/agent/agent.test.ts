@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Message, User } from '../contracts/index.ts'
 import { type Run, type Services, type ToolSpec, UserError } from '../contracts/server.ts'
+import { fixture as messaging } from '../messaging/tests/fixture.ts'
 import { createAgent } from './index.ts'
 
 const user: User = { id: 'u', role: 'admin', name: '小夏', email: 'u@example.com' }
@@ -76,6 +77,46 @@ function payload(index = 0) {
   return JSON.parse(String(request.mock.calls[index][1]?.body))
 }
 
+it('persists only authorized tool names and status on the private reply, including nested and failed calls', async () => {
+  const chat = messaging()
+  const { agent, services, search } = fixture
+  services.chat = chat.chat
+  chat.services.respond = agent.respond
+  let finish!: (text: string) => void
+  search.execute = vi.fn(() => new Promise<string>(resolve => { finish = resolve }))
+  const room = (await chat.create({ kind: 'topic', title: '看展' })).id
+  const path = 'conversations/' + room
+  const plan = { title: '画展', memberIds: ['bob', 'agent:events'], firstMessage: '只在确认后发送' }
+  request.mockResolvedValueOnce(invocation('search', { name: '私密查询' }))
+    .mockResolvedValueOnce(invocation('codemode', { code: 'text(await tools.list_contacts({}))' }))
+    .mockResolvedValueOnce(invocation('propose_group', { ...plan, memberIds: ['agent:ops'] }))
+    .mockResolvedValueOnce(invocation('propose_group', plan))
+    .mockResolvedValueOnce(response('请核对建群卡片。'))
+  try {
+    chat.chat.send(chat.alice, room, { text: '请准备看展群', clientMessageId: '1' })
+    await vi.waitFor(() => expect(search.execute).toHaveBeenCalledOnce())
+    const [source, reply] = await chat.messages(room)
+    expect(source.toolSteps).toBeUndefined()
+    expect(reply).toMatchObject({ status: 'streaming', toolSteps: [{ name: 'search', status: 'running' }] })
+    await chat.request(chat.bob, path + '/messages', undefined, 403)
+    finish('私人结果')
+    await expect.poll(async () => (await chat.messages(room))[1].status).toBe('sent')
+    const final = (await chat.messages(room))[1]
+    expect(final.version).toBeGreaterThan(reply.version)
+    expect(final.toolSteps).toEqual([
+      { name: 'search', status: 'done' }, { name: 'codemode', status: 'done' },
+      { name: 'list_contacts', status: 'done' }, { name: 'propose_group', status: 'failed' },
+      { name: 'propose_group', status: 'done' },
+    ])
+    expect(JSON.stringify(final)).not.toMatch(/私密查询|私人结果|只在确认后发送|bob|agent:ops/)
+    expect(await chat.request(chat.alice, path + '/group-proposal')).toMatchObject({ status: 'pending', title: '画展' })
+    expect(await chat.invites(chat.bob)).toEqual([])
+  } finally {
+    chat.chat.close()
+    chat.db.close()
+  }
+})
+
 it('streams cumulative Qwen text, binds visible history once, and replays a committed answer across restart', async () => {
   const { agent, services, onText, observe } = fixture
   const input: Run = { ...run, history: [
@@ -114,13 +155,19 @@ it('streams cumulative Qwen text, binds visible history once, and replays a comm
 })
 
 it('uses GLM without thinking and executes scoped direct and nested calls through Pi and QuickJS', async () => {
-  const { agent, search, memory, report, personal, observe, onText } = fixture
+  const { agent, services, search, memory, report, personal, observe, onText } = fixture
+  const contacts = vi.fn(() => ({ instructions: '通讯录标记', tools: [tool('list_contacts'), tool('propose_group')] }))
+  services.chat.context = contacts
+  const steps: Message['toolSteps'] = []
+  services.chat.recordToolStep = (_, _id, step) => { steps.push(step) }
   vi.stubEnv('MODEL_ID', 'zhipu/glm-5.3-flash')
   vi.stubEnv('MODEL_API_KEY', 'test-secret')
   request.mockResolvedValueOnce(invocation('remember', { name: '私人' }))
     .mockResolvedValueOnce(invocation('search', { name: '画展' }))
     .mockResolvedValueOnce(invocation('codemode', { code: [
-      'text([typeof process,typeof fetch,typeof require,typeof models,"remember" in tools,"report" in tools,"codemode" in tools].join(","))',
+      'text([typeof process, typeof fetch, typeof require, typeof models].join(","))',
+      'const hidden = ["remember", "report", "codemode", "list_contacts", "propose_group"]',
+      'text(hidden.every(name => !(name in tools)) ? "仅限群内工具" : "越权")',
       'try { await tools.remember({ name: "私人" }) } catch { text("已拒绝") }',
       'text(await tools.search({ name: "茶会" }))',
     ].join('\n') }))
@@ -131,15 +178,18 @@ it('uses GLM without thinking and executes scoped direct and nested calls throug
   expect(payload().chat_template_kwargs).toBeUndefined()
   expect(new Headers(request.mock.calls[0][1]?.headers).get('authorization')).toBe('Bearer test-secret')
   expect(JSON.stringify(payload())).toContain('三点以后')
-  expect(JSON.stringify(payload())).not.toMatch(/偏好标记|内部标记|"remember"|"report"/)
+  expect(JSON.stringify(payload())).not.toMatch(/偏好标记|内部标记|通讯录标记|remember|report|list_contacts|propose_group/)
   expect(payload(1).messages.at(-1).content).toMatch(/not available/)
   expect(payload(2).messages.at(-1).content).toContain('活动：画展')
-  expect(payload(3).messages.at(-1).content).toContain('undefined,undefined,undefined,undefined,false,false,false')
+  expect(payload(3).messages.at(-1).content).toContain('undefined,undefined,undefined,undefined')
+  expect(payload(3).messages.at(-1).content).toContain('仅限群内工具')
   expect(payload(3).messages.at(-1).content).toContain('已拒绝')
   expect(payload(3).messages.at(-1).content).toContain('活动：茶会')
   expect(search.execute).toHaveBeenCalledTimes(2)
   expect(memory.execute).not.toHaveBeenCalled()
   expect(report.execute).not.toHaveBeenCalled()
+  expect(contacts).not.toHaveBeenCalled()
+  expect(steps.map(step => step.name)).toEqual(['search', 'search', 'codemode', 'search', 'search', 'codemode'])
   expect(personal).not.toHaveBeenCalled()
   expect(observe).not.toHaveBeenCalled()
 })

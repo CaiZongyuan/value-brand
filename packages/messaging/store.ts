@@ -14,13 +14,19 @@ export type Room = {
 }
 export type Seat = { participantId: string; startSeq: number; readSeq: number; kind: Participant['kind'] }
 
-type StoredMessage = Omit<Message, 'sender' | 'attachments' | 'mentions' | 'runId' | 'replyTo'> & {
+type StoredMessage = Omit<Message, 'sender' | 'attachments' | 'mentions' | 'runId' | 'replyTo' | 'toolSteps'> & {
   sender: string
   attachments: string
   mentions: string
   runId: string | null
   replyTo: string | null
+  toolSteps: string
 }
+
+const selectMessage = `SELECT m.*, (
+  SELECT json_group_array(json_object('name',s.name,'status',s.status) ORDER BY s.rowid)
+  FROM chat_tool_steps s WHERE s.runId=m.runId
+) AS toolSteps FROM chat_messages m`
 
 function decode(row: StoredMessage): Message {
   const attachments = JSON.parse(row.attachments)
@@ -31,6 +37,7 @@ function decode(row: StoredMessage): Message {
     ...(row.runId && { runId: row.runId }),
     ...(row.replyTo && { replyTo: row.replyTo }),
     ...(attachments.length && { attachments }),
+    ...(row.toolSteps !== '[]' && { toolSteps: JSON.parse(row.toolSteps) }),
   }
 }
 
@@ -82,6 +89,16 @@ export class Store {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS chat_wake ON chat_runs(sourceId,agentId) WHERE retryOf IS NULL;
       CREATE INDEX IF NOT EXISTS chat_queue ON chat_runs(status,roomId,agentId);
+      CREATE TABLE IF NOT EXISTS chat_tool_steps (
+        runId TEXT NOT NULL REFERENCES chat_runs, taskId INTEGER NOT NULL, name TEXT NOT NULL,
+        status TEXT NOT NULL, PRIMARY KEY(runId,taskId)
+      );
+      CREATE TABLE IF NOT EXISTS chat_group_proposals (
+        id TEXT PRIMARY KEY REFERENCES chat_runs, roomId TEXT NOT NULL REFERENCES chat_rooms, ownerId TEXT NOT NULL,
+        title TEXT NOT NULL, members TEXT NOT NULL, firstMessage TEXT NOT NULL, expiresAt INTEGER NOT NULL,
+        status TEXT NOT NULL, groupId TEXT REFERENCES chat_rooms
+      );
+      CREATE INDEX IF NOT EXISTS chat_proposals_by_room ON chat_group_proposals(roomId,ownerId);
       CREATE TABLE IF NOT EXISTS chat_collaborations (
         rootId TEXT PRIMARY KEY REFERENCES chat_runs,
         summaryId TEXT NOT NULL UNIQUE REFERENCES chat_runs,
@@ -172,7 +189,7 @@ export class Store {
   }
 
   message(roomId: string, id: string, from: number): Message {
-    const row = this.db.prepare('SELECT * FROM chat_messages WHERE conversationId=? AND id=? AND seq>=?')
+    const row = this.db.prepare(selectMessage + ' WHERE conversationId=? AND id=? AND seq>=?')
       .get(roomId, id, from) as StoredMessage | undefined
     if (!row) throw new UserError('消息不存在或已超出可见范围', 403)
     return decode(row)
@@ -180,7 +197,7 @@ export class Store {
 
   list(roomId: string, from: number, before: number, limit = -1, query = '', forward = false): Message[] {
     const direction = forward ? 'ASC' : 'DESC'
-    const rows = this.db.prepare(`SELECT * FROM chat_messages WHERE conversationId=? AND seq>=? AND seq<?
+    const rows = this.db.prepare(`${selectMessage} WHERE conversationId=? AND seq>=? AND seq<?
       AND instr(text,?)>0 ORDER BY seq ${direction} LIMIT ?`).all(roomId, from, before, query, limit) as StoredMessage[]
     return (forward ? rows : rows.reverse()).map(decode)
   }
@@ -207,6 +224,10 @@ export class Store {
   }
 
   revise(roomId: string, id: string, status: Message['status'], text?: string) {
+    if (status !== 'streaming') {
+      this.db.prepare(`UPDATE chat_tool_steps SET status='failed' WHERE status='running'
+        AND runId=(SELECT runId FROM chat_messages WHERE id=? AND conversationId=?)`).run(id, roomId)
+    }
     this.db.prepare(`UPDATE chat_messages SET status=?,text=coalesce(?,text),version=version+1
       WHERE id=? AND conversationId=? AND status='streaming'`).run(status, text ?? null, id, roomId)
     this.db.prepare('UPDATE chat_rooms SET updatedAt=? WHERE id=?').run(Date.now(), roomId)

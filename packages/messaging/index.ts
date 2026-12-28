@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { Participant, User } from '../contracts/index.ts'
 import { UserError, type App, type Chat, type Services } from '../contracts/server.ts'
+import { createProposals } from './proposals.ts'
 import { createRooms } from './rooms.ts'
 import { createRuns } from './runs.ts'
 import { fingerprint, Store } from './store.ts'
@@ -8,6 +9,7 @@ import { fingerprint, Store } from './store.ts'
 const id = z.string().min(1).max(256).refine(value => !!value.trim() && !value.includes('\0'))
 const memberIds = z.array(id).max(256).transform(ids => [...new Set(ids)])
 const command = z.object({ clientRequestId: id.optional() })
+const decision = z.strictObject({ proposalId: id, action: z.enum(['confirm', 'cancel']) })
 const invite = command.extend({ memberIds, delegateId: id.optional() })
 const collaboration = z.strictObject({
   clientRequestId: id,
@@ -53,6 +55,7 @@ export function createChat(app: App, services: Services): Chat {
   const { db } = store
   const runs = createRuns(store)
   const rooms = createRooms(store, runs.audienceChanged)
+  const proposals = createProposals(store, rooms, runs.valid)
 
   function replay(roomId: string, senderId: string, clientId: string, hash: string, from: number) {
     const previous = db.prepare(`SELECT id,fingerprint FROM chat_messages
@@ -120,6 +123,12 @@ export function createChat(app: App, services: Services): Chat {
     const data = await body(c.req.raw, draft)
     return c.json(send(c.get('user'), c.req.param('id'), data))
   })
+  app.get('/api/conversations/:id/group-proposal', c =>
+    c.json(store.write(() => proposals.read(c.req.param('id'), c.get('user').id))))
+  app.post('/api/conversations/:id/group-proposal', async c => {
+    const { proposalId, action } = await body(c.req.raw, decision)
+    return c.json(store.write(() => proposals.decide(c.req.param('id'), c.get('user').id, proposalId, action)))
+  })
   app.get('/api/conversations/:id/collaborations', c => {
     const { room, user, sharedFrom } = store.access(c.req.param('id'), c.get('user').id)
     return c.json(db.prepare(`SELECT c.rootId, m.text FROM chat_collaborations c
@@ -172,6 +181,7 @@ export function createChat(app: App, services: Services): Chat {
     main: user => store.write(() => rooms.create(user.id, { kind: 'main' })),
     direct: (user, peerId) => store.write(() => rooms.create(user.id, { kind: 'direct', peerId })),
     send: (user, roomId, input) => send(user, roomId, parse(draft, input)),
+    context: proposals.context, recordToolStep: runs.recordToolStep,
     post, valid: runs.valid, pump: runs.pump, close: runs.close,
   }
 }
