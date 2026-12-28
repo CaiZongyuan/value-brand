@@ -4,8 +4,10 @@ import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { createClient, HttpError } from '../../packages/client-runtime'
+import { AgentControlsProvider, AgentControlsSettings } from '../../packages/agent-ui'
 import { fixture } from '../../packages/messaging/tests/fixture'
 import type { Conversation, Draft, ViewProps } from '../../packages/contracts'
+import type { AgentPreferences, AgentSettings, RunInsights } from '../../packages/contracts/agent'
 import { setLocale } from '../../packages/ui/i18n'
 import { Chat } from './Chat'
 
@@ -71,10 +73,18 @@ function open(room: Conversation) {
     refresh: vi.fn(), toast: vi.fn(), openRoom: vi.fn(), writeCalendar: vi.fn(),
   }
   const props = { view, room, server: 'local', instanceId: 'instance', client: createClient('local'), openGroup: vi.fn() }
-  const page = render(<Chat {...props} />)
-  function show(next = room, instanceId = props.instanceId) {
+  function workspace(next: Conversation, instanceId: string, me = false) {
+    const current = { ...view }
+    return (
+      <AgentControlsProvider view={current} storageKey={[props.server, instanceId, view.user.id].join(':')}>
+        {me ? <AgentControlsSettings /> : <Chat {...props} view={current} room={next} instanceId={instanceId} />}
+      </AgentControlsProvider>
+    )
+  }
+  const page = render(workspace(room, props.instanceId))
+  function show(next = room, instanceId = props.instanceId, me = false) {
     view.revision++
-    page.rerender(<Chat {...props} view={{ ...view }} room={next} instanceId={instanceId} />)
+    page.rerender(workspace(next, instanceId, me))
   }
   return { ...page, show, view, drafts, receipt, files, read, user: userEvent.setup({ pointerEventsCheck: 0 }) }
 }
@@ -263,6 +273,8 @@ test('工具状态、流式内容、停止和重新生成均跟随原任务', as
   f.controls[0].partial('查到 **三项**')
   show()
   await screen.findByText('进行中')
+  await screen.findByText('正在使用工具…')
+  expect(screen.queryByRole('button', { name: /调用详情|模型与用量/ })).toBeNull()
   await screen.findByText('三项', { selector: 'strong' })
   await user.click(button('停止生成'))
   await waitFor(() => expect(f.controls[0].signal.aborted).toBe(true))
@@ -275,4 +287,243 @@ test('工具状态、流式内容、停止和重新生成均跟随原任务', as
   show()
   await screen.findByText('重新整理')
   expect(screen.getByText('三项')).toBeTruthy()
+})
+
+function agentRoutes() {
+  const settings: AgentSettings = {
+    enabled: true, mode: 'new-api', model: 'simple', reasoning: 'off',
+    usedTokens: 1234, monthlyTokens: 40000, remainingQuota: 300, period: '2026-12',
+    models: [
+      { id: 'simple', label: 'Swift', contextWindow: 8000, levels: ['off'] },
+      { id: 'analyst', label: 'Analyst', contextWindow: 32000, levels: ['medium', 'high'] },
+    ],
+  }
+  const get = vi.fn(() => settings)
+  const save = vi.fn((choice: AgentPreferences) => Object.assign(settings, choice))
+  const report = (runId: string): RunInsights => ({
+    runId, status: 'succeeded', model: 'simple', reasoning: 'off', summary: '已核对资料',
+    firstTokenMs: 420, durationMs: 2000, inputTokens: 1300, outputTokens: 230, totalTokens: 1530,
+    contextWindow: 8000, context: { instructions: 200, history: 800, input: 100, tools: 100 },
+    tools: [{ name: 'web_search', status: 'done', durationMs: 190 }, { name: 'web_search', status: 'failed' }],
+  })
+  const inspect = vi.fn(async (id: string) => report(id))
+  f.app.get('/api/agent/settings', c => c.json(get()))
+  f.app.post('/api/agent/settings', async c => {
+    const choice = await c.req.json<AgentPreferences>()
+    if (!settings.enabled) return c.json({ error: 'private gateway error' }, 403)
+    return c.json(save(choice))
+  })
+  f.app.get('/api/agent/runs/:id', async c => {
+    const run = await inspect(c.req.param('id'))
+    return c.json({ ...run, thinking: 'Private reasoning', systemPrompt: 'Private instructions', apiKey: 'secret' })
+  })
+  return { settings, get, save, inspect, report }
+}
+
+test('普通账号连按七次版本解锁，切换身份与实例隔离，键盘关闭后保留解锁状态', async () => {
+  const { get } = agentRoutes()
+  const room = await f.create({ kind: 'main' })
+  const { user, view, show } = open(room)
+  await screen.findByText('周末看展')
+  show(room, 'instance', true)
+  const version = screen.getByRole('button', { name: /^版本 / })
+  for (let i = 0; i < 6; i++) await user.click(version)
+  expect(screen.queryByRole('switch')).toBeNull()
+  expect(get).not.toHaveBeenCalled()
+  await user.click(version)
+  await screen.findByText('Swift · 关闭')
+  const toggle = () => screen.getByRole('switch', { name: '高级控制' })
+  expect(toggle().getAttribute('aria-checked')).toBe('true')
+  show(room, 'other', true)
+  expect(screen.queryByRole('switch')).toBeNull()
+  view.user = f.bob
+  show(room, 'instance', true)
+  expect(screen.queryByRole('switch')).toBeNull()
+  view.user = f.alice
+  show(room, 'instance', true)
+  toggle().focus()
+  await user.keyboard(' ')
+  expect(toggle().getAttribute('aria-checked')).toBe('false')
+  show()
+  await screen.findByText('周末看展')
+  expect(screen.queryByRole('button', { name: '模型与用量' })).toBeNull()
+  show(room, 'instance', true)
+  expect(toggle().getAttribute('aria-checked')).toBe('false')
+})
+
+test('管理员可直接启用，代理只能选择分配的模型和匹配强度，保存需确认', async () => {
+  const { get, save } = agentRoutes()
+  const room = await f.create({ kind: 'main' })
+  const { show, view, user } = open(room)
+  view.user = f.admin
+  show(room, 'instance', true)
+  const toggle = await agent.act({ steps: [{ ref: '高级控制', action: 'toggle' }] })
+  expect(toggle.ok, toggle.error?.message).toBe(true)
+  await screen.findByText('Swift · 关闭')
+  show()
+  await screen.findByText('周末看展')
+  await user.type(field(), '草稿')
+  const modelButton = button('模型与用量')
+  await user.click(modelButton)
+  await screen.findByText('1,234 / 40,000')
+  expect(screen.getByRole('dialog').closest('form')).toBeNull()
+  expect(screen.getByText('2026年12月')).toBeTruthy()
+  expect(screen.getByText('300 Quota')).toBeTruthy()
+  expect(screen.queryByRole('radio', { name: '高' })).toBeNull()
+  expect(button('保存选择')).toHaveProperty('disabled', true)
+  const components = agent.snapshot().filter(entry => !entry.offPage && !['more', 'closed'].includes(entry.component))
+  for (const entry of components) expect(entry.label, entry.component).toBeTruthy()
+  expect(components.map(entry => entry.label)).toEqual(expect.arrayContaining(['模型与用量', '模型', '思考强度', '保存选择']))
+  const model = components.find(entry => entry.label === '模型')!
+  const analyst = model.items?.find(item => item.label.startsWith('Analyst'))
+  expect(analyst).toBeDefined()
+  const change = await agent.act({ steps: [
+    { ref: model.ref, action: 'setValue', args: [analyst!.label] },
+    { ref: '思考强度', action: 'setValue', args: ['高'] },
+  ] })
+  expect(change.ok, change.error?.message).toBe(true)
+  expect(screen.queryByRole('radio', { name: '关闭' })).toBeNull()
+  const press = () => agent.act({ steps: [{ ref: '保存选择', action: 'press' }] })
+  expect((await press()).ok).toBe(false)
+  expect(save).not.toHaveBeenCalled()
+  approved = true
+  expect((await press()).ok).toBe(true)
+  await screen.findByText('Analyst · 高')
+  expect(save.mock.calls).toEqual([[{ model: 'analyst', reasoning: 'high' }]])
+  expect(field().value).toBe('草稿')
+  expect(get).toHaveBeenCalledTimes(3)
+  await user.click(modelButton)
+  await screen.findByText('保存选择')
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(document.activeElement).toBe(modelButton))
+})
+
+test('撤销模型、零额度及未取得网关余额均可恢复，隐藏原始错误', async () => {
+  const { settings } = agentRoutes()
+  localStorage.setItem('local:instance:alice:agent-controls', 'on')
+  const { user, show } = open(await f.create({ kind: 'topic', title: '旅行' }))
+  await user.click(await screen.findByRole('button', { name: '模型与用量' }))
+  await user.click(await screen.findByRole('radio', { name: /Analyst/ }))
+  expect(screen.getByRole('radio', { name: '中' }).getAttribute('aria-checked')).toBe('true')
+  settings.enabled = false
+  settings.monthlyTokens = 0
+  settings.remainingQuota = 0
+  await user.click(button('保存选择'))
+  await screen.findByText('保存未确认，请重新读取可用模型')
+  expect(screen.queryByText(/private gateway error/)).toBeNull()
+  await user.click(button('重新加载'))
+  await screen.findByText('模型访问已停用')
+  expect(screen.queryByRole('radio')).toBeNull()
+  expect(screen.getByText('本月 Token 额度已用尽')).toBeTruthy()
+  expect(screen.getByText('网关额度已用尽')).toBeTruthy()
+  await user.click(button('关闭'))
+  setLocale('en')
+  show()
+  Object.assign(settings, { enabled: true, models: [], monthlyTokens: null, remainingQuota: null })
+  await user.click(button('Model and usage'))
+  await screen.findByText('No models assigned')
+  expect(screen.getByText('1,234 / Unlimited')).toBeTruthy()
+  expect(screen.getByText('Unavailable')).toBeTruthy()
+})
+
+test('上次调用只按需读取，历史切换隔离迟到结果，估算、实测和工具耗时分开显示', async () => {
+  const { inspect, report } = agentRoutes()
+  const room = await f.create({ kind: 'main' })
+  for (const text of ['消息一', '消息二', '消息三']) {
+    await f.request(f.alice, 'conversations/' + room.id + '/messages', { text, clientMessageId: text })
+  }
+  localStorage.setItem('local:instance:alice:agent-controls', 'on')
+  const { user, show } = open(room)
+  const latest = await screen.findByRole('button', { name: '上次调用' })
+  expect(inspect).not.toHaveBeenCalled()
+  await user.click(latest)
+  await screen.findByText('已核对资料')
+  expect(inspect.mock.calls).toEqual([[f.calls[2].id]])
+  expect(screen.getByText('1,530')).toBeTruthy()
+  expect(screen.getByText('1,200 / 8,000 Token')).toBeTruthy()
+  expect(screen.getByText('15%')).toBeTruthy()
+  expect(screen.getByRole('meter', { name: /估算/ }).getAttribute('aria-valuenow')).toBe('1200')
+  expect(screen.getAllByText('搜索网页')).toHaveLength(2)
+  expect(screen.getByText(/190.*毫秒/)).toBeTruthy()
+  expect(screen.queryByText(/Private|secret/)).toBeNull()
+  let resolve!: (run: RunInsights) => void
+  inspect.mockReturnValueOnce(new Promise<RunInsights>(done => { resolve = done }))
+  await user.click(button('较早一次'))
+  await screen.findByText('正在读取调用记录…')
+  inspect.mockResolvedValueOnce({ ...report(f.calls[0].id), totalTokens: null, firstTokenMs: null, summary: '早先记录' })
+  await user.click(button('较早一次'))
+  await screen.findByText('早先记录')
+  await act(async () => resolve({ ...report(f.calls[1].id), summary: '迟到记录' }))
+  expect(screen.queryByText('迟到记录')).toBeNull()
+  expect(screen.getAllByText('未提供')).toHaveLength(2)
+  expect(button('较早一次')).toHaveProperty('disabled', true)
+  setLocale('en')
+  show()
+  await screen.findByText('Context breakdown (estimated)')
+  expect(inspect).toHaveBeenCalledTimes(3)
+  await user.click(button('Next run'))
+  await screen.findByText('已核对资料')
+  await user.click(button('Close'))
+  await waitFor(() => expect(document.activeElement).toBe(latest))
+})
+
+test('运行时读公开状态，结束时刷新，切换实例后关闭详情', async () => {
+  const { inspect, report } = agentRoutes()
+  f.hold()
+  const room = await f.create({ kind: 'main' })
+  await f.request(f.alice, 'conversations/' + room.id + '/messages', { text: '资料', clientMessageId: 'work' })
+  const id = f.calls[0].id
+  inspect.mockResolvedValueOnce({ ...report(id), status: 'running', summary: '查阅中', tools: [{ name: 'web_search', status: 'running' }] })
+  localStorage.setItem('local:instance:alice:agent-controls', 'on')
+  const { user, show } = open(room)
+  await user.click(await screen.findByRole('button', { name: /调用详情/ }))
+  await screen.findByText('查阅中')
+  f.controls[0].finish('完成检索')
+  await Promise.resolve()
+  show()
+  await screen.findByText('已核对资料')
+  expect(inspect).toHaveBeenCalledTimes(2)
+  show(room, 'elsewhere')
+  expect(screen.queryByText('已核对资料')).toBeNull()
+  await screen.findByText('完成检索')
+  expect(screen.queryByRole('button', { name: /调用详情/ })).toBeNull()
+})
+
+test('代理按需查询上次调用，错配的响应隐藏，重试后只显示当前执行的公开错误', async () => {
+  const { inspect, report } = agentRoutes()
+  const room = await f.create({ kind: 'main' })
+  await f.request(f.alice, 'conversations/' + room.id + '/messages', { text: '你好', clientMessageId: 'a' })
+  const id = f.calls[0].id
+  inspect.mockResolvedValueOnce({ ...report('unrelated'), summary: '其他账号的记录' })
+  inspect.mockResolvedValueOnce({ ...report(id), status: 'failed', errorCode: 'model_denied', summary: '访问被拒绝' })
+  localStorage.setItem('local:instance:alice:agent-controls', 'on')
+  open(room)
+  await screen.findByRole('button', { name: '上次调用' })
+  const result = await agent.act({ steps: [{ ref: '上次调用', action: 'press' }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  await screen.findByText('暂时无法查看这次调用')
+  expect(screen.queryByText('其他账号的记录')).toBeNull()
+  expect((await agent.act({ steps: [{ ref: '重试', action: 'press' }] })).ok).toBe(true)
+  await screen.findByText('访问被拒绝')
+  expect(screen.getByText('调用失败')).toBeTruthy()
+  expect(screen.getByText('错误代码 model_denied')).toBeTruthy()
+  expect(inspect.mock.calls).toEqual([[id], [id]])
+})
+
+test('群聊仅本人唤醒的回复可查看运行信息', async () => {
+  const { get, inspect } = agentRoutes()
+  const room = await group()
+  for (const person of [f.bob, f.alice]) {
+    await f.request(person, 'conversations/' + room.id + '/messages', {
+      text: person.id, mentions: ['agent:bob'], clientMessageId: person.id,
+    })
+  }
+  localStorage.setItem('local:instance:alice:agent-controls', 'on')
+  const { user } = open(room)
+  const own = await screen.findByRole('button', { name: /调用详情/ })
+  expect(get).not.toHaveBeenCalled()
+  await user.click(own)
+  await screen.findByText('已核对资料')
+  expect(inspect.mock.calls).toEqual([[f.calls[1].id]])
+  expect(button('较早一次')).toHaveProperty('disabled', true)
 })

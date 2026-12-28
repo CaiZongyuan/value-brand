@@ -470,7 +470,10 @@
   padding: var(--s1) var(--s2);
   border-radius: var(--r-sm);
   gap: var(--s2);
+  max-width: 100%;
+  flex-wrap: wrap;
 }
+.vb-steps li svg { flex: none }
 .vb-steps li span {
   font-size: var(--text-xs);
   flex: none;
@@ -516,6 +519,11 @@
   }
 }
 @media (prefers-reduced-motion: no-preference) {
+  .vb-steps [data-progress='running'],
+  .vb-chat-status[data-state='failed'],
+  .vb-chat-status[data-state='stopped'] {
+    animation: vb-enter var(--normal) var(--ease);
+  }
   .vb-working::before {
     animation: vb-thinking 1.6s var(--ease) infinite alternate;
   }
@@ -532,6 +540,9 @@
   }
 }
 @container conversation (max-width: 600px) {
+  .vb-chat .vb-agent-last { width: var(--hit) }
+  .vb-chat .vb-agent-last span,
+  .vb-chat .vb-agent-model > svg:first-child { display: none }
   .vb-feed {
     scrollbar-gutter: auto;
   }
@@ -563,6 +574,17 @@
     margin-block-end: var(--s3);
     gap: var(--s1);
   }
+}
+@container conversation (max-width: 480px) {
+  .vb-composer-actions:has(.vb-agent-bar) .vb-consult { width: var(--hit); padding: 0; flex: none }
+  .vb-composer-actions:has(.vb-agent-bar) .vb-consult span { display: none }
+}
+@container conversation (max-width: 380px) {
+  .vb-composer-actions:has(.vb-agent-bar) { gap: 0 }
+  .vb-chat .vb-agent-model { padding-inline: var(--s1) }
+  .vb-agent-bar:has(.vb-agent-last) .vb-agent-model { min-width: var(--hit) }
+  .vb-agent-bar:has(.vb-agent-last) .vb-agent-model > :is(span, svg:last-child) { display: none }
+  .vb-agent-bar:has(.vb-agent-last) .vb-agent-model > svg:first-child { display: block }
 }
 @container conversation (max-width: 359px) {
   .vb-prompts button {

@@ -2,7 +2,8 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
 import gfm from 'remark-gfm'
 import { Button, IconButton } from '../../packages/ui/controls'
-import { Check, Copy, Download, FileText, LoaderCircle, RefreshCcw, Reply, Square, X } from '../../packages/ui/icons'
+import { Check, Copy, Download, FileText, LoaderCircle, RefreshCcw, Reply, Square, Workflow } from '../../packages/ui/icons'
+import { ToolProgress, isQueued, streamingStatus } from '../../packages/agent-ui'
 import { getLocale, t } from '../../packages/ui/i18n'
 import type { Message } from '../../packages/contracts'
 import { HttpError, type createClient } from '../../packages/client-runtime'
@@ -20,6 +21,7 @@ type Props = {
   onReply?: (id: string) => void
   control: (message: Message, action: 'stop' | 'retry') => Promise<void>
   controlling?: string
+  inspect?: () => void
 }
 
 export function chatError(reason: unknown) {
@@ -40,49 +42,6 @@ export function chatError(reason: unknown) {
 
 export function excerpt(message: Message) {
   return message.text || message.attachments?.map(file => file.name).join(t('、', ', ')) || t('消息', 'Message')
-}
-
-function ToolSteps({ steps }: { steps: NonNullable<Message['toolSteps']> }) {
-  const labels: Record<string, string> = {
-    list_contacts: t('查找联系人', 'Find contacts'),
-    propose_group: t('准备建群邀请', 'Prepare group invitation'),
-    community_events: t('查询社群活动', 'Find community events'),
-    community_knowledge: t('查阅社群资料', 'Read community resources'),
-    community_attendance: t('核算活动到场率', 'Calculate attendance'),
-    community_requests: t('查询服务请求', 'Find service requests'),
-    community_draft: t('拟写顾问回复', 'Draft advisor reply'),
-    propose_calendar: t('准备日历确认卡', 'Prepare calendar request'),
-    propose_plan: t('拟定持续任务', 'Plan recurring task'),
-    propose_skill: t('整理个人技能', 'Organize skills'),
-    propose_goal: t('拟定分步目标', 'Outline goal'),
-    personal_memory: t('核对记忆', 'Check memory'),
-    personal_skill: t('读取个人技能', 'Read skill'),
-    web_search: t('搜索网页', 'Search the web'),
-    read_webpage: t('阅读网页', 'Read webpage'),
-    read_attachment: t('读取附件', 'Read attachment'),
-    create_document: t('生成文档', 'Create document'),
-    create_image: t('生成图片', 'Create image'),
-    mcp_query: t('查询外部资料', 'Look up external sources'),
-    codemode: t('处理数据', 'Process data'),
-  }
-  const counts = new Map<string, number>()
-  return (
-    <ul className="vb-steps" aria-label={t('工具进度', 'Tool progress')}>
-      {steps.map(({ name, status }) => {
-        const count = (counts.get(name) ?? 0) + 1
-        counts.set(name, count)
-        return (
-          <li key={name + ':' + count} data-progress={status}>
-            {status === 'running' ? <LoaderCircle size={16} className="vb-spin" />
-              : status === 'done' ? <Check size={16} /> : <X size={16} />}
-            {labels[name] || name}
-            <span>{status === 'running' ? t('进行中', 'In progress')
-              : status === 'done' ? t('已完成', 'Done') : t('未完成', 'Failed')}</span>
-          </li>
-        )
-      })}
-    </ul>
-  )
 }
 
 // Batch cumulative snapshots into short runs. Only growing text is paced, never history or a terminal result.
@@ -153,14 +112,14 @@ function Timestamp({ at }: { at: number }) {
   return <time dateTime={date.toISOString()}>{time}</time>
 }
 
-export function ChatMessage({ message, quote, userId, names, group, client, toast, onReply, control, controlling }: Props) {
+export function ChatMessage({ message, quote, userId, names, group, client, toast, onReply, control, controlling, inspect }: Props) {
   const [copied, setCopied] = useState(false)
   const mine = message.sender.id === userId
   const agent = message.sender.kind === 'agent'
   const who = names.get(message.sender.id) ?? message.sender.name
   const streaming = message.status === 'streaming'
   const canControl = agent && message.runId && (!group || quote?.sender.id === userId)
-  const queued = streaming && (message.text === '排队中…' || message.text === '等待前一位助手完成…')
+  const queued = isQueued(message)
   const download = useCallback(async (url: string, name: string) => {
     try {
       const response = await client.request(url)
@@ -215,7 +174,7 @@ export function ChatMessage({ message, quote, userId, names, group, client, toas
             <FileText size={16} /><span>{file.name}</span><Download size={16} />
           </Button>
         ))}
-        {!!message.toolSteps?.length && <ToolSteps steps={message.toolSteps} />}
+        {!!message.toolSteps?.length && <ToolProgress steps={message.toolSteps} />}
         {agent && !queued && <Answer text={message.text} streaming={streaming} download={download} downloadLabel={t('下载', 'Download')} />}
         {!agent && <span className="vb-plain">{message.text}</span>}
       </div>
@@ -227,9 +186,7 @@ export function ChatMessage({ message, quote, userId, names, group, client, toas
           </span>
         )}
         <span role="status" className={streaming ? 'vb-working' : 'vb-chat-status'} data-state={message.status}>
-          {streaming && (queued
-            ? message.text === '排队中…' ? t('排队中…', 'Queued…') : t('等待前一位助手完成…', 'Waiting for the previous assistant…')
-            : !message.text ? t('思考中…', 'Thinking…') : t('正在回复…', 'Writing…'))}
+          {streaming && streamingStatus(message)}
           {message.status === 'stopped' && t('已停止', 'Stopped')}
           {message.status === 'failed' && t('回复未完成', 'Reply incomplete')}
           {copied && t('已复制', 'Copied')}
@@ -254,6 +211,10 @@ export function ChatMessage({ message, quote, userId, names, group, client, toas
               </IconButton>
             )}
           </>
+        )}
+        {inspect && (
+          <IconButton aria-label={t('调用详情', 'Run details') + ' · ' + who + ' · ' + message.seq.toLocaleString(getLocale())}
+            aria-haspopup="dialog" title={t('调用详情', 'Run details')} onClick={inspect}><Workflow size={16} /></IconButton>
         )}
       </div>
     </article>
