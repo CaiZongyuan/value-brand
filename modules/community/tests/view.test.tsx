@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Api, Message, ViewProps } from '../../../packages/contracts/index.ts'
+import { setLocale } from '../../../packages/ui/i18n'
 import CommunityView, { Handoff } from '../view.tsx'
 import { attachment, fixture } from './fixture.ts'
 
@@ -28,6 +29,7 @@ let env: ReturnType<typeof fixture>
 beforeEach(() => { env = fixture() })
 afterEach(() => {
   cleanup()
+  setLocale('zh-CN')
   env.db.close()
   approve = false
 })
@@ -258,4 +260,182 @@ test('取消转交不产生请求，关闭活动对话框后焦点回到预约�
   await user.click(await screen.findByRole('button', { name: '取消' }))
   expect(close).toHaveBeenCalledTimes(1)
   expect(env.sent.size).toBe(0)
+})
+
+test('转交加载及刷新失败可直接重试，切换语言保留草稿，顾问变化必须重新预览', async () => {
+  const user = userEvent.setup()
+  const view = props()
+  let offline = true
+  const api: Api = (path, init) => offline ? Promise.reject(new Error('暂时无法连接服务，请检查网络后重试')) : view.api(path, init)
+  const inputs = { ...view, api, roomId: 'main', messages: [], onClose: vi.fn() }
+  const { rerender } = render(<Handoff {...inputs} />)
+  await screen.findByRole('alert')
+  offline = false
+  await user.click(screen.getByRole('button', { name: '重试' }))
+  await screen.findByLabelText('需求摘要')
+  await step('需求摘要', 'setValue', '中文原文')
+  offline = true
+  setLocale('en')
+  rerender(<Handoff {...inputs} revision={1} />)
+  expect((await screen.findByRole('alert')).textContent).toContain('connection')
+  expect(screen.getByLabelText<HTMLTextAreaElement>('Request summary').value).toBe('中文原文')
+  offline = false
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  await user.click(screen.getByRole('button', { name: 'Review request' }))
+  expect(screen.getByText(/To 林顾问/)).toBeTruthy()
+  await env.request('lin', '/admin/members/an', { advisorId: 'wu', version: 0, groupName: '雅集会员' })
+  rerender(<Handoff {...inputs} revision={2} />)
+  await screen.findByText(/recipient or content changed/)
+  expect(screen.queryByRole('button', { name: 'Send to advisor' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Review request' }))
+  expect(screen.getByText(/To 吴顾问/)).toBeTruthy()
+  expect(env.sent.size).toBe(0)
+  await user.click(screen.getByRole('button', { name: 'Send to advisor' }))
+  await waitFor(() => expect(inputs.onClose).toHaveBeenCalledTimes(1))
+  expect([...env.sent.values()][0]).toMatchObject({ roomId: 'an-wu', draft: { text: '服务请求\n\n中文原文' } })
+})
+
+test('分别限制 8 条引用与 5 个附件，超过服务消息长度时无法确认', async () => {
+  const messages: Message[] = Array.from({ length: 9 }, (_, index) => ({
+    id: 'm' + index, conversationId: 'main', sender: { id: 'an', kind: 'human', name: '安然' },
+    status: 'sent', seq: index + 1, createdAt: 1, mentions: [], version: 1,
+    text: '消息' + index + (index > 6 ? '长'.repeat(1997) : ''),
+    attachments: [{ ...attachment, id: 'f' + index, name: index + '.pdf' }],
+  }))
+  render(<Handoff {...props()} roomId="main" messages={messages} onClose={vi.fn()} />)
+  await screen.findByLabelText('需求摘要')
+  await step('需求摘要', 'setValue', '三人')
+  const boxes = screen.getAllByRole('checkbox')
+  for (const box of [...boxes.slice(0, 8), ...boxes.slice(9, 14)]) fireEvent.click(box)
+  expect(boxes[8].hasAttribute('data-disabled')).toBe(true)
+  expect(boxes[14].hasAttribute('data-disabled')).toBe(true)
+  expect(screen.getByRole('alert').textContent).toContain('减少引用')
+  const preview = screen.getByRole<HTMLButtonElement>('button', { name: '预览转交内容' })
+  expect(preview.disabled).toBe(true)
+  fireEvent.click(boxes[0])
+  fireEvent.click(boxes[9])
+  expect(boxes[8].hasAttribute('data-disabled')).toBe(false)
+  expect(boxes[14].hasAttribute('data-disabled')).toBe(false)
+  fireEvent.click(preview)
+  expect(screen.getByText(/7 条引用 · 4 个附件/)).toBeTruthy()
+  expect(env.sent.size).toBe(0)
+})
+
+test('从取消预约确认页返回保留调整人数，确认后才释放席位', async () => {
+  const user = userEvent.setup()
+  const view = props()
+  await env.request('an', '/events/gallery/book', { seats: 1, version: 0 })
+  render(<CommunityView {...view} section="services" />)
+  await user.click(await screen.findByRole('button', { name: /已约 1 席/ }))
+  await user.click(screen.getByRole('button', { name: '增加' }))
+  await user.click(screen.getByRole('button', { name: '取消这场预约' }))
+  await user.click(screen.getByRole('button', { name: '返回修改' }))
+  expect(screen.getByLabelText<HTMLInputElement>(/预约人数/).value).toBe('2')
+  expect(view.refresh).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: '取消这场预约' }))
+  await user.click(screen.getByRole('button', { name: '确认取消预约' }))
+  await waitFor(() => expect(view.refresh).toHaveBeenCalledTimes(1))
+  expect((await (await env.request('an')).json()).events[0].seats).toBe(0)
+})
+
+test('英文报表保留活动名称，服务办结可取消且需真人确认才能清除草稿', async () => {
+  const user = userEvent.setup()
+  const view = props('lin')
+  const id = 'resolve-task-0001'
+  await env.request('an', '/requests', { id, advisorId: 'lin', confirmed: true, summary: '三人看展', quotes: [], attachments: [] })
+  await env.request('lin', '/admin/requests/' + id + '/status', { status: '跟进中', version: 1 })
+  const draft = env.context('lin', 'ops').tools.find(tool => tool.name === 'community_draft')!
+  await draft.execute({ id, version: 2, draft: '待审阅。' }, new AbortController().signal)
+  setLocale('en')
+  render(<CommunityView {...view} section="admin" />)
+  await screen.findByRole('table', { name: 'Registrations and attendance by category' })
+  expect(screen.getByText('Incomplete data')).toBeTruthy()
+  expect(screen.getByText('Lowest attendance · 沙龙 60%')).toBeTruthy()
+  await step('Admin panel', 'setValue', 'Requests')
+  await user.click(screen.getByRole('button', { name: 'Resolve' }))
+  expect(screen.getByText(/unsent draft/)).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect((await (await env.request('lin', '/admin')).json()).tickets[0].draft).toBe('待审阅。')
+  await user.click(screen.getByRole('button', { name: 'Resolve' }))
+  controls('Confirm resolution')
+  expect((await agent.act({ steps: [{ ref: 'Confirm resolution', action: 'press', args: [] }] })).ok).toBe(false)
+  expect(view.refresh).not.toHaveBeenCalled()
+  approve = true
+  await step('Confirm resolution')
+  await waitFor(() => expect(view.refresh).toHaveBeenCalledTimes(1))
+  const ticket = (await (await env.request('lin', '/admin')).json()).tickets[0]
+  expect(ticket.status).toBe('已办结')
+  expect(ticket.draft).toBeUndefined()
+})
+
+test('活动表单拦截空白和过期时间，助手配置拦截重复分组并支持在原表单切换语言', async () => {
+  const user = userEvent.setup()
+  const view = props('lin')
+  const { rerender } = render(<CommunityView {...view} section="admin" />)
+  await screen.findByRole('table')
+  await step('管理面板', 'setValue', '内容配置')
+  await step('新增活动')
+  await step('活动名称', 'setValue', '    ')
+  fireEvent.input(screen.getByLabelText('开场时间（北京时间）'), { target: { value: '2020-01-01T12:00' } })
+  expect(screen.getByText('请填写有效内容。')).toBeTruthy()
+  expect(screen.getByText('请设置未来的活动时间。')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: '取消' }))
+  await step('管理面板', 'setValue', '助手配置')
+  await screen.findByRole('button', { name: '编辑个人配置' })
+  await step('编辑个人配置')
+  await step('优先分组', 'setValue', '社群 A\n社群 A')
+  setLocale('en')
+  rerender(<CommunityView {...view} section="admin" />)
+  expect(screen.getByLabelText<HTMLTextAreaElement>('Group priority').value).toBe('社群 A\n社群 A')
+  await user.click(screen.getByRole('button', { name: 'Save assistant settings' }))
+  expect(screen.getByText('Remove duplicate group names.')).toBeTruthy()
+  expect(view.refresh).not.toHaveBeenCalled()
+  await step('Group priority', 'setValue', '社群 A')
+  await user.click(screen.getByRole('button', { name: 'Save assistant settings' }))
+  await waitFor(() => expect(view.refresh).toHaveBeenCalledTimes(1))
+})
+
+test('长正文可展开，扩大内部资料可见范围需重新核对最终受众', async () => {
+  const view = props('lin')
+  const user = userEvent.setup()
+  const body = '会员资料'.repeat(200)
+  await env.request('lin', '/admin/entries', { id: 'private-guide', title: '内部指引', kind: 'guide', audience: 'internal',
+    groupName: '', body, version: 0 })
+  render(<CommunityView {...view} section="admin" />)
+  await screen.findByRole('table')
+  await step('管理面板', 'setValue', '内容配置')
+  const trigger = screen.getByRole('button', { name: '展开全文 · 内部指引' })
+  trigger.focus()
+  await user.keyboard('{Enter}')
+  expect(trigger.getAttribute('aria-expanded')).toBe('true')
+  expect(screen.getByText(body)).toBeTruthy()
+  await step('编辑 · 内部指引')
+  await step('可见范围', 'setValue', '指定分组')
+  await step('授权分组', 'setValue', '藏家')
+  const save = screen.getByRole<HTMLButtonElement>('button', { name: '保存内容' })
+  expect(save.disabled).toBe(true)
+  await user.click(screen.getByRole('checkbox', { name: /藏家/ }))
+  expect(save.disabled).toBe(false)
+  await step('可见范围', 'setValue', '社群公开')
+  expect(save.disabled).toBe(true)
+  expect(await (await env.request('an')).text()).not.toContain('内部指引')
+  screen.getByRole('checkbox', { name: /所有社群成员/ }).focus()
+  await user.keyboard(' ')
+  await user.click(save)
+  await waitFor(() => expect(view.refresh).toHaveBeenCalledTimes(1))
+  expect(await (await env.request('an')).text()).toContain(body)
+})
+
+test('缺失签到不可留空提交，核实为零后才记入统计', async () => {
+  const view = props('lin')
+  const user = userEvent.setup()
+  render(<CommunityView {...view} section="admin" />)
+  await user.click(await screen.findByRole('button', { name: '核对签到 · 湖畔观鸟' }))
+  const save = screen.getByRole('button', { name: '保存签到人数' })
+  await user.click(save)
+  expect(view.refresh).not.toHaveBeenCalled()
+  await user.type(screen.getByLabelText('有效签到人数'), '0')
+  await user.click(save)
+  await waitFor(() => expect(view.refresh).toHaveBeenCalledTimes(1))
+  expect((await (await env.request('lin', '/admin')).json()).report.missingEvents).toBe(0)
 })
