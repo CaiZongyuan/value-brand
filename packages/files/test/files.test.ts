@@ -4,6 +4,7 @@ import { alice, bob, fixture, run } from './app.ts'
 
 let f: ReturnType<typeof fixture>
 beforeEach(() => {
+  vi.stubEnv('FILE_STORAGE', 'local')
   f = fixture()
   vi.stubEnv('MCP_URL', undefined)
 })

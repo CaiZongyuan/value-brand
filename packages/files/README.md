@@ -1,4 +1,28 @@
-# 联网检索和只读 MCP
+# 附件、联网检索和只读 MCP
+
+## 附件存储
+
+`FILE_STORAGE=local` 为默认值。服务端将内容写入实例数据目录的 `files/`，上传暂存区为 `files/.staging/`。备份和恢复时让业务库、执行库和文件内容使用同一恢复点。
+
+`FILE_STORAGE=s3` 使用私有桶。预先建桶并授予实例对 `attachments/` 前缀的 GetObject、PutObject 和 DeleteObject 权限。通过服务端环境提供 `S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY`、`S3_BUCKET` 和下表中的两项。连接使用路径式寻址，客户端每次经实例鉴权。暂存区仍需可写。
+
+| 后端 | S3_ENDPOINT | S3_REGION |
+| --- | --- | --- |
+| RustFS | `http://rustfs:9000` 或部署的 HTTPS 地址 | 如 `us-east-1` |
+| Cloudflare R2 | `https://<account-id>.r2.cloudflarestorage.com` | `auto` |
+
+服务启动后每批复制 16 个旧 SQLite BLOB，逐件核验长度与 SHA-256，成功后更新 `files_attachments.storage`。保留原 BLOB、文件 ID 与授权供恢复。失败的文件仍从 SQLite 读取，五分钟后重试。切换到 S3 后，本地存量文件继续从原卷读取。S3 对象绑定端点和桶，恢复时须提供原端点和桶。可用以下查询核对进度。
+
+```sql
+SELECT storage, state, count(*) FROM files_attachments GROUP BY storage, state;
+```
+
+## 上传、读取与回收
+
+- `POST /api/files` 接收单个 multipart 字段 `file`，返回 `{id, name, mime, size}`。每件上限 8 MiB，每条消息最多 6 件，账号总配额 256 MiB。
+- `GET /api/files/:id` 支持单段字节范围，成功返回 206，范围无效返回 416。同路径 HEAD 复核权限和对象状态。草稿恢复时由所有者请求 HEAD 续期。连续 30 天未访问的未发送附件可回收，过期后需重新选择。消息事务内确认的引用和生成的成果长期保留。
+- 上传每账号并发 3，实例并发 12，每账号每分钟 32 次、64 MiB 表单流量。下载与 HEAD 合计每账号并发 6，实例并发 24，每账号每分钟 240 次、256 MiB 内容流量。限流返回 429 与 `Retry-After` 秒数，配额或大小超限返回 413，磁盘不足返回 507。
+- 隔离实测使用 `RUSTFS_BIN` 指向本地 RustFS 1.1.0 可执行文件，执行 `pnpm exec vitest run packages/files/test/rustfs.test.ts`。测试在回环地址启动临时进程，生成临时凭据和私有桶，结束后清理。
 
 ## 服务端配置
 

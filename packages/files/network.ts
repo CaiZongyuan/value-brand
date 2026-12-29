@@ -35,7 +35,8 @@ const blocked = () => new UserError('仅支持公开网站的标准地址。', 4
 
 export function serverSecrets() {
   const { MODEL_API_KEY, MCP_TOKEN, BETTER_AUTH_SECRET, CENTRIFUGO_API_KEY, CENTRIFUGO_TOKEN_SECRET } = process.env
-  return [MODEL_API_KEY, MCP_TOKEN, BETTER_AUTH_SECRET, CENTRIFUGO_API_KEY, CENTRIFUGO_TOKEN_SECRET]
+  return [MODEL_API_KEY, MCP_TOKEN, BETTER_AUTH_SECRET, CENTRIFUGO_API_KEY, CENTRIFUGO_TOKEN_SECRET,
+    process.env.S3_ACCESS_KEY_ID, process.env.S3_SECRET_ACCESS_KEY]
 }
 
 // Only public keywords and parameters may leave the instance, including on retries and redirects.

@@ -25,6 +25,7 @@ const publicAnswer = { address: '93.184.216.34', family: 4 }
 let respond: (url: URL, options: RequestOptions, body?: string) => ReturnType<typeof reply>
 
 beforeEach(() => {
+  vi.stubEnv('FILE_STORAGE', 'local')
   f = fixture()
   vi.stubEnv('WEB_SEARCH_PROVIDERS', undefined)
   vi.stubEnv('MCP_URL', undefined)

@@ -1,18 +1,19 @@
 import { z } from 'zod'
 import type { Attachment } from '../contracts/index.ts'
 import { type AgentContext, type App, type Base, type Chat, type Files, type Run, type ToolSpec, UserError } from '../contracts/server.ts'
+import { decodeText } from './formats.ts'
 import { argumentName, mcpConfig, mcpList, mcpQuery, mcpStatus } from './mcp.ts'
 import { imageCard } from './media.ts'
 import { serverSecrets, type Access } from './network.ts'
-import { createStore, decodeText } from './store.ts'
+import { createStore } from './store.ts'
 import { readWebpage, searchProviders, searchWeb } from './web.ts'
 
 const pageSize = 12000
 const denied = () => new UserError('会话或工具授权已失效。', 403)
 
-export function createFiles(app: App, services: Pick<Base, 'db'> & { chat: Pick<Chat, 'valid'> }): Files {
-  const store = createStore(app, services.db)
+export function createFiles(app: App, services: Pick<Base, 'db' | 'dir'> & { chat: Pick<Chat, 'valid'> }): Files {
   const shutdown = new AbortController()
+  const store = createStore(app, services, shutdown.signal)
   let active = 0
   let probes = 0
 
@@ -103,13 +104,15 @@ export function createFiles(app: App, services: Pick<Base, 'db'> & { chat: Pick<
           z.strictObject({ id: z.uuid(), offset: z.int().min(0).max(8 * 1024 * 1024).optional() }),
           async ({ id, offset = 0 }, access) => {
             if (!references.has(id)) throw denied()
-            const { name, mime, data } = store.read(id, run.requester)
+            const { name, mime, data } = await store.read(id, run.requester, access)
             const binary = mime === 'application/pdf' || (mime.startsWith('image/') && mime !== 'image/svg+xml')
             let text: string
             if (binary) {
               if (!run.readAttachment) throw new UserError('当前执行未获图片或 PDF 识读授权，请提供文字版。', 403)
               text = await run.readAttachment(id, mime, data, access)
-            } else text = decodeText(data)
+            } else if (mime.startsWith('text/') || mime === 'application/json' || mime === 'image/svg+xml') {
+              text = decodeText(data)
+            } else throw new UserError('暂不支持读取此附件，请提供文字版。', 415)
             const end = offset + pageSize
             return JSON.stringify({ id, name, mime, text: text.slice(offset, end), nextOffset: end < text.length ? end : null })
           })
@@ -119,12 +122,12 @@ export function createFiles(app: App, services: Pick<Base, 'db'> & { chat: Pick<
         z.strictObject({
           name: z.string().max(120).regex(/\.(md|txt|csv)$/i),
           content: z.string().min(1).max(64000),
-        }), ({ name, content }) => store.generate(run, name, content))
+        }), ({ name, content }, access) => store.generate(run, name, content, access))
       tool('create_image', '生成一张可下载的 SVG 行程卡、邀请卡或备忘图片，标题最多 18 字，每行最多 30 字。',
         z.strictObject({
           title: z.string().trim().min(1).max(18),
           lines: z.array(z.string().trim().min(1).max(30)).min(1).max(12),
-        }), ({ title, lines }) => store.generate(run, '生活卡片.svg', imageCard(title, lines), true))
+        }), ({ title, lines }, access) => store.generate(run, '生活卡片.svg', imageCard(title, lines), access, true))
 
       const mcp = mcpConfig()
       if (mcp) {

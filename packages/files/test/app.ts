@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Hono } from 'hono'
 import type { Attachment, User } from '../../contracts/index.ts'
@@ -20,8 +23,8 @@ export function run(attachments: Attachment[] = []): Run {
 }
 
 // Also serves as the isolated Hono CLI entry point for the routes in this package.
-export function fixture() {
-  const db = new DatabaseSync(':memory:')
+export function fixture(db = new DatabaseSync(':memory:')) {
+  const dir = mkdtempSync(join(tmpdir(), 'vivian-files-'))
   const app = new Hono<AppEnv>()
   app.onError((error, c) => {
     if (error instanceof UserError) return Response.json({ error: error.message }, { status: error.status })
@@ -33,9 +36,9 @@ export function fixture() {
     c.set('user', user)
     await next()
   })
-  const services = { db, community: false, chat: { valid: () => true } }
+  const services = { db, dir, community: false, chat: { valid: () => true } }
   const files = createFiles(app, services)
-  db.exec(`CREATE TABLE attachment_access(attachment_id TEXT, user_id TEXT, room_id TEXT,
+  db.exec(`CREATE TABLE IF NOT EXISTS attachment_access(attachment_id TEXT, user_id TEXT, room_id TEXT,
     PRIMARY KEY(attachment_id,user_id,room_id))`)
 
   function get(path: string, user: User = alice) {
@@ -54,8 +57,16 @@ export function fixture() {
   function close() {
     files.close()
     db.close()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
   }
-  return { db, app, services, files, get, upload, use, close }
+  return { db, dir, app, services, files, get, upload, use, close }
 }
 
-export default import.meta.env?.VITEST ? undefined : fixture().app
+function cli() {
+  process.env.FILE_STORAGE = 'local'
+  const f = fixture()
+  process.once('exit', () => f.close())
+  return f.app
+}
+
+export default import.meta.env?.VITEST ? undefined : cli()
