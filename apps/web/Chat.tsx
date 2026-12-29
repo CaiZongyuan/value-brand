@@ -4,7 +4,9 @@ import { Button } from '../../packages/ui/controls'
 import { getLocale, t } from '../../packages/ui/i18n'
 import { jsonPost, type Conversation, type Message, type Participant, type ViewProps } from '../../packages/contracts'
 import { HttpError, type createClient } from '../../packages/client-runtime'
-import { conversationRuns, RunHistory, useAdvancedControls } from '../../packages/agent-ui'
+import { conversationRuns, RunHistory, useConversationDisplay } from '../../packages/agent-ui'
+import { useConversationInsights } from '../../packages/agent-ui/conversation-insights'
+import { ConversationBar } from '../../packages/agent-ui/ConversationBar'
 import { PendingCards } from '../../packages/personal/view'
 import { GroupProposal } from '../../packages/directory/GroupProposal'
 import { Bloom } from './ui'
@@ -14,6 +16,7 @@ import { ChatMessage, chatError } from './ChatMessage'
 import { useDestination } from '../../packages/device-client'
 
 const Handoff = lazy(async () => ({ default: (await import('../../modules/community/view')).Handoff }))
+const ContextPanel = lazy(() => import('../../packages/agent-ui/context'))
 
 type Props = {
   view: ViewProps
@@ -73,7 +76,7 @@ function useMessages(view: ViewProps, path: string) {
         setError(undefined)
       } catch (reason) {
         if (!active) return
-        if (reason instanceof HttpError && [403, 404].includes(reason.status)) setEntries(undefined)
+        if (reason instanceof HttpError && [401, 403, 404].includes(reason.status)) setEntries(undefined)
         setError(reason)
       } finally {
         fetching = false
@@ -120,6 +123,25 @@ function useFeed(entries: Message[] | undefined, room: Conversation, view: ViewP
     pause(undefined)
     if (feed.current) feed.current.scrollTop = feed.current.scrollHeight
   }
+  function holdPosition() {
+    if (!paused) {
+      pause(new Map(entries?.map(item => [item.id, item.version])))
+      requestAnimationFrame(() => {
+        const list = feed.current
+        if (list && list.scrollHeight <= list.clientHeight) pause(undefined)
+      })
+    }
+  }
+  function locate(replySeq: number) {
+    const message = entries?.find(item => item.seq === replySeq)
+    if (!message) return
+    holdPosition()
+    requestAnimationFrame(() => {
+      const article = document.getElementById('vb-message-' + message.id)
+      article?.scrollIntoView({ block: 'center' })
+      article?.focus({ preventScroll: true })
+    })
+  }
   useLayoutEffect(() => {
     const list = feed.current
     if (!list || !list.firstElementChild || paused) return
@@ -142,7 +164,7 @@ function useFeed(entries: Message[] | undefined, room: Conversation, view: ViewP
     document.addEventListener('visibilitychange', markRead)
     return () => document.removeEventListener('visibilitychange', markRead)
   }, [api, refresh, room.id, room.unread, seq, paused])
-  return { feed, onScroll, latest, paused, changed }
+  return { feed, onScroll, latest, locate, holdPosition, paused, changed }
 }
 
 export function Chat(props: Props) {
@@ -156,12 +178,16 @@ function RoomChat({ view, client, room, openGroup, draftKey }: Props & { draftKe
   const { target, wake } = useDestination(room.id)
   const path = '/api/conversations/' + encodeURIComponent(room.id) + '/messages'
   const { entries, error, received, retry } = useMessages(view, path)
-  const { feed, onScroll, latest, paused, changed } = useFeed(entries, room, view)
+  const { feed, onScroll, latest, locate, holdPosition, paused, changed } = useFeed(entries, room, view)
   const draft = useChatDraft(api, draftKey)
   const [handoff, setHandoff] = useState(false)
   const [controlling, setControlling] = useState<string>()
   const [inspected, inspect] = useState<string>()
-  const advanced = useAdvancedControls()
+  const preferences = useConversationDisplay()
+  const display = room.kind === 'direct' && !room.members.some(member => member.kind === 'agent') ? undefined : preferences
+  const advanced = !!display
+  const [context, setContext] = useState<{ runId?: string }>()
+  const enabled = !!display && (display.context || display.thinking !== 'hidden' || display.tools !== 'hidden' || !!context)
   const input = useRef<HTMLTextAreaElement>(null)
   const chat = useRef<HTMLDivElement>(null)
   const locale = getLocale()
@@ -169,6 +195,9 @@ function RoomChat({ view, client, room, openGroup, draftKey }: Props & { draftKe
   const messages = useMemo(() => new Map(entries?.map(row => [row.id, row])), [entries])
   const insights = useMemo(() => advanced ? conversationRuns(messages, user.id, room.kind === 'group') : null,
     [advanced, messages, room.kind, user.id])
+  const replies = useMemo(() => Array.from(insights?.runs.values() ?? []), [insights])
+  const activity = useConversationInsights(api, room.id, enabled ? replies : undefined)
+  const byRun = useMemo(() => new Map(activity.runs.map(item => [item.runId, item])), [activity.runs])
   const welcome = personal && entries?.length === 0
   const working = entries?.find(row => row.status === 'streaming' && row.runId &&
     (room.kind !== 'group' || messages.get(row.replyTo ?? '')?.sender.id === user.id))
@@ -221,13 +250,20 @@ function RoomChat({ view, client, room, openGroup, draftKey }: Props & { draftKe
       onReply={draft.state.pending ? undefined : reply}
       control={control}
       controlling={controlling}
+      display={display}
+      activity={message.runId && insights?.runs.has(message.id) ? byRun.get(message.runId) : undefined}
+      openContext={display?.context && message.runId && byRun.has(message.runId) && insights?.runs.has(message.id)
+        ? () => setContext({ runId: message.runId }) : undefined}
       inspect={insights?.runs.has(message.id) ? () => inspect(message.runId) : undefined}
     />
-  )), [entries, messages, names, user.id, room.kind, client, toast, draft.state.pending, reply, control, controlling, locale, insights])
+  )), [entries, messages, names, user.id, room.kind, client, toast, draft.state.pending, reply, control, controlling, locale, insights, display, byRun])
 
   return (
-    <div className={'vb-chat' + (welcome ? ' vb-empty' : '')} ref={chat}>
+    <div className={'vb-chat' + (welcome ? ' vb-empty' : '')} ref={chat} data-reduced={display?.motion === false || undefined}>
       <div className="vb-feed" ref={feed} onScroll={onScroll} tabIndex={welcome ? -1 : 0}
+        onClickCapture={event => {
+          if ((event.target as Element).closest('.vb-activity button[aria-expanded="false"]')) holdPosition()
+        }}
         role="region" aria-label={t('对话记录', 'Conversation history')}>
         <div className="vb-flow">
           {!!error && (
@@ -263,6 +299,8 @@ function RoomChat({ view, client, room, openGroup, draftKey }: Props & { draftKe
           </Button>
         )}
         <ChatComposer {...{ draft, view, room, welcome, personal, names, input, openGroup, working }}
+          conversationBar={display && <ConversationBar latest={activity.runs[0]} error={activity.error}
+            loading={activity.loading} retry={activity.reload} open={display.context ? () => setContext({}) : undefined} />}
           replyTarget={messages.get(draft.state.replyTo ?? '')}
           loaded={!!entries}
           onLastRun={insights?.lastRun ? () => inspect(insights.lastRun) : undefined}
@@ -270,6 +308,12 @@ function RoomChat({ view, client, room, openGroup, draftKey }: Props & { draftKe
           stop={() => working && control(working, 'stop')}
           controlling={!!controlling}
           send={async () => {
+            const { text, attachments, replyTo, mentions } = draft.state
+            if (display && text.trim() === '/context' && !attachments.length && !mentions.length && !replyTo) {
+              draft.edit({ text: '' })
+              setContext({})
+              return
+            }
             latest()
             const sent = await draft.send(path, personal ? target : undefined)
             if (sent && personal) wake?.()
@@ -278,8 +322,13 @@ function RoomChat({ view, client, room, openGroup, draftKey }: Props & { draftKe
         />
       </div>
       {insights && inspected && (
-        <RunHistory api={api} runs={Array.from(insights.runs.values())} selected={inspected} select={inspect} />
+        <RunHistory api={api} runs={replies} selected={inspected} select={inspect} />
       )}
+      {advanced && context && <Suspense fallback={<div className="vb-toast" role="status">{t('正在加载上下文…', 'Loading context…')}</div>}>
+        <ContextPanel view={view} room={room} runs={activity.runs} more={activity.more} loadMore={activity.loadMore}
+          locate={seq => { setContext(undefined); locate(seq) }}
+          initialRunId={context.runId} close={() => setContext(undefined)} />
+      </Suspense>}
       {handoff && <Suspense fallback={<div className="vb-toast" role="status">{t('正在加载…', 'Loading…')}</div>}>
         <Handoff {...view} roomId={room.id} messages={entries ?? []} onClose={() => setHandoff(false)} />
       </Suspense>}

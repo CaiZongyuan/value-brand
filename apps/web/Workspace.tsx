@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
-  CalendarDays,
+  Bell,
   ChevronRight,
   Clock3,
   Globe,
@@ -59,7 +59,7 @@ const ModelAccounts = lazy(async () => ({
   default: (await import('../../modules/community/ModelAccounts')).ModelAccounts,
 }))
 
-type Page = 'chat' | 'messages' | 'services' | 'me' | 'admin' | 'tasks'
+type Page = 'chat' | 'messages' | 'services' | 'me' | 'admin' | 'tasks' | 'followups'
 type Panel = 'new' | 'search' | 'members' | 'create' | 'leave' | null
 function pageNames() {
   return {
@@ -68,6 +68,7 @@ function pageNames() {
     me: t('我的', 'Profile'),
     admin: t('管理面板', 'Admin'),
     tasks: t('任务', 'Tasks'),
+    followups: t('待跟进', 'Follow-ups'),
     chat: t('助手', 'Assistant'),
   }
 }
@@ -369,17 +370,14 @@ export function Workspace({
       </button>
       <nav aria-label={t('主导航', 'Main navigation')}>
         {navigation(false)}
-        <button
-          type="button"
-          className="vb-nav-btn"
-          aria-current={page === 'tasks' ? 'page' : undefined}
-          onClick={() => navigate('tasks')}
-          aria-label={titles.tasks}
-          title={titles.tasks}
-        >
-          <Clock3 />
-          <span>{titles.tasks}</span>
-        </button>
+        {(['followups', 'tasks'] as const).map(section => (
+          <button key={section} type="button" className="vb-nav-btn"
+            aria-current={page === section ? 'page' : undefined}
+            onClick={() => navigate(section)} aria-label={titles[section]} title={titles[section]}>
+            {section === 'followups' ? <Bell /> : <Clock3 />}
+            <span>{titles[section]}</span>
+          </button>
+        ))}
         {isAdmin && (
           <button
             type="button"
@@ -522,8 +520,8 @@ export function Workspace({
                 {page === 'chat' && ['main', 'topic'].includes(current?.kind ?? '') && (
                   <>
                     {current && <Destination key={current.id} room={current.id} />}
-                    <IconButton aria-label={t('我的任务', 'My tasks')} onClick={() => navigate('tasks')}>
-                      <CalendarDays />
+                    <IconButton aria-label={titles.followups} onClick={() => navigate('followups')}>
+                      <Bell />
                     </IconButton>
                     <IconButton
                       title={label.new}
@@ -581,7 +579,7 @@ export function Workspace({
                     {page === 'messages' && (
                       <Directory {...view} mode="messages" onClose={() => navigate('chat')} />
                     )}
-                    {(page === 'me' || page === 'tasks') && (
+                    {(page === 'me' || page === 'tasks' || page === 'followups') && (
                       <div className="vb-personal">
                         {page === 'me' && isAdmin && (
                           <button className="vb-admin-link" onClick={() => navigate('admin')}>
@@ -590,7 +588,7 @@ export function Workspace({
                             <ChevronRight size={16} />
                           </button>
                         )}
-                        <PersonalView {...view} section={page}>
+                        <PersonalView {...view} section={page} onSectionChange={page === 'me' ? undefined : navigate}>
                           {main && (
                             <AssistantSettings
                               view={view}

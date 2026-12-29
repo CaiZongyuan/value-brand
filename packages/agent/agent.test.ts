@@ -593,7 +593,11 @@ it('exposes source counts, measured web results and public hostnames without que
   web.execute = async () => output
   fixture.community.mockReturnValue({ instructions: '', tools: [web] })
   const job = personal('search')
-  job.history = [{ ...source, id: 'old', seq: 1, text: '私人查询' }]
+  job.history = [
+    { ...source, id: 'truncated', seq: 0, text: '超长'.repeat(5000),
+      attachments: [{ id: 'excluded', name: 'private.pdf', mime: 'application/pdf', size: 1 }] },
+    { ...source, id: 'old', seq: 1, text: '私人查询' },
+  ]
   job.source.attachments = [{ id: 'file', name: 'private-notes.pdf', mime: 'application/pdf', size: 1 }]
   job.historyExcluded = 4
   job.personalSources = { goalCount: 2, skillCount: 1, memoryCount: 0 }
@@ -601,7 +605,7 @@ it('exposes source counts, measured web results and public hostnames without que
   request.mockResolvedValueOnce(invocation(web.name, { name: '私人查询' })).mockResolvedValueOnce(metered())
   await host.ask(job)
   const info = await host.insight(job.id)
-  expect(info.sources).toEqual({ historyMessages: 1, historyExcluded: 4, attachments: 1, toolCount: payload().tools.length,
+  expect(info.sources).toEqual({ historyMessages: 1, historyExcluded: 5, attachments: 1, toolCount: payload().tools.length,
     goalCount: 2, skillCount: 1, memoryCount: 0, memoryEnabled: false })
   expect(info.tools).toMatchObject([{ name: 'web_search', round: 1, resultCount: 5, outputBytes: Buffer.byteLength(output),
     domains: ['docs.example.org', 'news.example.com'] }])

@@ -351,8 +351,9 @@ function FollowUps({ data, view, send }: { data: Dashboard; view: ViewProps; sen
 }
 
 type Section = 'me' | 'tasks' | 'followups'
+type SectionProps = { section: Section; children?: ReactNode; onSectionChange?: (section: 'tasks' | 'followups') => void }
 
-function Workspace({ view, section, children }: { view: ViewProps; section: Section; children?: ReactNode }) {
+function Workspace({ view, section, children, onSectionChange }: { view: ViewProps } & SectionProps) {
   const [following, setFollowing] = useState(section === 'followups')
   const { result: data, error, retry, send } = usePersonal<Dashboard>(view, '/api/personal', following)
   const [tab, setTab] = useState<string>(section === 'me' ? 'profile' : 'plan')
@@ -369,7 +370,10 @@ function Workspace({ view, section, children }: { view: ViewProps; section: Sect
           <h2>{following ? t('待跟进', 'Follow-ups') : section === 'me' ? t('我的助手', 'My assistant') : t('我的任务', 'My tasks')}</h2>
           {!following && <p>{section === 'me' ? view.user.name + ' · ' + view.user.email : view.profile.assistant + ' · ' + deviceZone()}</p>}
         </div>
-        {tab === 'plan' && <Button className="follow-up-switch" onClick={() => setFollowing(!following)}>
+        {tab === 'plan' && <Button className="follow-up-switch" onClick={() => {
+          if (onSectionChange) onSectionChange(following ? 'tasks' : 'followups')
+          else setFollowing(!following)
+        }}>
           {following ? <CalendarDays size={18} /> : <Bell size={18} />}
           {following ? t('全部任务', 'All tasks') : t('待跟进', 'Follow-ups')}
         </Button>}
@@ -452,6 +456,7 @@ function Workspace({ view, section, children }: { view: ViewProps; section: Sect
   </div>
 }
 
-export default function PersonalView(props: ViewProps & { section: Section; children?: ReactNode }) {
-  return <Workspace key={props.user.id + ':' + props.section} view={props} section={props.section}>{props.children}</Workspace>
+export default function PersonalView(props: ViewProps & SectionProps) {
+  return <Workspace key={props.user.id + ':' + props.section} view={props} section={props.section}
+    onSectionChange={props.onSectionChange}>{props.children}</Workspace>
 }

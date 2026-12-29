@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useLayoutEffect, useRef, useState, type RefObject, type ReactNode } from 'react'
 import { FileInput, FileInputDropzone, FileInputTrigger } from '@ui-sdk/react/file-input'
 import {
   createTriggerMenuController, TriggerMenu, TriggerMenuContent, TriggerMenuEmpty,
@@ -33,6 +33,7 @@ type Props = {
   openGroup: () => void
   openHandoff: () => void
   onLastRun?: () => void
+  conversationBar?: ReactNode
   stop: () => void
   send: () => Promise<void>
 }
@@ -72,7 +73,7 @@ function Prompts({ choose, hidden }: { choose: (value: string) => void; hidden: 
 
 export function ChatComposer({
   draft, view, room, names, input, replyTarget, working, controlling, welcome, personal,
-  loaded, openGroup, openHandoff, onLastRun, stop, send,
+  loaded, openGroup, openHandoff, onLastRun, conversationBar, stop, send,
 }: Props) {
   const { state, edit, upload, dismissUpload } = draft
   const { text, mentions, attachments, replyTo, pending, uploading, uploadError, clientMessageId, sendError } = state
@@ -168,6 +169,7 @@ export function ChatComposer({
           onReject={() => view.toast(t('最多 64 个附件，每个文件需非空且不超过 8 MiB。', 'Attach up to 64 files, each between 1 byte and 8 MiB.'))}
         >
           <FileInputDropzone className="vb-compose-box" pasteTarget={() => input.current}>
+            {conversationBar}
             {personal && <ExecutionNote room={room.id} retry={!!clientMessageId} target={state.execution} />}
             <div className="vb-compose-context" ref={context}>
               {replyTo && (

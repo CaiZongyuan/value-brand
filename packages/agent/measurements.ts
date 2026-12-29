@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { ContextItem, ContextUsage, PromptSources, ToolInsight } from '../contracts/agent.ts'
 import type { Run } from '../contracts/server.ts'
 import { publicUrl, serverSecrets } from '../files/network.ts'
-import { historyCandidate, personalRun } from './context.ts'
+import { personalRun, recentHistory } from './context.ts'
 
 function estimate(value: unknown) {
   return Math.ceil(Buffer.byteLength(typeof value === 'string' ? value : JSON.stringify(value)) / 3)
@@ -46,8 +46,9 @@ export function promptSources(run: Run, items: ContextItem[], toolCount: number)
   const personal = personalRun(run)
   const sources = personal ? run.personalSources : undefined
   const historyMessages = items.filter(item => item.kind === 'user' || item.kind === 'assistant').length
-  const history = run.history.filter(message => historyCandidate(run, message))
-  const attachments = new Set([...history, run.source].flatMap(message => message.attachments?.map(file => file.id) ?? []))
+  const history = recentHistory(run)
+  const included = history.slice(0, historyMessages).filter(message => message.sender.id !== run.agent.id)
+  const attachments = new Set([...included, run.source].flatMap(message => message.attachments?.map(file => file.id) ?? []))
   return {
     historyMessages,
     historyExcluded: (run.historyExcluded ?? 0) + Math.max(0, history.length - historyMessages),

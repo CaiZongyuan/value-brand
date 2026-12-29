@@ -12,7 +12,7 @@ import './context.css'
 
 const parts = ['instructions', 'history', 'input', 'tools'] as const
 
-function estimate(context: ContextUsage) {
+export function estimate(context: ContextUsage) {
   return parts.reduce((sum, key) => sum + context[key], 0)
 }
 
@@ -61,10 +61,13 @@ export function Composition({ context, contextWindow, index }: WindowProps) {
   )
 }
 
-function Growth({ rounds, current, pin }: {
-  rounds: ModelRound[]
-  current: ModelRound
+type ChartPoint = Pick<ModelRound, 'index' | 'context'>
+
+export function Growth({ rounds, current, pin, history = false }: {
+  rounds: ChartPoint[]
+  current: ChartPoint
   pin: (index: number) => void
+  history?: boolean
 }) {
   const [mode, setMode] = useState<'total' | 'delta'>('total')
   const chart = useRef<HTMLDivElement>(null)
@@ -81,18 +84,18 @@ function Growth({ rounds, current, pin }: {
     if (selected.offsetLeft < list.scrollLeft) list.scrollLeft = selected.offsetLeft
     const end = selected.offsetLeft + selected.offsetWidth
     if (end > list.scrollLeft + list.clientWidth) list.scrollLeft = end - list.clientWidth
-  }, [current.index, mode])
+  }, [current.index, mode, rounds.length])
   return (
     <section className="vb-ctx-stack">
       <div className="vb-agent-pair">
-        <h3><Workflow size={17} />{t('上下文增长', 'Context growth')}</h3>
+        <h3><Workflow size={17} />{history ? t('对话趋势', 'Conversation trend') : t('上下文增长', 'Context growth')}</h3>
         <RadioGroup<'total' | 'delta'> aria-label={t('增长视图', 'Chart mode')} className="vb-segments vb-ctx-modes"
           value={mode} onValueChange={next => next && setMode(next)}>
           <Radio value="total">{t('累计', 'Total')}</Radio>
           <Radio value="delta">{t('增量', 'Delta')}</Radio>
         </RadioGroup>
       </div>
-      <RadioGroup ref={chart} className="vb-ctx-chart vb-run-context" aria-label={t('选择请求轮次', 'Select request')}
+      <RadioGroup ref={chart} className="vb-ctx-chart vb-run-context" aria-label={history ? t('选择历史调用', 'Select a past run') : t('选择请求轮次', 'Select request')}
         value={String(current.index)} onValueChange={value => value && pin(Number(value))}>
         {rounds.map((round, i) => {
           const value = values[i]
@@ -107,11 +110,12 @@ function Growth({ rounds, current, pin }: {
                 {total && <Bands context={round.context} />}
               </span>
             </span>
-            <span>{t('第 ' + round.index + ' 轮', 'Request ' + round.index)}</span>
+            <span>{history ? '#' + count(round.index) : t('第 ' + round.index + ' 轮', 'Request ' + round.index)}</span>
           </Radio>
         })}
       </RadioGroup>
-      <p className="vb-muted">{total ? t('每轮请求的估算 Token，选择一轮查看组成。', 'Estimated tokens per request. Select a bar to inspect it.')
+      <p className="vb-muted">{history ? t('每条回复最后一轮的上下文估算，按时间从左到右排列。', 'Estimated context at the last request of each reply, oldest to newest.')
+        : total ? t('每轮请求的估算 Token，选择一轮查看组成。', 'Estimated tokens per request. Select a bar to inspect it.')
         : t('与上一轮相比的估算 Token 变化。', 'Change in estimated tokens since the previous request.')}</p>
     </section>
   )

@@ -426,6 +426,42 @@ test('撤销模型、零额度及未取得网关余额均可恢复，隐藏原�
   expect(screen.getByText('Unavailable')).toBeTruthy()
 })
 
+test('对话展示的独立选项可恢复，隐藏用量后 /context 仍只在本机打开', async () => {
+  const { report } = agentRoutes()
+  f.app.get('/api/conversations/:id/insights', c => {
+    const run = { ...report(f.calls[0].id), replySeq: 2, createdAt: Date.now() }
+    return c.json({ runs: [run], more: false })
+  })
+  const room = await f.create({ kind: 'main' })
+  await f.request(f.alice, 'conversations/' + room.id + '/messages', { text: '查资料', clientMessageId: 'search' })
+  localStorage.setItem('local:instance:alice:agent-controls', 'on')
+  const { user, show, drafts } = open(room)
+  await screen.findByRole('button', { name: /思考摘要与处理过程/ })
+  await user.click(button('对话展示'))
+  const result = await agent.act({ steps: [
+    { ref: '思考摘要', action: 'setValue', args: ['隐藏'] },
+    { ref: '工具调用', action: 'setValue', args: ['展开'] },
+    { ref: '显示上下文用量', action: 'toggle' },
+    { ref: '对话动效', action: 'toggle' },
+  ] })
+  expect(result.ok, result.error?.message).toBe(true)
+  await user.click(button('完成'))
+  show(room, 'other')
+  await screen.findByText('查资料')
+  expect(screen.queryByRole('button', { name: '对话展示' })).toBeNull()
+  show()
+  const tools = await screen.findByRole('button', { name: /工具调用 · 消息/ })
+  expect(tools.getAttribute('aria-expanded')).toBe('true')
+  expect(tools.closest('.vb-activity')?.hasAttribute('data-motion')).toBe(false)
+  expect(screen.queryByRole('button', { name: /思考摘要|上下文管理/ })).toBeNull()
+  await user.type(field(), '/context{Enter}')
+  await screen.findByRole('tab', { name: '历史' })
+  expect(drafts).toHaveLength(0)
+  await user.click(button('在对话中定位回复 #2'))
+  await waitFor(() => expect(document.activeElement).toBe(tools.closest('article')))
+  expect(field().value).toBe('')
+})
+
 test('上次调用只按需读取，历史切换隔离迟到结果，估算、实测和工具耗时分开显示', async () => {
   const { inspect, report } = agentRoutes()
   const room = await f.create({ kind: 'main' })

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import { createApplication } from '../apps/server/application.ts'
 import type { Message, User } from '../packages/contracts/index.ts'
+import type { ConversationInsights } from '../packages/contracts/agent.ts'
 
 const instances: Awaited<ReturnType<typeof createApplication>>[] = []
 const paths: string[] = []
@@ -96,4 +97,51 @@ test('repeated submission runs one Pi turn, administrator sees only confirmed ha
   expect(dashboard.tickets).toHaveLength(1)
   expect(dashboard.tickets[0].summary).toBe(body.summary)
   expect(JSON.stringify(dashboard)).not.toContain('偏爱下午场')
+})
+
+test('run history is paginated, requester-only and bounded by the current group membership', async () => {
+  const app = await launch('community')
+  const owner = await signIn(app, 'admin')
+  const member = await signIn(app, 'user1')
+  const assistant = 'agent:' + owner.user.id
+  const memberIds = [member.user.id]
+  const group = await owner.send('conversations', { kind: 'group', delegateId: assistant, memberIds })
+  const { id } = await group.json() as { id: string }
+  const room = 'conversations/' + id
+  const insights = room + '/insights'
+  async function joinGroup() {
+    const invites = await (await member.send('invitations')).json() as { id: string; conversationId: string }[]
+    const invite = invites.find(row => row.conversationId === id)!
+    expect((await member.send('invitations/' + invite.id, { accept: true })).status).toBe(200)
+  }
+  await joinGroup()
+  for (const clientMessageId of ['first', 'second']) {
+    const sent = await member.send(room + '/messages', { clientMessageId, text: '隐藏的测试输入', mentions: [assistant] })
+    expect(sent.status).toBe(200)
+    await vi.waitFor(async () => {
+      const messages = await (await member.send(room + '/messages')).json() as Message[]
+      expect(messages.at(-1)).toMatchObject({ status: 'sent', sender: { id: assistant } })
+    }, { timeout: 8000 })
+  }
+  expect((await member.send(insights + '?limit=49')).status).toBe(400)
+  const page = await (await member.send(insights + '?limit=1')).json() as ConversationInsights
+  expect(page.more).toBe(true)
+  expect(page.runs).toHaveLength(1)
+  expect(JSON.stringify(page)).not.toMatch(/隐藏的测试输入|"items"|"systemPrompt"/)
+  const latest = page.runs[0]
+  const prior = await (await member.send(insights + '?before=' + latest.replySeq)).json() as ConversationInsights
+  expect(prior.more).toBe(false)
+  expect(prior.runs).toHaveLength(1)
+  expect(prior.runs[0].replySeq).toBeLessThan(latest.replySeq)
+  const detail = 'agent/runs/' + latest.runId
+  expect((await member.send(detail)).status).toBe(200)
+  expect((await owner.send(detail)).status).toBe(404)
+  expect(await (await owner.send(insights)).json()).toEqual({ runs: [], more: false })
+  expect((await member.send(room + '/leave', {})).status).toBe(200)
+  expect((await member.send(insights)).status).toBe(403)
+  expect((await member.send(detail)).status).toBe(404)
+  expect((await owner.send(room + '/invite', { memberIds })).status).toBe(200)
+  await joinGroup()
+  expect(await (await member.send(insights)).json()).toEqual({ runs: [], more: false })
+  expect((await member.send(detail)).status).toBe(404)
 })

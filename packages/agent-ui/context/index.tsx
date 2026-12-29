@@ -19,6 +19,7 @@ type Props = {
   loadMore: () => Promise<void>
   close: () => void
   initialRunId?: string
+  locate?: (replySeq: number) => void
 }
 
 type Tab = 'usage' | 'history' | 'hotspots' | 'manage'
@@ -73,7 +74,7 @@ function RunDetails({ brief, detail, reload }: { brief: ConversationRun } & Retu
   </>
 }
 
-function Dashboard({ view, room, runs, more, loadMore, initialRunId, close }: Props) {
+function Dashboard({ view, room, runs, more, loadMore, initialRunId, close, locate }: Props) {
   const canManage = room.ownerId === view.user.id && (room.kind === 'main' || room.kind === 'topic')
   const [tab, setTab] = useState<Tab>('usage')
   const [managed, setManaged] = useState(false)
@@ -113,6 +114,9 @@ function Dashboard({ view, room, runs, more, loadMore, initialRunId, close }: Pr
               <IconButton aria-label={t('较新一次', 'Next run')} disabled={index === 0}
                 onClick={() => select(index === 1 ? undefined : runs[index - 1].runId)}><ArrowRight /></IconButton>
             </div>
+            {locate && <Button variant="ghost" className="vb-ctx-locate" onClick={() => locate(run.replySeq)}>
+              {t('在对话中定位回复 ', 'Go to reply ')}#{run.replySeq}
+            </Button>}
             <RunDetails key={run.runId} brief={run} {...record} />
           </> : <>
             <p role="status">{target ? t('已加载的历史中没有这次调用。', 'This run is outside the loaded history.')

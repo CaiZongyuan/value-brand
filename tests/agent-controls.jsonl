@@ -1,6 +1,12 @@
 {"path":"/api/agent/settings","expect":{"status":401}}
 {"path":"/api/login","method":"POST","body":{"email":"user1@example.test","password":"123qwe"},"headers":{"origin":"http://localhost"},"expect":{"status":200},"save":{"member":".user.id"}}
 {"path":"/api/agent/settings","expect":{"status":200,"body":{"enabled":true,"mode":"mock"}}}
+{"path":"/api/conversations","method":"POST","body":{"kind":"main"},"expect":{"status":200},"save":{"private":".id"}}
+{"path":"/api/conversations/{{private}}/insights?limit=1","expect":{"status":200,"body":{"runs":[],"more":false}}}
+{"path":"/api/conversations/{{private}}/context","expect":{"status":200,"body":{"historyLimit":48,"memoryEnabled":true,"version":0}}}
+{"path":"/api/conversations/{{private}}/context","method":"POST","body":{"version":0,"historyLimit":6,"memoryEnabled":false,"boundary":"keep"},"expect":{"status":200,"body":{"version":1}}}
+{"path":"/api/conversations/{{private}}/context","method":"POST","body":{"version":0,"historyLimit":0,"memoryEnabled":true,"boundary":"restart"},"expect":{"status":409}}
+{"path":"/api/conversations/{{private}}/context","expect":{"status":200,"body":{"historyLimit":6,"memoryEnabled":false,"version":1}}}
 {"path":"/api/admin/model-accounts","expect":{"status":403}}
 {"path":"/api/agent/settings","method":"POST","body":{"model":"unavailable","reasoning":"off"},"headers":{"origin":"http://localhost"},"expect":{"status":403}}
 {"path":"/api/agent/settings","method":"POST","body":{"model":"faux-1","reasoning":"off"},"headers":{"origin":"http://localhost"},"expect":{"status":200}}
@@ -8,6 +14,8 @@
 {"path":"/api/logout","method":"POST","body":{},"headers":{"origin":"http://localhost"},"expect":{"status":200}}
 {"path":"/api/login","method":"POST","body":{"email":"admin@example.test","password":"123qwe"},"headers":{"origin":"http://localhost"},"expect":{"status":200}}
 {"path":"/api/admin/model-accounts","expect":{"status":200}}
+{"path":"/api/conversations/{{private}}/insights","expect":{"status":403}}
+{"path":"/api/conversations/{{private}}/context","expect":{"status":403}}
 {"path":"/api/admin/model-accounts/{{member}}","method":"POST","body":{"enabled":false,"allowedModels":["faux-1"],"monthlyTokens":0,"version":0,"operationId":"policy-1"},"headers":{"origin":"http://localhost"},"expect":{"status":200,"body":{"version":1,"enabled":false}}}
 {"path":"/api/admin/model-accounts/{{member}}","method":"POST","body":{"enabled":false,"allowedModels":["faux-1"],"monthlyTokens":0,"version":0,"operationId":"policy-1"},"headers":{"origin":"http://localhost"},"expect":{"status":200,"body":{"version":1,"enabled":false}}}
 {"path":"/api/admin/model-accounts/{{member}}","method":"POST","body":{"enabled":false,"allowedModels":["faux-1"],"monthlyTokens":0,"version":0,"operationId":"stale"},"headers":{"origin":"http://localhost"},"expect":{"status":409}}

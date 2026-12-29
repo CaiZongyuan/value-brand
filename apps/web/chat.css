@@ -493,6 +493,7 @@
   min-height: var(--hit);
   gap: var(--s2);
 }
+.vb-working:empty { display: none }
 .vb-working::before {
   content: '';
   width: var(--s2);

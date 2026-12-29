@@ -2,10 +2,12 @@ import { createContext, lazy, Suspense, useContext, useEffect, useState, type Re
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
 import { version } from '../../package.json'
 import type { ViewProps } from '../contracts'
+import type { ActivityPreferences } from '../contracts/agent'
 import { Button } from '../ui/controls'
 import { Clock3 } from '../ui/icons'
 import { t } from '../ui/i18n'
 import { ModelControl } from './ModelControl'
+import { DisplaySettings, savedDisplay } from './display'
 import './agent.css'
 
 const ToolStatus = lazy(() => import('./ToolStatus'))
@@ -19,6 +21,8 @@ const Controls = createContext<{
   enabled: boolean
   unlocked: boolean
   toggle: (enabled: boolean) => void
+  display: ActivityPreferences
+  configure: () => void
 } | null>(null)
 
 export function AgentControlsProvider(props: ProviderProps) {
@@ -27,6 +31,9 @@ export function AgentControlsProvider(props: ProviderProps) {
 
 function AccountControls({ view, storageKey, children }: ProviderProps) {
   const key = storageKey + ':agent-controls'
+  const displayKey = key + ':display'
+  const [display, setDisplay] = useState(() => savedDisplay(displayKey))
+  const [showDisplay, setShowDisplay] = useState(false)
   const [mode, setMode] = useState(() => localStorage.getItem(key))
   const enabled = mode === 'on'
   const unlocked = view.user.role === 'admin' || enabled || mode === 'off'
@@ -35,7 +42,28 @@ function AccountControls({ view, storageKey, children }: ProviderProps) {
     localStorage.setItem(key, next)
     setMode(next)
   }
-  return <Controls.Provider value={{ view, enabled, unlocked, toggle }}>{children}</Controls.Provider>
+  function change(next: ActivityPreferences) {
+    setDisplay(next)
+    try { localStorage.setItem(displayKey, JSON.stringify(next)) }
+    catch { view.toast(t('当前设备无法保存展示偏好', 'This device couldn’t save your display preferences.')) }
+  }
+  return <Controls.Provider value={{ view, enabled, unlocked, toggle, display, configure: () => setShowDisplay(true) }}>
+    {children}
+    {enabled && showDisplay && <DisplaySettings values={display} change={change} close={() => setShowDisplay(false)} />}
+  </Controls.Provider>
+}
+
+export function useConversationDisplay() {
+  const controls = useContext(Controls)
+  return controls?.enabled ? controls.display : undefined
+}
+
+export function DisplayButton() {
+  const controls = useContext(Controls)
+  if (!controls?.enabled) return null
+  return <Button variant="ghost" className="vb-display-button" aria-haspopup="dialog" onClick={controls.configure}>
+    {t('对话展示', 'Conversation display')}
+  </Button>
 }
 
 export function useAdvancedControls() {
@@ -70,6 +98,7 @@ export function AgentControlsSettings() {
             <Switch checked={enabled} onCheckedChange={toggle} aria-label={label}><SwitchThumb /></Switch>
           </label>
           {enabled && <ModelControl view={view} />}
+          <DisplayButton />
           {enabled && <Button variant="ghost" onClick={() => setShowTools(true)}>{t('工具连接', 'Tool connections')}</Button>}
           {enabled && showTools && <Suspense fallback={<span role="status">{t('加载中…', 'Loading…')}</span>}>
             <ToolStatus api={view.api} close={() => setShowTools(false)} />

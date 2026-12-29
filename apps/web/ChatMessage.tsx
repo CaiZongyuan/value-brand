@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
 import gfm from 'remark-gfm'
 import { Button, IconButton } from '../../packages/ui/controls'
@@ -7,9 +7,12 @@ import { ToolProgress, isQueued, streamingStatus } from '../../packages/agent-ui
 import { getLocale, t } from '../../packages/ui/i18n'
 import { localizeError } from '../../packages/ui/errors'
 import type { Message } from '../../packages/contracts'
+import type { ActivityPreferences, RunInsights } from '../../packages/contracts/agent'
 import { HttpError, type createClient } from '../../packages/client-runtime'
 import { saveAttachment } from '../mobile/bridge'
 import { Bloom } from './ui'
+
+const Activity = lazy(() => import('../../packages/agent-ui/activity'))
 
 type Props = {
   message: Message
@@ -23,6 +26,9 @@ type Props = {
   control: (message: Message, action: 'stop' | 'retry') => Promise<void>
   controlling?: string
   inspect?: () => void
+  display?: ActivityPreferences
+  activity?: RunInsights
+  openContext?: () => void
 }
 
 export function chatError(reason: unknown) {
@@ -114,7 +120,7 @@ function Timestamp({ at }: { at: number }) {
   return <time dateTime={date.toISOString()}>{time}</time>
 }
 
-export function ChatMessage({ message, quote, userId, names, group, client, toast, onReply, control, controlling, inspect }: Props) {
+export function ChatMessage({ message, quote, userId, names, group, client, toast, onReply, control, controlling, inspect, display, activity, openContext }: Props) {
   const [copied, setCopied] = useState(false)
   const mine = message.sender.id === userId
   const agent = message.sender.kind === 'agent'
@@ -122,6 +128,7 @@ export function ChatMessage({ message, quote, userId, names, group, client, toas
   const streaming = message.status === 'streaming'
   const canControl = agent && message.runId && (!group || quote?.sender.id === userId)
   const queued = isQueued(message)
+  const liveProcess = streaming && inspect && display && display.thinking !== 'hidden' && !queued
   const download = useCallback(async (url: string, name: string) => {
     try {
       const response = await client.request(url)
@@ -177,9 +184,13 @@ export function ChatMessage({ message, quote, userId, names, group, client, toas
             <FileText size={16} /><span>{file.name}</span><Download size={16} />
           </Button>
         ))}
-        {!!message.toolSteps?.length && <ToolProgress steps={message.toolSteps} />}
+        {agent && display && inspect ? (
+          <Suspense>
+            <Activity message={message} run={activity} preferences={display} openContext={openContext} />
+          </Suspense>
+        ) : display?.tools !== 'hidden' && !!message.toolSteps?.length && <ToolProgress steps={message.toolSteps} />}
         {agent && !queued && <Answer text={message.status === 'failed' ? localizeError(message.text) : message.text}
-          streaming={streaming} download={download} downloadLabel={t('下载', 'Download')} />}
+          streaming={streaming && display?.motion !== false} download={download} downloadLabel={t('下载', 'Download')} />}
         {!agent && <span className="vb-plain">{message.text}</span>}
       </div>
       <div className="vb-message-actions">
@@ -190,7 +201,7 @@ export function ChatMessage({ message, quote, userId, names, group, client, toas
           </span>
         )}
         <span role="status" className={streaming ? 'vb-working' : 'vb-chat-status'} data-state={message.status}>
-          {streaming && streamingStatus(message)}
+          {streaming && !liveProcess && (display && !queued ? t('处理中…', 'Working…') : streamingStatus(message))}
           {message.status === 'stopped' && t('已停止', 'Stopped')}
           {message.status === 'failed' && t('回复未完成', 'Reply incomplete')}
           {copied && t('已复制', 'Copied')}

@@ -6,6 +6,7 @@ import { getLocale, t } from '../../ui/i18n'
 import { count, duration } from '../format'
 import { runStatus } from '../RunReport'
 import { toolLabel } from '../tools'
+import { Growth, estimate } from './Requests'
 
 export type Filter = { by: 'model' | 'tool'; name: string }
 
@@ -70,6 +71,26 @@ export function stamp(run: ConversationRun) {
   return new Date(run.createdAt).toLocaleString(getLocale(), { dateStyle: 'medium', timeStyle: 'medium' })
 }
 
+function ConversationTrend({ runs, selected, select }: {
+  runs: ConversationRun[]
+  selected?: string
+  select: (id: string) => void
+}) {
+  const [pinned, pin] = useState<number>()
+  const points = runs.toReversed().map(run => ({ index: run.replySeq, context: run.context, run }))
+  const current = points.find(point => pinned == null ? point.run.runId === selected : point.index === pinned) ?? points.at(-1)
+  if (!current || points.length < 2) return null
+  const { run } = current
+  return <div className="vb-ctx-stack">
+    <Growth history rounds={points} current={current} pin={pin} />
+    <Button variant="plain" className="vb-ctx-row" onClick={() => select(run.runId)}>
+      <span className="vb-agent-pair"><strong>{t('查看回复 ', 'Inspect reply ')}#{run.replySeq}</strong><ChevronRight size={16} /></span>
+      <span className="vb-agent-pair"><span>{run.model}</span><span>≈ {count(estimate(run.context))} Token</span></span>
+      <span className="vb-agent-pair"><span>{t('历史 Token ', 'History tokens ')}{count(run.context.history)}</span><span>{t('工具 Token ', 'Tool tokens ')}{count(run.context.tools)}</span></span>
+    </Button>
+  </div>
+}
+
 export function History({ runs, selected, filter, clear, select }: {
   runs: ConversationRun[]
   selected?: string
@@ -86,6 +107,7 @@ export function History({ runs, selected, filter, clear, select }: {
     {filter && <div className="vb-agent-pair">
       <strong>{displayName(filter)}</strong><Button onClick={clear}>{t('清除筛选', 'Clear filter')}</Button>
     </div>}
+    <ConversationTrend runs={matching} selected={selected} select={select} />
     {!matching.length && <p className="vb-muted">{t('暂无调用记录', 'No runs yet')}</p>}
     {matching.map(run => <Button key={run.runId} variant="plain" className="vb-ctx-row"
       aria-current={run.runId === selected ? 'true' : undefined} onClick={() => select(run.runId)}>
