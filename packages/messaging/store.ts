@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import type { ContextChange, ContextPolicy } from '../contracts/agent.ts'
 import { replyBody } from '../contracts/reply.ts'
 import type { Draft, Message, Participant, RoomKind, User } from '../contracts/index.ts'
 import { UserError, type Services } from '../contracts/server.ts'
@@ -14,6 +15,8 @@ export type Room = {
   lastSeq: number
 }
 export type Seat = { participantId: string; startSeq: number; readSeq: number; kind: Participant['kind'] }
+
+export const defaultContext: ContextPolicy = { historyLimit: 48, memoryEnabled: true, afterSeq: 0, version: 0 }
 
 type StoredMessage = Omit<Message, 'sender' | 'attachments' | 'mentions' | 'runId' | 'replyTo' | 'toolSteps' | 'execution'> & {
   sender: string
@@ -64,6 +67,10 @@ export class Store {
         uniqueKey TEXT UNIQUE, updatedAt INTEGER NOT NULL, audienceVersion INTEGER NOT NULL DEFAULT 1,
         lastSeq INTEGER NOT NULL DEFAULT 0, closed INTEGER NOT NULL DEFAULT 0
       );
+      CREATE TABLE IF NOT EXISTS chat_context (
+        roomId TEXT PRIMARY KEY REFERENCES chat_rooms, historyLimit INTEGER NOT NULL,
+        memoryEnabled INTEGER NOT NULL, afterSeq INTEGER NOT NULL, version INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS chat_members (
         roomId TEXT NOT NULL REFERENCES chat_rooms, participantId TEXT NOT NULL, kind TEXT NOT NULL,
         startSeq INTEGER NOT NULL, endSeq INTEGER, readSeq INTEGER NOT NULL
@@ -94,7 +101,7 @@ export class Store {
         id TEXT PRIMARY KEY, roomId TEXT NOT NULL REFERENCES chat_rooms, requesterId TEXT NOT NULL,
         agentId TEXT NOT NULL, sourceId TEXT NOT NULL REFERENCES chat_messages,
         replyId TEXT NOT NULL UNIQUE REFERENCES chat_messages, audienceVersion INTEGER NOT NULL,
-        status TEXT NOT NULL, retryOf TEXT REFERENCES chat_runs, historyIds TEXT, claim TEXT
+        status TEXT NOT NULL, retryOf TEXT REFERENCES chat_runs, historyIds TEXT, claim TEXT, contextPolicy TEXT
       );
       CREATE UNIQUE INDEX IF NOT EXISTS chat_wake ON chat_runs(sourceId,agentId) WHERE retryOf IS NULL;
       CREATE INDEX IF NOT EXISTS chat_queue ON chat_runs(status,roomId,agentId);
@@ -118,6 +125,9 @@ export class Store {
         resultId TEXT NOT NULL, PRIMARY KEY(actorId,action,requestId)
       );
     `)
+    if (!this.db.prepare("SELECT 1 FROM pragma_table_info('chat_runs') WHERE name='contextPolicy'").get()) {
+      this.db.exec('ALTER TABLE chat_runs ADD COLUMN contextPolicy TEXT')
+    }
   }
 
   // A post from another module can be part of its enclosing business transaction.
@@ -191,6 +201,33 @@ export class Store {
     return { room, user, members, seat, sharedFrom: Math.max(...members.map(m => m.startSeq)) }
   }
 
+  contextPolicy(roomId: string): ContextPolicy {
+    const row = this.db.prepare('SELECT historyLimit,memoryEnabled,afterSeq,version FROM chat_context WHERE roomId=?')
+      .get(roomId) as (Omit<ContextPolicy, 'memoryEnabled'> & { memoryEnabled: number }) | undefined
+    return row ? { ...row, memoryEnabled: !!row.memoryEnabled } : { ...defaultContext }
+  }
+
+  context(roomId: string, userId: string, change?: ContextChange): ContextPolicy {
+    const { room, members } = this.access(roomId, userId)
+    if ((room.kind !== 'main' && room.kind !== 'topic') || room.ownerId !== userId || members.length !== 2 ||
+        !members.some(member => member.kind === 'agent' && member.participantId === 'agent:' + userId)) {
+      throw new UserError('只能管理本人主对话或话题的上下文', 403)
+    }
+    const current = this.contextPolicy(roomId)
+    if (!change) return current
+    if (current.version !== change.version) throw new UserError('对话设置已更新，请刷新后重试', 409)
+    const { historyLimit, memoryEnabled, boundary } = change
+    let afterSeq = current.afterSeq
+    if (boundary === 'restart') afterSeq = room.lastSeq
+    if (boundary === 'restore') afterSeq = 0
+    const version = current.version + 1
+    this.db.prepare(`INSERT INTO chat_context(roomId,historyLimit,memoryEnabled,afterSeq,version) VALUES (?,?,?,?,?)
+      ON CONFLICT(roomId) DO UPDATE SET historyLimit=excluded.historyLimit,memoryEnabled=excluded.memoryEnabled,
+        afterSeq=excluded.afterSeq,version=excluded.version`).run(roomId, historyLimit, Number(memoryEnabled), afterSeq, version)
+    this.services.notify(userId, 'context', roomId)
+    return { historyLimit, memoryEnabled, afterSeq, version }
+  }
+
   notifyRoom(roomId: string) {
     for (const member of this.members(roomId)) {
       if (member.kind === 'human') this.services.notify(member.participantId, 'conversation', roomId)
@@ -202,6 +239,12 @@ export class Store {
       .get(roomId, id, from) as StoredMessage | undefined
     if (!row) throw new UserError('消息不存在或已超出可见范围', 403)
     return decode(row)
+  }
+
+  recentSent(roomId: string, from: number, before: number, limit: number): Message[] {
+    const rows = this.db.prepare(`${selectMessage} WHERE conversationId=? AND seq>=? AND seq<?
+      AND status='sent' ORDER BY seq DESC LIMIT ?`).all(roomId, from, before, limit) as StoredMessage[]
+    return rows.map(decode)
   }
 
   list(roomId: string, from: number, before: number, limit = -1, query = '', forward = false): Message[] {

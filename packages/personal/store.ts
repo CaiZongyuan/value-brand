@@ -114,6 +114,14 @@ export class Store {
     return Number(row.position)
   }
 
+  // Regeneration and delayed review share the original human message. Re-enabling memory
+  // for a later run must never opt that source in retroactively.
+  memoryPaused(owner: string, messageId: string) {
+    return this.hasChat() && !!this.services.db.prepare(`SELECT 1 FROM chat_runs
+      WHERE sourceId=? AND agentId=? AND retryOf IS NULL AND json_extract(contextPolicy,'$.memoryEnabled')=0`)
+      .get(messageId, 'agent:' + owner)
+  }
+
   unreviewed(after: number, limit: number) {
     return this.services.db.prepare(`SELECT r.rowid AS position,r.requesterId AS owner,m.id,m.conversationId,m.createdAt,m.text
       FROM chat_runs r JOIN chat_rooms room ON room.id=r.roomId AND room.audienceVersion=r.audienceVersion

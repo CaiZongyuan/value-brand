@@ -138,13 +138,43 @@ it('rejects scope and identity overrides and revokes issued handles when the pri
   for (const tool of queries) await expect(tool.execute({}, signal)).rejects.toMatchObject({ status: 403 })
 })
 
-it('exposes live group counts and a selected skill through Pi, with neither tool available in a group script', async () => {
+it('restores only visible material after forgetting a preference during a pause', async () => {
+  const { chat, alice, services, calls, controls, request, messages } = f
+  const room = chat.main(alice)
+  const path = 'conversations/' + room + '/context'
+  async function turn(text: string) {
+    chat.send(alice, room, { text, clientMessageId: text })
+    chat.pump()
+    const run = calls.at(-1)!
+    const context = contextFor(services, run)
+    controls.at(-1)!.finish('答复 ' + text)
+    await Promise.resolve()
+    return { ...context, run }
+  }
+  await turn('记住我喜欢松林')
+  await turn('请记住我对花生过敏')
+  await turn('保留这段讨论')
+  await request(alice, path, { version: 0, boundary: 'restart', historyLimit: 48, memoryEnabled: false })
+  const forgotten = await turn('忘记松林')
+  expect(forgotten.run.history).toEqual([])
+  expect(forgotten.tools.map(t => t.name)).not.toContain('personal_memory')
+  await request(alice, path, { version: 1, boundary: 'restore', historyLimit: 48, memoryEnabled: true })
+  const restored = await turn('继续')
+  expect(restored.instructions).not.toMatch(/松林|花生/)
+  expect(restored.run.personalSources?.memoryCount).toBe(0)
+  expect(restored.run.history.map(m => m.seq)).toEqual([5, 6])
+  expect(restored.run.historyExcluded).toBe(6)
+  expect(await messages(room)).toHaveLength(10)
+})
+
+it('enforces group and memory access in Pi prompts and nested tool calls across context changes', async () => {
   const { chat, alice, services, request, create, messages } = f
   const room = chat.main(alice)
   const group = await create({ kind: 'group', title: '画展', delegateId: 'agent:alice' })
   const skill = await request<{ id: string; version: number }>(alice, 'personal', {
     action: 'skill', requestId: 'format', skill: { name: '私人格式', instructions: '将数量写为中文大写' },
   })
+  await request(alice, 'personal', { action: 'memory', requestId: 'preference', text: '优先考虑水彩画展' })
   const directory = mkdtempDisposableSync(join(import.meta.dirname, '.test-'))
   services.dir = directory.path
   const model = vi.fn<typeof fetch>()
@@ -174,6 +204,7 @@ it('exposes live group counts and a selected skill through Pi, with neither tool
     await expect.poll(async () => (await messages(room)).at(-1)?.status, { timeout: 5000 }).toBe('sent')
     expect(prompt(0).tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: 'list_my_groups' }) }))
     expect(JSON.stringify(prompt(0))).not.toContain('将数量写为中文大写')
+    expect(JSON.stringify(prompt(0))).toContain('优先考虑水彩画展')
     expect(JSON.parse(prompt(1).messages.at(-1).content)).toEqual({ total: 1 })
     expect(prompt(2).messages.at(-1).content).toContain('将数量写为中文大写')
     expect((await messages(room))[1].toolSteps).toEqual([
@@ -183,8 +214,25 @@ it('exposes live group counts and a selected skill through Pi, with neither tool
     reply('请在私聊中查询。')
     chat.send(alice, group.id, { text: '我的私人资料？', clientMessageId: '2', mentions: ['agent:alice'] })
     await expect.poll(async () => (await messages(group.id)).at(-1)?.status, { timeout: 5000 }).toBe('sent')
-    expect(JSON.stringify(prompt(3))).not.toMatch(/list_my_groups|personal_skill|私人格式|中文大写|壹个群/)
+    expect(JSON.stringify(prompt(3))).not.toMatch(/list_my_groups|personal_skill|私人格式|中文大写|壹个群|水彩画展/)
     expect(prompt(4).messages.at(-1).content).toContain('false,false')
+
+    const path = 'conversations/' + room + '/context'
+    await request(alice, path, { version: 0, historyLimit: 6, memoryEnabled: false, boundary: 'restart' })
+    reply('codemode', { code: 'text(String("personal_memory" in tools))' })
+    reply('本轮已暂停。')
+    chat.send(alice, room, { text: '我偏爱下午场', clientMessageId: '3', replyTo: (await messages(room))[1].id })
+    await expect.poll(async () => (await messages(room)).at(-1)?.status, { timeout: 5000 }).toBe('sent')
+    expect(JSON.stringify(prompt(5))).not.toMatch(/personal_memory|水彩画展|按私人格式回答|壹个群/)
+    expect(JSON.stringify(prompt(5))).toContain('我偏爱下午场')
+    expect(prompt(6).messages.at(-1).content).toContain('false')
+    await request(alice, path, { version: 1, historyLimit: 6, memoryEnabled: true, boundary: 'restore' })
+    reply('已恢复。')
+    chat.send(alice, room, { text: '请继续', clientMessageId: '4' })
+    await expect.poll(async () => (await messages(room)).at(-1)?.status, { timeout: 5000 }).toBe('sent')
+    expect(JSON.stringify(prompt(7))).toContain('壹个群')
+    expect(JSON.stringify(prompt(7))).toContain('优先考虑水彩画展')
+    expect((await request<{ memories: unknown[] }>(alice, 'personal')).memories).toHaveLength(1)
   } finally {
     await agent.close()
     directory.remove()

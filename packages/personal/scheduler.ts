@@ -125,10 +125,18 @@ export class Scheduler {
     }
   }
 
-  recordMemories(owner: string, id: string, memoryIds: string[]) {
-    this.store.transaction(() => {
+  recordSources(owner: string, id: string, memoryIds: string[]): Run['personalSources'] {
+    return this.store.transaction(() => {
       const execution = this.store.get(owner, 'run', id)
-      if (execution?.status === 'running' && !execution.memoryIds) this.store.put(owner, 'run', { ...execution, memoryIds })
+      if (execution?.status !== 'running') return
+      const plan = this.store.require(owner, 'plan', execution.planId)
+      if (memoryIds.length && !execution.memoryIds) {
+        this.store.put(owner, 'run', { ...execution, memoryIds })
+      }
+      // The scheduler also supplies linked material in the request itself.
+      const unique = new Set(memoryIds)
+      if (plan.memoryId) unique.add(plan.memoryId)
+      return { memoryCount: unique.size, skillCount: plan.skillId ? 1 : 0, goalCount: plan.mode === 'goal' ? 1 : 0 }
     })
   }
 
