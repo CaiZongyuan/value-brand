@@ -164,6 +164,7 @@ test('触屏默认展开应用指令和本轮思考，代理可查找请求、�
   }
   const search = await agent.act({ steps: [{ ref: '搜索本轮正文或工具名', action: 'setValue', args: ['FORECASTS'] }] })
   expect(search.ok, search.error?.message).toBe(true)
+  expect(screen.getByText('forecasts', { selector: 'mark' })).toBeTruthy()
   expect(screen.getByText(/parameters/).tagName).toBe('PRE')
   expect(screen.queryByText('带上雨伞。')).toBeNull()
   const field = screen.getByRole('searchbox')

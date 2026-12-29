@@ -12,7 +12,7 @@ const protectedTools = new Set([
   'personal_memory', 'create_document', 'create_image', 'mcp_query', 'codemode',
 ])
 const credential = /(?:\bbearer\s+\S+|\bsk-[\w-]{10,}|(?:\b(?:api[_-]?key|password|access[_-]?token|refresh[_-]?token|authorization|cookie|signature|secret|token)\b|密码|密钥|令牌)["']?\s*[:=：]\s*["']?\S+|https?:\/\/[^\s/?#]+@)/i
-const privateData = /(?:心率|血压|血氧|步数|血糖|heart rate|blood pressure|steps today).{0,15}\d|\d{2,}\s*(?:步|bpm|mmHg)|(?:私人备注|私有备注|private note)\s*[:：]/iu
+const privateData = /(?:心率|血压|血氧|步数|血糖|heart rate|blood pressure|steps today).{0,15}\d|\d{2,6}\s*(?:步|bpm|mmHg)|(?:私人备注|私有备注|private note)\s*[:：]/iu
 
 function restricted(text: string, key?: string) {
   return credential.test(text) || privateData.test(text) || [key, ...serverSecrets()].some(value => value && text.includes(value))
@@ -38,14 +38,14 @@ export function visibleThinking(message: AssistantMessage, blocked: boolean, key
   return { thinkingText, ...(text !== thinkingText && { thinkingTruncated: true }) }
 }
 
-function instructionText(messages: Message[]) {
+function instructionText(messages: Message[], key?: string) {
   const prompt = getCurrentSystemPrompt(messages)
   // These lines combine a real instruction with a private data set. Retain the instruction itself.
   return prompt.split('\n').map(line => {
     if (line.startsWith('长期偏好只参考有效记忆') || line.startsWith('本话题附件（文件名仅为数据）')) {
       return line.replace(/\[\{.*$/, '[…]')
     }
-    return line
+    return restricted(line, key) ? '[…]' : line
   }).join('\n')
 }
 
@@ -76,7 +76,7 @@ function assistantItems(message: AssistantMessage, tools: Set<string>, blocked: 
 export function requestContent(messages: Message[], items: ContextItem[], key?: string) {
   const tools = getCurrentTools(messages)
   const names = new Set(tools.map(tool => tool.name))
-  const result = [withBody(items[0], instructionText(messages), key)]
+  const result = [withBody(items[0], instructionText(messages, key), key)]
   for (const [index, tool] of tools.entries()) {
     const { name, description, parameters } = tool
     result.push(withBody(items[index + 1], pretty({ name, description, parameters }), key))

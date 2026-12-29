@@ -140,11 +140,12 @@
   border-radius: var(--r-md);
 }
 .vb-ctx-caption strong { margin-inline-end: auto; font-size: var(--text-sm); overflow-wrap: anywhere }
-.vb-ctx-caption svg { color: var(--accent) }
+.vb-ctx-caption:has(svg) { display: grid; grid-template-columns: minmax(0, 1fr) auto }
+.vb-ctx-caption svg { grid-area: 1 / 2; color: var(--accent) }
 .vb-ctx-caption[data-open] svg { transform: rotate(180deg) }
 .vb-ctx-note { color: var(--warning) }
 .vb-ctx-preview {
-  flex-basis: 100%;
+  grid-column: 1 / -1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
