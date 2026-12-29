@@ -39,6 +39,7 @@ export function toolLabel(name: string) {
     community_attendance: t('核算活动到场率', 'Calculate attendance'),
     community_requests: t('查询服务请求', 'Find service requests'),
     community_draft: t('拟写顾问回复', 'Draft advisor reply'),
+    community_poll_draft: t('起草群投票', 'Draft a group poll'),
     propose_calendar: t('准备日历确认卡', 'Prepare calendar request'),
     propose_plan: t('拟定持续任务', 'Plan recurring task'),
     propose_skill: t('整理个人技能', 'Organize skills'),

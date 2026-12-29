@@ -57,6 +57,7 @@ export interface ViewProps {
   community: boolean
   revision: number
   agentRevision?: number
+  pollRevision?: number
   refresh: () => void
   openRoom: (id: string) => void
   toast: (message: string) => void

@@ -8,6 +8,7 @@ import { attendanceReport, requestSummary } from './report.ts'
 import { agentContext } from './context.ts'
 import { assistantTemplates, saveTemplate, templateSchema } from './assistants.ts'
 import { recordUsage, usageReport, usageTrends } from './usage.ts'
+import { mountPolls } from './polls.ts'
 
 const version = z.int().nonnegative()
 const shortText = z.string().trim().min(1).max(80)
@@ -44,6 +45,7 @@ export function createCommunity(app: App, services: Services): Community {
     if (admin && (identity.role !== 'admin' || user.role !== 'admin')) throw new UserError('仅管理员可访问。', 403)
     return user
   }
+  const closePolls = mountPolls(app, services, current, read)
   function broadcast(key: string, adminOnly = false) {
     for (const user of services.users()) {
       if (!adminOnly || user.role === 'admin') notify(user.id, 'community', key)
@@ -172,6 +174,6 @@ export function createCommunity(app: App, services: Services): Community {
     context: run => enabled() ? agentContext(services, run, enabled) : empty,
     assistantDefaults: user => enabled() ? assistants.defaults(user) : undefined,
     recordUsage: run => { if (enabled()) recordUsage(db, run) },
-    close: () => { closed = true },
+    close: () => { closed = true; closePolls() },
   }
 }

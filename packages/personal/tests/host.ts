@@ -24,6 +24,7 @@ export function host(db = new DatabaseSync(':memory:')) {
     db, notify: (owner, kind, key) => events.push([owner, kind, key].join(':')),
     dir: '.', community: false, users: () => users, respond: async () => '来自模型的结果',
     chat: {
+      groupReaders: () => new Map(),
       main: user => 'main:' + user.id, valid: () => true,
       direct: () => { throw new Error() }, send: () => { throw new Error() }, pump() {}, close() {},
       post(roomId: string, sender: Participant, text: string, key: string) {

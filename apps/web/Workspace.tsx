@@ -99,7 +99,9 @@ export function Workspace({
     autoMemory: true,
   })
   const [roomId, setRoomId] = useState('')
-  const [page, setPage] = useState<Page>('chat')
+  const [page, setPage] = useState<Page>(() =>
+    info.community && new URLSearchParams(location.search).get('event') ? 'services' : 'chat',
+  )
   const [panel, setPanel] = useState<Panel>(null)
   const [draft, setDraft] = useState('')
   const [openDrawer, drawer] = useState(false)
@@ -131,10 +133,15 @@ export function Workspace({
     .reduce((n, r) => n + r.unread, invites)
   const [roomRevision, refreshRooms] = useState(0)
   const [agentRevision, refreshAgent] = useState(0)
+  const [pollRevision, refreshPolls] = useState(0)
   const [deviceSignal, wakeDevice] = useState(0)
   const refresh = useCallback(() => bump((v) => v + 1), [])
   const syncChanges = useCallback(
     (kinds: Set<string>) => {
+      if (kinds.has('poll')) {
+        refreshPolls(value => value + 1)
+        if (kinds.size === 1) return
+      }
       if (!kinds.size || kinds.has('device')) wakeDevice((value) => value + 1)
       if (kinds.size === 1 && kinds.has('device')) return
       if (!kinds.size || kinds.has('agent')) refreshAgent((value) => value + 1)
@@ -252,6 +259,7 @@ export function Workspace({
     profile,
     community: info.community,
     revision: revision + roomRevision,
+    pollRevision,
     agentRevision,
     refresh,
     openRoom,

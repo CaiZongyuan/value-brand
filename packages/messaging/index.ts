@@ -197,6 +197,12 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
     c.json(store.write(() => rooms.closeGroup(c.req.param('id'), c.get('user').id))))
 
   return {
+    groupReaders(roomId) {
+      const group = db.prepare("SELECT 1 FROM chat_rooms WHERE id=? AND kind='group' AND closed=0").get(roomId)
+      if (!group) return new Map()
+      return new Map(store.members(roomId).filter(member => member.kind === 'human')
+        .map(member => [member.participantId, member.startSeq]))
+    },
     visibleFrom: (roomId, userId) => store.access(roomId, userId).seat.startSeq,
     main: user => store.write(() => rooms.create(user.id, { kind: 'main' })),
     direct: (user, peerId) => store.write(() => rooms.create(user.id, { kind: 'direct', peerId })),

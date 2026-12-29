@@ -27,6 +27,7 @@ export interface Run {
   audienceVersion: number
 }
 export interface Chat {
+  groupReaders: (roomId: string) => Map<string, number>
   main: (user: User) => string
   direct: (user: User, peerId: string) => string
   send: (user: User, roomId: string, draft: Draft) => Message
