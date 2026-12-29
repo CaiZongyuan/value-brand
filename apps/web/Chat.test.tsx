@@ -491,7 +491,7 @@ test('麦克风只在用户要求时启动，拒绝可重试，取消释放音�
     }
   })
   const { user, files, view, container } = open(await f.create({ kind: 'main' }))
-  await screen.findByText('Find an exhibit')
+  await screen.findByRole('button', { name: 'Record voice' })
   const record = () => agent.act({ steps: [{ ref: 'Record voice', action: 'press' }] })
   expect((await record()).ok).toBe(false)
   expect(getUserMedia).not.toHaveBeenCalled()

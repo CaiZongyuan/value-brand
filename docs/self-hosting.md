@@ -66,6 +66,8 @@ bash deploy/vivian.sh update
 
 ## 构建和发行
 
+服务端可以单独发版。给通过演练的提交创建与根版本对应的 `server-vX.Y.Z-beta.N` 或 `server-vX.Y.Z` 标签，推送到主仓库后只运行服务端工作流。镜像版本仍为 `vX.Y.Z-beta.N` 或 `vX.Y.Z`。以后同版本的客户端标签须指向同一份源码。若需要改动代码，使用递增版本号。
+
 [Vivian server image](../.github/workflows/server-release.yml) 支持手动演练和主仓库新建 `v*` 版本标签。版本沿用[根版本校验](../scripts/release/version.mjs)。手动运行用只读仓库权限构建并测试 Linux amd64 镜像，在 Actions 留存两天的 `server.tar` 和运行摘要中的 SHA-256。下载后校验摘要，执行 `docker load -i server.tar` 和 `bash deploy/test.sh vivian:candidate` 可复测。
 
 新建与根版本一致的标签时，独立发布作业取得 `packages: write`，核对提交和已演练的镜像包，向 GHCR 写入 `vX.Y.Z-beta.N` 与 `beta`，或 `vX.Y.Z` 与 `stable`。旧版本重跑会保护较新的通道。GitHub Releases 和 Latest 由[客户端发行流程](release.md)管理。维护者需给主仓库 Actions 授予对应 GHCR 包的写权限，并在首次发布后确认软件包可公开拉取。私有包需部署账号先用有读取权限的凭据登录 GHCR。

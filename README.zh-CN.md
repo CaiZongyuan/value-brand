@@ -53,6 +53,12 @@ Web、安卓使用 Worker 与临时 IndexedDB，桌面使用独立的 Electron U
 
 ## 下载与升级
 
+当前仓库直接发行 Vivian。桌面和 Android 安装版发现同通道新版本后会提示更新或稍后处理。服务实例不可用时，打开登录页或「我的 → 个人模式」，填写自己的 OpenAI 兼容或 Anthropic 地址、模型和密钥。密钥仅在当前会话使用。供应商需允许来自客户端的跨域请求。个人聊天独立保存在本机，群聊和实例同步需重新连接。
+
+从「我的 → 本机附件缓存」查看当前账号下载和预览的本地副本大小，确认后可清空。缓存上限为 64 MiB、256 个文件。发送照片时可选压缩或原图，语音可试听、取消和播放。[附件与限流](packages/files/README.md)
+
+管理员在群里选择「群投票」，或通过运营助手起草并确认发布。开启活动签到限制时，先在管理面板核销会员预约。活动二维码指向同一实例，成员需同时满足签到和群消息可见范围。主持人可展示实时汇总、提前结束投票并下载会后报告。
+
 [GitHub Releases](https://github.com/CaiZongyuan/value-brand/releases) 面向 Windows x64、macOS Intel 和 Apple Silicon、Linux x64 与 Android。也可以通过 [Actions](https://github.com/CaiZongyuan/value-brand/actions/workflows/release.yml) 构建测试包。在发行版「我的 → 软件更新」中手动检查或打开自动下载，安装前确认重启或进入系统安装器。桌面便携包和 Android 调试包手动安装。[标签、签名、更新与回滚](docs/release.md)
 
 ## 个性化与用量
@@ -81,6 +87,8 @@ pnpm vivian search "Node.js 官方文档" --demo user1
 后两条命令会向个人助手发消息，需接入真实模型。访问独立实例可设置 `VIVIAN_SERVER` 和 `VIVIAN_TOKEN`。搜索默认使用 Bing 和 DuckDuckGo。按需配置 HTTPS MCP 服务和只读工具名单。[命令行技能](.agents/skills/vivian/SKILL.md) · [搜索和 MCP](packages/files/README.md)
 
 ## 客户端与部署
+
+在 Linux amd64 上使用已发布的镜像时，在仓库目录运行 `VIVIAN_CHANNEL=beta bash deploy/vivian.sh install`。首启按提示配置域名和管理员。后续执行 `bash deploy/vivian.sh update` 更新当前通道，故障恢复和外部存储备份见[自托管指南](docs/self-hosting.md)。
 
 - **Web** 使用 `pnpm build` 生成静态资源，由 Server 提供。开发时也可在另一个终端运行 `pnpm web`。
 - **Electron** 使用 `pnpm desktop` 启动。Windows 打包命令为 `node apps/desktop/package.mjs`，输出 `apps/desktop/out/Vivian/Vivian.exe`。用 `Vivian.exe --local-server` 连接本机开发服务，正常启动时可填写独立部署的 HTTPS 地址。
