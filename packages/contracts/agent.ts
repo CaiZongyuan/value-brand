@@ -14,10 +14,13 @@ export type AgentSettings = AgentPreferences & {
 
 export type ContextUsage = { instructions: number; history: number; input: number; tools: number }
 export type ContextItem = {
-  kind: 'instructions' | 'toolSchema' | 'user' | 'assistant' | 'toolResult' | 'input'
+  kind: 'instructions' | 'toolSchema' | 'user' | 'assistant' | 'toolResult' | 'input' | 'toolCall'
   tokens: number
   name?: string
   count?: number
+  body?: string
+  truncated?: boolean
+  withheld?: boolean
 }
 export type ModelRound = {
   index: number // One-based model request number in this run.
@@ -28,8 +31,12 @@ export type ModelRound = {
   thinkingMs?: number
   thinkingActive?: boolean
   publicSummary?: string
+  thinkingText?: string
+  thinkingTruncated?: boolean
+  thinkingWithheld?: boolean
   context: ContextUsage
   items?: ContextItem[] // Ordered structural metadata, populated on the single-run endpoint.
+  response?: ContextItem[] // Ordered assistant text and calls, with ?content=1.
   toolNames: string[]
   inputTokens: number | null
   outputTokens: number | null
@@ -97,7 +104,7 @@ export type ActivityPreferences = {
   motion: boolean
 }
 
-// GET /api/conversations/:id/insights?limit=24&before=<exclusive replySeq> → ConversationInsights (newest first)
+// GET /api/conversations/:id/insights?limit=24&before=<exclusive replySeq>&thinking=1 → ConversationInsights (newest first)
 // GET /api/conversations/:id/context → ContextPolicy, POST ContextChange → ContextPolicy (personal main/topic only)
 
 export type ModelAccount = {
@@ -119,6 +126,6 @@ export type AccountPolicy = Pick<ModelAccount, 'enabled' | 'allowedModels' | 'mo
 export type AccountReport = { mode: GatewayMode; period: string; models: ModelOption[]; accounts: ModelAccount[] }
 
 // GET /api/agent/settings, POST AgentPreferences → AgentSettings
-// GET /api/agent/runs/:runId → RunInsights (requester only)
+// GET /api/agent/runs/:runId?content=1 → RunInsights (requester only, omit content for metadata only)
 // GET /api/admin/model-accounts → AccountReport
 // POST /api/admin/model-accounts/:id with AccountPolicy → ModelAccount
