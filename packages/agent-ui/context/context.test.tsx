@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
@@ -6,6 +8,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Conversation, ViewProps } from '../../contracts'
 import type { ContextPolicy, ConversationRun, ModelRound, RunInsights } from '../../contracts/agent'
 import { setLocale } from '../../ui/i18n'
+import { RunHistory } from '../RunHistory'
 import RunReport from '../RunReport'
 import ContextPanel from './index'
 
@@ -67,6 +70,30 @@ const detail = {
     ],
   })),
 } as const
+const captured: RunInsights = {
+  ...latest, rounds: [
+    { ...request(1, 400), publicSummary: '先查天气',
+      items: [{ kind: 'instructions', tokens: 80, body: '最初的应用指令' }],
+      response: [{ kind: 'toolCall', name: 'web_search', tokens: 12, body: '{"query":"天气"}' }] },
+    { ...request(2, 900), thinkingWithheld: true, thinkingText: 'private reasoning',
+      items: [{ kind: 'instructions', tokens: 90, withheld: true, body: 'private prompt' }] },
+    { ...request(3, 600), thinkingText: '比对两个来源的日期', thinkingTruncated: true, publicSummary: '摘要备选',
+      items: [
+        { kind: 'instructions', tokens: 120, body: '根据实况回答\n保留来源', name: 'private note' },
+        { kind: 'toolSchema', name: 'web_search', tokens: 70, body: '{"description":"Search forecasts","parameters":{"query":"string"}}' },
+        { kind: 'user', tokens: 90, body: '周日的安排' },
+        { kind: 'assistant', tokens: 80, body: '上午去公园' },
+        { kind: 'input', tokens: 80, body: '适合出门吗？' },
+        { kind: 'toolCall', name: 'web_search', tokens: 11, body: '{"query":"周日天气"}' },
+        { kind: 'toolResult', name: 'web_search', tokens: 30, body: '上午有雨', truncated: true },
+        { kind: 'toolResult', name: 'web_search', tokens: 60, body: 'private result', withheld: true },
+      ],
+      response: [
+        { kind: 'assistant', tokens: 25, body: '带上雨伞。' },
+        { kind: 'toolCall', name: 'web_search', tokens: 17, body: '{"query":"降雨概率"}' },
+      ] },
+  ],
+}
 function deferred<T>() {
   let resolve!: (value: T) => void
   let reject!: (error: unknown) => void
@@ -98,8 +125,147 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   setLocale('zh-CN')
+  delete document.documentElement.dataset.theme
+})
+
+test('触屏默认展开应用指令和本轮思考，代理可查找请求、模型响应和工具参数', async () => {
+  touch = true
+  const props = setup()
+  props.api.mockResolvedValue(captured)
+  const user = userEvent.setup()
+  render(<ContextPanel {...props} />)
+  const thinking = await screen.findByText('比对两个来源的日期')
+  expect(screen.getByRole('dialog').getAttribute('data-presentation')).toBe('sheet')
+  expect(tab('内容').getAttribute('aria-selected')).toBe('true')
+  expect(thinking.tagName).toBe('PRE')
+  expect(screen.getByText(/根据实况回答/).textContent).toBe('根据实况回答\n保留来源')
+  expect(document.body.textContent).not.toMatch(/private|摘要备选/)
+  expect(screen.getByText('适合出门吗？').tagName).toBe('PRE')
+  expect(screen.getByText('带上雨伞。').tagName).toBe('PRE')
+  expect(screen.getByText('{"query":"降雨概率"}').tagName).toBe('PRE')
+  expect(screen.getAllByText('已截断')).toHaveLength(2)
+  expect(screen.getByText('内容受保护')).toBeTruthy()
+  const controls = agent.snapshot().filter(entry => !entry.offPage && !['closed', 'more'].includes(entry.component))
+  for (const entry of controls) expect(entry.label, entry.component).toBeTruthy()
+  expect(controls.map(entry => entry.label)).toEqual(expect.arrayContaining([
+    '上下文视图', '选择请求轮次', '搜索本轮正文或工具名', expect.stringContaining('应用指令'),
+    expect.stringContaining('模型思考'), expect.stringContaining('工具定义'), expect.stringContaining('工具调用参数'),
+  ]))
+  for (const name of [/历史用户消息/, /历史助手消息/, /工具调用参数.*请求/, /工具返回.*请求 #7/]) {
+    const trigger = button(name)
+    await user.click(trigger)
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+  }
+  for (const body of ['周日的安排', '上午去公园', '{"query":"周日天气"}', '上午有雨']) {
+    expect(screen.getByText(body).tagName).toBe('PRE')
+  }
+  const search = await agent.act({ steps: [{ ref: '搜索本轮正文或工具名', action: 'setValue', args: ['FORECASTS'] }] })
+  expect(search.ok, search.error?.message).toBe(true)
+  expect(screen.getByText(/parameters/).tagName).toBe('PRE')
+  expect(screen.queryByText('带上雨伞。')).toBeNull()
+  const field = screen.getByRole('searchbox')
+  await user.clear(field)
+  await user.type(field, 'private')
+  expect(screen.getByText('本轮没有匹配的内容')).toBeTruthy()
+})
+
+test('触屏切换语言、主题和用量视图保留轮次，长正文支持换行', async ({ onTestFinished }) => {
+  touch = true
+  const styles = document.createElement('style')
+  styles.textContent = ['../../ui/tokens.css', 'context.css'].map(file => readFileSync(join(import.meta.dirname, file), 'utf8')).join('\n')
+  document.head.append(styles)
+  onTestFinished(() => styles.remove())
+  document.documentElement.dataset.theme = 'dark'
+  const props = setup()
+  props.api.mockResolvedValue(captured)
+  const user = userEvent.setup()
+  const panel = render(<ContextPanel {...props} />)
+  const thinking = await screen.findByText('比对两个来源的日期')
+  const darkBackground = getComputedStyle(document.documentElement).getPropertyValue('--bg')
+  expect(getComputedStyle(thinking).whiteSpace).toBe('pre-wrap')
+  expect(getComputedStyle(thinking).overflowWrap).toBe('anywhere')
+  const choose = await agent.act({ steps: [{ ref: '选择请求轮次', action: 'setValue', args: ['第 1 轮'] }] })
+  expect(choose.ok, choose.error?.message).toBe(true)
+  expect(screen.getByText('最初的应用指令')).toBeTruthy()
+  expect(button(/模型思考摘要/)).toBeTruthy()
+  expect(screen.getByText('先查天气')).toBeTruthy()
+  expect(screen.queryByText('比对两个来源的日期')).toBeNull()
+  setLocale('en')
+  document.documentElement.dataset.theme = 'light'
+  panel.rerender(<ContextPanel {...props} />)
+  expect(getComputedStyle(document.documentElement).getPropertyValue('--bg')).not.toBe(darkBackground)
+  expect(button(/Thinking summary/)).toBeTruthy()
+  expect(radio('Request 1').getAttribute('aria-checked')).toBe('true')
+  radio('Request 1').focus()
+  await user.keyboard('{ArrowRight}')
+  expect(screen.getByText('Thinking is protected')).toBeTruthy()
+  expect(screen.getByText('Protected content')).toBeTruthy()
+  expect(document.body.textContent).not.toContain('private')
+  await user.click(tab('Usage'))
+  expect(screen.getByText('Remaining 6,700')).toBeTruthy()
+  await user.click(button('Follow latest request'))
+  await user.click(radio(/Tool calls/))
+  expect(screen.getByRole('list', { name: 'Request items' }).textContent).toContain('Search the web')
+  await user.click(tab('Content'))
+  expect(screen.getByText('比对两个来源的日期')).toBeTruthy()
+  expect(props.api).toHaveBeenCalledTimes(1)
+})
+
+test('进行中的正文会刷新，新轮详情延迟时保留上一轮正文，撤权后立即清空', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const props = setup()
+  const current: ModelRound = { ...request(1, 400), status: 'running', thinkingActive: true }
+  const live: ConversationRun = { ...latest, status: 'running', rounds: [current] }
+  const pending = deferred<RunInsights>()
+  props.api.mockResolvedValueOnce({ ...live, rounds: [{ ...current, thinkingText: '开始核对' }] })
+    .mockResolvedValueOnce({ ...live, rounds: [{ ...current, thinkingText: '开始核对时间与地点' }] })
+    .mockReturnValueOnce(pending.promise)
+  const panel = render(<ContextPanel {...props} runs={[live]} />)
+  await act(async () => vi.advanceTimersByTimeAsync(0))
+  expect(screen.getByText('开始核对')).toBeTruthy()
+  await act(async () => vi.advanceTimersByTimeAsync(2000))
+  expect(screen.getByText('开始核对时间与地点')).toBeTruthy()
+  const next = { ...live, rounds: [request(1, 400), { ...current, index: 2 }] }
+  panel.rerender(<ContextPanel {...props} runs={[next]} />)
+  expect(screen.getByText('正在读取本轮正文…')).toBeTruthy()
+  expect(screen.queryByText('开始核对时间与地点')).toBeNull()
+  act(() => radio('第 1 轮').click())
+  expect(screen.getByText('开始核对时间与地点')).toBeTruthy()
+  await act(async () => pending.reject({ status: 403 }))
+  expect(screen.queryByText('开始核对时间与地点')).toBeNull()
+  expect(screen.getByRole('alert').textContent).toBe('暂时无法查看这次调用')
+  await act(async () => vi.advanceTimersByTimeAsync(5000))
+  expect(props.api).toHaveBeenCalledTimes(3)
+})
+
+test('旧版只有结构时明确说明正文缺失，忽略未声明的字段和现有个人设定', async () => {
+  const props = setup()
+  props.view.profile.instructions = 'private current instructions'
+  props.api.mockResolvedValue(detail)
+  render(<ContextPanel {...props} room={{ ...room, kind: 'topic' }} />)
+  await screen.findByText('未记录思考正文')
+  expect(screen.getAllByText('未采集正文')).toHaveLength(5)
+  expect(screen.getByText('未记录响应正文')).toBeTruthy()
+  expect(document.body.textContent).not.toContain('private')
+})
+
+test('上次调用也按需请求正文，可展开工具定义，选择轮次后查看用量', async () => {
+  const props = setup()
+  props.api.mockResolvedValue(captured)
+  const user = userEvent.setup()
+  render(<RunHistory api={props.api} selected={latest.runId} select={vi.fn()}
+    runs={[{ runId: latest.runId, createdAt: latest.createdAt, status: 'sent' }]} />)
+  await screen.findByText('比对两个来源的日期')
+  expect(props.api.mock.calls).toEqual([['/api/agent/runs/run%2F3?content=1']])
+  await user.click(button(/工具定义.*web_search/))
+  expect(screen.getByText(/parameters/).tagName).toBe('PRE')
+  await user.click(radio('第 1 轮'))
+  expect(screen.getByText('{"query":"天气"}')).toBeTruthy()
+  await user.click(tab('用量'))
+  expect(screen.getByText('剩余 7,200')).toBeTruthy()
 })
 
 test('窗口快照、分轮计量和结构筛选支持键盘和代理，只展示结构元数据', async () => {
@@ -109,8 +275,9 @@ test('窗口快照、分轮计量和结构筛选支持键盘和代理，只展�
   const user = userEvent.setup()
   const panel = render(<ContextPanel {...props} />)
   await waitFor(() => expect(screen.getByRole('dialog').getAttribute('data-presentation')).toBe('sheet'))
+  await user.click(tab('用量'))
   await screen.findByText('结构浏览器')
-  expect(props.api.mock.calls).toEqual([['/api/agent/runs/run%2F3']])
+  expect(props.api.mock.calls).toEqual([['/api/agent/runs/run%2F3?content=1']])
   expect(screen.getByText('剩余 7,000')).toBeTruthy()
   expect(screen.getByText('5,403')).toBeTruthy()
   expect(screen.getByText('511')).toBeTruthy()
@@ -161,6 +328,7 @@ test('切换历史和房间后丢弃慢响应，拒绝错配并可重试，群�
   await act(async () => next.resolve({ ...older, summary: '其他房间' }))
   expect(screen.queryByText(/其他房间|资料核对完成/)).toBeNull()
   expect(screen.queryByRole('tab', { name: '管理' })).toBeNull()
+  expect(screen.queryByRole('tab', { name: '内容' })).toBeNull()
   await user.click(button('重试'))
   await screen.findByText('旧记录')
   expect(screen.getByText(/只记录了汇总/)).toBeTruthy()
@@ -179,6 +347,7 @@ test('固定最新一轮后新增请求仍保留选择，结束与撤权优先�
   props.api.mockResolvedValueOnce(running).mockReturnValueOnce(updating.promise).mockResolvedValueOnce(detail)
   const user = userEvent.setup()
   const panel = render(<ContextPanel {...props} runs={[running]} />)
+  await user.click(tab('用量'))
   await screen.findByText('可用工具 · 搜索网页、阅读网页')
   expect(screen.getByText('本轮调用 · 搜索网页')).toBeTruthy()
   await user.click(radio(/第 2 轮/))
@@ -216,8 +385,10 @@ test('英文热点按工具聚合重复调用、标注未知计量，可筛选�
   await user.click(button('Clear filter'))
   expect(button(/#4 · small/)).toBeTruthy()
   await user.click(button(/#9 · large/))
+  expect(tab('Content').getAttribute('aria-selected')).toBe('true')
+  await user.click(tab('Usage'))
   await screen.findByText('Context items')
-  expect(props.api.mock.calls).toEqual([['/api/agent/runs/b'], ['/api/agent/runs/run%2F3']])
+  expect(props.api.mock.calls).toEqual([['/api/agent/runs/b?content=1'], ['/api/agent/runs/run%2F3?content=1']])
 })
 
 test('管理页懒加载、保存上限和记忆开关，重设与恢复各自确认并提交最新版本', async () => {
@@ -287,6 +458,7 @@ test('读取错误可重试，保存冲突阻止覆盖，重新读取服务端�
 test('从原有调用详情展开分轮结构，收起后保留本轮窗口汇总', async () => {
   const user = userEvent.setup()
   render(<RunReport run={latest} />)
+  expect(screen.getByText('这次调用未采集正文。')).toBeTruthy()
   expect(screen.queryByText('上下文增长')).toBeNull()
   await user.click(button(/分轮详情/))
   expect(screen.getByText('上下文增长')).toBeTruthy()

@@ -63,6 +63,30 @@ export function Composition({ context, contextWindow, index }: WindowProps) {
 
 type ChartPoint = Pick<ModelRound, 'index' | 'context'>
 
+export function useRoundSelection(runId?: string) {
+  const [selection, select] = useState<{ runId: string; index: number }>()
+  return {
+    pinned: selection?.runId === runId ? selection?.index : undefined,
+    pin(index?: number) { select(runId && index != null ? { runId, index } : undefined) },
+  }
+}
+
+export type RoundSelection = ReturnType<typeof useRoundSelection>
+
+export function useVisibleChoice(index: number | undefined, length: number, mode?: string) {
+  const container = useRef<HTMLDivElement>(null)
+  const locale = getLocale()
+  useEffect(() => {
+    const list = container.current
+    const selected = list?.querySelector<HTMLElement>('[data-checked]')
+    if (!list || !selected) return
+    if (selected.offsetLeft < list.scrollLeft) list.scrollLeft = selected.offsetLeft
+    const end = selected.offsetLeft + selected.offsetWidth
+    if (end > list.scrollLeft + list.clientWidth) list.scrollLeft = end - list.clientWidth
+  }, [index, mode, length, locale])
+  return container
+}
+
 export function Growth({ rounds, current, pin, history = false }: {
   rounds: ChartPoint[]
   current: ChartPoint
@@ -70,21 +94,13 @@ export function Growth({ rounds, current, pin, history = false }: {
   history?: boolean
 }) {
   const [mode, setMode] = useState<'total' | 'delta'>('total')
-  const chart = useRef<HTMLDivElement>(null)
+  const chart = useVisibleChoice(current.index, rounds.length, mode)
   const total = mode === 'total'
   const estimates = rounds.map(round => estimate(round.context))
   const values = estimates.map((size, i) => total ? size : i ? size - estimates[i - 1] : 0)
   const peak = Math.max(...values, 0)
   const low = Math.min(...values, 0)
   const scale = (amount: number) => (amount / (peak - low || 1)) * 100 + '%'
-  useEffect(() => {
-    const list = chart.current
-    const selected = list?.querySelector<HTMLElement>('[data-checked]')
-    if (!list || !selected) return
-    if (selected.offsetLeft < list.scrollLeft) list.scrollLeft = selected.offsetLeft
-    const end = selected.offsetLeft + selected.offsetWidth
-    if (end > list.scrollLeft + list.clientWidth) list.scrollLeft = end - list.clientWidth
-  }, [current.index, mode, rounds.length])
   return (
     <section className="vb-ctx-stack">
       <div className="vb-agent-pair">
@@ -149,8 +165,13 @@ function RoundUsage({ round, tools }: { round: ModelRound; tools: RunInsights['t
   )
 }
 
-export function Requests({ run, loading }: { run: RunInsights; loading?: boolean }) {
-  const [pinned, pin] = useState<number>()
+export function NoRounds({ status }: Pick<RunInsights, 'status'>) {
+  return <p className="vb-muted">{status === 'running'
+    ? t('等待首轮请求', 'Waiting for the first request')
+    : t('这次调用只记录了汇总数据。', 'Only a summary is available for this run.')}</p>
+}
+
+export function Requests({ run, loading, pinned, pin }: { run: RunInsights; loading?: boolean } & RoundSelection) {
   const rounds = run.rounds ?? []
   const current = rounds.find(round => round.index === pinned) ?? rounds.at(-1)
   return (
@@ -161,9 +182,7 @@ export function Requests({ run, loading }: { run: RunInsights; loading?: boolean
         {pinned != null && <Button variant="ghost" onClick={() => pin(undefined)}>{t('跟随最新一轮', 'Follow latest request')}</Button>}
         <RoundUsage round={current} tools={run.tools} />
         {!loading && <Structure key={current.index} items={current.items} toolNames={current.toolNames} />}
-      </> : !loading && <p className="vb-muted">{run.status === 'running'
-        ? t('等待首轮请求', 'Waiting for the first request')
-        : t('这次调用只记录了汇总数据。', 'Only a summary is available for this run.')}</p>}
+      </> : !loading && <NoRounds status={run.status} />}
       {run.sources && <Sources sources={run.sources} />}
     </div>
   )

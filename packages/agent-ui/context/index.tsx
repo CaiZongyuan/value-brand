@@ -1,15 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
-import type { Api, Conversation, ViewProps } from '../../contracts'
+import type { Conversation, ViewProps } from '../../contracts'
 import type { ConversationRun, RunInsights } from '../../contracts/agent'
 import { Button, IconButton, Modal } from '../../ui/controls'
 import { ArrowLeft, ArrowRight } from '../../ui/icons'
 import { t } from '../../ui/i18n'
-import { RunSummary } from '../RunReport'
-import { ToolProgress } from '../tools'
+import { RunUsage } from '../RunReport'
+import { Content } from './Content'
 import { History, Hotspots, LoadMore, stamp, type Filter } from './History'
 import { Management } from './Management'
-import { Requests } from './Requests'
+import { useRoundSelection, type RoundSelection } from './Requests'
+import { useRun } from './useRun'
 
 type Props = {
   view: ViewProps
@@ -22,61 +23,41 @@ type Props = {
   locate?: (replySeq: number) => void
 }
 
-type Tab = 'usage' | 'history' | 'hotspots' | 'manage'
+type DetailTab = 'content' | 'usage'
+type Tab = DetailTab | 'history' | 'hotspots' | 'manage'
 
-// Live list updates carry timings and usage, but only the detail endpoint includes item metadata.
-function withItems(brief: ConversationRun, detail: RunInsights) {
+// A newer list update can arrive before the matching request bodies.
+function withDetails(brief: ConversationRun, detail: RunInsights) {
   const latest = brief.rounds?.at(-1)?.index ?? 0
   const fetched = detail.rounds?.at(-1)?.index ?? 0
   if (brief.status === 'running') {
     if (fetched > latest || (fetched === latest && detail.durationMs >= brief.durationMs)) return detail
   } else if (detail.status === brief.status) return detail
-  const items = new Map(detail.rounds?.map(round => [round.index, round.items]))
-  return { ...brief, rounds: brief.rounds?.map(round => ({ ...round, items: items.get(round.index) })) }
+  const stored = new Map(detail.rounds?.map(round => [round.index, round]))
+  return { ...brief, rounds: brief.rounds?.map(round => ({ ...stored.get(round.index), ...round })) }
 }
 
-function useRun(api: Api, brief?: ConversationRun) {
-  const [result, setResult] = useState<{ api: Api; runId: string; detail: RunInsights | null }>()
-  const [attempt, retry] = useState(0)
-  const runId = brief?.runId
-  const latest = brief?.rounds?.at(-1)
-  useEffect(() => {
-    setResult(previous => previous?.api === api && previous.runId === runId ? previous : undefined)
-    if (!runId) return
-    let active = true
-    api<RunInsights>('/api/agent/runs/' + encodeURIComponent(runId)).then(detail => {
-      if (active) setResult({ api, runId, detail: detail.runId === runId ? detail : null })
-    }).catch(() => {
-      if (active) setResult({ api, runId, detail: null })
-    })
-    return () => { active = false }
-  }, [api, runId, brief?.status, latest?.index, latest?.status, attempt])
-  return {
-    detail: result?.api === api && result.runId === runId ? result.detail : undefined,
-    reload() { setResult(undefined); retry(value => value + 1) },
-  }
-}
-
-function RunDetails({ brief, detail, reload }: { brief: ConversationRun } & ReturnType<typeof useRun>) {
+function RunDetails({ brief, detail, reload, mode, selection }: {
+  brief: ConversationRun
+  mode: DetailTab
+  selection: RoundSelection
+} & ReturnType<typeof useRun>) {
   if (detail === null) return <div className="vb-agent-pair">
     <p role="alert" className="vb-error">{t('暂时无法查看这次调用', 'Run details unavailable')}</p>
     <Button onClick={reload}>{t('重试', 'Retry')}</Button>
   </div>
-  const run = detail ? withItems(brief, detail) : brief
+  const run = detail ? withDetails(brief, detail) : brief
   return <>
     {!detail && <p role="status">{t('正在读取调用记录…', 'Loading run…')}</p>}
-    <RunSummary run={run} />
-    <Requests run={run} loading={!detail} />
-    {!!run.tools.length && <section>
-      <h3>{t('工具步骤', 'Tool steps')}</h3>
-      <ToolProgress steps={run.tools} detailed />
-    </section>}
+    {mode === 'content' ? detail && <Content run={run} loadedThrough={detail.rounds?.at(-1)?.index ?? 0} {...selection} />
+      : <RunUsage run={run} loading={!detail} {...selection} />}
   </>
 }
 
 function Dashboard({ view, room, runs, more, loadMore, initialRunId, close, locate }: Props) {
   const canManage = room.ownerId === view.user.id && (room.kind === 'main' || room.kind === 'topic')
-  const [tab, setTab] = useState<Tab>('usage')
+  const firstTab = canManage ? 'content' : 'usage'
+  const [tab, setTab] = useState<Tab>(firstTab)
   const [managed, setManaged] = useState(false)
   const [selection, select] = useState(initialRunId)
   const [filter, setFilter] = useState<Filter>()
@@ -84,7 +65,9 @@ function Dashboard({ view, room, runs, more, loadMore, initialRunId, close, loca
   const target = selection ?? runs[0]?.runId
   const index = runs.findIndex(run => run.runId === target)
   const run = runs[index]
-  const record = useRun(view.api, tab === 'usage' ? run : undefined)
+  const record = useRun(view.api, tab === 'usage' || tab === 'content' ? run : undefined)
+  const round = useRoundSelection(target)
+  const detailTabs: DetailTab[] = canManage ? ['content', 'usage'] : ['usage']
   const pagination = more && <LoadMore loadMore={loadMore} />
   function navigate(next: Tab) {
     setTab(next)
@@ -99,12 +82,13 @@ function Dashboard({ view, room, runs, more, loadMore, initialRunId, close, loca
   return <Modal wide title={t('上下文', 'Context')} onClose={close}>
     <Tabs<Tab> className="vb-agent-panel vb-ctx" activation="manual" value={tab} onValueChange={next => next && navigate(next)}>
       <TabsList ref={tabs} aria-label={t('上下文视图', 'Context views')}>
+        {canManage && <TabsTab data-tab="content" value="content">{t('内容', 'Content')}</TabsTab>}
         <TabsTab data-tab="usage" value="usage">{t('用量', 'Usage')}</TabsTab>
         <TabsTab data-tab="history" value="history">{t('历史', 'History')}</TabsTab>
         <TabsTab value="hotspots">{t('热点', 'Hotspots')}</TabsTab>
         {canManage && <TabsTab value="manage">{t('管理', 'Manage')}</TabsTab>}
       </TabsList>
-      <TabsPanel value="usage">
+      {detailTabs.map(mode => <TabsPanel key={mode} value={mode}>
         <div className="vb-ctx-stack">
           {run ? <>
             <div className="vb-agent-pair vb-run-nav">
@@ -117,7 +101,7 @@ function Dashboard({ view, room, runs, more, loadMore, initialRunId, close, loca
             {locate && <Button variant="ghost" className="vb-ctx-locate" onClick={() => locate(run.replySeq)}>
               {t('在对话中定位回复 ', 'Go to reply ')}#{run.replySeq}
             </Button>}
-            <RunDetails key={run.runId} brief={run} {...record} />
+            <RunDetails key={run.runId} brief={run} mode={mode} selection={round} {...record} />
           </> : <>
             <p role="status">{target ? t('已加载的历史中没有这次调用。', 'This run is outside the loaded history.')
               : t('暂无调用记录', 'No runs yet')}</p>
@@ -125,11 +109,11 @@ function Dashboard({ view, room, runs, more, loadMore, initialRunId, close, loca
             {pagination}
           </>}
         </div>
-      </TabsPanel>
+      </TabsPanel>)}
       <TabsPanel value="history">
         <div className="vb-ctx-stack">
           <History runs={runs} selected={target} filter={filter} clear={() => setFilter(undefined)}
-            select={id => { select(id); jump('usage') }} />
+            select={id => { select(id); jump(firstTab) }} />
           {pagination}
         </div>
       </TabsPanel>

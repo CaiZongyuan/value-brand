@@ -18,6 +18,7 @@ export function Structure({ items, toolNames }: Pick<ModelRound, 'items' | 'tool
   const labels = {
     instructions: t('指令', 'Instructions'), toolSchema: t('工具定义', 'Tool definitions'), user: t('用户消息', 'User messages'),
     assistant: t('助手消息', 'Assistant messages'), toolResult: t('工具返回', 'Tool results'), input: t('本次输入', 'Current input'),
+    toolCall: t('工具调用', 'Tool calls'),
   }
   const sizes = new Map<Kind, number>()
   const rows = items.map((item, index) => {
@@ -48,7 +49,7 @@ export function Structure({ items, toolNames }: Pick<ModelRound, 'items' | 'tool
       </div>
       <ol className="vb-ctx-items" tabIndex={0} aria-label={t('请求结构', 'Request items')}>
         {visible.map(({ position, item }) => {
-          const tool = item.kind === 'toolSchema' || item.kind === 'toolResult'
+          const tool = item.kind === 'toolSchema' || item.kind === 'toolResult' || item.kind === 'toolCall'
           return <li key={position}>
             <span className="vb-muted">#{position}</span>
             <span>{labels[item.kind]}{tool && item.name && ' · ' + toolLabel(item.name)}
