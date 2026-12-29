@@ -1,4 +1,4 @@
-import { getSystemMessageText, type TranscriptContext } from '@earendil-works/pi-ai'
+import type { AssistantMessageEvent, TranscriptContext, Usage } from '@earendil-works/pi-ai'
 import type { RunInsights } from '../contracts/agent.ts'
 import type { Message } from '../contracts/index.ts'
 import { type App, type Run, type Services, UserError } from '../contracts/server.ts'
@@ -6,31 +6,13 @@ import { describeFile } from '../files/media.ts'
 import type { RunUsage } from './index.ts'
 import { type Accounts, billingSubject, denied, ModelError } from '../model-gateway/accounts.ts'
 import { meter } from '../model-gateway/meter.ts'
-import { digest } from './context.ts'
+import { digest, personalRun } from './context.ts'
+import { measureContext, promptSources, responseSummary, type ToolMeasurements } from './measurements.ts'
+import { publicRun, stopThinking, type Progress, type Round } from './progress.ts'
+
+export { publicRun }
 
 type ToolStep = NonNullable<Message['toolSteps']>[number]
-type Progress = Omit<RunInsights, 'tools'> & {
-  steps: Record<number, ToolStep & { startedAt: number; durationMs?: number }>
-}
-
-function estimate(value: unknown) {
-  const text = typeof value === 'string' ? value : JSON.stringify(value)
-  return Math.ceil(Buffer.byteLength(text) / 3)
-}
-
-function contextSize({ messages }: TranscriptContext): RunInsights['context'] {
-  const size = { instructions: 0, history: 0, input: 0, tools: 0 }
-  const input = messages.findLastIndex(item => item.role === 'user')
-  for (const [index, item] of messages.entries()) {
-    if (item.role === 'system') {
-      size.instructions += estimate(getSystemMessageText(item))
-      if (item.toolsAdded) size.tools += estimate(item.toolsAdded)
-    } else if (index === input) size.input += estimate(item.content)
-    else if (item.role === 'toolResult') size.tools += estimate(item.content)
-    else size.history += estimate(item.content)
-  }
-  return size
-}
 
 export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts, app?: App) {
   db.exec(`CREATE TABLE IF NOT EXISTS agent_runs(
@@ -41,12 +23,7 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
     const row = db.prepare('SELECT startedAt,progress FROM agent_runs WHERE runId=? AND requester=?')
       .get(c.req.param('runId'), c.get('user').id)
     if (!row) throw new UserError('执行记录不存在。', 404)
-    const { steps, ...data }: Progress = JSON.parse(String(row.progress))
-    if (data.status === 'running') data.durationMs = Math.max(0, Date.now() - Number(row.startedAt))
-    const tools = Object.values(steps).map(({ name, status, startedAt, durationMs }) => ({
-      name, status, durationMs: durationMs ?? Math.max(0, Date.now() - startedAt),
-    }))
-    return c.json({ ...data, tools } satisfies RunInsights)
+    return c.json(publicRun(String(row.progress), Number(row.startedAt), true))
   })
 
   return function start(run: Run) {
@@ -66,7 +43,7 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
       model: selected.model?.id ?? '', reasoning: selected.reasoning, status: 'running',
       contextWindow: selected.model?.contextWindow ?? 0, context: { instructions: 0, history: 0, input: 0, tools: 0 },
       inputTokens: null, outputTokens: null, totalTokens: null, durationMs: 0, firstTokenMs: null,
-      steps: {}, summary: '正在准备上下文',
+      steps: {}, rounds: [], summary: '正在准备上下文',
     }
     if (run.execution && progress.status === 'stopped') throw new DOMException('已停止回复', 'AbortError')
     const resuming = run.execution && progress.status === 'failed'
@@ -96,9 +73,6 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
     function attempt(transcript: TranscriptContext, outputLimit: number) {
       const selected = check()
       const body = transcript.messages.map(({ role, content }) => ({ role, content }))
-      progress.context = contextSize(transcript)
-      progress.summary = '正在生成回复'
-      save()
       // Reserve by UTF-8 byte size plus framing, independently of the approximate UI token breakdown.
       const bound = Buffer.byteLength(JSON.stringify(transcript.messages)) + 256
       // Pi enforces a minimum of 16 for Responses. Budget-based Claude thinking also needs answer room.
@@ -116,10 +90,81 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
       if (totals.unknown) progress.errorCode = 'settlement_unknown'
       else if (progress.errorCode === 'settlement_unknown') delete progress.errorCode
     }
-    function settle(...args: Parameters<typeof usage.settle>) {
-      usage.settle(...args)
-      updateTokens()
+    function readCounts(round: Round, counts?: Usage) {
+      const row = db.prepare("SELECT inputTokens,outputTokens FROM agent_model_calls WHERE id=? AND runId=? AND state='settled'")
+        .get(round.callId, run.id)
+      if (!row) return
+      round.inputTokens = Number(row.inputTokens)
+      round.outputTokens = Number(row.outputTokens)
+      if (counts) {
+        round.cacheReadTokens = counts.cacheRead
+        round.cacheWriteTokens = counts.cacheWrite
+        round.reasoningTokens = counts.reasoning
+      }
+    }
+    function endRound(round: Round, status: Round['status'], now: number) {
+      stopThinking(round, now)
+      round.durationMs = Math.max(0, now - startedAt - round.offsetMs)
+      round.status = status
+    }
+    function beginRound(transcript: TranscriptContext, id: number | bigint, apiKey?: string) {
+      const now = Date.now()
+      const rounds = progress.rounds ??= []
+      const last = rounds.at(-1)
+      if (last?.status === 'running') endRound(last, 'failed', now)
+      const measured = measureContext(transcript, Object.values(progress.steps).map(step => step.name))
+      const round: Round = {
+        ...measured, callId: Number(id), index: rounds.length + 1, status: 'running',
+        offsetMs: Math.max(0, now - startedAt), durationMs: 0, inputTokens: null, outputTokens: null,
+      }
+      rounds.push(round)
+      progress.context = round.context
+      progress.sources ??= promptSources(run, measured.items, round.toolNames.length)
+      progress.sources.toolCount = round.toolNames.length
+      progress.summary = '正在生成回复'
       save()
+
+      const allowSummary = model?.api === 'openai-responses' && personalRun(run) && !run.id.startsWith('plan:') &&
+        !progress.sources.attachments && !transcript.messages.some(message => message.role === 'toolResult')
+      function providerEvent(event: unknown) {
+        if (!allowSummary) return
+        const summary = responseSummary(event, transcript, apiKey)
+        if (summary) {
+          round.summarySource = 'personal.responses.summary_text'
+          round.publicSummary = summary
+        }
+      }
+      function stream(event: AssistantMessageEvent, httpStatus?: number) {
+        if (round.status !== 'running') return
+        const now = Date.now()
+        if (event.type === 'done' || event.type === 'error') {
+          const counts = (event.type === 'done' ? event.message : event.error).usage
+          usage.settle(id, counts, httpStatus)
+          readCounts(round, counts)
+          if (counts.cost.totalFromProvider) round.costUsd = counts.cost.total
+          endRound(round, event.type === 'done' ? 'done' : event.reason === 'aborted' ? 'stopped' : 'failed', now)
+          updateTokens()
+          save()
+          return
+        }
+        if (event.type === 'thinking_start' || event.type === 'thinking_delta') {
+          if (round.thinkingActive) return
+          round.thinkingSince = now
+          round.thinkingActive = true
+          save()
+          return
+        }
+        // Completions can defer thinking_end until after the entire answer has streamed.
+        const changed = round.thinkingActive
+        stopThinking(round, now)
+        if (round.firstTokenMs === undefined &&
+          ((event.type === 'text_delta' && event.delta) || (event.type === 'text_end' && event.content))) {
+          round.firstTokenMs = Math.max(0, now - startedAt - round.offsetMs)
+          progress.firstTokenMs ??= Math.max(0, now - startedAt)
+          save()
+        } else if (changed) save()
+      }
+      return { providerEvent, stream }
     }
     const attachments = new Map<string, Promise<string>>()
     const readAttachment: NonNullable<Run['readAttachment']> = async (id, mime, data, access) => {
@@ -139,13 +184,22 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
         // Encoded size cannot bound page count or visual tokens. Hold the configured input window.
         const attempt = usage.reserve(selected.id, 'attachment:' + digest(id), selected.contextWindow,
           Math.min(selected.maxTokens, 2500), 1)
-        return { maxTokens: attempt.maxTokens, settle: (counts, status) => settle(attempt.id, counts, status) }
+        return { maxTokens: attempt.maxTokens, settle(counts, status) {
+          usage.settle(attempt.id, counts, status)
+          updateTokens()
+          save()
+        } }
       })
       attachments.set(id, result)
       return result
     }
     function reconcile(measured: RunUsage) {
-      if (!run.execution) usage.reconcile(measured)
+      if (!run.execution) {
+        usage.reconcile(measured)
+        for (const round of progress.rounds ?? []) {
+          if (round.inputTokens === null) readCounts(round)
+        }
+      }
       // Pi measures its own stream only. Include the separately metered attachment in the operations report.
       const totals = usage.totals()
       // Device turns stream directly through the meter, without a second server-side Pi Harness.
@@ -155,17 +209,16 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
       measured.totalTokens = totals.unknown ? null : totals.totalTokens
       if (totals.attachments || totals.unknown) measured.cost = null
     }
-    function token() {
-      if (progress.firstTokenMs !== null) return
-      progress.firstTokenMs = Math.max(0, Date.now() - startedAt)
-      save()
-    }
-    function tool(taskId: number, step: ToolStep) {
-      if (run.execution && progress.steps[taskId]?.status === step.status) return
+    function tool(taskId: number, step: ToolStep, measurements?: ToolMeasurements, round?: number) {
+      const previous = progress.steps[taskId]
+      if (previous?.status === step.status) return
       const now = Date.now()
-      const startedAt = progress.steps[taskId]?.startedAt ?? now
-      const durationMs = step.status === 'running' ? undefined : Math.max(0, now - startedAt)
-      progress.steps[taskId] = { ...step, startedAt, durationMs }
+      const start = previous?.startedAt ?? now
+      progress.steps[taskId] = {
+        name: step.name, status: step.status, ...measurements, startedAt: start,
+        durationMs: step.status === 'running' ? undefined : Math.max(0, now - start),
+        offsetMs: Math.max(0, start - startedAt), round: previous?.round ?? round ?? progress.rounds?.at(-1)?.index,
+      }
       progress.summary = step.status === 'running' ? '正在调用工具' : '正在核对工具结果'
       save()
     }
@@ -178,6 +231,9 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
       if (error instanceof ModelError) progress.errorCode = error.code
       else if (error instanceof UserError && error.status === 403) progress.errorCode = 'access_denied'
       else if (status === 'failed') progress.errorCode ??= 'model_error'
+      for (const round of progress.rounds ?? []) {
+        if (round.status === 'running') endRound(round, status === 'stopped' ? 'stopped' : 'failed', Date.now())
+      }
       for (const step of Object.values(progress.steps)) {
         if (step.status === 'running') {
           step.status = 'failed'
@@ -190,7 +246,7 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
       progress.runtime = 'handoff'
       save()
     }
-    return { check, attempt, settle, reject: usage.reject, readAttachment, token, tool, finish, handoff, reconcile, catalog, reasoning: progress.reasoning,
+    return { check, attempt, beginRound, reject: usage.reject, readAttachment, tool, finish, handoff, reconcile, catalog, reasoning: progress.reasoning,
       credentials: () => accounts.credentials(subject, check()) }
   }
 }

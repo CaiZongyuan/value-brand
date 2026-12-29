@@ -1,11 +1,13 @@
 import { CodemodeSandbox, parseCodemodeSource, type CodemodeRunOptions } from '@earendil-works/pi-codemode'
+import { contentText } from '@earendil-works/pi-ai'
 import { createCodemodeExtension, CODEMODE_TOOL_NAME } from '@earendil-works/pi-durable/codemode'
 import {
   createRegistry, defineDoc, defineExtension, defineTool, hook, ToolTask, wrapTool, type ToolRegistration,
 } from '@earendil-works/pi-durable'
-import type { Message } from '../contracts/index.ts'
 import { type ToolSpec, UserError } from '../contracts/server.ts'
 import { digest, interruptible } from './context.ts'
+import type { Insight } from './insights.ts'
+import { measureTool } from './measurements.ts'
 
 export const maxCalls = 16
 export const maxOutputBytes = 24_000
@@ -62,7 +64,7 @@ export async function executeTool(spec: ToolSpec, input: Record<string, unknown>
 }
 
 export function createTools(specs: ToolSpec[], refresh: () => ToolSpec[], check: () => void,
-  record: (taskId: number, step: NonNullable<Message['toolSteps']>[number]) => void) {
+  record: Insight['tool']) {
   const registry = createRegistry()
   const sandbox = new LimitedSandbox({ memoryLimitBytes: 16 * 1024 * 1024 })
   const permitted = new Map<string, string>()
@@ -124,7 +126,9 @@ export function createTools(specs: ToolSpec[], refresh: () => ToolSpec[], check:
       afterTool(call, result, api) {
         // Pi also calls this hook for arbitrary, unavailable names supplied by the model.
         if (call.name === CODEMODE_TOOL_NAME || permitted.has(call.name)) {
-          record(api.taskId, { name: call.name, status: result.isError ? 'failed' : 'done' })
+          const output = result.output && contentText(result.output, '')
+          record(api.taskId, { name: call.name, status: result.isError ? 'failed' : 'done' },
+            measureTool(call.name, call.arguments, output, result.isError))
         }
       },
     })],
@@ -141,7 +145,7 @@ export function createTools(specs: ToolSpec[], refresh: () => ToolSpec[], check:
         }, context)
         if (!allowed) throw new Error('本次工具调用次数已达上限')
         check()
-        record(api.taskId, { name: tool.name, status: 'running' })
+        record(api.taskId, { name: tool.name, status: 'running' }, measureTool(tool.name, args))
         return original.execute(args, api, context)
       },
     }))),

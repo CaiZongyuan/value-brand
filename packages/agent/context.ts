@@ -78,15 +78,19 @@ export function messageText(message: Message) {
   return JSON.stringify(metadata) + '\n' + message.text
 }
 
+export function historyCandidate(run: Run, item: Message) {
+  return item.conversationId === run.conversationId && item.status === 'sent' && item.id !== run.source.id &&
+    (run.source.seq <= 0 || item.seq < run.source.seq)
+}
+
 // Messaging supplies the audience intersection. Each Pi transcript starts from that window only.
 export function transcript(run: Run, model: Model<string>) {
   const history: ModelMessage[] = []
-  const seen = new Set([run.source.id])
+  const seen = new Set<string>()
   let remainingBytes = 18_000
   for (let index = run.history.length - 1; index >= 0 && history.length < 48; index--) {
     const item = run.history[index]
-    if (item.conversationId !== run.conversationId || item.status !== 'sent' || seen.has(item.id)) continue
-    if (run.source.seq > 0 && item.seq >= run.source.seq) continue
+    if (!historyCandidate(run, item) || seen.has(item.id)) continue
     seen.add(item.id)
     const self = item.sender.kind === 'agent' && item.sender.id === run.agent.id
     const text = self ? item.text : messageText(item)
