@@ -2,9 +2,11 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Capacitor } from '@capacitor/core'
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { jsonPost, type ViewProps } from '../contracts/index.ts'
-import { Button } from '../ui/controls'
+import { Button, Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from '../ui/controls'
 import { getLocale, t } from '../ui/i18n'
-import { ArrowUpRight, Bell, BookOpen, CalendarPlus, Check, Clock3, ListChecks, ListPlus, PencilLine, Plus, RefreshCw, Smartphone } from '../ui/icons'
+import { ArrowUpRight, Bell, BookOpen, CalendarDays, CalendarPlus, Check, Clock3, ListChecks, ListPlus, PencilLine, Plus, RefreshCw, Smartphone, X } from '../ui/icons'
+import { deliveryIssue, followUps, needsDecision } from './follow-up/items.ts'
+import { FollowUpList, sourceName, type Selection } from './follow-up/list.tsx'
 import { Confirm, EditorForm, ProfileForm, refOf, type Action, type Editor, type Send } from './forms.tsx'
 import { GoalPreview, GoalSteps } from './goals.tsx'
 import { destination, deviceZone, editorNames, feedback, frequencyNames, modeNames, receiptLabel, stamp, statusName, wallTime } from './labels.tsx'
@@ -15,7 +17,7 @@ const actions = { memory: BookOpen, plan: ListPlus, calendar: CalendarPlus, skil
 const quick = Object.keys(actions) as (keyof typeof actions)[]
 const uniqueId = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')
 
-function usePersonal<T>(props: ViewProps, path: string) {
+function usePersonal<T>(props: ViewProps, path: string, refreshOnReturn = false) {
   const [result, setResult] = useState<T>()
   const [error, setError] = useState('')
   const [reload, setReload] = useState(0)
@@ -25,6 +27,18 @@ function usePersonal<T>(props: ViewProps, path: string) {
     setReload(n => n + 1)
   }
   const last = useRef<{ payload: string; requestId: string } | null>(null)
+  useEffect(() => {
+    if (!refreshOnReturn) return
+    const resume = () => {
+      if (!document.hidden) setReload(n => n + 1)
+    }
+    document.addEventListener('visibilitychange', resume)
+    window.addEventListener('pageshow', resume)
+    return () => {
+      document.removeEventListener('visibilitychange', resume)
+      window.removeEventListener('pageshow', resume)
+    }
+  }, [refreshOnReturn])
   useEffect(() => {
     let live = true
     api<T>(path).then(data => {
@@ -60,11 +74,8 @@ function usePersonal<T>(props: ViewProps, path: string) {
 
 function SourceLink({ item, view }: { item: Entry; view: ViewProps }) {
   const { source } = item
-  const from = {
-    chat: t('私人对话', 'Private chat'), settings: t('我的设置', 'My settings'), automatic: t('私人对话自动提取', 'Saved from private chat'),
-  }[source.via]
   return <div className="personal-source">
-    <span>{t('来源', 'Source')} · {from} · {stamp(source.at)}</span>
+    <span>{t('来源', 'Source')} · {sourceName(source)} · {stamp(source.at)}</span>
     {source.messageId && <Button variant="ghost" onClick={() => view.openRoom(source.roomId)}>
       {t('查看对话', 'View chat')}<ArrowUpRight size={16} />
     </Button>}
@@ -231,15 +242,16 @@ function RunLog({ run, plan, send, view }: { run: Execution; plan: Plan; send: S
       {run.delivery && ' · ' + (run.delivery === 'pending' ? t('等待投递', 'Pending delivery') : statusName(run.delivery))}</p>
     {run.result && <div className="personal-text">{run.result}</div>}
     {run.error && <p className="personal-warning">{feedback(run.error)}</p>}
-    {run.delivery === 'failed' && <Button onClick={() => send({ action: 'retryDelivery', id: run.id }, t('已重新提交投递', 'Delivery requested again'))}>
+    {deliveryIssue(plan, run, Date.now()) && <Button data-agent-confirm={t('重新投递已保存的结果', 'Send the saved result again')}
+      onClick={() => send({ action: 'retryDelivery', id: run.id }, t('已重新提交投递', 'Delivery requested again'))}>
       {t('重试投递', 'Retry delivery')}
     </Button>}
     {run.messageId && <Button variant="ghost" onClick={() => view.openRoom(plan.source.roomId)}>{t('打开结果对话', 'View result in chat')}<ArrowUpRight size={16} /></Button>}
   </div>
 }
 
-function PlanRow({ plan, data, view, edit, send }: {
-  plan: Plan; data: Dashboard; view: ViewProps; edit: (e: Editor) => void; send: Send
+function PlanRow({ plan, data, view, edit, send, followUp = false }: {
+  plan: Plan; data: Dashboard; view: ViewProps; edit: (e: Editor) => void; send: Send; followUp?: boolean
 }) {
   const target = refOf(plan)
   const runs = data.runs.filter(r => r.planId === plan.id)
@@ -251,7 +263,9 @@ function PlanRow({ plan, data, view, edit, send }: {
     pause: t('后续执行已暂停', 'Future runs paused'), resume: t('任务已恢复', 'Task resumed'), run: t('已提交执行', 'Run requested'),
     stop: t('已停止本次执行', 'Run stopped'), cancel: t('任务已取消', 'Task cancelled'), delete: t('任务已删除', 'Task deleted'),
   }[op])
-  const count = (runs.length - 1).toLocaleString(getLocale())
+  const visible = runs.filter((run, index) => index === 0 || (followUp && deliveryIssue(plan, run, Date.now())))
+  const earlier = runs.filter(run => !visible.includes(run))
+  const count = earlier.length.toLocaleString(getLocale())
   return <article className="personal-item">
     <p className="personal-label">{plan.mode === 'goal' ? t('分步目标', 'Step-by-step goal') : modeNames()[plan.mode]} · {statusName(plan.status)}
       {active && ' · ' + statusName(active.status)}</p>
@@ -281,16 +295,62 @@ function PlanRow({ plan, data, view, edit, send }: {
           description={t('停止本次执行与后续提醒，已送达的结果保留。', 'Stops the current run and future reminders. You keep delivered results.')} submit={() => control('cancel')} />}
     </div>
     {active && !ended && <p>{t('暂停只影响后续执行。', 'Pausing only affects future runs.')}</p>}
-    {runs[0] && <RunLog run={runs[0]} {...{ plan, send, view }} />}
-    {runs.length > 1 && <details><summary>{t('更早的执行记录（' + count + '）', 'Earlier runs (' + count + ')')}</summary>
-      {runs.slice(1).map(run => <RunLog key={run.id} {...{ run, plan, send, view }} />)}
+    {visible.map(run => <RunLog key={run.id} {...{ run, plan, send, view }} />)}
+    {earlier.length > 0 && <details><summary>{t('更早的执行记录（' + count + '）', 'Earlier runs (' + count + ')')}</summary>
+      {earlier.map(run => <RunLog key={run.id} {...{ run, plan, send, view }} />)}
     </details>}
   </article>
 }
 
-function Workspace({ view, section, children }: { view: ViewProps; section: 'me' | 'tasks'; children?: ReactNode }) {
-  const { result: data, error, retry, send } = usePersonal<Dashboard>(view, '/api/personal')
-  const [tab, setTab] = useState<string>(section === 'tasks' ? 'plan' : 'profile')
+function FollowUps({ data, view, send }: { data: Dashboard; view: ViewProps; send: Send }) {
+  const list = useRef<HTMLElement>(null)
+  const [selection, select] = useState<Selection>()
+  const [editor, edit] = useState<Editor>()
+  const [, tick] = useState(0)
+  const now = Date.now()
+  const groups = followUps(data, now)
+  useEffect(() => {
+    const timer = setTimeout(() => tick(n => n + 1), Math.max(0, groups.nextChange - Date.now()))
+    return () => clearTimeout(timer)
+  }, [groups.nextChange])
+  const card = selection?.type === 'card' && data.cards.find(item => item.id === selection.id)
+  const plan = selection?.type === 'plan' && data.plans.find(item => item.id === selection.id)
+  const save: Send = async (command, success, options) => {
+    const result = await send(command, success, options)
+    if (selection && result && (command.action === 'calendar' || command.action === 'goal')) {
+      select({ ...selection, type: 'card', id: result.id })
+    }
+    return result
+  }
+  return <section className="follow-up-list" ref={list} tabIndex={-1} aria-label={t('待跟进', 'Follow-ups')}>
+    <FollowUpList {...{ groups, now, view }} zone={data.notifications.zone} open={select} />
+    {selection && <Dialog defaultOpen onOpenChangeComplete={open => { if (!open) select(undefined) }}>
+      <DialogBackdrop />
+      <DialogContent className="personal-ui vb-modal vb-wide" initialFocus="content"
+        finalFocus={() => selection.trigger.isConnected ? selection.trigger : list.current}>
+        <div className="vb-modal-title">
+          <DialogTitle>{selection.type === 'card' ? t('操作详情', 'Request details') : t('任务详情', 'Task details')}</DialogTitle>
+          <DialogClose className="vb-icon" aria-label={t('关闭', 'Close')}><X size={18} /></DialogClose>
+        </div>
+        <div className="vb-modal-body">
+          {card && needsDecision(card, now) ? <>
+            <SourceLink item={card} view={view} />
+            <Approval key={card.id} {...{ card, data, view, send, edit }} />
+          </> : plan ? <PlanRow key={plan.id} {...{ plan, data, view, send, edit }} followUp /> :
+            <p role="status">{t('这项操作已结束或过期。', 'This request has closed or expired.')}</p>}
+        </div>
+        {editor && <EditorForm edit={editor} data={data} send={save} saved={() => {}} close={() => edit(undefined)} />}
+      </DialogContent>
+    </Dialog>}
+  </section>
+}
+
+type Section = 'me' | 'tasks' | 'followups'
+
+function Workspace({ view, section, children }: { view: ViewProps; section: Section; children?: ReactNode }) {
+  const [following, setFollowing] = useState(section === 'followups')
+  const { result: data, error, retry, send } = usePersonal<Dashboard>(view, '/api/personal', following)
+  const [tab, setTab] = useState<string>(section === 'me' ? 'profile' : 'plan')
   const [editor, edit] = useState<Editor>()
   const tabs = { profile: t('偏好', 'Profile'), memory: t('记忆', 'Memory'), skill: t('技能', 'Skills'), plan: t('任务', 'Tasks'), calendar: t('日历', 'Calendar') }
   const names = editorNames()
@@ -299,24 +359,30 @@ function Workspace({ view, section, children }: { view: ViewProps; section: 'me'
   const events = data?.cards.filter(card => card.kind === 'calendar' && !openCard(card)) ?? []
   return <div className="personal-ui personal-view">
     <div className="personal-inner">
-      <header className="personal-heading">
-        <h2>{section === 'me' ? t('我的助手', 'My assistant') : t('我的任务', 'My tasks')}</h2>
-        <p>{section === 'me' ? view.user.name + ' · ' + view.user.email : view.profile.assistant + ' · ' + deviceZone()}</p>
+      <header className="personal-heading personal-row personal-between">
+        <div>
+          <h2>{following ? t('待跟进', 'Follow-ups') : section === 'me' ? t('我的助手', 'My assistant') : t('我的任务', 'My tasks')}</h2>
+          {!following && <p>{section === 'me' ? view.user.name + ' · ' + view.user.email : view.profile.assistant + ' · ' + deviceZone()}</p>}
+        </div>
+        {tab === 'plan' && <Button className="follow-up-switch" onClick={() => setFollowing(!following)}>
+          {following ? <CalendarDays size={18} /> : <Bell size={18} />}
+          {following ? t('全部任务', 'All tasks') : t('待跟进', 'Follow-ups')}
+        </Button>}
       </header>
       {error && <LoadError {...{ error, retry }} />}
       {!data && !error && <p role="status">{t('正在加载…', 'Loading…')}</p>}
       {data && <>
-        <div className="personal-quick">
+        {following ? <FollowUps {...{ data, view, send }} /> : <div className="personal-quick">
           {quick.map(type => {
             const Icon = actions[type]
             return <Button key={type} onClick={() => edit({ type })}><Icon size={20} />{t('新建' + names[type], 'New ' + names[type])}</Button>
           })}
-        </div>
-        <Tabs value={tab} onValueChange={value => value && setTab(value)}>
+        </div>}
+        <Tabs hidden={following} value={tab} onValueChange={value => value && setTab(value)}>
           <TabsList aria-label={t('个人助手设置', 'Assistant settings')}>
             {Object.entries(tabs).map(([value, name]) => <TabsTab key={value} value={value}>{name}</TabsTab>)}
           </TabsList>
-          {pending.length > 0 && <section className="personal-stack">
+          {!following && pending.length > 0 && <section className="personal-stack">
             <h3><Bell size={16} />{t('待处理', 'Needs your attention')}</h3>
             {pending.map(card => <Approval key={card.id} {...{ card, view, send, data, edit }} />)}
           </section>}
@@ -360,17 +426,17 @@ function Workspace({ view, section, children }: { view: ViewProps; section: 'me'
               </article>
             })}
           </TabsPanel>
-          <TabsPanel value="plan">
+          <TabsPanel value="plan">{!following && <>
             <Button className="personal-new-goal" onClick={() => edit({ type: 'goal' })}><ListChecks size={20} />{t('新建分步目标', 'New step-by-step goal')}</Button>
             {!data.plans.length && <p>{t('新建任务后，可以在这里查看下次执行时间和每次结果。', 'Create a task to see its next run and past results here.')}</p>}
             {data.plans.map(plan => <PlanRow key={plan.id} {...{ plan, view, data, send, edit }} />)}
-          </TabsPanel>
+          </>}</TabsPanel>
           <TabsPanel value="calendar">
             {!events.length && !pending.length && <p>{t('创建日程并确认后，可在手机写入日历。', 'Create and approve an event, then add it to your phone’s calendar.')}</p>}
             {events.map(card => <Approval key={card.id} {...{ card, view, send }} />)}
           </TabsPanel>
         </Tabs>
-        {history.length > 0 && <details>
+        {!following && history.length > 0 && <details>
           <summary><Clock3 size={16} /> {t('确认记录', 'Approval history')}</summary>
           {history.map(card => <p key={card.id}>{stamp(card.updated)} · {names[card.kind]} · {statusName(card.state)}</p>)}
         </details>}
@@ -381,6 +447,6 @@ function Workspace({ view, section, children }: { view: ViewProps; section: 'me'
   </div>
 }
 
-export default function PersonalView(props: ViewProps & { section: 'me' | 'tasks'; children?: ReactNode }) {
+export default function PersonalView(props: ViewProps & { section: Section; children?: ReactNode }) {
   return <Workspace key={props.user.id + ':' + props.section} view={props} section={props.section}>{props.children}</Workspace>
 }
