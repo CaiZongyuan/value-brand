@@ -82,16 +82,58 @@ test('通过 UI SDK 预约、拒绝未授权提交并用键盘查看权益', asy
   expect(await screen.findByText('开幕前的私人预览')).toBeTruthy()
 })
 
+test('英文活动页展示日期、地点和余席，触控联系顾问只打开私聊，权益咨询可编辑或取消', async () => {
+  const view = props()
+  const user = userEvent.setup()
+  const direct = vi.fn((body: { peerId: string }) => ({ id: 'an-' + body.peerId }))
+  const api: Api = async <T,>(path: string, init?: RequestInit) => {
+    if (path === '/api/conversations') return direct(JSON.parse(String(init?.body))) as T
+    return view.api<T>(path, init)
+  }
+  setLocale('en')
+  render(<CommunityView {...view} api={api} section="services" />)
+  const photo = await screen.findByRole('img', { name: 'Sunlit photography gallery' })
+  const event = photo.closest('article')!
+  expect(event.textContent).toContain('上海 · 西岸澄光艺术中心')
+  expect(event.textContent).toContain('12 seats left')
+  expect(event.textContent).toContain('03:30 PM')
+  expect(event.querySelector('time')?.dateTime).toBeTruthy()
+  controls('Community services', 'Contact 林顾问', 'Book seats · 光的间隙 · 私人导览')
+  await user.pointer([{ keys: '[TouchA]', target: screen.getByRole('button', { name: 'Contact 林顾问' }) }])
+  expect(direct).toHaveBeenCalledWith({ kind: 'direct', peerId: 'lin' })
+  expect(view.openRoom).toHaveBeenCalledWith('an-lin')
+  await step('Community services', 'setValue', 'Benefits')
+  const trigger = screen.getByRole('button', { name: 'Ask about 开幕前的私人预览' })
+  await user.click(trigger)
+  expect(screen.getByLabelText<HTMLTextAreaElement>('Request summary').value).toContain('开幕前的私人预览')
+  await step('Request summary', 'setValue', 'Saturday afternoon')
+  await step('Review request')
+  expect(screen.getByText('Saturday afternoon')).toBeTruthy()
+  expect(screen.getByText('0 quotes · 0 attachments')).toBeTruthy()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(document.activeElement).toBe(trigger))
+  expect(env.sent.size).toBe(0)
+})
+
 test('转交仅包含独立选中的引文、附件和最终摘要，跨 revision 保留输入', async () => {
   const user = userEvent.setup()
+  const view = props()
+  const file = { ...attachment, localPath: 'private-cache' }
+  const requests: unknown[] = []
+  const api: Api = (path, init) => {
+    if (path === '/api/community/requests') requests.push(JSON.parse(String(init?.body)))
+    return view.api(path, init)
+  }
   const message = { id: 'm1', conversationId: 'private', sender: { id: 'an', name: '安然', kind: 'human' },
-    status: 'sent', text: '私人健康信息', attachments: [attachment], seq: 1, version: 1, mentions: [], createdAt: 1 } satisfies Message
-  const inputs = { ...props(), roomId: 'private', messages: [message, { ...message, id: 'm2', text: '周六下午' },
+    status: 'sent', text: '私人健康信息', attachments: [file], seq: 1, version: 1, mentions: [], createdAt: 1 } satisfies Message
+  const inputs = { ...view, api, roomId: 'private', messages: [message, { ...message, id: 'm2', text: '周六下午', attachments: [] },
     { ...message, id: 'm3', conversationId: 'other', text: '另一会话' }], onClose: vi.fn() }
   const { rerender } = render(<Handoff {...inputs} />)
   await screen.findByLabelText('需求摘要')
   expect(screen.queryByText('另一会话')).toBeNull()
   controls('需求摘要', '预览转交内容')
+  expect(JSON.stringify(agent.snapshot())).not.toMatch(/私人健康信息|票根.pdf/)
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '预览转交内容' }).disabled).toBe(true)
   await step('需求摘要', 'setValue', '三人看展')
   for (const name of ['周六下午', '票根.pdf']) {
     const box = screen.getByRole('checkbox', { name })
@@ -100,20 +142,108 @@ test('转交仅包含独立选中的引文、附件和最终摘要，跨 revisio
     expect(box.getAttribute('aria-checked')).toBe('true')
   }
   rerender(<Handoff {...inputs} revision={2} />)
-  await user.click(screen.getByRole('button', { name: '预览转交内容' }))
+  const panel = screen.getByRole('dialog')
+  await step('预览转交内容')
   expect(screen.queryByText('私人健康信息')).toBeNull()
   expect(screen.getByText(/1 条引用 · 1 个附件/)).toBeTruthy()
-  await user.click(screen.getByRole('button', { name: '返回修改' }))
+  expect(screen.getByText('票根.pdf')).toBeTruthy()
+  controls('返回修改', '确认转交给顾问')
+  await step('返回修改')
   await user.type(screen.getByLabelText('需求摘要'), '，无障碍通道')
   await user.click(screen.getByRole('button', { name: '预览转交内容' }))
+  expect(screen.getByRole('dialog', { name: '确认转交' })).toBe(panel)
+  expect((await agent.act({ steps: [{ ref: '确认转交给顾问', action: 'press', args: [] }] })).ok).toBe(false)
   expect(env.sent.size).toBe(0)
-  await user.click(screen.getByRole('button', { name: '确认转交给顾问' }))
-  await waitFor(() => expect(inputs.onClose).toHaveBeenCalledTimes(1))
+  approve = true
+  await step('确认转交给顾问')
+  expect(await screen.findByRole('dialog', { name: '转交成功' })).toBe(panel)
+  expect(document.activeElement).toBe(panel)
+  expect(screen.getByText('已转交给林顾问')).toBeTruthy()
+  expect(screen.getByRole('status', { name: '服务进度' }).textContent).toContain('我的服务')
+  expect(screen.queryByRole('button', { name: '确认转交给顾问' })).toBeNull()
+  expect(inputs.onClose).not.toHaveBeenCalled()
+  expect(inputs.openRoom).not.toHaveBeenCalled()
+  controls('完成', '打开顾问私聊')
+  await step('打开顾问私聊')
+  expect(inputs.openRoom).toHaveBeenCalledWith('an-lin')
+  expect(inputs.onClose).toHaveBeenCalledTimes(1)
+  expect(requests).toEqual([{
+    id: expect.any(String), advisorId: 'lin', confirmed: true, summary: '三人看展，无障碍通道',
+    quotes: ['周六下午'], attachments: [attachment],
+  }])
   const delivery = [...env.sent.values()][0]
   expect(delivery.draft.text).toContain('三人看展，无障碍通道')
   expect(delivery.draft.text).toContain('周六下午')
   expect(delivery.draft.text).not.toContain('私人健康信息')
   expect(delivery.draft.attachments).toEqual([attachment])
+})
+
+test('转交中锁定重复点击和关闭，回执丢失后仅按原编号和已确认内容重试', async () => {
+  const user = userEvent.setup()
+  const view = props()
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  const requests: string[] = []
+  const api: Api = async <T,>(path: string, init?: RequestInit) => {
+    if (path !== '/api/community/requests') return view.api<T>(path, init)
+    requests.push(String(init?.body))
+    const result = await view.api<T>(path, init)
+    if (requests.length === 1) {
+      await pending
+      throw Object.assign(new Error('offline'), { status: 0 })
+    }
+    return result
+  }
+  const close = vi.fn()
+  render(<Handoff {...view} api={api} messages={[]} roomId="main" onClose={close} />)
+  await screen.findByLabelText('需求摘要')
+  await step('需求摘要', 'setValue', '预约三人')
+  await step('预览转交内容')
+  await user.click(screen.getByRole('button', { name: '确认转交给顾问' }))
+  await user.click(screen.getByRole('button', { name: '转交中…' }))
+  await user.keyboard('{Escape}')
+  expect(close).not.toHaveBeenCalled()
+  expect(requests).toHaveLength(1)
+  release()
+  expect((await screen.findByRole('alert')).textContent).toContain('回执')
+  expect((await agent.act({ steps: [{ ref: '重试转交', action: 'press', args: [] }] })).ok).toBe(false)
+  expect(requests).toHaveLength(1)
+  approve = true
+  await step('重试转交')
+  await screen.findByText('转交成功')
+  expect(requests).toEqual([requests[0], requests[0]])
+  expect(JSON.parse(requests[0])).toEqual({
+    id: expect.any(String), advisorId: 'lin', confirmed: true, summary: '预约三人', quotes: [], attachments: [],
+  })
+  expect(env.sent.size).toBe(1)
+})
+
+test('预览后引用被撤回时重新核对，新消息和非本人内容不会自动进入转交', async () => {
+  const view = props()
+  const user = userEvent.setup()
+  const message: Message = {
+    id: 'm1', conversationId: 'main', sender: { id: 'an', name: '安然', kind: 'human' },
+    status: 'sent', text: '下午场', seq: 1, version: 1, mentions: [], createdAt: 1,
+  }
+  const inputs = { ...view, roomId: 'main', onClose: vi.fn() }
+  const { rerender } = render(<Handoff {...inputs} messages={[
+    message, { ...message, id: 'm2', text: '他人私信', sender: { id: 'xia', name: '小夏', kind: 'human' } },
+    { ...message, id: 'm3', text: '失败的消息', status: 'failed', attachments: [attachment] },
+  ]} />)
+  await user.click(await screen.findByRole('checkbox', { name: '下午场' }))
+  expect(screen.getAllByRole('checkbox')).toHaveLength(1)
+  await step('需求摘要', 'setValue', '保留三席')
+  await step('预览转交内容')
+  rerender(<Handoff {...inputs} messages={[{ ...message, id: 'm4', text: '新的私聊消息' }]} />)
+  expect(screen.getByRole('alert').textContent).toContain('重新预览')
+  expect(screen.queryByRole('button', { name: '确认转交给顾问' })).toBeNull()
+  expect(screen.getByRole('checkbox').getAttribute('aria-checked')).toBe('false')
+  await step('预览转交内容')
+  expect(screen.getByText('0 条引用 · 0 个附件')).toBeTruthy()
+  expect(screen.queryByText('新的私聊消息')).toBeNull()
+  await user.click(screen.getByRole('button', { name: '确认转交给顾问' }))
+  await screen.findByText('转交成功')
+  expect([...env.sent.values()][0].draft).toMatchObject({ text: '服务请求\n\n保留三席', attachments: [] })
 })
 
 test('管理面板报表、草稿预览与真人修改后发送', async () => {
@@ -462,7 +592,16 @@ test('转交加载及刷新失败可直接重试，切换语言保留草稿，�
   expect(screen.getByText(/To 吴顾问/)).toBeTruthy()
   expect(env.sent.size).toBe(0)
   await user.click(screen.getByRole('button', { name: 'Send to advisor' }))
-  await waitFor(() => expect(inputs.onClose).toHaveBeenCalledTimes(1))
+  await screen.findByText('Sent to 吴顾问')
+  const [ticket] = (await (await env.request('an')).json()).tickets
+  await env.request('wu', '/admin/requests/' + ticket.id + '/status', { status: '跟进中', version: ticket.version })
+  await env.request('lin', '/admin/members/an', { advisorId: 'lin', version: 1, groupName: '雅集会员' })
+  rerender(<Handoff {...inputs} revision={3} />)
+  await screen.findByText('In progress')
+  expect(screen.getByText('Sent to 吴顾问')).toBeTruthy()
+  expect(screen.getByRole('status', { name: 'Request status' }).textContent).toContain('My requests')
+  await step('Done')
+  expect(inputs.onClose).toHaveBeenCalledTimes(1)
   expect([...env.sent.values()][0]).toMatchObject({ roomId: 'an-wu', draft: { text: '服务请求\n\n中文原文' } })
 })
 

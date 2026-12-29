@@ -3,7 +3,7 @@ import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import type { ViewProps } from '../../packages/contracts/index.ts'
 import { Button } from '../../packages/ui/controls'
 import { getLocale, t } from '../../packages/ui/i18n'
-import { ArrowUpRight, CalendarDays, MapPin, MessageCircle, Plus } from '../../packages/ui/icons'
+import { ArrowUpRight, CalendarDays, Clock3, MapPin, MessageCircle, Plus } from '../../packages/ui/icons'
 import { timeZone, type Activity, type ServicesPage } from './model.ts'
 import { dateLabel, number, statusLabel } from './labels.tsx'
 import { Loading, Quantity, SaveForm, chat, usePage } from './controls.tsx'
@@ -16,23 +16,40 @@ export { Handoff } from './handoff.tsx'
 
 const Admin = lazy(async () => ({ default: (await import('./admin.tsx')).Admin }))
 
+function EventDetails({ event, fullDate = false }: { event: Activity; fullDate?: boolean }) {
+  const date = new Date(event.start)
+  const DateIcon = fullDate ? CalendarDays : Clock3
+  return <div className="cm-details">
+    <time dateTime={date.toISOString()}>
+      <DateIcon size={16} aria-hidden="true" />
+      {fullDate ? dateLabel(event.start) : date.toLocaleString(getLocale(), {
+        weekday: 'short', hour: '2-digit', minute: '2-digit', timeZone,
+      })}
+    </time>
+    <span><MapPin size={16} aria-hidden="true" />{event.location}</span>
+  </div>
+}
+
 function Booking({ event, view, close }: { event: Activity; view: ViewProps; close: () => void }) {
   const [cancel, setCancel] = useState(false)
   const [seats, setSeats] = useState<number | null>(event.seats || 1)
   const max = Math.min(4, event.remaining + event.seats)
   const path = '/events/' + encodeURIComponent(event.id) + '/book'
-  const description = dateLabel(event.start) + ' · ' + event.location
-  if (cancel) return <SaveForm key="cancel" view={view} path={path} description={description} done={close} danger
+  if (cancel) return <SaveForm key="cancel" view={view} path={path} done={close} danger
     title={t('取消 ' + number(event.seats) + ' 席预约？', 'Cancel this booking?')}
     value={() => ({ version: event.version, seats: 0 })} cancel={() => setCancel(false)}
     label={t('确认取消预约', 'Cancel booking')} success={t('预约已取消', 'Booking canceled')}>
     <h3>{event.title}</h3>
+    <EventDetails event={event} fullDate />
     <p>{t('取消后席位将重新开放。', 'Seats released for others to book · ' + number(event.seats))}</p>
   </SaveForm>
-  return <SaveForm key="book" title={event.title} description={description} view={view} path={path} done={close}
+  return <SaveForm key="book" title={event.title} view={view} path={path} done={close}
     value={form => ({ version: event.version, seats: Number(form.get('quantity')) })}
     label={t('确认预约', 'Confirm booking')} success={t('已为你保留席位', 'Your seats are reserved')}>
-    <p>{event.description}</p>
+    <div className="cm-booking">
+      <EventDetails event={event} fullDate />
+      <p>{event.description}</p>
+    </div>
     <Quantity label={t('预约人数（含自己，最多 ' + number(max) + ' 人）', 'Party size including you · Up to ' + number(max))}
       initial={seats} change={setSeats} max={max} min={1} />
     {event.seats > 0 && <Button variant="ghost" className="cm-danger" onClick={() => setCancel(true)}>
@@ -44,23 +61,27 @@ function Booking({ event, view, close }: { event: Activity; view: ViewProps; clo
 function EventItem({ event, select }: { event: Activity; select: () => void }) {
   const featured = event.id === 'gallery'
   const date = new Date(event.start)
+  const remaining = number(event.remaining)
+  const full = !event.seats && !event.remaining
   const action = event.seats ? t('已约 ' + number(event.seats) + ' 席 · 修改', 'Booked · ' + number(event.seats) + ' · Edit') :
-    event.remaining ? t('预约席位', 'Book seats') : t('已满席', 'Fully booked')
-  return <article className={featured ? 'cm-cover' : 'cm-event'}>
-    {featured ? <img src={gallery} alt={t('日光映入陈列着摄影作品的展厅', 'Sunlit photography gallery')} width="1200" height="900" /> :
+    full ? t('已满席', 'Fully booked') : t('预约席位', 'Book seats')
+  return <article className={featured ? 'cm-event cm-cover' : 'cm-event'}>
+    <div className="cm-event-visual">
+      {featured && <img src={gallery} alt={t('日光映入陈列着摄影作品的展厅', 'Sunlit photography gallery')} width="1200" height="900" />}
       <time className="cm-day" dateTime={date.toISOString()}>
         <span>{date.toLocaleDateString(getLocale(), { month: 'short', timeZone })}</span>
         {date.toLocaleDateString(getLocale(), { day: '2-digit', timeZone }).replace(/日$/, '')}
-      </time>}
+      </time>
+    </div>
     <div className="cm-event-body">
-      <span className="cm-accent">{event.category} · {t('余 ' + number(event.remaining) + ' 席', number(event.remaining) + ' left')}</span>
+      <span className="cm-accent">{event.category}</span>
       <h2>{event.title}</h2>
-      <div className="cm-details">
-        <span><CalendarDays size={16} aria-hidden="true" />{dateLabel(event.start)}</span>
-        <span><MapPin size={16} aria-hidden="true" />{event.location}</span>
-      </div>
+      <EventDetails event={event} />
       {featured && <p>{event.description}</p>}
-      <Button variant={featured ? 'primary' : 'outline'} disabled={!event.seats && !event.remaining}
+    </div>
+    <div className="cm-reserve">
+      {!full && <span>{t('余 ' + remaining + ' 席', remaining + (event.remaining === 1 ? ' seat left' : ' seats left'))}</span>}
+      <Button variant={featured ? 'primary' : 'outline'} disabled={full}
         aria-label={action + ' · ' + event.title} onClick={select}>{action}</Button>
     </div>
   </article>
@@ -75,10 +96,10 @@ function Services({ view }: { view: ViewProps }) {
   const advisor = member.advisor
   const title = t('社群服务', 'Community services')
   return <>
-    <div className="cm-between cm-heading">
+    <div className="cm-services-heading">
       <h1>{title}</h1>
-      {advisor && <Button onClick={() => chat(view, advisor.id)}>
-        <MessageCircle size={16} aria-hidden="true" /><span>{t('联系', 'Contact ') + advisor.name}</span></Button>}
+      {advisor && <Button variant="plain" className="cm-link" onClick={() => chat(view, advisor.id)}>
+        <MessageCircle size={18} aria-hidden="true" /><span>{t('联系', 'Contact ') + advisor.name}</span></Button>}
     </div>
     {error && <Loading error={error} retry={retry} />}
     <Tabs defaultValue="events">
@@ -127,14 +148,15 @@ function Services({ view }: { view: ViewProps }) {
       </TabsPanel>
     </Tabs>
     {booking && <Booking view={view} event={booking} close={() => setBooking(undefined)} />}
-    {summary !== undefined && <Transfer view={view} advisor={advisor} initial={summary} close={() => setSummary(undefined)} />}
+    {summary !== undefined && <Transfer view={view} advisor={advisor} tickets={tickets} initial={summary} close={() => setSummary(undefined)} />}
   </>
 }
 
 export default function CommunityView(props: ViewProps & { section: 'services' | 'admin' }) {
   if (!props.community || (props.section === 'admin' && props.user.role !== 'admin')) return null
+  const services = props.section === 'services'
   return <div className="cm-page cm-scope" key={props.user.id + ':' + props.section}>
-    <div className="cm-wrap">{props.section === 'services' ? <Services view={props} /> :
+    <div className={services ? 'cm-wrap cm-services' : 'cm-wrap'}>{services ? <Services view={props} /> :
       <Suspense fallback={<p role="status">{t('正在读取管理面板…', 'Loading admin panel…')}</p>}>
         <Admin view={props} />
       </Suspense>}
