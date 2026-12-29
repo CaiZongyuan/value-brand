@@ -6,13 +6,23 @@ import { HttpError } from '../client-runtime'
 const empty: ConversationInsights = { runs: [], more: false }
 
 // One room request for all visible activity. Inspecting a round fetches its larger structural detail separately.
-export function useConversationInsights(api: Api, roomId: string, replies?: Pick<Message, 'runId' | 'status'>[]) {
+export function useConversationInsights(
+  api: Api, roomId: string, replies?: Pick<Message, 'runId' | 'status'>[], includeThinking = false,
+) {
   const [page, setPage] = useState(empty)
   const [error, setError] = useState(false)
   const [refresh, requestRefresh] = useState(0)
   const [loading, setLoading] = useState(false)
+  const polling = useRef<AbortController | undefined>(undefined)
   const older = useRef<AbortController | undefined>(undefined)
   const path = '/api/conversations/' + encodeURIComponent(roomId) + '/insights'
+  const readPage = useCallback((signal: AbortSignal, limit: number, before?: number) => {
+    const cursor = before == null ? '' : '&before=' + before
+    const thinking = includeThinking ? '&thinking=1' : ''
+    return api<ConversationInsights>(path + '?limit=' + limit + cursor + thinking, {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
+    })
+  }, [api, path, includeThinking])
   const last = replies?.at(-1)
   const first = replies?.[0]?.runId
   const latest = last?.runId
@@ -20,29 +30,37 @@ export function useConversationInsights(api: Api, roomId: string, replies?: Pick
   const streaming = replies?.some(row => row.status === 'streaming')
   const ready = !!latest
   const reload = useCallback(() => requestRefresh(n => n + 1), [])
+  const clearIfRevoked = useCallback((reason: unknown) => {
+    if (!(reason instanceof HttpError) || ![401, 403, 404].includes(reason.status)) return
+    polling.current?.abort()
+    older.current?.abort()
+    setPage(empty)
+    setLoading(false)
+    setError(true)
+  }, [])
 
   useEffect(() => {
     setPage(empty)
     setError(false)
     setLoading(false)
     return () => { older.current?.abort(); older.current = undefined }
-  }, [api, path, first])
+  }, [readPage, first])
 
   useEffect(() => {
     if (!ready) return
-    let stopped = false
+    const controller = new AbortController()
+    polling.current = controller
+    const { signal } = controller
+    let fetching = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    let active: AbortController | undefined
     async function update(liveOnly = false) {
-      if (stopped || active || document.hidden) return
+      if (signal.aborted || fetching || document.hidden) return
       clearTimeout(timer)
-      active = new AbortController()
+      fetching = true
       if (!liveOnly) setLoading(true)
       try {
-        const fresh = await api<ConversationInsights>(path + (liveOnly ? '?limit=4' : '?limit=24'), {
-          signal: AbortSignal.any([active.signal, AbortSignal.timeout(12000)]),
-        })
-        if (stopped) return
+        const fresh = await readPage(signal, liveOnly ? 4 : 24)
+        if (signal.aborted) return
         setError(false)
         setPage(previous => {
           if (!fresh.more || !fresh.runs.length) return fresh
@@ -53,19 +71,14 @@ export function useConversationInsights(api: Api, roomId: string, replies?: Pick
           return { runs: [...fresh.runs, ...earlier], more: earlier.length ? previous.more : fresh.more }
         })
       } catch (reason) {
-        if (stopped) return
-        if (reason instanceof HttpError && [401, 403, 404].includes(reason.status)) {
-          older.current?.abort()
-          setPage(empty)
-          stopped = true
-          setLoading(false)
-        }
-        setError(true)
+        if (signal.aborted) return
+        clearIfRevoked(reason)
+        if (!signal.aborted) setError(true)
       } finally {
-        active = undefined
-        if (!stopped) {
+        fetching = false
+        if (!signal.aborted) {
           setLoading(false)
-          if (streaming && !document.hidden) timer = setTimeout(() => void update(true), 1250)
+          if (streaming && !document.hidden) timer = setTimeout(() => void update(true), includeThinking ? 750 : 1250)
         }
       }
     }
@@ -74,13 +87,12 @@ export function useConversationInsights(api: Api, roomId: string, replies?: Pick
     window.addEventListener('online', visible)
     void update()
     return () => {
-      stopped = true
-      active?.abort()
+      controller.abort()
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', visible)
       window.removeEventListener('online', visible)
     }
-  }, [api, path, first, latest, status, streaming, ready, refresh])
+  }, [readPage, first, latest, status, streaming, ready, refresh, includeThinking, clearIfRevoked])
 
   const before = page.runs.at(-1)?.replySeq
   const loadMore = useCallback(async () => {
@@ -88,9 +100,7 @@ export function useConversationInsights(api: Api, roomId: string, replies?: Pick
     const request = new AbortController()
     older.current = request
     try {
-      const data = await api<ConversationInsights>(path + '?limit=24&before=' + before, {
-        signal: AbortSignal.any([request.signal, AbortSignal.timeout(12000)]),
-      })
+      const data = await readPage(request.signal, 24, before)
       if (request.signal.aborted) return
       setPage(current => {
         if (current.runs.at(-1)?.replySeq !== before) return current
@@ -98,18 +108,24 @@ export function useConversationInsights(api: Api, roomId: string, replies?: Pick
       })
     } catch (reason) {
       if (!request.signal.aborted) {
-        if (reason instanceof HttpError && [401, 403, 404].includes(reason.status)) setPage(empty)
+        clearIfRevoked(reason)
         throw reason
       }
     } finally {
       if (older.current === request) older.current = undefined
     }
-  }, [ready, before, page.more, api, path])
+  }, [ready, before, page.more, readPage, clearIfRevoked])
   const runs = useMemo(() => {
     if (!replies?.length || !page.runs.length) return empty.runs
     const visible = new Set(replies.map(reply => reply.runId))
-    return page.runs.filter(run => visible.has(run.runId))
-  }, [replies, page.runs])
+    const matches = page.runs.filter(run => visible.has(run.runId))
+    if (includeThinking) return matches
+    return matches.map(run => {
+      if (!run.rounds?.some(round => round.thinkingText)) return run
+      const rounds = run.rounds.map(round => ({ ...round, thinkingText: undefined }))
+      return { ...run, rounds }
+    })
+  }, [replies, page.runs, includeThinking])
   return { runs, more: ready && page.more, error, loading, reload, loadMore }
 }
 

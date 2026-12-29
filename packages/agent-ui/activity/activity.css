@@ -35,6 +35,18 @@
   font-size: var(--text-xs);
 }
 .vb-activity-phase { display: inline-block }
+.vb-activity-preview {
+  display: flex;
+  flex: 0 0 100%;
+  flex-direction: column;
+  justify-content: flex-end;
+  max-block-size: 2lh;
+  overflow: hidden;
+  color: var(--fg);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+}
+.vb-activity-preview bdi { flex: none }
 .vb-activity-heading > span:first-child,
 .vb-activity [data-slot='timeline-title'] strong {
   color: var(--fg);
@@ -51,10 +63,10 @@
 .vb-activity span[data-result='failed'],
 .vb-activity [data-result='failed'] :is(.vb-activity-state, [data-slot='timeline-marker']) { color: var(--danger) }
 .vb-activity [data-result='done'] [data-slot='timeline-marker'] { color: var(--success) }
-.vb-activity [data-slot='collapsible-panel'] {
+.vb-activity-panel {
   flex: 0 0 100%;
   min-inline-size: 0;
-  max-block-size: min(400px, 50dvh);
+  max-block-size: min(520px, 50dvh);
   overflow: auto;
   padding: var(--s1) var(--s2) var(--s2) var(--s1);
 }
@@ -64,7 +76,9 @@
   gap: var(--s1);
 }
 .vb-activity-process > p { padding-inline-start: var(--s6) }
+.vb-activity-process > p:not(:first-child) { font-size: var(--text-xs) }
 .vb-activity [data-slot='timeline-item'] {
+  --marker-height: 1.55em;
   display: grid;
   grid-template-columns: var(--s4) minmax(0, 1fr);
   column-gap: var(--s2);
@@ -78,21 +92,34 @@
   grid-row: 1;
   display: grid;
   place-items: center;
-  block-size: 1.55em;
+  block-size: var(--marker-height);
 }
 .vb-activity [data-slot='timeline-title'] { grid-column: 2; grid-row: 1 }
+.vb-activity [data-slot='timeline-title'] button {
+  margin-inline-start: calc(-1 * var(--s1));
+  gap: var(--s2);
+}
+.vb-activity [data-slot='timeline-item']:has([data-slot='collapsible-trigger']) {
+  --marker-height: var(--hit);
+}
 .vb-activity [data-slot='timeline-item']:last-child [data-slot='timeline-connector'] { display: none }
 .vb-activity [data-slot='timeline-connector'] {
   position: absolute;
   inset-inline-start: var(--s2);
-  inset-block: calc(var(--s1) + 1.55em) calc(-1 * var(--s1));
+  inset-block: calc(var(--s1) + var(--marker-height)) calc(-1 * var(--s1));
   border-inline-start: 1px solid var(--line);
 }
+.vb-activity-round,
 .vb-activity [data-slot='timeline-description'] { grid-column: 2; grid-row: 2 }
 .vb-activity [data-slot='timeline-description'] p { flex-basis: 100% }
-.vb-activity-summary bdi {
+.vb-activity-text {
   white-space: pre-wrap;
-  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+  text-wrap: wrap;
+  user-select: text;
+  padding-block: var(--s1);
+  line-height: 1.75;
+  font-size: var(--text-base);
   color: var(--fg);
 }
 .vb-activity-dots {

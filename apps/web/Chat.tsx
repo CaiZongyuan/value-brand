@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown } from '../../packages/ui/icons'
 import { Button } from '../../packages/ui/controls'
 import { getLocale, t } from '../../packages/ui/i18n'
@@ -196,7 +196,10 @@ function RoomChat({ view, client, room, openGroup, draftKey }: Props & { draftKe
   const insights = useMemo(() => advanced ? conversationRuns(messages, user.id, room.kind === 'group') : null,
     [advanced, messages, room.kind, user.id])
   const replies = useMemo(() => Array.from(insights?.runs.values() ?? []), [insights])
-  const activity = useConversationInsights(api, room.id, enabled ? replies : undefined)
+  const includeThinking = personal && !!display && display.thinking !== 'hidden'
+  const activity = useConversationInsights(api, room.id, enabled ? replies : undefined, includeThinking)
+  const { loadMore } = activity
+  const firstLoaded = includeThinking && activity.more ? activity.runs.at(-1)?.replySeq : undefined
   const byRun = useMemo(() => new Map(activity.runs.map(item => [item.runId, item])), [activity.runs])
   const welcome = personal && entries?.length === 0
   const working = entries?.find(row => row.status === 'streaming' && row.runId &&
@@ -238,25 +241,30 @@ function RoomChat({ view, client, room, openGroup, draftKey }: Props & { draftKe
     input.current?.focus()
   }, [draft.edit])
   const history = useMemo(() => entries?.map(message => (
-    <ChatMessage
-      key={message.id}
-      message={message}
-      quote={messages.get(message.replyTo ?? '')}
-      names={names}
-      userId={user.id}
-      group={room.kind === 'group'}
-      client={client}
-      toast={toast}
-      onReply={draft.state.pending ? undefined : reply}
-      control={control}
-      controlling={controlling}
-      display={display}
-      activity={message.runId && insights?.runs.has(message.id) ? byRun.get(message.runId) : undefined}
-      openContext={display?.context && message.runId && byRun.has(message.runId) && insights?.runs.has(message.id)
-        ? () => setContext({ runId: message.runId }) : undefined}
-      inspect={insights?.runs.has(message.id) ? () => inspect(message.runId) : undefined}
-    />
-  )), [entries, messages, names, user.id, room.kind, client, toast, draft.state.pending, reply, control, controlling, locale, insights, display, byRun])
+    <Fragment key={message.id}>
+      {message.seq === firstLoaded && <Button variant="ghost" onClick={() => loadMore().catch(reason => toast(chatError(reason)))}>
+        {t('加载更早的思考内容', 'Load earlier thinking')}
+      </Button>}
+      <ChatMessage
+        message={message}
+        quote={messages.get(message.replyTo ?? '')}
+        names={names}
+        userId={user.id}
+        group={room.kind === 'group'}
+        client={client}
+        toast={toast}
+        onReply={draft.state.pending ? undefined : reply}
+        control={control}
+        controlling={controlling}
+        display={display && firstLoaded && message.seq < firstLoaded ? { ...display, thinking: 'hidden' } : display}
+        activity={message.runId && insights?.runs.has(message.id) ? byRun.get(message.runId) : undefined}
+        openContext={display?.context && message.runId && byRun.has(message.runId) && insights?.runs.has(message.id)
+          ? () => setContext({ runId: message.runId }) : undefined}
+        inspect={insights?.runs.has(message.id) ? () => inspect(message.runId) : undefined}
+      />
+    </Fragment>
+  )), [entries, messages, names, user.id, room.kind, client, toast, draft.state.pending, reply, control, controlling, locale,
+    insights, display, byRun, firstLoaded, loadMore])
 
   return (
     <div className={'vb-chat' + (welcome ? ' vb-empty' : '')} ref={chat} data-reduced={display?.motion === false || undefined}>

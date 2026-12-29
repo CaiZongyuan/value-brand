@@ -1,8 +1,9 @@
 import {
   Timeline, TimelineConnector, TimelineDescription, TimelineItem, TimelineMarker, TimelineTitle,
 } from '@ui-sdk/react/timeline'
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
 import type { ModelRound, RunInsights, ToolInsight } from '../../contracts/agent'
-import { Check, LoaderCircle, Minus, X } from '../../ui/icons'
+import { Check, ChevronRight, LoaderCircle, Minus, X } from '../../ui/icons'
 import { t } from '../../ui/i18n'
 import { count, duration } from '../format'
 import { toolLabel } from '../tools'
@@ -17,9 +18,10 @@ function roundName(index: number) {
   return t('第 ' + count(index) + ' 轮', 'Round ' + count(index))
 }
 
-function Step({ record, title, live, stopped, children }: Omit<Progress, 'tools'> & {
+function Step({ record, title, live, stopped, foldLabel, children }: Omit<Progress, 'tools'> & {
   record: ModelRound | ToolInsight
   title: string
+  foldLabel?: string
   children: React.ReactNode
 }) {
   const { offsetMs, durationMs } = record
@@ -29,17 +31,32 @@ function Step({ record, title, live, stopped, children }: Omit<Progress, 'tools'
     done: t('已完成', 'Done'), failed: t('失败', 'Failed'), stopped: t('已停止', 'Stopped'),
     incomplete: t('结果未知', 'Unknown outcome'), running: t('进行中', 'In progress'),
   }[status]
+  const model = 'index' in record
+  const timing = <>
+    {offsetMs != null && <span>{t('开始于 +', 'Started +') + duration(offsetMs)}</span>}
+    {durationMs != null && <span>{t('用时 ', 'Duration ') + duration(durationMs)}</span>}
+  </>
+  const heading = <>
+    <strong>{title}</strong>
+    <span className="vb-activity-state" key={status}>{state}</span>
+    {!model && timing}
+  </>
+  const detail = <TimelineDescription render={<div />}>{children}{model && timing}</TimelineDescription>
   return (
     <TimelineItem data-result={status} status={status === 'running' ? 'current' : undefined}>
       <TimelineMarker><Icon size={14} /></TimelineMarker>
       <TimelineConnector />
-      <TimelineTitle>
-        <strong>{title}</strong>
-        <span className="vb-activity-state" key={status}>{state}</span>
-        {offsetMs != null && <span>{t('开始于 +', 'Started +') + duration(offsetMs)}</span>}
-        {durationMs != null && <span>{t('用时 ', 'Duration ') + duration(durationMs)}</span>}
-      </TimelineTitle>
-      <TimelineDescription render={<div />}>{children}</TimelineDescription>
+      {foldLabel ? <Collapsible defaultOpen>
+        <TimelineTitle>
+          <CollapsibleTrigger aria-label={foldLabel}>
+            {heading}<ChevronRight className="vb-activity-chevron" size={14} aria-hidden="true" />
+          </CollapsibleTrigger>
+        </TimelineTitle>
+        <CollapsiblePanel className="vb-activity-round">{detail}</CollapsiblePanel>
+      </Collapsible> : <>
+        <TimelineTitle>{heading}</TimelineTitle>
+        {detail}
+      </>}
     </TimelineItem>
   )
 }
@@ -75,13 +92,41 @@ function results(tools: ToolInsight[]) {
   return parts.join(' · ')
 }
 
-export function Process({ run, tools, live, stopped }: Progress & { run?: RunInsights }) {
-  const rounds = run?.rounds?.slice().sort((a, b) => a.offsetMs - b.offsetMs) ?? []
+export function readRound(round: ModelRound) {
+  if (round.thinkingWithheld) return { round }
+  if (round.thinkingText?.trim()) return { round, text: round.thinkingText }
+  if (round.publicSummary?.trim()) return { round, summary: round.publicSummary }
+  return { round }
+}
+
+type Reading = ReturnType<typeof readRound>
+
+function Thinking({ round, text, summary, live }: Reading & { live: boolean }) {
+  if (round.thinkingWithheld) return <p>{t('思考内容受保护。', 'Thinking content is protected.')}</p>
+  if (text || summary) return <>
+    {summary && <span>{t('模型公开摘要', 'Public model summary')}</span>}
+    <p className="vb-activity-text" dir="auto">{text ?? summary}</p>
+    {text && round.thinkingTruncated && <p>{t('思考内容已截断。', 'Thinking content was truncated.')}</p>}
+  </>
+  if (live && round.status === 'running' && (round.thinkingActive || round.firstTokenMs == null)) {
+    return <p>{t('正在等待思考内容…', 'Waiting for thinking content…')}</p>
+  }
+  if (round.thinkingMs != null) return <p>{t('本轮仅记录了思考用时。', 'Only the thinking time was recorded.')}</p>
+  return <p>{t('本轮没有可显示的思考内容。', 'No visible thinking content for this round.')}</p>
+}
+
+export function Process({ run, rounds, suffix, tools, live, stopped }: Progress & {
+  run?: RunInsights
+  rounds: Reading[]
+  suffix: string
+}) {
+  const measured = rounds.flatMap(({ round }) => round.thinkingMs == null ? [] : [round.thinkingMs])
+  const thinkingTime = measured.reduce((sum, value) => sum + value, 0)
   const sources = run && sourceSummary(run)
   const runtime = run?.runtime && {
     server: t('服务器执行', 'Server run'), device: t('本机执行', 'Device run'), handoff: t('服务器接续', 'Server handoff'),
   }[run.runtime]
-  const byRound = new Map(rounds.map(round => [round.index, [] as ToolInsight[]]))
+  const byRound = new Map(rounds.map(({ round }) => [round.index, [] as ToolInsight[]]))
   const unassigned: ToolInsight[] = []
   for (const step of tools) {
     const group = step.round == null ? undefined : byRound.get(step.round)
@@ -90,30 +135,36 @@ export function Process({ run, tools, live, stopped }: Progress & { run?: RunIns
   }
   return (
     <div className="vb-activity-process">
-      {sources && <p>{sources}</p>}
-      {run && <p className="vb-activity-metrics">
-        {runtime && <span>{runtime}</span>}
-        {run.firstTokenMs != null && <span>{t('首字 ', 'First token ') + duration(run.firstTokenMs)}</span>}
-        <span>{t('总用时 ', 'Total ') + duration(run.durationMs)}</span>
-      </p>}
+      {run && !live && !run.rounds && <p>{t('旧版记录未保存思考正文。', 'This older record has no saved thinking text.')}</p>}
+      {!live && (!run || run.rounds?.length === 0) && <p>{t('本次没有可显示的思考内容。', 'No visible thinking content for this run.')}</p>}
       {!!rounds.length && (
         <Timeline aria-label={t('模型请求顺序', 'Model requests')} loop={false}>
-          {rounds.map(round => {
-            const summary = round.publicSummary?.trim()
+          {rounds.map(reading => {
+            const { round } = reading
+            const title = roundName(round.index)
+            const foldLabel = rounds.length > 1 && (reading.text || reading.summary)
+              ? title + t('思考内容', ' thinking content') + suffix : undefined
             const outcome = results(byRound.get(round.index)!)
             return (
-              <Step key={round.index} record={round} title={roundName(round.index)} live={live} stopped={stopped}>
+              <Step key={round.index} record={round} title={title} live={live} stopped={stopped} foldLabel={foldLabel}>
+                <Thinking {...reading} live={live} />
+                {outcome && <p>{outcome}</p>}
                 {round.thinkingMs != null && <span>{t('思考 ', 'Reasoning ') + duration(round.thinkingMs)}</span>}
                 {round.firstTokenMs != null && <span>{t('首字 ', 'First token ') + duration(round.firstTokenMs)}</span>}
-                {summary && <p className="vb-activity-summary">{t('模型公开摘要', 'Public model summary')} · <bdi>{summary}</bdi></p>}
-                {outcome && <p>{outcome}</p>}
               </Step>
             )
           })}
         </Timeline>
       )}
       {!!unassigned.length && <p>{results(unassigned)}</p>}
-      {!run && !tools.length && <p>{t('等待过程记录…', 'Waiting for activity…')}</p>}
+      {live && !rounds.length && !tools.length && <p>{t('等待过程记录…', 'Waiting for activity…')}</p>}
+      {sources && <p>{sources}</p>}
+      {run && <p className="vb-activity-metrics">
+        {runtime && <span>{runtime}</span>}
+        {measured.length > 1 && <span>{t('思考 ', 'Reasoning ') + duration(thinkingTime)}</span>}
+        {run.firstTokenMs != null && <span>{t('首字 ', 'First token ') + duration(run.firstTokenMs)}</span>}
+        <span>{t('总用时 ', 'Total ') + duration(run.durationMs)}</span>
+      </p>}
     </div>
   )
 }
