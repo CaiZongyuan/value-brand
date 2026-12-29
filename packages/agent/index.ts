@@ -276,5 +276,5 @@ export function createAgent(services: Services, app?: import('../contracts/serve
     shutdown.abort()
     await Promise.allSettled(active.values())
   }
-  return { respond, close }
+  return { respond, close, accounts }
 }

@@ -6,6 +6,9 @@ import dns from 'node:dns/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
+import { Hono } from 'hono'
+import { createAccounts } from '../../model-gateway/accounts.ts'
+import { mountNewApi } from '../panel.ts'
 import { createChannelManager } from '../channels.ts'
 import { openNewApi } from '../index.ts'
 
@@ -171,6 +174,34 @@ try {
   assert.equal(listed.length, 2)
   assert.ok(listed.some(channel => channel.enabled && channel.models.includes('gpt-4o')))
   console.log('second model listed immediately, warm pricing:', await priced('gpt-4o'))
+  process.env.NEW_API_CHANNEL_TOKEN = token
+  const app = new Hono()
+  const owner = { id: 'host', role: 'admin', email: 'host@example.test', name: 'Host' }
+  const services = { db, community: true, users: () => [owner], notify() {} }
+  app.use('*', async (c, next) => { c.set('user', owner); await next() })
+  const modelAccounts = createAccounts(services, app, openNewApi)
+  const panel = mountNewApi(app, services, modelAccounts)
+  const panelPath = '/api/admin/new-api'
+  const view = await (await app.request(panelPath)).json()
+  assert.deepEqual(view.models, ['gpt-4o', model])
+  assert.ok(!JSON.stringify(view).includes('fake-first') && !JSON.stringify(view).includes(token))
+  async function changeStatus(enabled) {
+    const { editable, ...channel } = (await manager.list()).find(item => item.name === 'Second')
+    assert.ok(editable)
+    const res = await app.request(panelPath + '/channels', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...channel, enabled, operationId: secret() }),
+    })
+    assert.equal(res.status, 200)
+    const next = await res.json()
+    assert.equal(next.error, null)
+    assert.deepEqual(next.models, modelAccounts.catalog().models.map(item => item.id))
+    return next.models
+  }
+  assert.deepEqual(await changeStatus(false), [model])
+  assert.deepEqual(await changeStatus(true), ['gpt-4o', model])
+  await panel.close()
+  console.log('Vivian admin panel updated the active catalog before pricing cache expiry')
   await createChannelManager(db, origin, token).save(second, authorize)
   assert.equal((await manager.list()).length, 2)
   while (!await priced('gpt-4o') && Date.now() - start < 65000) await delay(1000)

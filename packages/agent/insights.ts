@@ -70,6 +70,9 @@ export function createInsights(services: Pick<Services, 'db'> & { dir?: string }
     }
     if (resuming) save()
     function check() {
+      if (!catalog.models.length && catalog.mode === 'new-api') {
+        throw new UserError('暂无可用模型，请管理员在「模型账户」配置 New API 渠道并同步。', 503)
+      }
       if (!catalog.models.length) throw new UserError('尚未配置助手模型，请管理员设置 MODEL_ID。', 503)
       if (!model?.levels.includes(progress.reasoning) || (previous && previous.mode !== catalog.mode)) throw denied()
       accounts.check(subject, model.id)

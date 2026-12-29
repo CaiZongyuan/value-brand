@@ -4,6 +4,8 @@
 
 ## 接入
 
+渠道管理与模型发现见[管理面板接入](../../docs/self-hosting.md#在-vivian-中配置-new-api)。使用固定版本的隔离 Docker 环境运行 `node --import tsx packages/new-api/tests/channel-probe.mjs` 可验证两套令牌的权限、不同协议的模拟 HTTPS 上游、渠道改名和密钥轮换、启停、丢失响应恢复及缓存期间的模型刷新。
+
 1. 按项目步骤初始化实例和 `.env`。给 `NEW_API_SESSION_SECRET` 和 `NEW_API_ENCRYPTION_KEY` 分别生成独立的随机值，每个使用 32 个随机字节的 64 位十六进制编码。妥善保存两者及数据库备份。
 2. 运行 `docker compose --profile model-gateway up -d new-api`。默认仅应用和网关共享专用网络。首次初始化可临时用本机 Compose 覆盖文件给 `new-api` 增加 `ports: ["127.0.0.1:13000:3000"]`，在受控环境完成 `/setup`、授权上游渠道、定价和管理访问令牌配置，随后撤下端口映射并重建网关容器。保持新用户赠送额度为 0、密码登录开启、`PASSWORD_LOGIN_ENCRYPTION_ENABLED=false`。本适配器使用服务内网或 HTTPS，普通影子账号使用独立的随机口令登录。
 3. 将管理账号的限权访问令牌填入应用的 `NEW_API_ADMIN_TOKEN`，范围为 `user:read`、`user:write`，定期轮换。应用设置 `MODEL_GATEWAY=new-api`，`MODEL_PROVIDER` 和 `MODEL_ID` 对应服务器配置的渠道协议和模型。`NEW_API_URL` 默认 `http://new-api:3000`，外置实例填写 HTTPS 地址，可带反向代理的公共路径前缀和末尾 `/v1`。管理路径在此前缀下使用 `/api`，推理使用 `/v1`。本机调试支持 HTTP 回环地址。重建应用容器以读取新配置。管理操作通过应用现有的管理员授权入口调用 `configure`。

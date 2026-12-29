@@ -134,6 +134,8 @@ function ChannelEditor({ channel, busy, close, save }: {
             setAddress(value)
             setSecret('')
           }} />
+        <FieldDescription className="cm-meta">{t('填写服务根地址或代理前缀。New API 会自动补上 /v1 和请求路径。',
+          'Enter the service root or proxy prefix. New API adds /v1 and the request path.')}</FieldDescription>
         {address && invalidAddress && <FieldError match>{t('请使用 HTTPS 地址，去掉账号、参数和片段。',
           'Use an HTTPS URL without credentials, queries or fragments.')}</FieldError>}
       </Field>

@@ -88,10 +88,15 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
   } catch {
     // A failed adapter is unavailable for every call. Never load a second provider as a fallback.
   }
-  const byId = new Map(config?.models.map(model => [model.id, model]))
+  let byId = new Map(config?.models.map(model => [model.id, model]))
   function catalog() {
     if (!config) throw new UserError('模型目录配置有误，请联系管理员。', 503)
     return config
+  }
+  function replaceGatewayCatalog(next: Catalog) {
+    if (catalog().mode !== 'new-api' || next.mode !== 'new-api') throw unavailable()
+    byId = new Map(next.models.map(model => [model.id, model]))
+    config = next
   }
 
   function subjects(): Subject[] {
@@ -135,7 +140,8 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
     const models = current.allowedModels.map(id => byId.get(id)!)
     const saved = subject.kind === 'user' ? db.prepare('SELECT model,reasoning FROM agent_preferences WHERE userId=?')
       .get(subject.id) : undefined
-    const model = models.find(item => item.id === saved?.model) ?? models[0]
+    const model = models.find(item => item.id === saved?.model) ??
+      (catalog().mode === 'new-api' ? models.find(item => item.id === catalog().models[0]?.id) : undefined) ?? models[0]
     const reasoning = model?.levels.find(level => model.id === saved?.model && level === saved.reasoning) ?? model?.levels[0] ?? 'off'
     return { model, reasoning, models, current }
   }
@@ -293,7 +299,7 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
     if (!subject) throw new UserError('模型账号不存在。', 404)
     return c.json(await configure(actor, subject, parsed.data))
   })
-  return { catalog, selection, check, totals, credentials }
+  return { catalog, selection, check, totals, credentials, admin, replaceGatewayCatalog }
 }
 
 export type Accounts = ReturnType<typeof createAccounts>

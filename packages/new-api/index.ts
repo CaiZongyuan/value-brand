@@ -12,19 +12,25 @@ const offline: ModelGateway = {
   async credentials() { throw unavailable() },
 }
 
-function configuration() {
+export function gatewayOrigin() {
   if (process.env.MODEL_GATEWAY?.trim() !== 'new-api') return
   const url = process.env.NEW_API_URL?.trim() || 'http://new-api:3000'
-  const admin = process.env.NEW_API_ADMIN_TOKEN?.trim()
-  const keys = [process.env.NEW_API_ENCRYPTION_KEY, process.env.NEW_API_PREVIOUS_ENCRYPTION_KEY].filter(k => k !== undefined)
-  if (!URL.canParse(url) || !admin || !process.env.NEW_API_ENCRYPTION_KEY || !keys.every(k => /^[a-f\d]{64}$/i.test(k))) return
+  if (!URL.canParse(url)) return
   const endpoint = new URL(url)
   const local = ['new-api', '127.0.0.1', '[::1]', 'localhost'].includes(endpoint.hostname)
   if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && local)) return
   if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash) return
   const prefix = endpoint.pathname.replace(/\/+$/, '').replace(/\/v1$/, '')
   if (prefix && !/^(\/[A-Za-z0-9._~-]+)+$/.test(prefix)) return
-  return { origin: endpoint.origin + prefix, admin, keys: keys.map(k => Buffer.from(k, 'hex')) }
+  return endpoint.origin + prefix
+}
+
+function configuration() {
+  const origin = gatewayOrigin()
+  const admin = process.env.NEW_API_ADMIN_TOKEN?.trim()
+  const keys = [process.env.NEW_API_ENCRYPTION_KEY, process.env.NEW_API_PREVIOUS_ENCRYPTION_KEY].filter(k => k !== undefined)
+  if (!origin || !admin || !process.env.NEW_API_ENCRYPTION_KEY || !keys.every(k => /^[a-f\d]{64}$/i.test(k))) return
+  return { origin, admin, keys: keys.map(k => Buffer.from(k, 'hex')) }
 }
 
 type Account = {
