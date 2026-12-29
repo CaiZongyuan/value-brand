@@ -52,9 +52,9 @@ export function DisplaySettings({ values, change, close }: DisplayProps) {
   }
   return <Modal title={t('对话展示', 'Conversation display')} onClose={close}>
     <div className="vb-display-settings">
-      {choice('thinking', t('思考摘要', 'Thinking summary'), t(
-        '显示模型提供的公开摘要。模型未提供时，显示实际处理阶段和用时。',
-        'Shows the model’s public summary when available, along with observed steps and timing.',
+      {choice('thinking', t('思考内容', 'Thinking content'), t(
+        '在主对话和话题中逐轮查看模型返回的思考正文。仅有摘要时会标明。',
+        'Read the thinking text returned by the model for each round in your main chat and topics. Summaries are labeled.',
       ))}
       {choice('tools', t('工具调用', 'Tool calls'), t(
         '按步骤查看工具、结果概况和耗时。', 'See each tool, its outcome and time spent.',

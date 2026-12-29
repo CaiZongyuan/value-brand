@@ -7,7 +7,7 @@ import { createClient, HttpError } from '../../packages/client-runtime'
 import { AgentControlsProvider, AgentControlsSettings } from '../../packages/agent-ui'
 import { fixture } from '../../packages/messaging/tests/fixture'
 import type { Conversation, Draft, ViewProps } from '../../packages/contracts'
-import type { AgentPreferences, AgentSettings, RunInsights } from '../../packages/contracts/agent'
+import type { AgentPreferences, AgentSettings, ConversationRun, RunInsights } from '../../packages/contracts/agent'
 import { setLocale } from '../../packages/ui/i18n'
 import { Chat } from './Chat'
 
@@ -306,6 +306,14 @@ function agentRoutes() {
     contextWindow: 8000, context: { instructions: 200, history: 800, input: 100, tools: 100 },
     tools: [{ name: 'web_search', status: 'done', durationMs: 190 }, { name: 'web_search', status: 'failed' }],
   })
+  function thinkingRun(index: number, thinkingText: string, running = false): ConversationRun {
+    const run = report(f.calls[index].id)
+    return {
+      ...run, replySeq: 2 * (index + 1), createdAt: Date.now(), status: running ? 'running' : 'succeeded',
+      rounds: [{ index: 1, status: running ? 'running' : 'done', offsetMs: 0, durationMs: 100,
+        context: run.context, inputTokens: null, outputTokens: null, toolNames: [], thinkingText, thinkingActive: running }],
+    }
+  }
   const inspect = vi.fn(async (id: string) => report(id))
   f.app.get('/api/agent/settings', c => c.json(get()))
   f.app.post('/api/agent/settings', async c => {
@@ -317,7 +325,7 @@ function agentRoutes() {
     const run = await inspect(c.req.param('id'))
     return c.json({ ...run, thinking: 'Private reasoning', systemPrompt: 'Private instructions', apiKey: 'secret' })
   })
-  return { settings, get, save, inspect, report }
+  return { settings, get, save, inspect, report, thinkingRun }
 }
 
 test('普通账号连按七次版本解锁，切换身份与实例隔离，键盘关闭后保留解锁状态', async () => {
@@ -428,7 +436,9 @@ test('撤销模型、零额度及未取得网关余额均可恢复，隐藏原�
 
 test('对话展示的独立选项可恢复，隐藏用量后 /context 仍只在本机打开', async () => {
   const { report } = agentRoutes()
+  const requests = vi.fn()
   f.app.get('/api/conversations/:id/insights', c => {
+    requests(c.req.query('thinking'))
     const run = { ...report(f.calls[0].id), replySeq: 2, createdAt: Date.now() }
     return c.json({ runs: [run], more: false })
   })
@@ -436,16 +446,18 @@ test('对话展示的独立选项可恢复，隐藏用量后 /context 仍只在�
   await f.request(f.alice, 'conversations/' + room.id + '/messages', { text: '查资料', clientMessageId: 'search' })
   localStorage.setItem('local:instance:alice:agent-controls', 'on')
   const { user, show, drafts } = open(room)
-  await screen.findByRole('button', { name: /思考摘要与处理过程/ })
+  await screen.findByRole('button', { name: /思考内容与处理过程/ })
+  expect(requests.mock.calls).toEqual([['1']])
   await user.click(button('对话展示'))
   const result = await agent.act({ steps: [
-    { ref: '思考摘要', action: 'setValue', args: ['隐藏'] },
+    { ref: '思考内容', action: 'setValue', args: ['隐藏'] },
     { ref: '工具调用', action: 'setValue', args: ['展开'] },
     { ref: '显示上下文用量', action: 'toggle' },
     { ref: '对话动效', action: 'toggle' },
   ] })
   expect(result.ok, result.error?.message).toBe(true)
   await user.click(button('完成'))
+  expect(requests).toHaveBeenLastCalledWith(undefined)
   show(room, 'other')
   await screen.findByText('查资料')
   expect(screen.queryByRole('button', { name: '对话展示' })).toBeNull()
@@ -453,13 +465,140 @@ test('对话展示的独立选项可恢复，隐藏用量后 /context 仍只在�
   const tools = await screen.findByRole('button', { name: /工具调用 · 消息/ })
   expect(tools.getAttribute('aria-expanded')).toBe('true')
   expect(tools.closest('.vb-activity')?.hasAttribute('data-motion')).toBe(false)
-  expect(screen.queryByRole('button', { name: /思考摘要|上下文管理/ })).toBeNull()
+  expect(screen.queryByRole('button', { name: /思考内容|上下文管理/ })).toBeNull()
   await user.type(field(), '/context{Enter}')
   await screen.findByRole('tab', { name: '历史' })
   expect(drafts).toHaveLength(0)
   await user.click(button('在对话中定位回复 #2'))
   await waitFor(() => expect(document.activeElement).toBe(tools.closest('article')))
   expect(field().value).toBe('')
+})
+
+test('话题按页批量读取思考正文，折叠或展开沿用同一响应', async () => {
+  const { thinkingRun, inspect } = agentRoutes()
+  const requests = vi.fn()
+  f.app.get('/api/conversations/:id/insights', c => {
+    requests(c.req.query())
+    if (c.req.query('before')) return c.json({ runs: [thinkingRun(0, '第一条思考')], more: false })
+    return c.json({ runs: [thinkingRun(2, '第三条思考'), thinkingRun(1, '第二条思考')], more: true })
+  })
+  const room = await f.create({ kind: 'topic', title: '行程' })
+  for (const text of ['一', '二', '三']) {
+    await f.request(f.alice, 'conversations/' + room.id + '/messages', { text, clientMessageId: text })
+  }
+  localStorage.setItem('local:instance:alice:agent-controls', 'on')
+  const { user } = open(room)
+  await user.click(await screen.findByRole('button', { name: '思考内容与处理过程 · 消息 6' }))
+  await screen.findByText('第三条思考')
+  expect(screen.queryByText('第二条思考')).toBeNull()
+  await user.click(button('对话展示'))
+  const result = await agent.act({ steps: [{ ref: '思考内容', action: 'setValue', args: ['展开'] }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  await user.click(button('完成'))
+  await screen.findByText('第二条思考')
+  expect(requests.mock.calls).toEqual([[{ limit: '24', thinking: '1' }]])
+  expect(inspect).not.toHaveBeenCalled()
+  const earlier = await agent.act({ steps: [{ ref: '加载更早的思考内容', action: 'press' }] })
+  expect(earlier.ok, earlier.error?.message).toBe(true)
+  expect(requests).toHaveBeenLastCalledWith({ limit: '24', before: '4', thinking: '1' })
+  await screen.findByText('第一条思考')
+  expect(screen.queryByRole('button', { name: '加载更早的思考内容' })).toBeNull()
+  expect(inspect).not.toHaveBeenCalled()
+})
+
+test('隐藏思考时取消未完成的翻页，重新展开后忽略旧响应', async () => {
+  const { thinkingRun } = agentRoutes()
+  let resolve!: () => void
+  const late = new Promise<void>(done => { resolve = done })
+  let signal: AbortSignal | undefined
+  f.app.get('/api/conversations/:id/insights', async c => {
+    if (c.req.query('before')) {
+      signal = c.req.raw.signal
+      await late
+      return c.json({ runs: [thinkingRun(0, '已经取消的正文')], more: false })
+    }
+    const text = c.req.query('thinking') ? '本轮正文' : ''
+    return c.json({ runs: [thinkingRun(1, text)], more: true })
+  })
+  const room = await f.create({ kind: 'main' })
+  for (const text of ['一', '二']) {
+    await f.request(f.alice, 'conversations/' + room.id + '/messages', { text, clientMessageId: text })
+  }
+  localStorage.setItem('local:instance:alice:agent-controls', 'on')
+  localStorage.setItem('local:instance:alice:agent-controls:display', JSON.stringify({ thinking: 'open' }))
+  const { user } = open(room)
+  await screen.findByText('本轮正文')
+  await user.click(button('加载更早的思考内容'))
+  expect(signal?.aborted).toBe(false)
+  await user.click(button('对话展示'))
+  const setThinking = (value: string) => agent.act({ steps: [{ ref: '思考内容', action: 'setValue', args: [value] }] })
+  expect((await setThinking('隐藏')).ok).toBe(true)
+  await waitFor(() => expect(signal?.aborted).toBe(true))
+  expect(screen.queryByText('本轮正文')).toBeNull()
+  expect((await setThinking('展开')).ok).toBe(true)
+  await user.click(button('完成'))
+  await screen.findByText('本轮正文')
+  await act(async () => resolve())
+  expect(screen.queryByText('已经取消的正文')).toBeNull()
+  expect(button('加载更早的思考内容')).toBeTruthy()
+})
+
+test('读取历史时失去权限会清除正文并丢弃并发刷新的迟到结果', async () => {
+  const { thinkingRun } = agentRoutes()
+  let resolve!: () => void
+  const late = new Promise<void>(done => { resolve = done })
+  let loaded = false
+  let signal: AbortSignal | undefined
+  f.app.get('/api/conversations/:id/insights', async c => {
+    if (c.req.query('before')) return c.json({ error: '权限已变更' }, 403)
+    if (loaded) {
+      signal = c.req.raw.signal
+      await late
+    }
+    loaded = true
+    return c.json({ runs: [thinkingRun(0, '授权时的思考正文')], more: true })
+  })
+  const room = await f.create({ kind: 'main' })
+  await f.request(f.alice, 'conversations/' + room.id + '/messages', { text: '资料', clientMessageId: 'search' })
+  localStorage.setItem('local:instance:alice:agent-controls', 'on')
+  localStorage.setItem('local:instance:alice:agent-controls:display', JSON.stringify({ thinking: 'open' }))
+  const { user } = open(room)
+  await screen.findByText('授权时的思考正文')
+  fireEvent(window, new Event('online'))
+  await user.click(button('加载更早的思考内容'))
+  await screen.findByRole('button', { name: '重新读取调用' })
+  expect(signal?.aborted).toBe(true)
+  await act(async () => resolve())
+  expect(screen.queryByText('授权时的思考正文')).toBeNull()
+})
+
+test('主对话按批刷新进行中的正文，切换账号时取消迟到请求', async () => {
+  const { thinkingRun } = agentRoutes()
+  f.hold()
+  let resolve!: () => void
+  const late = new Promise<void>(done => { resolve = done })
+  const requests = vi.fn()
+  f.app.get('/api/conversations/:id/insights', async c => {
+    requests(c.req.query(), c.req.raw.signal)
+    const n = requests.mock.calls.length
+    if (n === 3) await late
+    return c.json({ runs: [thinkingRun(0, '正在核对 ' + n, true)], more: false })
+  })
+  const room = await f.create({ kind: 'main' })
+  await f.request(f.alice, 'conversations/' + room.id + '/messages', { text: '行程', clientMessageId: 'work' })
+  localStorage.setItem('local:instance:alice:agent-controls', 'on')
+  const { view, show } = open(room)
+  await screen.findByText('正在核对 1')
+  await screen.findByText('正在核对 2', {}, { timeout: 2500 })
+  expect(requests.mock.calls[1][0]).toEqual({ limit: '4', thinking: '1' })
+  await waitFor(() => expect(requests).toHaveBeenCalledTimes(3), { timeout: 2500 })
+  const signal = requests.mock.calls[2][1]
+  view.user = f.bob
+  show()
+  expect(signal.aborted).toBe(true)
+  await act(async () => resolve())
+  expect(screen.queryByText(/正在核对/)).toBeNull()
+  f.controls[0].finish('完成')
 })
 
 test('上次调用只按需读取，历史切换隔离迟到结果，估算、实测和工具耗时分开显示', async () => {
@@ -547,7 +686,12 @@ test('代理按需查询上次调用，错配的响应隐藏，重试后只显�
 })
 
 test('群聊仅本人唤醒的回复可查看运行信息', async () => {
-  const { get, inspect } = agentRoutes()
+  const { get, inspect, thinkingRun } = agentRoutes()
+  const requests = vi.fn()
+  f.app.get('/api/conversations/:id/insights', c => {
+    requests(c.req.query('thinking'))
+    return c.json({ runs: [thinkingRun(1, '未请求的思考正文')], more: false })
+  })
   const room = await group()
   for (const person of [f.bob, f.alice]) {
     await f.request(person, 'conversations/' + room.id + '/messages', {
@@ -555,8 +699,12 @@ test('群聊仅本人唤醒的回复可查看运行信息', async () => {
     })
   }
   localStorage.setItem('local:instance:alice:agent-controls', 'on')
+  localStorage.setItem('local:instance:alice:agent-controls:display', JSON.stringify({ thinking: 'open' }))
   const { user } = open(room)
   const own = await screen.findByRole('button', { name: /调用详情/ })
+  await screen.findByText('第 1 轮')
+  expect(screen.queryByText('未请求的思考正文')).toBeNull()
+  expect(requests.mock.calls).toEqual([[undefined]])
   expect(get).not.toHaveBeenCalled()
   await user.click(own)
   await screen.findByText('已核对资料')

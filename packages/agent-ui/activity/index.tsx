@@ -1,13 +1,13 @@
-import { useId, useState, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
 import type { Message } from '../../contracts'
 import type { ActivityPreferences, RunInsights, ToolInsight } from '../../contracts/agent'
 import { Button } from '../../ui/controls'
 import { ArrowUpRight, ChevronRight, Sparkles, Workflow } from '../../ui/icons'
 import { getLocale, t } from '../../ui/i18n'
-import { count, duration } from '../format'
+import { count } from '../format'
 import { isQueued, streamingStatus } from '../tools'
-import { Process, ToolCalls, toolName } from './details'
+import { Process, readRound, ToolCalls, toolName } from './details'
 import './activity.css'
 
 type Props = {
@@ -17,7 +17,7 @@ type Props = {
   openContext?: () => void
 }
 
-function Fold({ label, expanded, live, icon, title, placeholder, detail, children }: {
+function Fold({ label, expanded, live, icon, title, placeholder, detail, preview, children }: {
   label: string
   expanded: boolean
   live: boolean
@@ -25,22 +25,36 @@ function Fold({ label, expanded, live, icon, title, placeholder, detail, childre
   title: string
   placeholder?: string
   detail?: ReactNode
+  preview?: string
   children: ReactNode
 }) {
   const description = useId()
-  const [open, setOpen] = useState(expanded)
+  const [choice, setChoice] = useState<boolean>()
+  const open = choice ?? expanded
+  const panel = useRef<HTMLDivElement>(null)
+  const follow = useRef(true)
+  useLayoutEffect(() => {
+    const node = panel.current
+    if (open && preview && follow.current && node) node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight)
+  }, [open, preview])
   if (placeholder) return <span>{placeholder}</span>
   return (
-    <Collapsible open={open} onOpenChange={setOpen}>
+    <Collapsible open={open} onOpenChange={next => { follow.current = true; setChoice(next) }}>
       <CollapsibleTrigger aria-label={label} aria-describedby={description} data-live={live || undefined}>
         {live ? <span className="vb-activity-dots" aria-hidden="true"><span /></span> : icon}
         <span className="vb-activity-heading" id={description}>
           <span aria-live="polite"><span key={title} className="vb-activity-phase">{title}</span></span>
           {detail}
+          {!open && choice == null && preview && (
+            <span className="vb-activity-preview"><bdi>{preview.slice(-240)}</bdi></span>
+          )}
         </span>
         <ChevronRight className="vb-activity-chevron" size={14} aria-hidden="true" />
       </CollapsibleTrigger>
-      <CollapsiblePanel>{children}</CollapsiblePanel>
+      <CollapsiblePanel className="vb-activity-panel" ref={panel} onScroll={event => {
+        const node = event.currentTarget
+        follow.current = node.scrollHeight - node.clientHeight - node.scrollTop <= 18
+      }}>{children}</CollapsiblePanel>
     </Collapsible>
   )
 }
@@ -108,9 +122,9 @@ export default function Activity({ message, run, preferences, openContext }: Pro
 
   const phase = stage(message, run, steps)
   const live = phase !== 'done' && phase !== 'failed' && phase !== 'stopped'
-  const rounds = run?.rounds ?? []
-  const measured = rounds.flatMap(round => round.thinkingMs == null ? [] : [round.thinkingMs])
-  const thinkingTime = measured.reduce((sum, value) => sum + value, 0)
+  const rounds = thinking === 'hidden' ? [] : (run?.rounds ?? []).map(readRound).sort((a, b) => a.round.index - b.round.index)
+  const last = rounds.at(-1)
+  const preview = live && last?.round.status === 'running' ? last.text : undefined
   const title = {
     queued: streamingStatus(message),
     waiting: t('正在处理', 'Working'),
@@ -120,7 +134,8 @@ export default function Activity({ message, run, preferences, openContext }: Pro
     writing: t('正在回复', 'Writing'),
     stopped: t('已停止', 'Stopped'),
     failed: t('回复失败', 'Reply failed'),
-    done: rounds.some(round => round.publicSummary?.trim()) ? t('思考摘要', 'Thinking summary') : t('处理过程', 'Process'),
+    done: rounds.some(item => item.text) ? t('思考内容', 'Thinking content')
+      : rounds.some(item => item.summary) ? t('思考摘要', 'Thinking summary') : t('处理过程', 'Process'),
   }[phase]
   const active = live && steps.find(step => step.status === 'running')
   const failed = steps.filter(step => step.status === 'failed').length
@@ -132,10 +147,10 @@ export default function Activity({ message, run, preferences, openContext }: Pro
       {thinking !== 'hidden' && (
         <Fold key={'thinking:' + thinking} expanded={thinking === 'open'} live={live && !active}
           placeholder={!run && !steps.length && !live ? empty : undefined}
-          label={t('思考摘要与处理过程', 'Thinking summary and process') + suffix}
-          icon={<Sparkles size={16} aria-hidden="true" />} title={title}
-          detail={!!measured.length && <span>{t('思考 ', 'Reasoning ') + duration(thinkingTime)}</span>}>
-          <Process run={run} tools={steps} live={live} stopped={phase === 'stopped'} />
+          label={t('思考内容与处理过程', 'Thinking content and process') + suffix}
+          icon={<Sparkles size={16} aria-hidden="true" />} title={title} preview={preview}
+          detail={rounds.length > 1 && <span>{count(rounds.length) + t(' 轮', ' rounds')}</span>}>
+          <Process run={run} rounds={rounds} suffix={suffix} tools={steps} live={live} stopped={phase === 'stopped'} />
         </Fold>
       )}
       {!!steps.length && (

@@ -51,7 +51,7 @@ test('UI SDK exposes unique controls and can operate the two disclosures and con
   render(<Activity message={message} run={run} preferences={preferences} openContext={inspect} />)
   const controls = agent.snapshot().filter(item => !item.offPage && !['more', 'closed'].includes(item.component))
   for (const entry of controls) expect(entry.label, entry.component).toBeTruthy()
-  const labels = ['思考摘要与处理过程 · 消息 4', '工具调用 · 消息 4', '上下文 约 20% · 消息 4']
+  const labels = ['思考内容与处理过程 · 消息 4', '工具调用 · 消息 4', '上下文 约 20% · 消息 4']
   expect(controls.map(entry => entry.label)).toEqual(expect.arrayContaining(labels))
   const result = await agent.act({ steps: [
     { ref: labels[0], action: 'setOpen', args: [false] },
@@ -88,6 +88,78 @@ test('orders repeated calls, preserves zeros and renders only approved public da
   expect(tools[1].textContent).toContain('请求 0 B')
 })
 
+test('shows verbatim thinking before metrics, labels summary-only rounds and lets readers fold each round', async () => {
+  const text = '  先核对日期。\n\n<img src="private">  ' + '行程'.repeat(3000)
+  const record = { ...run, rounds: [
+    { ...round, index: 2, thinkingText: ' ', publicSummary: '确认了目的地。' },
+    { ...round, thinkingText: text, thinkingTruncated: true, publicSummary: '重复摘要' },
+  ] }
+  const page = render(<Activity message={message} run={record} preferences={preferences} />)
+  const list = screen.getByRole('list', { name: '模型请求顺序' })
+  const [first, second] = within(list).getAllByRole('listitem')
+  expect(first.textContent).toContain(text)
+  expect(first.querySelector('img')).toBeNull()
+  expect(first.textContent).not.toContain('重复摘要')
+  expect(first.textContent!.indexOf(text)).toBeLessThan(first.textContent!.indexOf('用时'))
+  expect(within(first).getByText('思考内容已截断。')).toBeTruthy()
+  expect(within(second).getByText('模型公开摘要')).toBeTruthy()
+  expect(second.textContent).toContain('确认了目的地。')
+  const result = await agent.act({ steps: [{ ref: '第 1 轮思考内容 · 消息 4', action: 'setOpen', args: [false] }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  expect(first.textContent).not.toContain(text)
+  expect(second.textContent).toContain('确认了目的地。')
+  page.rerender(<Activity message={message} run={record} preferences={{ ...preferences, thinking: 'hidden' }} />)
+  expect(page.container.textContent).not.toMatch(/核对日期|目的地|重复摘要/)
+})
+
+test('distinguishes protected, timing-only and empty rounds without exposing withheld fields', () => {
+  setLocale('en')
+  const record = { ...run, rounds: [
+    { ...round, thinkingWithheld: true, thinkingText: 'private-text', publicSummary: 'private-summary' },
+    { ...round, index: 2 },
+    { ...round, index: 3, thinkingMs: undefined },
+  ] }
+  const page = render(<Activity message={message} run={record} preferences={preferences} />)
+  expect(page.container.innerHTML).not.toContain('private-')
+  expect(screen.getByText('Thinking content is protected.')).toBeTruthy()
+  expect(screen.getByText('Only the thinking time was recorded.')).toBeTruthy()
+  expect(screen.getByText('No visible thinking content for this round.')).toBeTruthy()
+})
+
+test('streams a compact preview, follows new text until the reader scrolls up and respects manual collapse', async () => {
+  const user = userEvent.setup()
+  const folded = { ...preferences, thinking: 'folded', motion: false } as const
+  const streaming = { ...message, text: '', status: 'streaming' } as const
+  function renderRun(thinkingText: string, thinkingWithheld = false) {
+    const running: RunInsights = { ...run, status: 'running', tools: [], rounds: [
+      { ...round, status: 'running', thinkingActive: true, thinkingText, thinkingWithheld },
+    ] }
+    return <Activity message={streaming} preferences={folded} run={running} />
+  }
+  const page = render(renderRun('第一段'))
+  const trigger = screen.getByRole('button', { name: /思考内容与处理过程/ })
+  expect(trigger.getAttribute('aria-expanded')).toBe('false')
+  expect(screen.getByText('第一段')).toBeTruthy()
+  page.rerender(renderRun('受保护的预览', true))
+  expect(page.container.innerHTML).not.toContain('受保护的预览')
+  page.rerender(renderRun('第一段和第二段'))
+  await user.click(trigger)
+  const panel = document.getElementById(trigger.getAttribute('aria-controls')!)!
+  Object.defineProperties(panel, { scrollHeight: { value: 600 }, clientHeight: { value: 200 } })
+  page.rerender(renderRun('又一段'))
+  expect(within(panel).getByText('又一段')).toBeTruthy()
+  expect(panel.scrollTop).toBe(400)
+  panel.scrollTop = 50
+  panel.dispatchEvent(new Event('scroll'))
+  page.rerender(renderRun('继续生成'))
+  expect(panel.scrollTop).toBe(50)
+  expect(document.activeElement).toBe(trigger)
+  expect(page.container.querySelector('[data-motion]')).toBeNull()
+  await user.click(trigger)
+  page.rerender(renderRun('手动收起后'))
+  expect(screen.queryByText('手动收起后')).toBeNull()
+})
+
 test('space and enter toggle independently, with focus and scroll preserved through streaming and completion', async () => {
   const user = userEvent.setup()
   const folded = { ...preferences, thinking: 'folded', tools: 'folded' } as const
@@ -95,7 +167,7 @@ test('space and enter toggle independently, with focus and scroll preserved thro
   const running: RunInsights = { ...run, status: 'running', rounds: [{ ...round, status: 'running', thinkingActive: true }] }
   const page = render(<Activity message={streaming} preferences={folded} run={running} />)
   expect(screen.getByText('正在思考')).toBeTruthy()
-  const thinking = screen.getByRole('button', { name: /思考摘要/ })
+  const thinking = screen.getByRole('button', { name: /思考内容与处理过程/ })
   const tools = screen.getByRole('button', { name: /工具调用/ })
   await user.tab()
   expect(document.activeElement).toBe(thinking)
@@ -128,12 +200,13 @@ test('space and enter toggle independently, with focus and scroll preserved thro
   expect(screen.getByText('暂无过程记录')).toBeTruthy()
   expect(screen.queryByRole('button', { name: /工具调用/ })).toBeNull()
   page.rerender(<Activity message={{ ...message, runId: 'b' }} run={{ ...run, runId: 'b' }} preferences={folded} />)
-  expect(screen.getByRole('button', { name: /思考摘要/ }).getAttribute('aria-expanded')).toBe('false')
+  expect(screen.getByRole('button', { name: /思考内容与处理过程/ }).getAttribute('aria-expanded')).toBe('false')
 })
 
 test('applies preferences independently and falls back to public legacy fields in both languages', () => {
   const legacy = { ...run, rounds: undefined, sources: undefined, summary: 'legacy text' }
   const page = render(<Activity message={message} run={legacy} preferences={{ ...preferences, tools: 'hidden' }} />)
+  expect(screen.getByText('旧版记录未保存思考正文。')).toBeTruthy()
   expect(screen.queryByText(/legacy text|工具调用|搜索网页|思考用时|模型公开摘要/)).toBeNull()
   expect(screen.getByText('首字 ' + duration(900))).toBeTruthy()
   expect(screen.getByText('总用时 ' + duration(4100))).toBeTruthy()
@@ -153,11 +226,11 @@ test('keeps the reader’s choice if completion reaches chat before the run reco
   const user = userEvent.setup()
   const folded = { ...preferences, thinking: 'folded' } as const
   const page = render(<Activity message={{ ...message, status: 'streaming' }} preferences={folded} />)
-  await user.click(screen.getByRole('button', { name: /思考摘要/ }))
+  await user.click(screen.getByRole('button', { name: /思考内容与处理过程/ }))
   page.rerender(<Activity message={message} preferences={folded} />)
   expect(screen.getByText('暂无过程记录')).toBeTruthy()
   page.rerender(<Activity message={message} preferences={folded} run={run} />)
-  expect(screen.getByRole('button', { name: /思考摘要/ }).getAttribute('aria-expanded')).toBe('true')
+  expect(screen.getByRole('button', { name: /思考内容与处理过程/ }).getAttribute('aria-expanded')).toBe('true')
   expect(screen.getByText('核对了出发日期。')).toBeTruthy()
 })
 
