@@ -1,0 +1,144 @@
+.vb-activity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--s3);
+  margin-block-end: var(--s1);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.vb-activity [data-slot='collapsible'] { display: contents }
+.vb-activity button {
+  display: inline-flex;
+  align-items: center;
+  text-align: start;
+  max-inline-size: 100%;
+  min-block-size: var(--hit);
+  gap: var(--s1);
+  padding: var(--s1);
+  border-radius: var(--r-sm);
+  transform: none;
+  transition: none;
+}
+.vb-activity-heading,
+.vb-activity-metrics,
+.vb-activity [data-slot='timeline-title'],
+.vb-activity [data-slot='timeline-description'] {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  min-inline-size: 0;
+  gap: var(--s1) var(--s2);
+  font-size: var(--text-xs);
+}
+.vb-activity-phase { display: inline-block }
+.vb-activity-heading > span:first-child,
+.vb-activity [data-slot='timeline-title'] strong {
+  color: var(--fg);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+.vb-activity-context { font-size: var(--text-xs) }
+.vb-activity [data-open] > .vb-activity-chevron { transform: rotate(90deg) }
+.vb-activity [data-live],
+.vb-activity [data-live] .vb-activity-phase,
+.vb-activity [data-slot='timeline-marker'][data-current],
+.vb-activity [data-current] .vb-activity-state { color: var(--accent) }
+.vb-activity[data-phase='failed'] [data-slot='collapsible']:first-child .vb-activity-phase,
+.vb-activity span[data-result='failed'],
+.vb-activity [data-result='failed'] :is(.vb-activity-state, [data-slot='timeline-marker']) { color: var(--danger) }
+.vb-activity [data-result='done'] [data-slot='timeline-marker'] { color: var(--success) }
+.vb-activity [data-slot='collapsible-panel'] {
+  flex: 0 0 100%;
+  min-inline-size: 0;
+  max-block-size: min(400px, 50dvh);
+  overflow: auto;
+  padding: var(--s1) var(--s2) var(--s2) var(--s1);
+}
+.vb-activity-process {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s1);
+}
+.vb-activity-process > p { padding-inline-start: var(--s6) }
+.vb-activity [data-slot='timeline-item'] {
+  display: grid;
+  grid-template-columns: var(--s4) minmax(0, 1fr);
+  column-gap: var(--s2);
+  position: relative;
+  border-radius: var(--r-xs);
+  padding-block: var(--s1);
+  scroll-margin-block: var(--s1);
+}
+.vb-activity [data-slot='timeline-marker'] {
+  display: grid;
+  place-items: center;
+  block-size: 1.55em;
+}
+.vb-activity [data-slot='timeline-item']:not(:last-child) [data-slot='timeline-connector'] {
+  position: absolute;
+  inset-inline-start: var(--s2);
+  inset-block: calc(var(--s1) + 1.55em) calc(-1 * var(--s1));
+  border-inline-start: 1px solid var(--line);
+}
+.vb-activity [data-slot='timeline-description'] { grid-column: 2 }
+.vb-activity [data-slot='timeline-description'] p { flex-basis: 100% }
+.vb-activity-summary bdi {
+  white-space: pre-wrap;
+  font-size: var(--text-sm);
+  color: var(--fg);
+}
+.vb-activity-dots {
+  display: flex;
+  justify-content: space-between;
+  flex: 0 0 var(--s4);
+}
+.vb-activity-dots::before,
+.vb-activity-dots::after,
+.vb-activity-dots > span {
+  content: '';
+  inline-size: var(--s1);
+  block-size: var(--s1);
+  border-radius: 50%;
+  background: currentColor;
+}
+@media (hover: hover) {
+  .vb-activity button:hover { background: var(--wash); color: var(--fg) }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .vb-activity[data-motion] button { transition: background-color var(--fast) var(--ease) }
+  .vb-activity[data-motion] .vb-activity-chevron { transition: transform var(--normal) var(--ease) }
+  /* The chat follows content resizes. Reveal at the final height to keep its scroll anchor steady. */
+  .vb-activity[data-motion] [data-slot='collapsible-panel'] {
+    transition: opacity var(--fast) var(--ease-out), translate var(--normal) var(--ease);
+  }
+  .vb-activity[data-motion] [data-slot='collapsible-panel']:is([data-starting-style], [data-ending-style]) {
+    opacity: 0;
+    translate: 0 -3px;
+  }
+  .vb-activity[data-motion] [data-live] .vb-activity-phase,
+  .vb-activity[data-motion] [data-slot='timeline-item'][data-current] {
+    animation: vb-activity-arrive var(--normal) var(--ease);
+  }
+  .vb-activity[data-motion] [data-current][data-slot='timeline-marker'] svg {
+    animation: vb-activity-spin 1.2s linear infinite;
+  }
+  .vb-activity[data-motion] .vb-activity-dots::before,
+  .vb-activity[data-motion] .vb-activity-dots::after,
+  .vb-activity[data-motion] .vb-activity-dots > span {
+    animation: vb-activity-wait 1.4s var(--ease-in-out) infinite;
+  }
+  .vb-activity[data-motion] .vb-activity-dots > span { animation-delay: 120ms }
+  .vb-activity[data-motion] .vb-activity-dots::after { animation-delay: 240ms }
+  @keyframes vb-activity-arrive {
+    from { opacity: 0; translate: 0 3px }
+  }
+  @keyframes vb-activity-spin { to { transform: rotate(360deg) } }
+  @keyframes vb-activity-wait {
+    0%, 50%, 100% { opacity: .5 }
+    25% { opacity: 1; translate: 0 -3px }
+  }
+}
