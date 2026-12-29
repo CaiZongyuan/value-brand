@@ -99,6 +99,19 @@ M3 已有独立 Server、统一登录、群聊与增量同步、服务端助手�
 
 ## 集成与试用记录
 
+### 首轮集成结果
+
+候选版本 `0.4.0-beta.1`，提交 [d1c7434](https://github.com/CaiZongyuan/value-brand/commit/d1c7434733f6a83e971a89d448132aa12a6bed63)。服务端与 Web 已预发布。客户端使用测试身份完成 Windows x64、macOS 双架构、Linux x64 和 Android 的构建与合并校验。正式客户端发行仍需签名配置及连续两版升级实测。[服务端预发布](https://github.com/CaiZongyuan/value-brand/releases/tag/server-v0.4.0-beta.1) · [客户端演练](https://github.com/CaiZongyuan/value-brand/actions/runs/52484614092) · [CI](https://github.com/CaiZongyuan/value-brand/actions/runs/52484555689)
+
+- **部署**　用隔离实例验证首启、同版本更新、并发拒绝、通道校验、损坏备份、迁移失败自动恢复和手动回滚。实际匿名拉取 GHCR 的 `beta` 镜像，核对版本、源码提交与摘要。用 Bash 安装并更新后，复验生产登录、WebSocket、原消息、附件和待办。[镜像发布与演练](https://github.com/CaiZongyuan/value-brand/actions/runs/52489816091) · [自部署指南](self-hosting.md)
+- **个人使用**　用本机模拟上游验证 OpenAI 兼容和 Anthropic 多轮对话、停止、重定向拒绝、账号隔离与重连。供应商需允许客户端来源。语音识别与朗读取决于本机引擎和语言包，已用模拟接口验证。真实手机麦克风、系统语音能力及现场扫码仍待实机验收。
+- **附件**　RustFS 1.1.0 的 Windows 和 Linux 隔离实例验证了迁移、授权、分段读取和删除。使用真实 Cloudflare R2 私有桶，通过应用 S3 适配器验证写入、元数据、整件与 Range 字节一致。匿名请求被拒绝，删除后读取返回 404。测试桶与限权令牌已清理。New API 固定版配模拟上游通过两种协议的 PNG、PDF 转发、额度与结算测试。
+- **资源**　Linux amd64 官方 RustFS 1.1.0 二进制，单机单盘，关闭控制台，容器限制 4 核。空闲 15.4 秒取 6 次工作集平均 43 MiB。4 路并发完成 32 个 1 MiB 对象的上传、HEAD、Range、全量读取和删除，容器内存峰值 83 MiB。本站点的 44 个 JS、CSS 和 WASM 文件合计 2,178,266 字节，预压缩后 Brotli 为 635,107 字节，gzip 为 682,842 字节。逐件解压核对，通过 Hono 验证内容协商和缓存头。
+- **投票**　用现有通知表对比集中写入。模拟 100 人各投一票时，逐票通知每人产生 10,000 条变更，单批通知为 100 条。选择宿主渲染声明式投票、服务端逐票事务落库、持久化下一次刷新时间并在 180 毫秒内合并提示。页面按个人权限补拉。通用脚本插件与文档协同编辑留待后续场景评估。
+- **多人验证**　用集成版本 `0b30127`、21 个独立测试账号、真实 Centrifugo 容器和 Hono 进程内请求，20 名投票人各重发一次。40 次提交得到 20 票，所有连接收到提示并补拉出 `7 / 7 / 6`，模型调用为零。该轮从整批开始到各客户端读取汇总的 P95 为 557 毫秒。此数据只覆盖本机接口和同步，不含公网传输和实际屏幕绘制。最终提交复跑[投票流程](../tests/polls.jsonl)、[权限及重启回归](../modules/community/tests/polls.test.ts)和[界面用例](../modules/community/tests/polls.test.tsx)。
+
+### 后续复验
+
 按[开发批次和交付约定](development-plan.md#pm-和子代理怎样协作)执行。PM 先确定基线、共享接口、迁移顺序和各批写入范围。每批记录集成提交、可运行产物、实际检查、失败与待验项。验收对照 [P8](PRODUCT.md#p8-模板与版本范围) 和 [P9](PRODUCT.md#p9-验收时还要试什么)。接口使用 Hono CLI，群聊改动运行[群聊回归](group-chat.md)，界面覆盖 Web、Windows 和 Android 的窄屏、双语与主题切换。
 
 **部署测量基线**　`0baff11` 在 Docker Desktop 的 Linux x64 容器上，每组约 31 秒、6 次内存采样。基础空闲平均 118 MiB，启用 New API 后空闲 226 MiB、轻载 254 MiB。轻载使用两个账号的 20 条连接、24 条私聊消息和 12 次模拟上游回复。统计只含 App、Centrifugo 和启用的 New API 容器。

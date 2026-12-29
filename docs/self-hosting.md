@@ -4,6 +4,8 @@
 
 ## 首次安装
 
+首次试用可以直接下载 [Vivian Server 0.4.0-beta.1 部署包](https://github.com/CaiZongyuan/value-brand/releases/tag/server-v0.4.0-beta.1)，核对页面上的 SHA-256，解压后进入 `vivian-server` 目录。运行 `bash deploy/vivian.sh install v0.4.0-beta.1`，后续使用 `bash deploy/vivian.sh update`。脚本默认使用本地文件存储。私有 RustFS 和 Cloudflare R2 配置见[附件存储](../packages/files/README.md#附件存储)。
+
 将域名指向主机，给 HTTPS 反向代理开放 80、443。选一个已在 GHCR 发布的版本，用运行服务的同一账号执行以下命令。示例选用 beta 通道。
 
 ~~~bash
