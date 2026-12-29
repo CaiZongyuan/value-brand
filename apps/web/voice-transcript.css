@@ -1,0 +1,23 @@
+.vb-voice-transcript {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s2);
+  margin-block-start: var(--s3);
+  color: var(--fg);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.vb-voice-transcript [data-slot='button'] {
+  justify-self: start;
+  max-width: 100%;
+  white-space: normal;
+  color: var(--accent);
+}
+.vb-voice-transcript p {
+  white-space: pre-wrap;
+  user-select: text;
+}
+.vb-voice-transcript [role='status'] {
+  font-size: var(--text-sm);
+  color: var(--muted);
+}

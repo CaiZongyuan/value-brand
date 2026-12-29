@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState, type Ref } from 'react'
 import Markdown from 'react-markdown'
 import gfm from 'remark-gfm'
 import { Button, IconButton } from '../../packages/ui/controls'
@@ -12,6 +12,7 @@ import { HttpError, type createClient } from '../../packages/client-runtime'
 import { saveAttachment } from '../mobile/bridge'
 import { readAttachment } from './attachmentCache'
 import { MessageAttachment } from './MessageAttachment'
+import { ReadAloud } from './ReadAloud'
 import { Bloom } from './ui'
 
 const Activity = lazy(() => import('../../packages/agent-ui/activity'))
@@ -88,7 +89,8 @@ function useStreamText(text: string, streaming: boolean) {
   return streaming && text.startsWith(visible) ? visible : text
 }
 
-const Answer = memo(function Answer({ text, streaming, download, downloadLabel }: {
+const Answer = memo(function Answer({ ref, text, streaming, download, downloadLabel }: {
+  ref: Ref<HTMLDivElement>
   text: string
   streaming: boolean
   download: (url: string, name: string) => Promise<void>
@@ -96,7 +98,7 @@ const Answer = memo(function Answer({ text, streaming, download, downloadLabel }
 }) {
   const visible = useStreamText(text, streaming)
   return (
-    <div className="vb-md" aria-live="polite" aria-busy={streaming} aria-atomic="true">
+    <div ref={ref} className="vb-md" aria-live="polite" aria-busy={streaming} aria-atomic="true">
       <Markdown remarkPlugins={[gfm]} components={{
         img: ({ alt }) => <span>{alt}</span>,
         a: ({ href, children }) => {
@@ -134,6 +136,7 @@ export function ChatMessage({ message, quote, userId, names, group, client, atta
   const canControl = agent && message.runId && (!group || quote?.sender.id === userId)
   const queued = isQueued(message)
   const liveProcess = streaming && inspect && display && display.thinking !== 'hidden' && !queued
+  const answer = useRef<HTMLDivElement>(null)
   const downloads = useRef<AbortController>(null)
   useEffect(() => () => {
     downloads.current?.abort()
@@ -198,7 +201,7 @@ export function ChatMessage({ message, quote, userId, names, group, client, atta
             <Activity message={message} run={activity} preferences={display} openContext={openContext} />
           </Suspense>
         ) : display?.tools !== 'hidden' && !!message.toolSteps?.length && <ToolProgress steps={message.toolSteps} />}
-        {agent && !queued && <Answer text={message.status === 'failed' ? localizeError(message.text) : message.text}
+        {agent && !queued && <Answer ref={answer} text={message.status === 'failed' ? localizeError(message.text) : message.text}
           streaming={streaming && display?.motion !== false} download={download} downloadLabel={t('下载', 'Download')} />}
         {!agent && <span className="vb-plain">{message.text}</span>}
       </div>
@@ -224,6 +227,10 @@ export function ChatMessage({ message, quote, userId, names, group, client, atta
               <IconButton aria-label={t('复制', 'Copy')} onClick={copy}>
                 {copied ? <Check size={16} /> : <Copy size={16} />}
               </IconButton>
+            )}
+            {agent && message.status === 'sent' && !!message.text.trim() && (
+              <ReadAloud key={JSON.stringify([attachmentScope, message.conversationId, message.id, message.version])}
+                answer={answer} text={message.text} seq={message.seq} toast={toast} />
             )}
             <IconButton aria-label={t('引用回复', 'Reply')} disabled={!onReply} onClick={() => onReply?.(message.id)}>
               <Reply size={16} />
