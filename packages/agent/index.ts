@@ -96,8 +96,8 @@ export function createAgent(services: Services, app?: import('../contracts/serve
     usage.model = model.provider + '/' + model.id
     const prompt = preparePrompt(services, run, model, insight.readAttachment)
     const { history, input, binding, material, calendarRequest, instructions } = prompt
-    const record: Insight['tool'] = (taskId, step) => {
-      insight.tool(taskId, step)
+    const record: Insight['tool'] = (taskId, step, measurements, round) => {
+      insight.tool(taskId, step, measurements, round)
       services.chat.recordToolStep?.(run, taskId, step)
     }
     const journal = run.execution && deviceJournal(services.db, run.id, binding, material)

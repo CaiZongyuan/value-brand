@@ -12,6 +12,7 @@ import { type AppEnv, type Run, type Services, type ToolSpec, UserError } from '
 import { createNotify, mountRealtime } from '../auth/sync.ts'
 import { fixture as messaging } from '../messaging/tests/fixture.ts'
 import { createAgent } from './index.ts'
+import { publicRun } from './insights.ts'
 
 const user: User = { id: 'u', role: 'admin', name: '小夏', email: 'u@example.com' }
 const source: Message = {
@@ -92,6 +93,11 @@ function invocation(name: string, args: object, content?: string) {
 }
 function payload(index = 0) {
   return JSON.parse(String(request.mock.calls[index][1]?.body))
+}
+
+function stored(id: string) {
+  const row = fixture.services.db.prepare('SELECT progress,startedAt FROM agent_runs WHERE runId=?').get(id)!
+  return { json: String(row.progress), startedAt: Number(row.startedAt) }
 }
 
 it('checks a claimed calendar proposal before displaying it and repairs it once', async () => {
@@ -307,6 +313,10 @@ it('resumes the interrupted model turn on shutdown without repeating a committed
   expect(payload(2).messages.at(-1).content).toContain('活动：茶会')
   expect(search.execute).toHaveBeenCalledOnce()
   expect(observe).toHaveBeenCalledOnce()
+  const { json, startedAt } = stored(run.id)
+  const info = publicRun(json, startedAt, true)
+  expect(info.tools).toMatchObject([{ name: 'search', round: 1 }])
+  expect(info.rounds?.map(round => round.status)).toEqual(['done', 'stopped', 'done'])
 })
 
 it('streams Anthropic messages with a custom alias and the empty template', async () => {
@@ -389,6 +399,45 @@ function metered(delta: object = { content: '私人答案' }, finish_reason = 's
     prompt_tokens_details: { cached_tokens: 6 }, completion_tokens_details: { reasoning_tokens: 3 } }
   return new Response(chunk(delta, finish_reason) + 'data: ' + JSON.stringify({ choices: [], usage }) + '\n\ndata: [DONE]\n\n', { headers })
 }
+
+function openAIResponse(summary: object[]) {
+  const reasoning = { type: 'reasoning', id: 'r', summary, encrypted_content: 'private-signature',
+    content: [{ type: 'reasoning_text', text: 'private-fallback' }] }
+  const message = { type: 'message', role: 'assistant', id: 'm', content: [{ type: 'output_text', text: '已完成' }] }
+  const events = [
+    { type: 'response.output_item.added', item: { type: 'reasoning', id: 'r' }, output_index: 0 },
+    { type: 'response.reasoning_summary_text.delta', output_index: 0, delta: 'private-delta' },
+    { type: 'response.output_item.done', item: reasoning, output_index: 0 },
+    { type: 'response.output_item.done', item: message, output_index: 1 },
+    { type: 'response.completed', response: { status: 'completed', output: [reasoning, message], usage: {
+      input_tokens: 18, output_tokens: 6, total_tokens: 24,
+      input_tokens_details: { cached_tokens: 4, cache_write_tokens: 2 }, output_tokens_details: { reasoning_tokens: 3 },
+    } } },
+  ]
+  return new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''), { headers })
+}
+
+it('allows only bounded Responses summary_text for a personal chat, never private deltas, fallbacks or signatures', async () => {
+  vi.stubEnv('MODEL_ID', 'responses')
+  vi.stubEnv('MODEL_CATALOG', JSON.stringify([{ id: 'responses', api: 'openai-responses', levels: ['low'] }]))
+  const agent = await restart()
+  const summary = [{ type: 'summary_text', text: '核对公开来源。'.repeat(120) }, { type: 'reasoning_text', text: 'private-part' }]
+  for (const [id, parts, group] of [
+    ['safe', summary, false], ['hidden', [], false], ['group', summary, true],
+    ['credential', [{ type: 'summary_text', text: 'Bearer private-secret' }], false],
+    ['prompt', [{ type: 'summary_text', text: '偏好标记' }], false],
+  ] as const) {
+    request.mockResolvedValueOnce(openAIResponse([...parts]))
+    expect(await agent.respond({ ...run, id, scope: group ? 'group' : 'private' }, fixture.onText, signal)).toBe('已完成')
+    const { json, startedAt } = stored(id)
+    const info = publicRun(json, startedAt, true)
+    expect(info.rounds).toMatchObject([{ status: 'done', thinkingMs: expect.any(Number), thinkingActive: false,
+      inputTokens: 18, outputTokens: 6, reasoningTokens: 3, cacheReadTokens: 4, cacheWriteTokens: 2,
+      firstTokenMs: expect.any(Number) }])
+    expect(info.rounds![0].publicSummary).toEqual(id === 'safe' ? summary[0].text.slice(0, 480) : undefined)
+    expect(json).not.toMatch(/private-|encrypted_content|thinkingSignature|标记/)
+  }
+})
 
 async function api(mode: 'direct' | 'new-api' = 'direct', openGateway?: OpenGateway) {
   await fixture.agent.close()
@@ -531,6 +580,57 @@ it('tracks safe tool timings live and halts a second model call when the assignm
   expect(await host.insight('tool')).toMatchObject({ status: 'failed', errorCode: 'model_not_allowed',
     tools: [{ name: 'search', status: 'failed', durationMs: expect.any(Number) }] })
   expect(request).toHaveBeenCalledOnce()
+})
+
+it('exposes source counts, measured web results and public hostnames without queries or attachment names', async () => {
+  const host = await api()
+  const web = tool('web_search')
+  const output = JSON.stringify({ results: [
+    { url: 'https://docs.example.org/私人查询?k=private-id', snippet: '私人答案' },
+    { url: 'https://docs.example.org/2' }, { url: 'https://news.example.com/#secret' },
+    { url: 'http://127.0.0.1/' }, { url: 'https://user:password@private.example.org' },
+  ] })
+  web.execute = async () => output
+  fixture.community.mockReturnValue({ instructions: '', tools: [web] })
+  const job = personal('search')
+  job.history = [{ ...source, id: 'old', seq: 1, text: '私人查询' }]
+  job.source.attachments = [{ id: 'file', name: 'private-notes.pdf', mime: 'application/pdf', size: 1 }]
+  job.historyExcluded = 4
+  job.personalSources = { goalCount: 2, skillCount: 1, memoryCount: 0 }
+  job.contextPolicy = { version: 1, memoryEnabled: false, historyLimit: 6, afterSeq: 0 }
+  request.mockResolvedValueOnce(invocation(web.name, { name: '私人查询' })).mockResolvedValueOnce(metered())
+  await host.ask(job)
+  const info = await host.insight(job.id)
+  expect(info.sources).toEqual({ historyMessages: 1, historyExcluded: 4, attachments: 1, toolCount: payload().tools.length,
+    goalCount: 2, skillCount: 1, memoryCount: 0, memoryEnabled: false })
+  expect(info.tools).toMatchObject([{ name: 'web_search', round: 1, resultCount: 5, outputBytes: Buffer.byteLength(output),
+    domains: ['docs.example.org', 'news.example.com'] }])
+  expect(stored(job.id).json).not.toMatch(/private-|私人|https?:|127\.0|secret|password|\.pdf/)
+})
+
+it('allowlists nested fields on old and new run records and omits only items from batch reads', async () => {
+  const host = await api()
+  request.mockResolvedValueOnce(metered())
+  await host.ask(personal('legacy'))
+  const { json, startedAt } = stored('legacy')
+  const data = JSON.parse(json)
+  data.steps = { 5: { name: 'search', status: 'done', startedAt: startedAt + 12, durationMs: 3, raw: 'private-input' } }
+  data.internal = 'private-extra'
+  data.sources.instructions = 'private-prompt'
+  data.context.raw = 'private-context'
+  data.rounds[0].thinking = 'private-thinking'
+  data.rounds[0].publicSummary = 'private-unverified'
+  data.rounds[0].items[0].text = 'private-text'
+  for (const details of [true, false]) {
+    const info = publicRun(JSON.stringify(data), startedAt, details)
+    expect(JSON.stringify(info)).not.toMatch(/private-|callId|startedAt|thinkingSince/)
+    expect(Object.hasOwn(info.rounds![0], 'items')).toBe(details)
+  }
+  delete data.sources
+  delete data.rounds
+  delete data.runtime
+  fixture.services.db.prepare('UPDATE agent_runs SET progress=? WHERE runId=?').run(JSON.stringify(data), 'legacy')
+  expect((await host.insight('legacy')).tools).toEqual([{ name: 'search', status: 'done', offsetMs: 12, durationMs: 3 }])
 })
 
 it('separates public assistants, operations and personal group delegations from the owner of a mentioned agent', async () => {
@@ -681,8 +781,27 @@ it('settles all rounds once, records only public events and applies a preference
   await Promise.all([host.ask(input), host.ask(input)])
   expect(request).toHaveBeenCalledTimes(2)
   expect(payload(1)).toMatchObject({ model: 'fast' })
-  expect(await host.insight(input.id)).toMatchObject({ model: 'fast', reasoning: 'off', totalTokens: 60,
-    tools: [{ name: 'search', status: 'done', durationMs: expect.any(Number) }] })
+  const info = await host.insight(input.id)
+  expect(info).toMatchObject({ model: 'fast', reasoning: 'off', totalTokens: 60,
+    rounds: [
+      { index: 1, status: 'done', inputTokens: 21, outputTokens: 9, cacheReadTokens: 6, reasoningTokens: 3 },
+      { index: 2, status: 'done', inputTokens: 21, outputTokens: 9, firstTokenMs: expect.any(Number) },
+    ],
+    tools: [{ name: 'search', status: 'done', durationMs: expect.any(Number), round: 1,
+      inputBytes: Buffer.byteLength(JSON.stringify({ name: '私人查询' })), outputBytes: Buffer.byteLength('私人查询') }] })
+  const [first, second] = info.rounds!
+  expect(first.firstTokenMs).toBeUndefined()
+  expect(first.costUsd).toBeUndefined()
+  expect(info.firstTokenMs).toBe(second.offsetMs + second.firstTokenMs!)
+  expect(info.tools[0].offsetMs).toBeGreaterThanOrEqual(first.offsetMs + first.durationMs)
+  expect(second.offsetMs).toBeGreaterThanOrEqual(info.tools[0].offsetMs! + info.tools[0].durationMs!)
+  expect(info.context).toEqual(second.context)
+  expect(second.context.tools).toBeGreaterThan(first.context.tools)
+  expect(second.items?.slice(-3)).toMatchObject([{ kind: 'input' }, { kind: 'assistant' }, { kind: 'toolResult', name: 'search' }])
+  expect(first.toolNames).toContain('search')
+  expect(second.items?.reduce((sum, item) => sum + item.tokens, 0)).toBe(Object.values(info.context).reduce((a, b) => a + b))
+  const { json, startedAt } = stored(input.id)
+  expect(publicRun(json, startedAt, false)).toEqual({ ...info, rounds: info.rounds!.map(({ items, ...round }) => round) })
   await host.ask(personal('next'))
   expect(payload(2)).toMatchObject({ model: 'reason', reasoning_effort: 'low' })
   expect(await host.send(member, settingsPath)).toMatchObject({ usedTokens: 90 })
@@ -702,10 +821,42 @@ it('releases an explicit refusal and never records unknown streaming usage as ze
   request.mockResolvedValueOnce(new Response('private-secret', { status: 401 }))
     .mockResolvedValueOnce(response('私人答案'))
   await expect(host.ask(personal('denied'))).rejects.toMatchObject({ status: 502 })
+  expect((await host.insight('denied')).rounds).toMatchObject([{ status: 'failed', inputTokens: null, outputTokens: null }])
   expect(await host.ask(personal('unreported'))).toBe('私人答案')
-  expect(await host.insight('unreported')).toMatchObject({ status: 'succeeded', totalTokens: null, errorCode: 'settlement_unknown' })
+  expect(await host.insight('unreported')).toMatchObject({ status: 'succeeded', totalTokens: null, errorCode: 'settlement_unknown',
+    rounds: [{ status: 'done', inputTokens: null, outputTokens: null }] })
   await expect(host.ask(personal('overspend'))).rejects.toMatchObject({ code: 'quota_exhausted' })
   expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('reports the provider billed price independently of the quota token counts', async () => {
+  vi.stubEnv('MODEL_BASE_URL', 'https://openrouter.ai/api/v1')
+  const host = await api()
+  const usage = { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15, cost: 0.00125, is_byok: false }
+  request.mockResolvedValueOnce(new Response(chunk({ content: '完成' }, 'stop') +
+    'data: ' + JSON.stringify({ choices: [], usage }) + '\n\ndata: [DONE]\n\n', { headers }))
+  await host.ask(personal('price'))
+  expect(await host.insight('price')).toMatchObject({ totalTokens: 15, rounds: [{ costUsd: usage.cost }] })
+})
+
+it('closes the active reasoning interval when the user stops the model', async () => {
+  const host = await api()
+  const abort = new AbortController()
+  request.mockImplementationOnce(async (_, init) => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(Buffer.from(chunk({ reasoning_content: '隐藏思考' })))
+      init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason))
+    },
+  }), { headers }))
+  const pending = expect(host.ask(personal('stop-thinking'), abort.signal)).rejects.toMatchObject({ name: 'AbortError' })
+  await expect.poll(async () => (await host.insight('stop-thinking')).rounds?.[0]?.thinkingActive).toBe(true)
+  abort.abort()
+  await pending
+  const info = await host.insight('stop-thinking')
+  expect(info).toMatchObject({ status: 'stopped', firstTokenMs: null, rounds: [
+    { status: 'stopped', thinkingActive: false, thinkingMs: expect.any(Number), inputTokens: null, outputTokens: null },
+  ] })
+  expect(stored('stop-thinking').json).not.toMatch(/隐藏思考|thinkingSince|publicSummary/)
 })
 
 function deviceRun(id: string): Run {
@@ -792,12 +943,20 @@ it('accepts only issued calls, authenticated rounds and the authoritative server
     { name: 'search', status: 'running' }, { name: 'folder_read', status: 'running' },
     { name: 'search', status: 'done' }, { name: 'folder_read', status: 'done' },
   ])
-  expect(await host.insight(job.id)).toMatchObject({ status: 'succeeded', totalTokens: 60,
-    tools: [{ name: 'search', status: 'done' }, { name: 'folder_read', status: 'done' }] })
+  const info = await host.insight(job.id)
+  expect(info).toMatchObject({ status: 'succeeded', totalTokens: 60,
+    sources: { historyMessages: 1, toolCount: 4 },
+    rounds: [{ index: 1, status: 'done', thinkingActive: false, thinkingMs: expect.any(Number), reasoningTokens: 3 },
+      { index: 2, status: 'done', inputTokens: 21, outputTokens: 9 }],
+    tools: [{ name: 'search', status: 'done', round: 1 }, { name: 'folder_read', status: 'done', round: 1,
+      inputBytes: Buffer.byteLength(JSON.stringify({ path: 'notes/today.txt' })), outputBytes: Buffer.byteLength('已分享的内容') }] })
+  expect(info.rounds![1].items?.slice(-2)).toMatchObject([{ kind: 'toolResult', name: 'search' }, { kind: 'toolResult', name: 'folder_read' }])
+  expect(stored(job.id).json).not.toMatch(/已分享的内容|notes|today.txt|伪造|隐藏思考|publicSummary|标记/)
   expect(report).toHaveBeenCalledWith(expect.objectContaining({ status: 'succeeded', totalTokens: 60, model: 'openai/reason' }))
   expect(JSON.stringify(fixture.services.db.prepare('SELECT * FROM agent_device_steps').all())).not.toMatch(/隐藏思考|secret|标记|伪造/)
   const reopened = await api('new-api', () => remote)
   await expect(reopened.ask(job)).resolves.toBe('查询中\n\n私人答案')
+  expect(await reopened.insight(job.id)).toEqual(info)
   await expect(reopened.ask({ ...job, execution: undefined })).rejects.toMatchObject({ status: 409 })
   expect(fixture.observe).toHaveBeenCalledOnce()
   expect(request).toHaveBeenCalledTimes(2)
@@ -840,7 +999,9 @@ it('replays stored approvals and tool results after shutdown and hands off only 
   expect(payload(2).messages.at(-1)).toMatchObject({ content: '活动：音乐' })
   expect(fixture.search.execute).toHaveBeenCalledTimes(2)
   expect(request).toHaveBeenCalledTimes(3)
-  expect(await reopened.insight(job.id)).toMatchObject({ status: 'succeeded', totalTokens: 90 })
+  expect(await reopened.insight(job.id)).toMatchObject({ status: 'succeeded', runtime: 'handoff', totalTokens: 90,
+    rounds: [{ index: 1 }, { index: 2 }, { index: 3 }],
+    tools: [{ name: 'device_time', round: 1 }, { name: 'search', round: 1 }, { name: 'search', round: 2 }] })
 })
 
 it('fences late RPCs during takeover and waits for a running service tool to commit', async () => {
@@ -1056,12 +1217,25 @@ it('streams only public device text into the original reply before the final RPC
     return answer()
   })
   const pending = host.ask(deviceRun('streaming'))
-  await writer.write(Buffer.from(chunk({ reasoning_content: '隐藏思考' }) + chunk({ content: '周六' })))
+  await writer.write(Buffer.from(chunk({ reasoning_content: '隐藏思考' })))
+  await expect.poll(async () => (await host.insight('streaming')).rounds![0].thinkingActive).toBe(true)
+  const live = await host.insight('streaming')
+  expect(live.firstTokenMs).toBeNull()
+  expect(live.rounds).toMatchObject([{ status: 'running', thinkingMs: expect.any(Number) }])
+  const writes = fixture.services.db.prepare('SELECT total_changes() AS writes')
+  const before = writes.get()
+  await writer.write(Buffer.from(chunk({ reasoning_content: '隐藏思考' }).repeat(32)))
+  await writer.write(Buffer.from(chunk({ content: '周六' })))
   await vi.waitFor(() => expect(fixture.onText).toHaveBeenCalledWith('周六'))
+  expect(Number(writes.get()!.writes) - Number(before!.writes)).toBeLessThanOrEqual(2)
+  const answered = await host.insight('streaming')
+  expect(answered.rounds).toMatchObject([{ status: 'running', thinkingActive: false, firstTokenMs: expect.any(Number) }])
   await writer.write(Buffer.from(chunk({ content: '有票' }, 'stop') + 'data: [DONE]\n\n'))
   await writer.close()
   await expect(pending).resolves.toBe('周六有票')
   expect(fixture.onText.mock.calls).toEqual([['周六'], ['周六有票']])
+  expect((await host.insight('streaming')).rounds![0].thinkingMs).toBe(answered.rounds![0].thinkingMs)
+  expect(stored('streaming').json).not.toMatch(/隐藏思考|publicSummary/)
 })
 
 it('can retry a denied preflight after credit is granted without treating it as a missing provider receipt', async () => {

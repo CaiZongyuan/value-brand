@@ -64,6 +64,7 @@ export function createModel(input: string, run: Insight, authorize: () => void, 
     ...provider,
     streamSimple(model, transcript, options) {
       let attempt: ReturnType<Insight['attempt']> | undefined
+      let round: ReturnType<Insight['beginRound']> | undefined
       let status: number | undefined
       return lazyStream(model, async () => {
         try {
@@ -84,8 +85,13 @@ export function createModel(input: string, run: Insight, authorize: () => void, 
           }
           // A denied reservation or credential lookup never started a billable provider request.
           beforeStream?.()
+          round = run.beginRound(transcript, attempt.id, apiKey)
           return provider.streamSimple({ ...model, baseUrl, maxTokens: attempt.maxTokens }, transcript, {
             ...options, apiKey, maxTokens: attempt.maxTokens, maxRetries: 0,
+            onProviderStreamEvent(event, selected) {
+              round?.providerEvent(event)
+              return options?.onProviderStreamEvent?.(event, selected)
+            },
             onResponse(response, selected) {
               status = response.status
               return options?.onResponse?.(response, selected)
@@ -98,11 +104,7 @@ export function createModel(input: string, run: Insight, authorize: () => void, 
         }
       }, {
         onEvent(event) {
-          if (event.type === 'text_delta' && event.delta) run.token()
-          if (attempt && (event.type === 'done' || event.type === 'error')) {
-            const message = event.type === 'done' ? event.message : event.error
-            run.settle(attempt.id, message.usage, status)
-          }
+          round?.stream(event, status)
         },
       }, options?.signal)
     },

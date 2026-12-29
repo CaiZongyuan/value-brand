@@ -1,4 +1,4 @@
-import { contentText, type Message } from '@earendil-works/pi-ai'
+import { contentText, type Message, type ToolCall } from '@earendil-works/pi-ai'
 import { z } from 'zod'
 import type { DeviceSession } from '../contracts/device-server.ts'
 import type { DeviceOutcome, DeviceStep, DeviceStepResult, DeviceTurn } from '../contracts/device.ts'
@@ -8,6 +8,7 @@ import type { deviceJournal } from './device-journal.ts'
 import { calls, deviceTools, local, streamTurn } from './device-model.ts'
 import type { RunUsage } from './index.ts'
 import type { Insight } from './insights.ts'
+import { measureTool } from './measurements.ts'
 import { type createModel, modelFailure } from './model.ts'
 import { executeTool, maxOutputBytes } from './tools.ts'
 
@@ -123,10 +124,12 @@ export async function dispatchDevice(services: Services, run: Run, execution: Ex
     return { text: contentText(saved.content), calls: requested }
   }
 
-  function recordTool({ id, name }: { id: string; name: string }) {
+  function recordTool({ id, name, arguments: args }: ToolCall) {
     const taskId = turns.flatMap(calls).findIndex(call => call.id === id) + 1
-    const receipt = receipts.get(id)
-    record(taskId, { name, status: !receipt ? 'running' : receipt.result.error ? 'failed' : 'done' })
+    const round = turns.findIndex(turn => calls(turn).some(call => call.id === id)) + 1
+    const result = receipts.get(id)?.result
+    record(taskId, { name, status: !result ? 'running' : result.error ? 'failed' : 'done' },
+      measureTool(name, args, result?.text, result?.error), round)
   }
   async function tool(callId: string, supplied?: DeviceOutcome) {
     const saved = receipts.get(callId)
