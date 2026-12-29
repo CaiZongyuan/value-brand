@@ -8,8 +8,18 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { openNewApi } from '../index.ts'
 import { createAgent } from '../../agent/index.ts'
+import { createFiles } from '../../files/index.ts'
 import { fixture } from '../../messaging/tests/fixture.ts'
 
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')
+const pdf = Buffer.from([
+  '%PDF-1.4', '1 0 obj', '<< /Type /Catalog /Pages 2 0 R >>', 'endobj',
+  '2 0 obj', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'endobj',
+  '3 0 obj', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> /Contents 4 0 R >>', 'endobj',
+  '4 0 obj', '<< /Length 15 >>', 'stream', '0 0 10 10 re f', 'endstream', 'endobj',
+  'xref', '0 5', '0000000000 65535 f ', '0000000009 00000 n ', '0000000058 00000 n ', '0000000115 00000 n ',
+  '0000000219 00000 n ', 'trailer', '<< /Size 5 /Root 1 0 R >>', 'startxref', '283', '%%EOF', '',
+].join('\n'))
 const secret = () => randomBytes(32).toString('hex')
 const project = 'vb-new-api-test-' + randomBytes(6).toString('hex')
 const env = {
@@ -28,6 +38,9 @@ services:
     image: node:24-bookworm-slim
     command: ["node", "/provider.mjs"]
     networks: [gateway]
+    environment:
+      PROBE_PNG: "${png.toString('base64')}"
+      PROBE_PDF: "${pdf.toString('base64')}"
     volumes:
       - ./packages/new-api/tests/provider.mjs:/provider.mjs:ro
   snapshot:
@@ -80,7 +93,7 @@ try {
   Object.assign(process.env, {
     MODEL_GATEWAY: 'new-api', NEW_API_URL: origin + '/v1/', NEW_API_ADMIN_TOKEN: pat.token, NEW_API_ENCRYPTION_KEY: secret(),
     MODEL_ID: model, MODEL_CATALOG: JSON.stringify([{ id: model, minQuota: 5 }]), NEW_API_MIN_QUOTA: '1',
-    MODEL_BASE_URL: 'https://direct.invalid', MODEL_API_KEY: 'unused',
+    MODEL_BASE_URL: 'https://direct.invalid', MODEL_API_KEY: 'unused', FILE_STORAGE: 'local',
   })
   delete process.env.NEW_API_PREVIOUS_ENCRYPTION_KEY
   const gateway = openNewApi(db)
@@ -133,9 +146,13 @@ try {
   // Exercise the public management route, messaging queue, Pi auth and both SDKs against the same gateway.
   async function agentCall(provider, low = false) {
     process.env.MODEL_PROVIDER = provider
+    // Leave enough for the gateway's own precharge, then cross the application's floor in one turn.
+    const floor = low ? 5000 : 1
+    process.env.NEW_API_MIN_QUOTA = String(floor)
     const f = fixture(db)
     const directory = mkdtempDisposableSync(join(import.meta.dirname, '.probe-'))
     f.services.dir = directory.path
+    f.services.files = createFiles(f.app, f.services)
     const agent = createAgent(f.services, f.app, openNewApi)
     f.services.respond = agent.respond
     try {
@@ -149,13 +166,54 @@ try {
       assert.deepEqual(await f.request(f.admin, path, update), account)
       const before = await f.request(actor, 'agent/settings')
       const room = f.chat.main(actor)
-      const started = performance.now()
-      f.chat.send(actor, room, { text: 'hello', clientMessageId: provider })
-      let reply
-      do {
-        await delay(15)
-        reply = (await f.messages(room, actor)).at(-1)
-      } while (reply.status === 'streaming' && performance.now() - started < 15000)
+      async function send(clientMessageId, attachments = []) {
+        const started = performance.now()
+        f.chat.send(actor, room, { text: 'hello', clientMessageId, attachments })
+        let reply
+        do {
+          await delay(15)
+          reply = (await f.messages(room, actor)).at(-1)
+        } while (reply.status === 'streaming' && performance.now() - started < 15000)
+        return reply
+      }
+      async function checkMedia(extension, bytes) {
+        const form = new FormData()
+        form.set('file', new Blob([bytes]), 'probe.' + extension)
+        const upload = await f.app.request('/api/files', { method: 'POST', body: form, headers: { 'x-user': actor.id } })
+        assert.equal(upload.status, 200)
+        const file = await upload.json()
+        const prior = await f.request(actor, 'agent/settings')
+        const answer = await send(provider + '-' + extension, [file])
+        const detail = await f.request(actor, 'agent/runs/' + answer.runId + '?content=1')
+        const current = await f.request(actor, 'agent/settings')
+        const calls = db.prepare(`SELECT subject,state,reserved,totalTokens FROM agent_model_calls
+          WHERE runId=? AND turn LIKE 'attachment:%'`).all(answer.runId)
+        assert.equal(calls.length, 1, JSON.stringify({ provider, extension, low, status: answer.status, error: detail.errorCode,
+          before: prior.remainingQuota, after: current.remainingQuota, tokens: detail.totalTokens }))
+        assert.equal(calls[0].subject, actor.id)
+        assert.equal(calls[0].reserved, 0)
+        assert.equal(current.usedTokens - prior.usedTokens, detail.totalTokens)
+        const visible = JSON.stringify(detail)
+        assert.ok(!visible.includes(bytes.toString('base64')) && !visible.includes(apiKey) && !visible.includes(origin))
+        if (low) {
+          assert.equal(answer.status, 'failed')
+          assert.equal(detail.errorCode, 'quota_exhausted')
+          assert.equal(calls[0].state, 'rejected')
+          assert.equal(calls[0].totalTokens, null)
+          assert.equal(detail.totalTokens, 30)
+          assert.equal(current.remainingQuota, floor - log.quota)
+          console.log('Pi media refused after first turn, Quota still', current.remainingQuota)
+          return
+        }
+        assert.equal(answer.status, 'sent', answer.text)
+        assert.equal(answer.text, 'verified-' + extension)
+        assert.equal(calls[0].state, 'settled')
+        assert.equal(calls[0].totalTokens, 30)
+        assert.equal(detail.totalTokens, 90)
+        assert.equal(prior.remainingQuota - current.remainingQuota, log.quota * 3)
+        console.log('Pi', provider, extension, 'raw tokens', detail.totalTokens, 'Quota', prior.remainingQuota - current.remainingQuota)
+      }
+      const reply = await send(provider)
       const info = await f.request(actor, 'agent/runs/' + reply.runId)
       const after = await f.request(actor, 'agent/settings')
       const call = db.prepare('SELECT subject, state, reserved FROM agent_model_calls WHERE runId=?').get(reply.runId)
@@ -168,6 +226,9 @@ try {
         assert.equal(after.remainingQuota, 1)
         assert.equal(after.usedTokens, 0)
         console.log('Pi low-balance request refused, Quota still', after.remainingQuota)
+        // Fund only the first Pi turn. The subsequent tool must check the remaining Quota again.
+        await f.request(f.admin, path, { ...update, version: account.version, operationId: 'media-guard', quotaDelta: floor - 1 })
+        await checkMedia('pdf', pdf)
       } else {
         assert.equal(reply.status, 'sent', reply.text)
         assert.equal(reply.text, 'ok')
@@ -176,16 +237,20 @@ try {
         assert.equal(after.usedTokens - before.usedTokens, info.totalTokens)
         assert.equal(before.remainingQuota - after.remainingQuota, log.quota)
         console.log('Pi', provider, 'first token ms', info.firstTokenMs, 'raw tokens', info.totalTokens, 'Quota', log.quota)
+        await checkMedia('png', png)
+        await checkMedia('pdf', pdf)
       }
     } finally {
       f.chat.close()
       await agent.close()
+      f.services.files.close()
       directory.remove()
     }
   }
   await agentCall('openai')
   await agentCall('anthropic')
   await agentCall('openai', true)
+  process.env.NEW_API_MIN_QUOTA = '1'
   assert.equal((await relay('hello', apiKey, 'gpt-4o')).ok, false)
   for (const error of ['429', '503']) {
     const failure = await relay(error)

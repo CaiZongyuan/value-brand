@@ -3,6 +3,7 @@ import type { RequestOptions } from 'node:https'
 import { Readable } from 'node:stream'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createInsights } from '../../agent/insights.ts'
+import type { ModelGateway } from '../../contracts/gateway.ts'
 import type { Attachment } from '../../contracts/index.ts'
 import { UserError } from '../../contracts/server.ts'
 import { createAccounts } from '../../model-gateway/accounts.ts'
@@ -274,9 +275,10 @@ it('cancels DNS promptly and suppresses provider errors containing credentials',
   await expect(read(input)).rejects.toMatchObject({ status: 502, message: expect.not.stringContaining('synthetic-model-key') })
 })
 
-function mediaRun(file: Attachment) {
-  const current = { ...run([file]), id: crypto.randomUUID() }
-  const accounts = createAccounts({ ...f.services, users: () => [alice, bob], notify: vi.fn() })
+function mediaRun(file: Attachment, gateway?: ModelGateway, others: Attachment[] = []) {
+  const current = { ...run([file, ...others]), id: crypto.randomUUID() }
+  const services = { ...f.services, users: () => [alice, bob], notify: vi.fn() }
+  const accounts = createAccounts(services, undefined, gateway ? () => gateway : undefined)
   const insight = createInsights(f.services, accounts)(current)
   return { ...current, readAttachment: insight.readAttachment }
 }
@@ -322,13 +324,162 @@ it('downloads the original image and meters just the selected media once per run
   expect(request).toHaveBeenCalledTimes(2)
 })
 
+it('keeps direct media on public HTTPS with checked DNS even when a gateway is configured', async () => {
+  vi.stubEnv('NEW_API_URL', 'http://new-api:3000')
+  const relay = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected relay'))
+  const file = await (await f.upload('ticket.pdf', '%PDF-1.7')).json()
+  lookup.mockResolvedValueOnce([publicAnswer, { address: '10.0.0.9', family: 4 }])
+  for (const base of ['https://models.example.com/v1', 'http://models.example.com/v1', 'http://new-api:3000/v1']) {
+    vi.stubEnv('MODEL_BASE_URL', base)
+    await expect(f.use('read_attachment', mediaRun(file))({ id: file.id })).rejects.toThrow(UserError)
+  }
+  expect(lookup).toHaveBeenCalledOnce()
+  expect(request).not.toHaveBeenCalled()
+  expect(relay).not.toHaveBeenCalled()
+})
+
 it.each(['new-api', 'mock'])('never sends binary attachments to direct credentials in %s mode', async mode => {
   vi.stubEnv('MODEL_GATEWAY', mode)
+  const relay = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected relay'))
   const pdf = await (await f.upload('行程.pdf', '%PDF-1.7\n')).json()
   await expect(f.use('read_attachment', run([pdf]))({ id: pdf.id })).rejects.toThrow('未获')
-  await expect(f.use('read_attachment', mediaRun(pdf))({ id: pdf.id })).rejects.toThrow('暂不支持')
+  const error = mode === 'mock' ? { status: 403 } : { code: 'gateway_unavailable' }
+  await expect(f.use('read_attachment', mediaRun(pdf))({ id: pdf.id })).rejects.toMatchObject(error)
+  if (mode === 'new-api') {
+    expect(f.db.prepare('SELECT state,reserved FROM agent_model_calls').get()).toEqual({ state: 'rejected', reserved: 0 })
+  }
+  expect(relay).not.toHaveBeenCalled()
   expect(lookup).not.toHaveBeenCalled()
   expect(request).not.toHaveBeenCalled()
+})
+
+function gatewayMedia(file: Attachment, others: Attachment[] = []) {
+  vi.stubEnv('MODEL_GATEWAY', 'new-api')
+  vi.stubEnv('NEW_API_MIN_QUOTA', '5')
+  const credentials = { baseUrl: 'http://new-api:3000/prefix/v1/', apiKey: 'account-secret' }
+  const prepareCall = vi.fn<NonNullable<ModelGateway['prepareCall']>>().mockResolvedValue(credentials)
+  const relay = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected relay'))
+  const current = mediaRun(file, { prepareCall, credentials: vi.fn(), balance: vi.fn(), configure: vi.fn() }, others)
+  const read = f.use('read_attachment', current)
+  const calls = () => f.db.prepare('SELECT state,reserved,totalTokens FROM agent_model_calls ORDER BY id').all()
+  return { read, prepareCall, relay, calls, credentials }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+it('rejects unsupported Responses models before reserving tokens or acquiring credentials', async () => {
+  vi.stubEnv('MODEL_CATALOG', JSON.stringify([{ id: 'vision', api: 'openai-responses' }]))
+  const file = await (await f.upload('ticket.pdf', '%PDF-1.7')).json()
+  const { read, relay, prepareCall, calls } = gatewayMedia(file)
+  await expect(read({ id: file.id })).rejects.toThrow('无法识读')
+  expect(prepareCall).not.toHaveBeenCalled()
+  expect(relay).not.toHaveBeenCalled()
+  expect(calls()).toEqual([])
+})
+
+it('uses only the assigned gateway model and account, even with forged file metadata, tool arguments and direct settings', async () => {
+  vi.stubEnv('MODEL_CATALOG', JSON.stringify([{ id: 'vision', baseUrl: 'https://ignored.example.com', minQuota: 10,
+    maxTokens: 4000, compat: { maxTokensField: 'max_completion_tokens' } }]))
+  const bytes = '%PDF-1.7\nhttps://input.example.com/override'
+  const pdf = await (await f.upload('private-name.pdf', bytes)).json()
+  const { read, relay, prepareCall, calls } = gatewayMedia({ ...pdf, mime: 'image/png', name: 'override.png' })
+  const input = { id: pdf.id }
+  await expect(read({ ...input, model: 'other', baseUrl: 'https://other.example.com', apiKey: 'attacker' })).rejects.toThrow(UserError)
+  expect(prepareCall).not.toHaveBeenCalled()
+  relay.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: '行程 account-secret http://new-api:3000/prefix/v1' } }],
+    usage: { prompt_tokens: 21, completion_tokens: 9, total_tokens: 30 } }))
+  const output = await read(input)
+  expect(output).toContain('行程')
+  expect(output).not.toMatch(/account-secret|new-api:3000/)
+  expect(await read({ ...input, offset: 1 })).toContain('程')
+  expect(prepareCall).toHaveBeenCalledExactlyOnceWith({ kind: 'user', id: alice.id }, 'vision', 10)
+  expect(relay).toHaveBeenCalledOnce()
+  const [url, options] = relay.mock.calls[0]
+  expect(String(url)).toBe('http://new-api:3000/prefix/v1/chat/completions')
+  expect(options).toMatchObject({ method: 'POST', redirect: 'error', signal: expect.any(AbortSignal) })
+  expect(new Headers(options?.headers).get('authorization')).toBe('Bearer account-secret')
+  const body = String(options?.body)
+  expect(body).not.toMatch(/请安排行程|private-name|synthetic-model-key|account-secret|input.example.com/)
+  expect(JSON.parse(body)).toMatchObject({ model: 'vision', max_completion_tokens: 2500, messages: [{ role: 'user', content: [
+    { type: 'file', file: { filename: 'attachment.pdf', file_data: 'data:application/pdf;base64,' + Buffer.from(bytes).toString('base64') } },
+    { type: 'text' },
+  ] }] })
+  expect(calls()).toEqual([{ state: 'settled', reserved: 0, totalTokens: 30 }])
+  expect(lookup).not.toHaveBeenCalled()
+  expect(request).not.toHaveBeenCalled()
+  f.db.prepare('INSERT INTO agent_policies VALUES(?,?)').run(alice.id, JSON.stringify({ enabled: false, allowedModels: [] }))
+  await expect(read(input)).rejects.toMatchObject({ code: 'model_not_allowed' })
+})
+
+it('reserves before authorizing, releases refused attempts and resolves credentials again for each attachment', async () => {
+  vi.stubEnv('MODEL_PROVIDER', 'anthropic')
+  const pdf = await (await f.upload('first.pdf', '%PDF-1.7')).json()
+  const next = await (await f.upload('next.pdf', '%PDF-1.7')).json()
+  const { read, prepareCall, relay, calls, credentials } = gatewayMedia(pdf, [next])
+  const quota = deferred<null>()
+  prepareCall.mockReturnValueOnce(quota.promise).mockRejectedValueOnce(new Error('account-secret'))
+  const pending = expect(read({ id: pdf.id })).rejects.toMatchObject({ code: 'quota_exhausted' })
+  await vi.waitFor(() => expect(prepareCall).toHaveBeenCalledExactlyOnceWith({ kind: 'user', id: alice.id }, 'vision', 5))
+  expect(calls()).toEqual([{ state: 'reserved', reserved: 32768 + 2048, totalTokens: null }])
+  await expect(read({ id: next.id })).rejects.toMatchObject({ code: 'rate_limited' })
+  quota.resolve(null)
+  await pending
+  await expect(read({ id: pdf.id })).rejects.toMatchObject({ code: 'gateway_unavailable', message: expect.not.stringContaining('secret') })
+  expect(relay).not.toHaveBeenCalled()
+  expect(calls()).toEqual(Array(2).fill({ state: 'rejected', reserved: 0, totalTokens: null }))
+  prepareCall.mockResolvedValueOnce(credentials).mockResolvedValueOnce({ ...credentials, apiKey: 'rotated' })
+  relay.mockImplementation(async () => Response.json({ content: [{ type: 'text', text: '周日' }],
+    usage: { input_tokens: 10, output_tokens: 4, cache_read_input_tokens: 6, cache_creation_input_tokens: 2 } }))
+  for (const file of [pdf, next]) expect(await read({ id: file.id })).toContain('周日')
+  expect(relay.mock.calls.map(([url, options]) => [String(url), new Headers(options?.headers).get('x-api-key')])).toEqual([
+    ['http://new-api:3000/prefix/v1/messages', 'account-secret'], ['http://new-api:3000/prefix/v1/messages', 'rotated'],
+  ])
+  expect(calls().slice(-2)).toEqual(Array(2).fill({ state: 'settled', reserved: 0, totalTokens: 22 }))
+})
+
+it('withholds results after revocation and rejects cancellation before dispatch without holding the gateway slot', async () => {
+  const file = await (await f.upload('ticket.pdf', '%PDF-1.7')).json()
+  const { read, prepareCall, relay, calls, credentials } = gatewayMedia(file)
+  const controller = new AbortController()
+  const pending = deferred<typeof credentials>()
+  prepareCall.mockReturnValueOnce(pending.promise)
+  const stopped = expect(read({ id: file.id }, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+  await vi.waitFor(() => expect(prepareCall).toHaveBeenCalledOnce())
+  controller.abort()
+  await stopped
+  pending.resolve(credentials)
+  prepareCall.mockImplementationOnce(async () => {
+    f.services.chat.valid = () => false
+    return credentials
+  })
+  await expect(read({ id: file.id })).rejects.toMatchObject({ status: 403 })
+  expect(relay).not.toHaveBeenCalled()
+  expect(calls()).toEqual(Array(2).fill({ state: 'rejected', reserved: 0, totalTokens: null }))
+  f.services.chat.valid = () => true
+  relay.mockImplementationOnce(async () => {
+    f.db.prepare('INSERT INTO agent_policies VALUES(?,?)').run(alice.id, JSON.stringify({ enabled: false, allowedModels: [] }))
+    return Response.json({ choices: [{ message: { content: '撤权后的内容' } }], usage: { prompt_tokens: 8, completion_tokens: 2 } })
+  })
+  await expect(read({ id: file.id })).rejects.toMatchObject({ code: 'model_not_allowed' })
+  expect(calls().at(-1)).toEqual({ state: 'settled', reserved: 0, totalTokens: 10 })
+})
+
+it('suppresses gateway errors, caps response bytes and blocks resending a media call with unknown settlement', async () => {
+  const file = await (await f.upload('ticket.pdf', '%PDF-1.7')).json()
+  const { read, relay, calls } = gatewayMedia(file)
+  relay.mockResolvedValueOnce(new Response('account-secret', { status: 401 }))
+    .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'x'.repeat(1024 * 1024) } }] }))
+  const input = { id: file.id }
+  await expect(read(input)).rejects.toThrow('无法识读')
+  await expect(read(input)).rejects.toThrow('无法识读')
+  await expect(read(input)).rejects.toMatchObject({ code: 'settlement_unknown' })
+  expect(relay).toHaveBeenCalledTimes(2)
+  expect(calls()).toEqual([{ state: 'rejected', reserved: 0, totalTokens: null },
+    { state: 'unknown', reserved: 32768 + 2048, totalTokens: null }])
 })
 
 it('honors assignment and revocation and holds the input window for unreported visual usage', async () => {

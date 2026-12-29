@@ -6,7 +6,7 @@ import { describeFile } from '../files/media.ts'
 import type { RunUsage } from './index.ts'
 import { type Accounts, billingSubject, denied, ModelError } from '../model-gateway/accounts.ts'
 import { meter } from '../model-gateway/meter.ts'
-import { digest, personalRun } from './context.ts'
+import { digest, interruptible, personalRun } from './context.ts'
 import { measureContext, promptSources, responseSummary, type ToolMeasurements } from './measurements.ts'
 import { publicRun, stopThinking, type Progress, type Round } from './progress.ts'
 import { createRunContent } from './run-content.ts'
@@ -74,6 +74,9 @@ export function createInsights(services: Pick<Services, 'db'> & { dir?: string }
       if (!model?.levels.includes(progress.reasoning) || (previous && previous.mode !== catalog.mode)) throw denied()
       accounts.check(subject, model.id)
       return model
+    }
+    function credentials() {
+      return accounts.credentials(subject, check())
     }
     function attempt(transcript: TranscriptContext, outputLimit: number) {
       const selected = check()
@@ -174,31 +177,42 @@ export function createInsights(services: Pick<Services, 'db'> & { dir?: string }
       return { providerEvent, stream }
     }
     const attachments = new Map<string, Promise<string>>()
+    function attachmentRoute(signal: AbortSignal) {
+      if (catalog.mode === 'new-api') return { mode: catalog.mode, credentials: () => interruptible(credentials(), signal) }
+      if (catalog.mode === 'direct' && catalog.apiKey) return { mode: catalog.mode, apiKey: catalog.apiKey }
+      throw new UserError('当前模型接入方式暂不支持图片或 PDF 识读，请提供文字版。', 403)
+    }
     const readAttachment: NonNullable<Run['readAttachment']> = async (id, mime, data, access) => {
-      const selected = check()
-      if (catalog.mode !== 'direct' || !catalog.apiKey) {
-        throw new UserError('当前模型接入方式暂不支持图片或 PDF 识读，请提供文字版。', 403)
+      function authorize() {
+        access.check()
+        if (!personalRun(run)) throw denied()
+        return check()
       }
-      const cached = attachments.get(id)
-      if (cached) return cached
-      const result = describeFile(mime, data, {
-        signal: access.signal,
-        check() {
-          access.check()
-          check()
-        },
-      }, selected, catalog.apiKey, () => {
-        // Encoded size cannot bound page count or visual tokens. Hold the configured input window.
-        const attempt = usage.reserve(selected.id, 'attachment:' + digest(id), selected.contextWindow,
-          Math.min(selected.maxTokens, 2500), 1)
-        return { maxTokens: attempt.maxTokens, settle(counts, status) {
-          usage.settle(attempt.id, counts, status)
-          updateTokens()
-          save()
-        } }
-      })
-      attachments.set(id, result)
-      return result
+      const selected = authorize()
+      let result = attachments.get(id)
+      if (!result) {
+        const route = attachmentRoute(access.signal)
+        result = describeFile(mime, data, { signal: access.signal, check: authorize }, selected, route, () => {
+          // Encoded size cannot bound page count or visual tokens. Hold the configured input window.
+          const attempt = usage.reserve(selected.id, 'attachment:' + digest(id), selected.contextWindow,
+            Math.min(selected.maxTokens, 2500), 1)
+          return {
+            maxTokens: attempt.maxTokens,
+            reject: () => usage.reject(attempt.id),
+            settle(counts, status) {
+              usage.settle(attempt.id, counts, status)
+              updateTokens()
+              save()
+            },
+          }
+        })
+        attachments.set(id, result)
+        // The gateway meter permits retrying a rejected attempt and blocks an uncertain one.
+        if (route.mode === 'new-api') result.catch(() => attachments.delete(id))
+      }
+      const text = await result
+      authorize()
+      return text
     }
     function reconcile(measured: RunUsage) {
       if (!run.execution) {
@@ -254,8 +268,8 @@ export function createInsights(services: Pick<Services, 'db'> & { dir?: string }
       progress.runtime = 'handoff'
       save()
     }
-    return { check, attempt, beginRound, reject: usage.reject, readAttachment, tool, finish, handoff, reconcile, catalog, reasoning: progress.reasoning,
-      credentials: () => accounts.credentials(subject, check()) }
+    return { check, attempt, credentials, beginRound, reject: usage.reject, readAttachment, tool, finish, handoff, reconcile,
+      catalog, reasoning: progress.reasoning }
   }
 }
 
