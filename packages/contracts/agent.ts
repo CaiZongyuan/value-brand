@@ -12,6 +12,54 @@ export type AgentSettings = AgentPreferences & {
   period: string
 }
 
+export type ContextUsage = { instructions: number; history: number; input: number; tools: number }
+export type ContextItem = {
+  kind: 'instructions' | 'toolSchema' | 'user' | 'assistant' | 'toolResult' | 'input'
+  tokens: number
+  name?: string
+  count?: number
+}
+export type ModelRound = {
+  index: number // One-based model request number in this run.
+  status: 'running' | 'done' | 'failed' | 'stopped'
+  offsetMs: number
+  durationMs: number
+  firstTokenMs?: number
+  thinkingMs?: number
+  thinkingActive?: boolean
+  publicSummary?: string
+  context: ContextUsage
+  items?: ContextItem[] // Ordered structural metadata, populated on the single-run endpoint.
+  toolNames: string[]
+  inputTokens: number | null
+  outputTokens: number | null
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
+  reasoningTokens?: number
+  costUsd?: number
+}
+export type ToolInsight = {
+  name: string
+  status: 'running' | 'done' | 'failed'
+  durationMs?: number
+  offsetMs?: number
+  round?: number
+  inputBytes?: number
+  outputBytes?: number
+  resultCount?: number
+  domains?: string[] // Public web sources, host names only.
+}
+export type PromptSources = {
+  historyMessages: number
+  historyExcluded: number
+  attachments: number
+  memoryCount?: number
+  skillCount?: number
+  goalCount?: number
+  toolCount: number
+  memoryEnabled?: boolean
+}
+
 export type RunInsights = {
   runId: string
   runtime?: 'server' | 'device' | 'handoff'
@@ -19,16 +67,38 @@ export type RunInsights = {
   reasoning: Reasoning
   status: 'running' | 'succeeded' | 'failed' | 'stopped'
   contextWindow: number
-  context: { instructions: number; history: number; input: number; tools: number }
+  context: ContextUsage
   inputTokens: number | null
   outputTokens: number | null
   totalTokens: number | null
   durationMs: number
   firstTokenMs: number | null
-  tools: { name: string; status: 'running' | 'done' | 'failed'; durationMs?: number }[]
+  tools: ToolInsight[]
+  rounds?: ModelRound[]
+  sources?: PromptSources
   summary?: string
   errorCode?: string
 }
+
+export type ConversationRun = RunInsights & { replySeq: number; createdAt: number }
+export type ConversationInsights = { runs: ConversationRun[]; more: boolean }
+export type ContextPolicy = {
+  version: number
+  historyLimit: 0 | 6 | 12 | 24 | 48
+  memoryEnabled: boolean
+  afterSeq: number
+}
+export type ContextChange = Omit<ContextPolicy, 'afterSeq'> & { boundary: 'keep' | 'restart' | 'restore' }
+export type DisplayMode = 'hidden' | 'folded' | 'open'
+export type ActivityPreferences = {
+  thinking: DisplayMode
+  tools: DisplayMode
+  context: boolean
+  motion: boolean
+}
+
+// GET /api/conversations/:id/insights?limit=24&before=<exclusive replySeq> → ConversationInsights (newest first)
+// GET /api/conversations/:id/context → ContextPolicy, POST ContextChange → ContextPolicy (personal main/topic only)
 
 export type ModelAccount = {
   id: string

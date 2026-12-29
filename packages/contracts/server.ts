@@ -13,6 +13,9 @@ export interface Base {
   users: () => User[]
 }
 export interface Run {
+  contextPolicy?: import('./agent.ts').ContextPolicy
+  historyExcluded?: number
+  personalSources?: Pick<import('./agent.ts').PromptSources, 'memoryCount' | 'skillCount' | 'goalCount'>
   execution?: import('./device.ts').ExecutionTarget
   id: string
   conversationId: string
