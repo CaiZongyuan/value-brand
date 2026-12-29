@@ -1,54 +1,27 @@
-import { Meter, MeterIndicator, MeterTrack } from '@ui-sdk/react/meter'
+import { useState } from 'react'
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
 import type { RunInsights } from '../contracts/agent'
-import { getLocale, t } from '../ui/i18n'
+import { ChevronDown } from '../ui/icons'
+import { t } from '../ui/i18n'
 import { count, duration, intensity } from './format'
 import { ToolProgress } from './tools'
 import { localizeError } from '../ui/errors'
+import { Composition, Requests } from './context/Requests'
 
-function Composition({ context, contextWindow }: Pick<RunInsights, 'context' | 'contextWindow'>) {
-  const labels = {
-    instructions: t('指令', 'Instructions'), history: t('历史消息', 'History'),
-    input: t('本次输入', 'Current input'), tools: t('工具', 'Tools'),
-  }
-  const parts = Object.keys(labels) as (keyof typeof labels)[]
-  const used = parts.reduce((sum, key) => sum + context[key], 0)
-  const label = t('上下文组成（估算）', 'Context breakdown (estimated)')
-  const percent = contextWindow > 0
-    ? (used / contextWindow).toLocaleString(getLocale(), { style: 'percent', maximumFractionDigits: 1 })
-    : null
-  const ratio = count(used) + (contextWindow > 0 ? ' / ' + count(contextWindow) : '') + t(' Token', ' tokens')
-  return (
-    <section className="vb-run-context">
-      <div className="vb-agent-pair"><h3>{label}</h3><strong>{percent}</strong></div>
-      <p>{ratio}</p>
-      {contextWindow > 0 && (
-        <Meter aria-label={label} max={contextWindow} value={used} getValueLabel={() => ratio}>
-          <MeterTrack><MeterIndicator /></MeterTrack>
-        </Meter>
-      )}
-      {used > 0 && <div className="vb-context-share" aria-hidden="true">
-        {parts.map(key => <span key={key} data-part={key} style={{ flexGrow: context[key] }} />)}
-      </div>}
-      <dl>{parts.map(key => (
-        <div key={key} data-part={key}>
-          <dt>{labels[key]}</dt><dd>{count(context[key])}</dd>
-        </div>
-      ))}</dl>
-    </section>
-  )
-}
-
-export default function RunReport({ run }: { run: RunInsights }) {
-  const status = {
+export function runStatus(status: RunInsights['status']) {
+  return {
     running: t('运行中', 'Running'), succeeded: t('已完成', 'Completed'),
     stopped: t('已停止', 'Stopped'), failed: t('调用失败', 'Failed'),
-  }
+  }[status]
+}
+
+export function RunSummary({ run }: { run: RunInsights }) {
   return (
     <>
       <section className="vb-run-overview">
         <div className="vb-agent-pair">
-          <h3>{run.model} · {t('思考强度 ', 'Reasoning effort ')}{intensity(run.reasoning)}</h3>
-          <strong role="status" data-run={run.status}>{status[run.status]}</strong>
+          <h3>{run.model || t('未知模型', 'Unknown model')} · {t('思考强度 ', 'Reasoning effort ')}{intensity(run.reasoning)}</h3>
+          <strong role="status" data-run={run.status}>{runStatus(run.status)}</strong>
         </div>
         {run.summary && <p>{localizeError(run.summary)}</p>}
         {run.runtime && <div className="vb-agent-pair">
@@ -61,12 +34,30 @@ export default function RunReport({ run }: { run: RunInsights }) {
           <div><dt>{t('总耗时', 'Duration')}</dt><dd>{duration(run.durationMs)}</dd></div>
         </dl>
       </section>
-      <dl className="vb-run-metrics">
-        <div><dt>{t('输入 Token', 'Input tokens')}</dt><dd>{count(run.inputTokens)}</dd></div>
-        <div><dt>{t('输出 Token', 'Output tokens')}</dt><dd>{count(run.outputTokens)}</dd></div>
-        <div><dt>{t('Token 合计', 'Total tokens')}</dt><dd>{count(run.totalTokens)}</dd></div>
-      </dl>
-      <Composition context={run.context} contextWindow={run.contextWindow} />
+      <section>
+        <h3>{t('供应商实际用量 · 整次调用', 'Provider usage · entire run')}</h3>
+        <dl className="vb-run-metrics">
+          <div><dt>{t('输入 Token', 'Input tokens')}</dt><dd>{count(run.inputTokens)}</dd></div>
+          <div><dt>{t('输出 Token', 'Output tokens')}</dt><dd>{count(run.outputTokens)}</dd></div>
+          <div><dt>{t('Token 合计', 'Total tokens')}</dt><dd>{count(run.totalTokens)}</dd></div>
+        </dl>
+      </section>
+    </>
+  )
+}
+
+export default function RunReport({ run }: { run: RunInsights }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <RunSummary run={run} />
+      {(!open || !run.rounds?.length) && <Composition context={run.rounds?.at(-1)?.context ?? run.context} contextWindow={run.contextWindow} />}
+      {!!run.rounds?.length && <Collapsible open={open} onOpenChange={setOpen}>
+        <CollapsibleTrigger className="vb-ctx-expand" data-ui-button="outline">
+          {t('分轮详情', 'Request details')} · {count(run.rounds.length)}<ChevronDown size={16} />
+        </CollapsibleTrigger>
+        <CollapsiblePanel><Requests run={run} /></CollapsiblePanel>
+      </Collapsible>}
       {!!run.tools.length && (
         <section>
           <h3>{t('工具步骤', 'Tool steps')}</h3>
