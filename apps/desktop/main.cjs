@@ -17,7 +17,7 @@ app.setName(app.isPackaged ? product.name : product.name + ' Development')
 if (!app.commandLine.hasSwitch('user-data-dir')) app.setPath('userData', path.join(app.getPath('appData'), app.name))
 if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? product.desktopId : process.execPath)
 protocol.registerSchemesAsPrivileged([{
-  scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+  scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
 }])
 
 async function loadAsset(request) {

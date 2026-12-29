@@ -1,0 +1,187 @@
+import { useEffect, useLayoutEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { Menu, MenuContent, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, MenuTrigger } from '@ui-sdk/react/menu'
+import { Companion } from '../../packages/companion'
+import type { Conversation, Message, ViewProps } from '../../packages/contracts'
+import { GroupProposal } from '../../packages/directory/GroupProposal'
+import { Button } from '../../packages/ui/controls'
+import { Check, ChevronDown, ChevronRight, Clock3, Moon, RefreshCw, Sun, Sunrise, Sunset } from '../../packages/ui/icons'
+import { getLocale, t } from '../../packages/ui/i18n'
+import { Bloom } from './ui'
+import { syncBars } from './Preferences'
+import morning from './garden/morning.mp4'
+import morningPoster from './garden/morning.webp'
+import golden from './garden/golden.mp4'
+import goldenPoster from './garden/golden.webp'
+import dusk from './garden/dusk.mp4'
+import duskPoster from './garden/dusk.webp'
+import night from './garden/night.mp4'
+import nightPoster from './garden/night.webp'
+import './garden.css'
+
+const lights = {
+  morning: { video: morning, poster: morningPoster, Icon: Sunrise, hour: 8, top: '#a4c9e8', bottom: '#9fb695' },
+  golden: { video: golden, poster: goldenPoster, Icon: Sun, hour: 16, top: '#edd2a6', bottom: '#7b8849' },
+  dusk: { video: dusk, poster: duskPoster, Icon: Sunset, hour: 18, top: '#cc9eaf', bottom: '#796879' },
+  night: { video: night, poster: nightPoster, Icon: Moon, hour: 21, top: '#1b2035', bottom: '#090e19' },
+}
+type Light = keyof typeof lights
+const phases = Object.keys(lights) as Light[]
+export type GardenChoice = Light | 'auto' | 'cycle'
+export type GardenControls = {
+  choice: GardenChoice
+  select: (choice: GardenChoice) => void
+  continueChat: () => void
+}
+
+export function greeting(name: string, hour = new Date().getHours()) {
+  if (hour < 5 || hour >= 23) return t('夜深了，', 'Good to see you, ') + name
+  if (hour < 11) return t('早上好，', 'Good morning, ') + name
+  if (hour < 14) return t('中午好，', 'Hello, ') + name
+  if (hour < 18) return t('下午好，', 'Good afternoon, ') + name
+  if (hour < 20) return t('傍晚好，', 'Good evening, ') + name
+  return t('晚上好，', 'Good evening, ') + name
+}
+
+function daylight(hour: number, dark: boolean): Light {
+  if (dark || hour < 5 || hour >= 20) return 'night'
+  if (hour < 15) return 'morning'
+  if (hour < 18) return 'golden'
+  return 'dusk'
+}
+
+function environment() {
+  return {
+    now: new Date(),
+    dark: document.documentElement.dataset.theme === 'dark',
+    still: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+    hidden: document.hidden,
+  }
+}
+
+function useGardenLight(choice: GardenChoice, reduced: boolean, covered: boolean) {
+  const [env, update] = useState(environment)
+  const [cycle, setCycle] = useState<Light>('morning')
+  const still = env.still || reduced
+  const moving = !still && !env.hidden && !covered
+  const mode = choice === 'cycle' && still ? 'auto' : choice
+  const automatic = daylight(env.now.getHours(), env.dark)
+  const phase = mode === 'auto' ? automatic : mode === 'cycle' ? cycle : mode
+  useEffect(() => {
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    let timer: number
+    function sync() {
+      clearTimeout(timer)
+      update(environment())
+      if (!document.hidden) timer = window.setTimeout(sync, 60_000 - Date.now() % 60_000)
+    }
+    const theme = new MutationObserver(sync)
+    theme.observe(document.documentElement, { attributeFilter: ['data-theme'] })
+    document.addEventListener('visibilitychange', sync)
+    window.addEventListener('pageshow', sync)
+    motion.addEventListener('change', sync)
+    sync()
+    return () => {
+      clearTimeout(timer)
+      theme.disconnect()
+      document.removeEventListener('visibilitychange', sync)
+      window.removeEventListener('pageshow', sync)
+      motion.removeEventListener('change', sync)
+    }
+  }, [])
+  useEffect(() => {
+    if (mode !== 'cycle' || !moving) return
+    const timer = setInterval(() => setCycle(current => phases[(phases.indexOf(current) + 1) % phases.length]), 5400)
+    return () => clearInterval(timer)
+  }, [mode, moving])
+  return { phase, mode, moving, still, now: env.now }
+}
+
+function Landscape({ phase, moving }: { phase: Light; moving: boolean }) {
+  const [previous, setPrevious] = useState(phase)
+  const [failed, fail] = useState<Light>()
+  const fade = moving && phase !== previous
+  useEffect(() => {
+    if (!moving) setPrevious(phase)
+  }, [moving, phase])
+  return <div className="garden-landscape" data-light={phase} data-moving={moving || undefined} aria-hidden="true">
+    {fade && <div className="garden-layer" data-light={previous}>
+      <img className="garden-flowers" src={lights[previous].poster} alt="" />
+    </div>}
+    <div key={phase} className="garden-layer" data-light={phase} data-fade={fade || undefined}
+      onAnimationEnd={event => { if (event.target === event.currentTarget) setPrevious(phase) }}>
+      {moving && failed !== phase ? (
+        <video className="garden-flowers" muted playsInline loop autoPlay disablePictureInPicture
+          poster={lights[phase].poster} src={lights[phase].video} onError={() => fail(phase)} />
+      ) : <img className="garden-flowers" src={lights[phase].poster} alt="" />}
+    </div>
+  </div>
+}
+
+type Props = {
+  controls: GardenControls
+  view: ViewProps
+  room: Conversation
+  header: HTMLElement
+  latest?: Message['status']
+  typing: boolean
+  reduced: boolean
+  covered: boolean
+  notice?: string
+  follow: (trigger: HTMLElement) => void
+}
+
+export function Garden({ controls, view, room, header, latest, typing, covered, reduced, notice, follow }: Props) {
+  const { phase, mode, moving, still, now } = useGardenLight(controls.choice, reduced, covered)
+  const { Icon, hour, top, bottom } = lights[phase]
+  useLayoutEffect(() => {
+    if (covered) syncBars()
+    else syncBars(top, phase === 'night', bottom)
+  }, [phase, top, bottom, covered])
+  useLayoutEffect(() => () => syncBars(), [])
+  const label = t('花园光线', 'Garden light')
+  const choices = {
+    auto: t('跟随时间', 'Time of day'), morning: t('清晨', 'Morning'), golden: t('金色时刻', 'Golden hour'),
+    dusk: t('暮色', 'Dusk'), night: t('夜晚', 'Night'), cycle: t('循环播放', 'Cycle through scenes'),
+  }
+  const date = now.toLocaleDateString(getLocale(), { month: 'long', day: 'numeric' })
+    + ' · ' + now.toLocaleDateString(getLocale(), { weekday: 'long' })
+  const name = view.profile.nickname || view.user.name
+  return <>
+    {createPortal(<Landscape phase={phase} moving={moving} />, header)}
+    <div className="garden-hero" data-moving={moving || undefined}>
+      <div className="garden-intro">
+        <Menu>
+          <MenuTrigger className="garden-date" aria-label={label} aria-description={date + ' · ' + choices[mode]}>
+            <Icon size={18} /><span>{date}</span><ChevronDown size={14} />
+          </MenuTrigger>
+          <MenuContent className="garden-light-menu" align="start" sideOffset={4} collisionPadding={12}>
+            <MenuRadioGroup<GardenChoice> aria-label={label} value={mode} onValueChange={controls.select}>
+              {(Object.keys(choices) as GardenChoice[]).map(value => {
+                if (still && value === 'cycle') return null
+                const Mark = value === 'auto' ? Clock3 : value === 'cycle' ? RefreshCw : lights[value].Icon
+                return <MenuRadioItem key={value} value={value} closeOnSelect>
+                  <Mark size={17} />{choices[value]}<MenuItemIndicator><Check size={16} /></MenuItemIndicator>
+                </MenuRadioItem>
+              })}
+            </MenuRadioGroup>
+          </MenuContent>
+        </Menu>
+        <h1 key={phase}>{greeting(name, mode === 'auto' ? now.getHours() : hour)}</h1>
+        <div className="garden-links">
+          {notice && <Button variant="plain" onClick={event => follow(event.currentTarget)}>
+            {notice}<ChevronRight size={16} />
+          </Button>}
+          <GroupProposal {...view} roomId={room.id} reviewInChat={controls.continueChat} />
+          {latest && <Button variant="plain" onClick={controls.continueChat}>
+            {latest === 'failed' ? t('回复未完成，查看对话', 'Reply incomplete · View chat') : t('继续主对话', 'Continue chat')}
+            <ChevronRight size={16} />
+          </Button>}
+        </div>
+      </div>
+      <div className="garden-companion">
+        <Companion size="hero" state={typing ? 'listening' : 'idle'} reduced={still || covered} fallback={<Bloom />} />
+      </div>
+    </div>
+  </>
+}

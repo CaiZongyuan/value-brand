@@ -199,9 +199,16 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   const { loadMore } = activity
   const firstLoaded = includeThinking && activity.more ? activity.runs.at(-1)?.replySeq : undefined
   const byRun = useMemo(() => new Map(activity.runs.map(item => [item.runId, item])), [activity.runs])
-  const welcome = personal && entries?.length === 0
   const working = entries?.find(row => row.status === 'streaming' && row.runId &&
     (room.kind !== 'group' || messages.get(row.replyTo ?? '')?.sender.id === user.id))
+  const landing = room.kind === 'main' ? assistant?.garden : undefined
+  const resume = !!(working || error || source || room.unread || draft.state.replyTo || draft.state.clientMessageId)
+  const garden = resume ? undefined : landing
+  const welcome = personal && !garden && !resume && entries?.length === 0
+
+  useLayoutEffect(() => {
+    if (resume && landing) landing.continueChat()
+  }, [resume, landing])
 
   useEffect(() => {
     if (!source || source.roomId !== room.id || !entries) return
@@ -246,7 +253,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     draft.edit({ replyTo: id })
     input.current?.focus()
   }, [draft.edit])
-  const history = useMemo(() => entries?.map(message => (
+  const history = useMemo(() => garden ? undefined : entries?.map(message => (
     <Fragment key={message.id}>
       {message.seq === firstLoaded && <Button variant="ghost" onClick={() => loadMore().catch(reason => toast(chatError(reason)))}>
         {t('加载更早的思考内容', 'Load earlier thinking')}
@@ -270,16 +277,16 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
         inspect={insights?.runs.has(message.id) ? () => inspect(message.runId) : undefined}
       />
     </Fragment>
-  )), [entries, messages, names, user.id, room.kind, client, attachmentScope, toast, draft.state.pending, reply, control, controlling, locale,
+  )), [garden, entries, messages, names, user.id, room.kind, client, attachmentScope, toast, draft.state.pending, reply, control, controlling, locale,
     insights, display, byRun, firstLoaded, loadMore])
 
   return (
-    <div className={'vb-chat' + (welcome ? ' vb-empty' : '')} ref={chat} data-reduced={display?.motion === false || undefined}>
-      {personal && assistant && <AssistantHome slot={assistant} view={view} room={room} welcome={welcome}
+    <div className={'vb-chat' + (welcome ? ' vb-empty' : '')} ref={chat} data-garden={!!garden || undefined} data-reduced={display?.motion === false || undefined}>
+      {personal && assistant && <AssistantHome slot={assistant} view={view} room={room} welcome={welcome} garden={garden}
         working={working} latest={entries?.at(-1)} typing={!!draft.state.text.trim() || !!draft.state.attachments.length}
         open={homeOpen} onOpenChange={setHomeOpen} controlling={!!controlling}
         stop={() => working && control(working, 'stop')} />}
-      <div className="vb-feed" ref={feed} onScroll={onScroll} tabIndex={welcome ? -1 : 0}
+      <div className="vb-feed" ref={feed} hidden={!!garden} onScroll={onScroll} tabIndex={welcome ? -1 : 0}
         onClickCapture={event => {
           if ((event.target as Element).closest('.vb-activity button[aria-expanded="false"]')) holdPosition()
         }}
@@ -316,17 +323,18 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
           {view.community && room.kind === 'ops' && user.role === 'admin' && <Suspense fallback={null}>
             <PollDrafts view={view} />
           </Suspense>}
-          {personal && <GroupProposal {...view} roomId={room.id} />}
-          {personal && <PendingCards {...view} roomId={room.id} />}
+          {personal && !garden && <GroupProposal {...view} roomId={room.id} />}
+          {personal && !garden && <PendingCards {...view} roomId={room.id} />}
         </div>
       </div>
       <div className="vb-dock">
-        {paused && !welcome && (
+        {paused && !welcome && !garden && (
           <Button className="vb-latest" data-ui-round="" onClick={latest}>
             <ArrowDown size={16} />{changed ? t('有新消息', 'New messages') : t('回到最新', 'Jump to latest')}
           </Button>
         )}
         <ChatComposer {...{ draft, view, room, welcome, personal, names, input, openGroup, working }}
+          garden={!!garden}
           hideCompanion={homeOpen}
           conversationBar={display && <ConversationBar latest={activity.runs[0]} error={activity.error}
             loading={activity.loading} retry={activity.reload} open={display.context ? () => setContext({}) : undefined} />}
@@ -344,6 +352,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
               return
             }
             latest()
+            if (garden) garden.continueChat()
             const sent = await draft.send(path, personal ? target : undefined)
             if (sent && personal) wake?.()
             if (sent) received(sent)
@@ -355,7 +364,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
       )}
       {advanced && context && <Suspense fallback={<div className="vb-toast" role="status">{t('正在加载上下文…', 'Loading context…')}</div>}>
         <ContextPanel view={view} room={room} runs={activity.runs} more={activity.more} loadMore={activity.loadMore}
-          locate={seq => { setContext(undefined); locate(seq) }}
+          locate={seq => { setContext(undefined); garden?.continueChat(); locate(seq) }}
           initialRunId={context.runId} close={() => setContext(undefined)} />
       </Suspense>}
       {handoff && <Suspense fallback={<div className="vb-toast" role="status">{t('正在加载…', 'Loading…')}</div>}>

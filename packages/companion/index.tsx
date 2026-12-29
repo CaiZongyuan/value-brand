@@ -105,12 +105,12 @@ export function CompanionSettings({ reduced, preview = true }: { reduced?: boole
   )
 }
 
-type Props = { state: Activity; fallback: ReactNode; size?: number; reduced?: boolean }
+type Props = { state: Activity; fallback: ReactNode; size?: number | 'hero'; reduced?: boolean }
 
 export function Companion({ state, fallback, size = 44, reduced = false }: Props) {
   const preference = useContext(CompanionContext)
   if (!preference?.enabled) return fallback
-  const side = Number.isFinite(size) ? Math.max(24, Math.min(96, Math.round(size))) : 44
+  const side = size === 'hero' ? 144 : Number.isFinite(size) ? Math.max(24, Math.min(96, Math.round(size))) : 44
   return <VisiblePet avatar={preference.avatar} state={state} size={side} reduced={reduced} />
 }
 
@@ -130,7 +130,7 @@ function useCanvasSize(size: number, plush: boolean) {
   }, [density])
 
   // High-density screens need a larger buffer to keep the full-size plush portrait legible.
-  const pixels = plush && size >= 92 ? 256 : 192
+  const pixels = size === 144 ? 384 : plush && size >= 92 ? 256 : 192
   return Math.max(1, Math.min(size, Math.floor(pixels / Math.max(1, density))))
 }
 

@@ -52,6 +52,8 @@ import SparklesLine from 'kubai-icons-react/line/icons/sparkles'
 import SquareLine from 'kubai-icons-react/line/icons/square'
 import SquarePenLine from 'kubai-icons-react/line/icons/square-pen'
 import SunLine from 'kubai-icons-react/line/icons/sun'
+import SunriseLine from 'kubai-icons-react/line/icons/sunrise'
+import SunsetLine from 'kubai-icons-react/line/icons/sunset'
 import UserRoundLine from 'kubai-icons-react/line/icons/user-round'
 import UserRoundPlusLine from 'kubai-icons-react/line/icons/user-round-plus'
 import UsersRoundLine from 'kubai-icons-react/line/icons/users-round'
@@ -117,6 +119,8 @@ export const Sparkles = icon(SparklesLine)
 export const Square = icon(SquareLine)
 export const SquarePen = icon(SquarePenLine)
 export const Sun = icon(SunLine)
+export const Sunrise = icon(SunriseLine)
+export const Sunset = icon(SunsetLine)
 export const UserRound = icon(UserRoundLine)
 export const UserRoundPlus = icon(UserRoundPlusLine)
 export const UsersRound = icon(UsersRoundLine)

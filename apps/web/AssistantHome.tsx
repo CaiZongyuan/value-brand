@@ -12,6 +12,7 @@ import { Button, Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle
 import { getLocale, t } from '../../packages/ui/i18n'
 import { Bell, ChevronDown, PencilLine, X } from '../../packages/ui/icons'
 import { Bloom } from './ui'
+import { Garden, type GardenControls } from './Garden'
 import './assistant.css'
 
 const Overview = lazy(() => import('../../packages/personal/AssistantOverview'))
@@ -22,6 +23,7 @@ export type AssistantSlot = {
   revision: number
   connection: Connection
   connectionLabel: string
+  garden?: GardenControls
 }
 
 type Props = {
@@ -32,6 +34,7 @@ type Props = {
   latest?: Message
   typing: boolean
   welcome: boolean
+  garden?: GardenControls
   open: boolean
   onOpenChange: (open: boolean) => void
   controlling: boolean
@@ -64,7 +67,7 @@ function presence({ slot, working, latest, typing, room, view }: Props, attentio
 }
 
 export function AssistantHome(props: Props) {
-  const { slot, view, room, working, open, onOpenChange, welcome } = props
+  const { slot, view, room, working, open, onOpenChange, welcome, garden } = props
   const [wide, setWide] = useState(() => window.matchMedia('(min-width: 1080px)').matches)
   const [tab, setTab] = useState<string>()
   const [completed, setCompleted] = useState(false)
@@ -79,6 +82,7 @@ export function AssistantHome(props: Props) {
   const assistant = view.profile.assistant
   const title = room.kind === 'topic' ? room.title : assistant
   const { state, text } = presence(props, attention, display?.tools !== 'hidden', completed)
+  const hasFollowUps = attention && (badge || attention.deadlines || attention.running || attention.device)
 
   useEffect(() => {
     const layout = window.matchMedia('(min-width: 1080px)')
@@ -108,8 +112,8 @@ export function AssistantHome(props: Props) {
   const homeLabel = t('打开' + assistant + '的助手主页', 'Open ' + assistant + '’s assistant profile')
   const followLabel = t('待跟进', 'Follow-ups')
   const reduced = display?.motion === false
-  return createPortal(<>
-    {!welcome && <div className="assistant-avatar">
+  const header = createPortal(<>
+    {!welcome && !garden && <div className="assistant-avatar">
       {open ? <Bloom /> : <Companion state={state} size={44} fallback={<Bloom />} reduced={reduced} />}
     </div>}
     <Button variant="plain" className="assistant-identity" aria-label={homeLabel} aria-description={title + ' · ' + text} aria-haspopup="dialog"
@@ -151,4 +155,11 @@ export function AssistantHome(props: Props) {
       </DialogContent>
     </Dialog>
   </>, slot.header)
+  return <>
+    {header}
+    {garden && <Garden controls={garden} view={view} room={room} header={slot.header}
+      latest={props.latest?.status} covered={open} reduced={reduced} typing={props.typing}
+      notice={hasFollowUps && slot.connection !== 'offline' && props.latest?.status !== 'failed' ? text : undefined}
+      follow={button => show(button, true)} />}
+  </>
 }

@@ -21,6 +21,7 @@ import { chatError, excerpt } from './ChatMessage'
 import { byteLimit, exceedsLimits, fileDetails, fileLimit, fileTypes, imageFile, limits } from './attachmentFiles'
 import { ReviewAttachments } from './ReviewAttachments'
 import { VoiceRecorder } from './VoiceRecorder'
+import { greeting } from './Garden'
 
 type Props = {
   draft: ReturnType<typeof useChatDraft>
@@ -32,6 +33,7 @@ type Props = {
   working?: Message
   controlling: boolean
   welcome: boolean
+  garden: boolean
   hideCompanion?: boolean
   personal: boolean
   loaded: boolean
@@ -43,27 +45,18 @@ type Props = {
   send: () => Promise<void>
 }
 
-function greeting(name: string) {
-  const hour = new Date().getHours()
-  if (hour < 5 || hour >= 23) return t('夜深了，', 'Good to see you, ') + name
-  if (hour < 11) return t('早上好，', 'Good morning, ') + name
-  if (hour < 14) return t('中午好，', 'Hello, ') + name
-  if (hour < 18) return t('下午好，', 'Good afternoon, ') + name
-  return t('晚上好，', 'Good evening, ') + name
-}
-
-function Prompts({ choose, hidden }: { choose: (value: string) => void; hidden: boolean }) {
+function Prompts({ choose, hidden, compact }: { choose: (value: string) => void; hidden: boolean; compact?: boolean }) {
   const prompts = [
     {
-      Icon: MapPin, label: t('周末去哪看展？', 'Find a weekend exhibit'),
+      Icon: MapPin, label: compact ? t('周末看展', 'Exhibits') : t('周末去哪看展？', 'Find a weekend exhibit'),
       text: t('周末想和两位朋友一起看展，帮我看看有什么活动。', 'Find an exhibition for me and two friends this weekend.'),
     },
     {
-      Icon: Compass, label: t('规划京都三日游', 'Plan three days in Kyoto'),
+      Icon: Compass, label: compact ? t('京都漫游', 'Kyoto') : t('规划京都三日游', 'Plan three days in Kyoto'),
       text: t('帮我规划一次三天的京都旅行，每天只安排一两个地方。', 'Plan three days in Kyoto with just one or two stops each day.'),
     },
     {
-      Icon: CalendarDays, label: t('每周推荐新展', 'Track new exhibits weekly'),
+      Icon: CalendarDays, label: compact ? t('每周新展', 'Weekly') : t('每周推荐新展', 'Track new exhibits weekly'),
       text: t('请每周一上午 9 点帮我关注新的艺术活动。', 'Look for new art events every Monday at 9 AM and let me know.'),
     },
   ]
@@ -71,7 +64,7 @@ function Prompts({ choose, hidden }: { choose: (value: string) => void; hidden: 
     <div className="vb-prompts" inert={hidden}>
       {prompts.map(({ Icon, label, text }) => (
         <Button key={label} data-ui-round="" onClick={() => choose(text)}>
-          <Icon size={18} />{label}<ArrowUpRight size={16} />
+          <Icon size={compact ? 16 : 18} />{label}{!compact && <ArrowUpRight size={16} />}
         </Button>
       ))}
     </div>
@@ -119,7 +112,7 @@ function ComposerMenu({ attach, disabled, count, openGroup, openHandoff, onLastR
 }
 
 export function ChatComposer({
-  draft, view, room, names, input, replyTarget, working, controlling, welcome, hideCompanion, personal,
+  draft, view, room, names, input, replyTarget, working, controlling, welcome, garden, hideCompanion, personal,
   loaded, openGroup, openHandoff, onLastRun, conversationBar, stop, send,
 }: Props) {
   const { state, edit, upload, dismissUpload } = draft
@@ -177,6 +170,8 @@ export function ChatComposer({
   }
   const addLabel = t('添加附件', 'Attach files')
   const count = (n: number) => n.toLocaleString(getLocale())
+  const suggestions = (garden || welcome) && <Prompts compact={garden}
+    hidden={!!text || !!attachments.length || !!uploading || !!uploadError} choose={text => change({ text })} />
   return (
     <>
       {welcome && (
@@ -185,6 +180,7 @@ export function ChatComposer({
           <span>{room.kind === 'topic' ? room.title : greeting(view.profile.nickname || view.user.name)}</span>
         </h1>
       )}
+      {garden && suggestions}
       <form
         className="vb-compose"
         onInput={event => {
@@ -351,9 +347,7 @@ export function ChatComposer({
         setReview(undefined)
         void upload(files)
       }} />}
-      {welcome && (
-        <Prompts hidden={!!text || !!attachments.length || !!uploading || !!uploadError} choose={text => change({ text })} />
-      )}
+      {welcome && suggestions}
     </>
   )
 }

@@ -19,9 +19,13 @@ function applyTheme(theme: Theme) {
     theme === 'dark' || (theme === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches)
   const root = document.documentElement
   root.dataset.theme = dark ? 'dark' : 'light'
-  const background = getComputedStyle(root).getPropertyValue('--bg').trim()
+  if (!document.querySelector('.garden-landscape')) syncBars()
+}
+
+export function syncBars(background = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim(),
+  dark = document.documentElement.dataset.theme === 'dark', bottom?: string) {
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', background)
-  updateAppearance(Boolean(dark), background)
+  updateAppearance(dark, background, bottom)
 }
 
 export function usePreferences() {

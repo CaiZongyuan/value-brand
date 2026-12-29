@@ -9,6 +9,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.view.View
 import androidx.core.view.WindowCompat
 import com.getcapacitor.JSObject
@@ -43,12 +44,15 @@ class HostPlugin : Plugin() {
     fun updateAppearance(call: PluginCall) {
         val dark = call.getBoolean("dark") == true
         val background = runCatching { Color.parseColor(call.getString("background")) }.getOrNull()
+        val bottom = call.getString("bottom")?.let { runCatching { Color.parseColor(it) }.getOrNull() }
         activity.runOnUiThread {
             val content = activity.findViewById<View>(android.R.id.content)
-            if (background != null) content.setBackgroundColor(background)
+            if (background != null && bottom != null) {
+                content.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(background, bottom))
+            } else if (background != null) content.setBackgroundColor(background)
             val bars = WindowCompat.getInsetsController(activity.window, content)
             bars.isAppearanceLightStatusBars = !dark
-            bars.isAppearanceLightNavigationBars = !dark
+            bars.isAppearanceLightNavigationBars = bottom?.let { Color.luminance(it) > 0.18f } ?: !dark
             call.resolve()
         }
     }

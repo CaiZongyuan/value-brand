@@ -5,11 +5,12 @@ import type { ViewProps } from '../contracts/index.ts'
 import type { GroupProposalCard } from '../messaging/proposals.ts'
 import { Button } from '../ui/controls.tsx'
 import { getLocale, t } from '../ui/i18n.ts'
+import { ChevronRight } from '../ui/icons'
 import { ActionError, Avatar, usePost } from './shared.tsx'
 import './directory.css'
 import './group-proposal.css'
 
-type Props = ViewProps & { roomId: string }
+type Props = ViewProps & { roomId: string; reviewInChat?: () => void }
 
 export function GroupProposal(props: Props) {
   return <RoomProposal key={props.user.id + ':' + props.roomId} {...props} />
@@ -46,6 +47,11 @@ function RoomProposal(view: Props) {
     return () => clearTimeout(timer)
   }, [card])
 
+  if (view.reviewInChat) return card?.status === 'pending' ? (
+    <Button variant="plain" onClick={view.reviewInChat}>
+      {t('核对建群邀请', 'Review group invitation')}<ChevronRight size={16} />
+    </Button>
+  ) : null
   if (unavailable) return (
     <Button disabled={retrying} onClick={() => { setRetrying(true); setReload(n => n + 1) }}>
       {retrying ? t('正在加载…', 'Loading…') : t('重试加载建群卡片', 'Reload group proposal')}

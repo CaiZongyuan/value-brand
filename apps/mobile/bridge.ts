@@ -21,7 +21,7 @@ interface MobileHost {
   saveSession(options: { value: string | null }): Promise<void>
   requestNotifications(): Promise<void>
   showNotification(options: { roomId: string; locale: string }): Promise<{ shown: boolean }>
-  updateAppearance(options: { dark: boolean; background: string }): Promise<void>
+  updateAppearance(options: { dark: boolean; background: string; bottom?: string }): Promise<void>
   addListener(name: 'notification', listener: () => void): Promise<PluginListenerHandle>
   takeNotification(): Promise<{ roomId?: string }>
 }
@@ -43,8 +43,8 @@ export const defaultServerUrl: string = import.meta.env?.VITE_SERVER_URL ||
   (platform !== 'web' && clientProduct.defaultServerUrl) || desktop?.defaultServerUrl ||
   (debugAndroid ? 'http://10.0.2.2:4310' : '')
 
-export function updateAppearance(dark: boolean, background: string) {
-  if (isMobile) void mobile.updateAppearance({ dark, background }).catch(() => {})
+export function updateAppearance(dark: boolean, background: string, bottom?: string) {
+  if (isMobile) void mobile.updateAppearance({ dark, background, bottom }).catch(() => {})
 }
 
 export async function readSession(): Promise<string | null> {

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { useState } from 'react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -10,6 +11,7 @@ import { Store } from '../../packages/personal/store'
 import { host, alice } from '../../packages/personal/tests/host'
 import { setLocale } from '../../packages/ui/i18n'
 import { Chat } from './Chat'
+import type { GardenChoice } from './Garden'
 
 Object.assign(globalThis, { __UI_SDK_STRICT__: true })
 Element.prototype.checkVisibility = () => true
@@ -50,9 +52,11 @@ afterEach(() => {
   localStorage.clear()
   setLocale('zh-CN')
   vi.unstubAllGlobals()
+  vi.useRealTimers()
+  delete document.documentElement.dataset.theme
 })
 
-function setup() {
+function setup(startInGarden = false) {
   const requests: string[] = []
   const view: ViewProps = {
     user: alice, profile: h.personal.profile(alice), revision: 0, community: false,
@@ -68,16 +72,124 @@ function setup() {
   }
   const client = createClient('local')
   const opened = vi.fn()
-  function chat(room: Conversation, jump = false) {
+  function Scene({ room, jump }: { room: Conversation; jump: boolean }) {
+    const [landing, showGarden] = useState(startInGarden)
+    const [choice, select] = useState<GardenChoice>('auto')
     return <CompanionProvider storageKey="profile-pet">
       <Chat view={view} server="local" instanceId="one" room={room} client={client} openGroup={vi.fn()}
-        assistant={{ header, rooms: [main, direct], revision: view.revision, connection: 'online', connectionLabel: '已连接' }}
+        assistant={{ header, rooms: [main, direct], revision: view.revision, connection: 'online', connectionLabel: '已连接',
+          garden: landing ? { choice, select, continueChat: () => showGarden(false) } : undefined }}
         source={jump ? source : undefined} onLocated={opened} />
     </CompanionProvider>
   }
-  const result = render(chat(main))
-  return { user: userEvent.setup(), requests, view, opened, show: (room: Conversation, jump = false) => result.rerender(chat(room, jump)) }
+  const result = render(<Scene room={main} jump={false} />)
+  return { user: userEvent.setup(), requests, view, opened, show: (room: Conversation, jump = false) => result.rerender(<Scene room={room} jump={jump} />) }
 }
+
+test('the garden opens real follow-ups and preserves the main draft and previous messages', async () => {
+  const store = new Store(h.services)
+  store.put(alice.id, 'card', { kind: 'memory', id: 'm1', source, state: 'pending', text: '偏好人少的展览',
+    version: 1, updated: now, expires: now + 3600000 })
+  const { user, requests } = setup(true)
+  const resume = await screen.findByRole('button', { name: '继续主对话' })
+  expect(screen.queryByText(main.preview)).toBeNull()
+  expect(header.querySelectorAll('video')).toHaveLength(1)
+  await user.click(await screen.findByRole('button', { name: '1 项等你确认' }))
+  expect(await screen.findByText('偏好人少的展览')).toBeTruthy()
+  expect(header.querySelector('video')).toBeNull()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  const result = await agent.act({ steps: [{ ref: '周末看展', action: 'press' }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  const box = screen.getByRole('textbox', { name: '输入消息' })
+  expect((box as HTMLTextAreaElement).value).toContain('周末想和两位朋友')
+  expect(requests).not.toContain('/api/files')
+  await user.click(resume)
+  expect(await screen.findByText(main.preview)).toBeTruthy()
+  expect(header.querySelector('.garden-landscape')).toBeNull()
+  expect(screen.getByRole('textbox')).toBe(box)
+  expect((box as HTMLTextAreaElement).value).toContain('周末想和两位朋友')
+})
+
+test('an unread reply opens history directly and stays there after sync', async () => {
+  const { show, opened } = setup(true)
+  await screen.findByRole('button', { name: '继续主对话' })
+  show({ ...main, unread: 1 })
+  await screen.findByText(main.preview)
+  show(main)
+  expect(screen.queryByRole('button', { name: '花园光线' })).toBeNull()
+  show(main, true)
+  await waitFor(() => expect(opened).toHaveBeenCalledOnce())
+  show(direct)
+  expect(header.querySelector('video')).toBeNull()
+})
+
+test('source navigation bypasses the garden and its buttons stay out of direct chats', async () => {
+  const { show, opened } = setup(true)
+  await screen.findByRole('button', { name: '继续主对话' })
+  show(main, true)
+  await waitFor(() => expect(document.activeElement?.id).toBe('vb-message-original'))
+  expect(opened).toHaveBeenCalledOnce()
+  expect(screen.queryByRole('button', { name: '花园光线' })).toBeNull()
+  show(direct)
+  expect(header.childElementCount).toBe(0)
+})
+
+test('the garden cycles a single video and pauses when the client is hidden', async () => {
+  const { user } = setup(true)
+  await screen.findByRole('button', { name: '继续主对话' })
+  await user.click(screen.getByRole('button', { name: '花园光线' }))
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  fireEvent.click(screen.getByText('循环播放'))
+  const phase = () => header.querySelector<HTMLElement>('.garden-landscape')?.dataset.light
+  expect(phase()).toBe('morning')
+  act(() => { vi.advanceTimersByTime(5400) })
+  expect(phase()).toBe('golden')
+  expect(header.querySelectorAll('video')).toHaveLength(1)
+  const visible = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  try {
+    fireEvent(document, new Event('visibilitychange'))
+    act(() => { vi.advanceTimersByTime(10800) })
+    expect(phase()).toBe('golden')
+    expect(header.querySelector('video')).toBeNull()
+  } finally {
+    visible.mockRestore()
+  }
+  fireEvent(document, new Event('visibilitychange'))
+  act(() => { vi.advanceTimersByTime(5400) })
+  expect(phase()).toBe('dusk')
+})
+
+test('scene changes respect the local clock, the theme and reduced motion, with a static media fallback', async () => {
+  const motion = Object.assign(new EventTarget(), { matches: false })
+  vi.stubGlobal('matchMedia', (query: string) => query.includes('reduced-motion') ? motion : new EventTarget())
+  const { user } = setup(true)
+  await screen.findByRole('button', { name: '继续主对话' })
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(2026, 11, 29, 16, 55))
+  fireEvent(window, new Event('pageshow'))
+  const scene = () => header.querySelector<HTMLElement>('.garden-landscape')!.dataset.light
+  expect(scene()).toBe('golden')
+  fireEvent.error(header.querySelector('video')!)
+  expect(header.querySelector('video')).toBeNull()
+  expect(header.querySelector('img[src*="golden"]')).toBeTruthy()
+  vi.setSystemTime(new Date(2026, 11, 29, 18, 0))
+  fireEvent(document, new Event('visibilitychange'))
+  expect(scene()).toBe('dusk')
+  await act(async () => { document.documentElement.dataset.theme = 'dark' })
+  expect(scene()).toBe('night')
+  motion.matches = true
+  act(() => { motion.dispatchEvent(new Event('change')) })
+  await user.click(screen.getByRole('button', { name: '花园光线' }))
+  expect(screen.queryByText('循环播放')).toBeNull()
+  await user.click(await screen.findByText('清晨'))
+  expect(scene()).toBe('morning')
+  expect(header.querySelector('video')).toBeNull()
+  expect(screen.getByRole('heading').textContent).toContain('早上好')
+  motion.matches = false
+  act(() => { motion.dispatchEvent(new Event('change')) })
+  expect(header.querySelectorAll('video')).toHaveLength(1)
+})
 
 test('the assistant profile loads private sections on demand and follows an approval back to its message', async () => {
   const store = new Store(h.services)
