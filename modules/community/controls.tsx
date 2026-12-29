@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode, type SubmitEventHandler } from 'react'
+import { useEffect, useRef, useState, type ReactNode, type SubmitEventHandler } from 'react'
 import { Checkbox, CheckboxIndicator } from '@ui-sdk/react/checkbox'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
 import { Field, FieldError, FieldLabel } from '@ui-sdk/react/field'
@@ -86,7 +86,9 @@ export async function chat(view: ViewProps, peerId?: string, prompt?: string) {
 
 type ModalProps = {
   title: string
-  description?: string
+  description?: ReactNode
+  className?: string
+  step?: string
   close: () => void
   children: ReactNode
   actions?: ReactNode
@@ -94,14 +96,19 @@ type ModalProps = {
   onSubmit?: SubmitEventHandler<HTMLFormElement>
 }
 
-export function Modal({ title, description, close, children, actions, busy, onSubmit }: ModalProps) {
-  const body = <div className="vb-modal-body cm-stack">
+export function Modal({ title, description, className = '', step, close, children, actions, busy, onSubmit }: ModalProps) {
+  const content = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (step) content.current?.focus({ preventScroll: true })
+  }, [step])
+  const body = <div key={step} className="vb-modal-body cm-stack">
     {description && <DialogDescription className="cm-meta">{description}</DialogDescription>}
     {children}
   </div>
+  const footer = actions && <div className="cm-actions">{actions}</div>
   return <Dialog defaultOpen dismissible={!busy} onOpenChange={open => { if (!open) close() }}>
     <DialogBackdrop className="vb-overlay" />
-    <DialogContent className="vb-modal cm-scope" initialFocus="content">
+    <DialogContent ref={content} className={'vb-modal cm-scope ' + className} initialFocus="content">
       <div className="vb-modal-title">
         <DialogTitle>{title}</DialogTitle>
         <DialogClose disabled={busy} render={<IconButton aria-label={t('关闭窗口', 'Close dialog')} />}>
@@ -110,8 +117,8 @@ export function Modal({ title, description, close, children, actions, busy, onSu
       </div>
       {onSubmit ? <form className="cm-form" onSubmit={onSubmit} aria-busy={busy}>
         {body}
-        <div className="cm-actions">{actions}</div>
-      </form> : body}
+        {footer}
+      </form> : <>{body}{footer}</>}
     </DialogContent>
   </Dialog>
 }
