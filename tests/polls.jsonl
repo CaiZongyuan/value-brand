@@ -1,0 +1,37 @@
+{"method":"POST","path":"/api/login","body":{"email":"user1@example.test","password":"123qwe"},"save":{"user1":".user.id"},"expect":{"status":200}}
+{"method":"POST","path":"/api/logout","body":{},"headers":{"origin":"http://localhost:4310"},"expect":{"status":200}}
+{"method":"POST","path":"/api/login","body":{"email":"user2@example.test","password":"123qwe"},"save":{"user2":".user.id"},"expect":{"status":200}}
+{"method":"POST","path":"/api/logout","body":{},"headers":{"origin":"http://localhost:4310"},"expect":{"status":200}}
+{"method":"POST","path":"/api/login","body":{"email":"admin@example.test","password":"123qwe"},"expect":{"status":200}}
+{"method":"POST","path":"/api/conversations","body":{"kind":"group","title":"Salon","memberIds":["{{user1}}","{{user2}}"]},"expect":{"status":200},"save":{"room":".id"}}
+{"method":"POST","path":"/api/logout","body":{},"headers":{"origin":"http://localhost:4310"},"expect":{"status":200}}
+{"method":"POST","path":"/api/login","body":{"email":"user1@example.test","password":"123qwe"},"expect":{"status":200}}
+{"path":"/api/invitations","expect":{"status":200},"save":{"invite":".0.id"}}
+{"method":"POST","path":"/api/invitations/{{invite}}","body":{"accept":true},"expect":{"status":200}}
+{"method":"POST","path":"/api/logout","body":{},"headers":{"origin":"http://localhost:4310"},"expect":{"status":200}}
+{"method":"POST","path":"/api/login","body":{"email":"user2@example.test","password":"123qwe"},"expect":{"status":200}}
+{"path":"/api/invitations","expect":{"status":200},"save":{"invite":".0.id"}}
+{"method":"POST","path":"/api/invitations/{{invite}}","body":{"accept":true},"expect":{"status":200}}
+{"method":"POST","path":"/api/logout","body":{},"headers":{"origin":"http://localhost:4310"},"expect":{"status":200}}
+{"method":"POST","path":"/api/login","body":{"email":"admin@example.test","password":"123qwe"},"expect":{"status":200}}
+{"method":"POST","path":"/api/community/admin/polls","body":{"question":"Next salon","options":["Art","Travel","Design"],"minutes":10,"roomId":"{{room}}","clientRequestId":"publish"},"expect":{"status":200,"body":{"counts":[0,0,0]}},"save":{"poll":".id"}}
+{"method":"POST","path":"/api/logout","body":{},"headers":{"origin":"http://localhost:4310"},"expect":{"status":200}}
+{"method":"POST","path":"/api/login","body":{"email":"user1@example.test","password":"123qwe"},"expect":{"status":200}}
+{"method":"POST","path":"/api/community/admin/polls","body":{"question":"Next salon","options":["Art","Travel","Design"],"minutes":10,"roomId":"{{room}}","clientRequestId":"publish"},"expect":{"status":403}}
+{"method":"POST","path":"/api/community/polls/{{poll}}/votes","body":{"choice":0,"version":0,"clientRequestId":"first"},"expect":{"status":200}}
+{"method":"POST","path":"/api/community/polls/{{poll}}/votes","body":{"choice":0,"version":0,"clientRequestId":"first"},"expect":{"status":200}}
+{"method":"POST","path":"/api/logout","body":{},"headers":{"origin":"http://localhost:4310"},"expect":{"status":200}}
+{"method":"POST","path":"/api/login","body":{"email":"user2@example.test","password":"123qwe"},"expect":{"status":200}}
+{"method":"POST","path":"/api/community/polls/{{poll}}/votes","body":{"choice":1,"version":0,"clientRequestId":"first"},"expect":{"status":200,"body":{"counts":[1,1,0],"myChoice":1}}}
+{"method":"POST","path":"/api/logout","body":{},"headers":{"origin":"http://localhost:4310"},"expect":{"status":200}}
+{"method":"POST","path":"/api/login","body":{"email":"user1@example.test","password":"123qwe"},"expect":{"status":200}}
+{"method":"POST","path":"/api/community/polls/{{poll}}/votes","body":{"choice":2,"version":1,"clientRequestId":"change"},"expect":{"status":200,"body":{"counts":[0,1,1],"myChoice":2}}}
+{"method":"POST","path":"/api/community/polls/{{poll}}/votes","body":{"choice":0,"version":0,"clientRequestId":"first"},"expect":{"status":200,"body":{"counts":[0,1,1],"myChoice":2}}}
+{"method":"POST","path":"/api/conversations/{{room}}/leave","body":{},"expect":{"status":200}}
+{"path":"/api/community/polls?roomId={{room}}","expect":{"status":403}}
+{"method":"POST","path":"/api/logout","body":{},"headers":{"origin":"http://localhost:4310"},"expect":{"status":200}}
+{"method":"POST","path":"/api/login","body":{"email":"admin@example.test","password":"123qwe"},"expect":{"status":200}}
+{"method":"POST","path":"/api/community/admin/polls/{{poll}}/close","body":{},"expect":{"status":200,"body":{"closed":true,"counts":[0,1,1],"myChoice":null}}}
+{"method":"POST","path":"/api/logout","body":{},"headers":{"origin":"http://localhost:4310"},"expect":{"status":200}}
+{"method":"POST","path":"/api/login","body":{"email":"user2@example.test","password":"123qwe"},"expect":{"status":200}}
+{"method":"POST","path":"/api/community/polls/{{poll}}/votes","body":{"choice":0,"version":1,"clientRequestId":"late"},"expect":{"status":409}}

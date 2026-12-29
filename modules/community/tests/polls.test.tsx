@@ -70,7 +70,7 @@ function workspace(admin = false) {
     if (init?.method === 'POST') return await post(path, JSON.parse(String(init.body))) as T
     if (path.startsWith('/api/community/polls?')) return await list(path) as T
     if (path === '/api/community/admin/poll-drafts') return await drafts() as T
-    if (path === '/api/community/admin') return { events: [{ id: 'gallery', title: '光的间隙', start: 1 }] } as T
+    if (path === '/api/community/admin/events') return [{ id: 'gallery', title: '光的间隙', start: 1 }] as T
     if (path === '/api/conversations') return [group, { ...group, id: 'gone', title: '已退出', members: [] },
       { ...group, id: 'other', title: '私聊', kind: 'direct' }] as T
     if (path.endsWith('/messages')) return ['m1', 'm2'].map((id, i): Message => ({

@@ -101,16 +101,12 @@ test('仅汇总本人可见的绑定活动最终投票，跨场去重，退出�
   const rooms = createRooms(store, () => {})
   const room = rooms.create('wu', { kind: 'group', memberIds: ['lin'] })
   const accept = () => rooms.decide(String(rooms.invitations('lin', false)[0].id), 'lin', 'accepted')
-  db.exec(`DROP TABLE IF EXISTS community_votes;
-    DROP TABLE IF EXISTS community_polls;
-    CREATE TABLE community_polls(id TEXT PRIMARY KEY,eventId TEXT,question TEXT,options TEXT,closesAt INTEGER,
-      closedAt INTEGER,roomId TEXT,messageSeq INTEGER);
-    CREATE TABLE community_votes(pollId TEXT,userId TEXT,choice INTEGER,PRIMARY KEY(pollId,userId));`)
   const now = Date.now()
   function poll(id: string, closesAt = now, closedAt: number | null = null, eventId = 'archive-0') {
     const message = store.append(room, store.participant('wu'), { text: '投票' })
-    db.prepare('INSERT INTO community_polls VALUES (?,?,?,?,?,?,?,?)')
-      .run(id, eventId, id, JSON.stringify(['周六', '周日', '待定']), closesAt, closedAt, room, message.seq)
+    db.prepare(`INSERT INTO community_polls (id,eventId,question,options,closesAt,closedAt,roomId,
+      messageSeq,messageId,creatorId,requestId,request,minutes) VALUES (?,?,?,?,?,?,?,?,?,'wu',?,'{}',10)`)
+      .run(id, eventId, id, JSON.stringify(['周六', '周日', '待定']), closesAt, closedAt, room, message.seq, message.id, id)
   }
   poll('入群之前')
   accept()
@@ -118,8 +114,8 @@ test('仅汇总本人可见的绑定活动最终投票，跨场去重，退出�
   poll('正在投票', now + 10)
   poll('提前结束', now + 100, now - 1)
   poll('其他活动', now, null, 'archive-1')
-  db.exec(`INSERT INTO community_votes VALUES ('截止瞬间','private-ID',0),('截止瞬间','other-ID',1),
-    ('提前结束','private-ID',1),('正在投票','hidden-ID',0);`)
+  db.exec(`INSERT INTO community_votes VALUES ('截止瞬间','private-ID',0,1),('截止瞬间','other-ID',1,1),
+    ('提前结束','private-ID',1,1),('正在投票','hidden-ID',0,1);`)
   const result = await report()
   expect(result.voters).toBe(2)
   expect(result.polls).toEqual([

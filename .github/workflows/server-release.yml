@@ -3,7 +3,7 @@ name: Vivian server image
 on:
   workflow_dispatch:
   push:
-    tags: ['v*']
+    tags: ['v*', 'server-v*']
 
 permissions:
   contents: read
@@ -28,7 +28,12 @@ jobs:
         with:
           node-version: 24.18.0
       - id: version
-        run: node scripts/release/version.mjs ci
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/server-v* ]]; then
+            export GITHUB_REF="refs/tags/${GITHUB_REF_NAME#server-}"
+          fi
+          node scripts/release/version.mjs ci
       - name: Build and rehearse the production deployment
         env:
           TAG: ${{ steps.version.outputs.tag }}
@@ -78,8 +83,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           echo "$CHECKSUM  server.tar" | sha256sum --check --strict
-          test "$GITHUB_REF_NAME" = "$TAG"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          test "${GITHUB_REF_NAME#server-}" = "$TAG"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
           docker load -i server.tar
           test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' vivian:candidate)" = "$GITHUB_SHA"
       - name: Publish the version and advance only its own channel

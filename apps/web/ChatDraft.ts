@@ -1,7 +1,8 @@
-import { useSyncExternalStore } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { HttpError } from '../../packages/client-runtime'
 import { jsonPost, type Api, type Attachment, type Draft, type Message } from '../../packages/contracts'
 import { byteLimit, exceedsLimits, fileLimit, limits } from './attachmentFiles'
+import { t } from '../../packages/ui/i18n'
 
 type Contents = {
   text: string
@@ -69,6 +70,21 @@ function createDraft(api: Api, key: string) {
     if (state.pending) return
     save({ ...state, ...changes, clientMessageId: undefined, execution: undefined, sendError: undefined })
   }
+  async function renewDraft(signal: AbortSignal) {
+    for (const file of state.attachments.slice(0, fileLimit)) {
+      if (signal.aborted || state.pending || state.clientMessageId) return
+      try {
+        await api('/api/files/' + encodeURIComponent(file.id), { method: 'HEAD', signal })
+      } catch (error) {
+        if (signal.aborted || state.pending || !state.attachments.includes(file)) return
+        if (error instanceof HttpError && [403, 404, 410].includes(error.status)) {
+          const message = t('附件已失效，请移除并重新选择', 'Remove and reselect this expired attachment')
+          update({ ...state, sendError: new Error(message + ' · ' + file.name) })
+          return
+        }
+      }
+    }
+  }
   async function send(path: string, target?: Draft['execution']) {
     if (state.pending || state.uploading || state.uploadError) return
     const { text, mentions, attachments, replyTo } = state
@@ -108,7 +124,7 @@ function createDraft(api: Api, key: string) {
     update({ ...state, uploading: undefined })
   }
   return {
-    edit, send, upload,
+    edit, send, upload, renewDraft,
     dismissUpload() {
       const remaining = state.uploadError?.files.slice(1)
       update({ ...state, uploadError: undefined })
@@ -134,5 +150,11 @@ export function useChatDraft(api: Api, key: string) {
     drafts.set(key, store)
   }
   const state = useSyncExternalStore(store.subscribe, store.snapshot)
+  const { renewDraft } = store
+  useEffect(() => {
+    const controller = new AbortController()
+    void renewDraft(controller.signal)
+    return () => controller.abort()
+  }, [renewDraft])
   return { ...store, state }
 }

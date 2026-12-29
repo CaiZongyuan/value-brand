@@ -7,6 +7,8 @@
 !apps/desktop/device-client.ts
 !apps/server/**
 !packages/**
+!products/**
+!scripts/precompress.mjs
 !modules/**
 **/node_modules
 **/dist

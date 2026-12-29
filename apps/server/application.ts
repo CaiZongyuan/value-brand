@@ -17,6 +17,7 @@ import { createRunContent } from '../../packages/agent/run-content.ts'
 import { openNewApi } from '../../packages/new-api/index.ts'
 import { createDeviceBroker } from '../../packages/devices/index.ts'
 import { mountConversationInsights } from './insight-routes.ts'
+import { product, webIdentity } from '../../products/config.ts'
 
 export async function createApplication(dir: string, startWorkers = true) {
   mkdirSync(dir, { recursive: true })
@@ -27,7 +28,7 @@ export async function createApplication(dir: string, startWorkers = true) {
   db.prepare('INSERT INTO instance SELECT ? WHERE NOT EXISTS (SELECT 1 FROM instance)').run(randomUUID())
   const id = db.prepare('SELECT id FROM instance').get()!.id
   const app = new Hono<AppEnv>()
-  const community = process.env.MODULES !== 'empty'
+  const community = process.env.MODULES ? process.env.MODULES !== 'empty' : product.modules.includes('community')
   const allowed = new Set([
     'app://localhost',
     'https://localhost',
@@ -47,14 +48,15 @@ export async function createApplication(dir: string, startWorkers = true) {
     cors({
       origin: (origin) => (allowed.has(origin) ? origin : null),
       credentials: true,
-      allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowHeaders: ['Content-Type', 'Authorization', 'X-Expected-User'],
+      allowMethods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowHeaders: ['Content-Type', 'Authorization', 'X-Expected-User', 'Range', 'If-Range'],
+      exposeHeaders: ['ETag', 'Accept-Ranges', 'Content-Range', 'Content-Disposition', 'Retry-After'],
     }),
   )
   app.use('/api/*', async (c, next) => {
     c.header('Cache-Control', 'no-store')
     const origin = c.req.header('origin')
-    if (origin && !allowed.has(origin) && c.req.method !== 'GET')
+    if (origin && !allowed.has(origin) && !['GET', 'HEAD'].includes(c.req.method))
       throw new UserError('请使用本实例的客户端访问', 403)
     await next()
   })
@@ -70,8 +72,11 @@ export async function createApplication(dir: string, startWorkers = true) {
   app.get('/api/server-info', (c) =>
     c.json({
       id,
-      name: process.env.APP_NAME || 'Vivian',
+      name: process.env.APP_NAME || product.name,
       version: 1,
+      serverVersion: webIdentity.version,
+      protocolVersion: 1,
+      capabilities: { polls: community, memberInvitations: true, media: true },
       community,
       development: process.env.NODE_ENV === 'development',
       realtime: process.env.REALTIME_URL || null,
@@ -106,8 +111,15 @@ export async function createApplication(dir: string, startWorkers = true) {
   services.chat.valid = (run) => (run.id.startsWith('plan:') ? personal.valid(run) : valid(run))
   app.all('/api/*', (c) => c.json({ error: '请求的接口不存在' }, 404))
   if (existsSync(resolve('apps/web/dist/index.html'))) {
-    app.use('*', serveStatic({ root: './apps/web/dist' }))
-    app.get('*', serveStatic({ path: './apps/web/dist/index.html' }))
+    app.use('*', serveStatic({
+      root: './apps/web/dist', precompressed: true,
+      onFound(_path, c) {
+        const hashed = /^[/]assets[/].+-[a-zA-Z0-9_-]{8,}[.][a-zA-Z0-9]+$/.test(c.req.path)
+        c.header('Cache-Control', hashed ? 'public, max-age=31536000, immutable' : 'no-cache')
+        c.header('Vary', 'Accept-Encoding')
+      },
+    }))
+    app.get('*', serveStatic({ path: './apps/web/dist/index.html', onFound(_path, c) { c.header('Cache-Control', 'no-cache') } }))
   }
   if (startWorkers) {
     auth.start()

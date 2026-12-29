@@ -77,7 +77,7 @@ export function createClient(server: string, token?: string, onExpire?: () => vo
   }
   const api: Api = async <T>(path: string, init?: RequestInit) => {
     const response = await request(path, init)
-    if (response.status === 204) return null as T
+    if (response.status === 204 || init?.method === 'HEAD') return null as T
     return (await response.json()) as T
   }
   return { api, request }

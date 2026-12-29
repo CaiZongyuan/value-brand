@@ -70,6 +70,27 @@ test('two voters on three devices, old receipts, changing seats and an early clo
   expect(calls).toHaveLength(0)
 })
 
+test('event entry needs a check-in and a current group seat, regardless of seat count', async () => {
+  const { request, alice, admin, bob } = f
+  await f.decide(bob, 'bob')
+  const poll = await request<Poll>(admin, adminPath, { ...spec, roomId, eventId: 'gallery', clientRequestId: 'event' })
+  const path = 'community/polls/' + poll.id + '/votes'
+  const ballot = { choice: 2, version: 0, clientRequestId: 'from-qr' }
+  const viaQR = 'community/polls?eventId=gallery'
+  await request(alice, 'community/events/gallery/book', { version: 0, seats: 2 })
+  await request(alice, path, ballot, 403)
+  expect(await request(alice, viaQR)).toEqual([])
+  const checkin = { userId: alice.id, attendees: 2, confirmed: true }
+  await request(admin, 'community/admin/events/gallery/checkin', checkin)
+  await request(admin, 'community/admin/events/gallery/checkin', checkin)
+  expect(await request(alice, viaQR)).toMatchObject([{ id: poll.id, eligible: true }])
+  expect(await request(alice, path, ballot)).toMatchObject({ counts: [0, 0, 1] })
+  expect(await request(bob, viaQR)).toEqual([])
+  await request(bob, path, ballot, 403)
+  await request(alice, 'conversations/' + roomId + '/leave', {})
+  expect(await request(alice, viaQR)).toEqual([])
+})
+
 test('coalesces notifications, reconciles an overdue poll after a restart and rejects late votes', async () => {
   vi.useFakeTimers()
   const { request, alice, admin, db } = f

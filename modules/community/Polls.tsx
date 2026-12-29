@@ -9,7 +9,7 @@ import { getLocale, t } from '../../packages/ui/i18n'
 import { Check, ListChecks, Monitor, X } from '../../packages/ui/icons'
 import { Choice, Loading, Modal, Quantity, SaveForm, TextField, uid, usePage } from './controls.tsx'
 import { dateLabel, errorMessage, number, percentage } from './labels.tsx'
-import type { Workspace } from './model.ts'
+import type { EventInfo } from './model.ts'
 import './community.css'
 import './polls.css'
 
@@ -277,8 +277,8 @@ function PollEditor({ view, room, draft, groups, close }: {
   const [eventId, setEventId] = useState(draft?.eventId)
   const [preview, setPreview] = useState<{ key: string; clientRequestId: string; at?: number }>()
   const [screen, setScreen] = useState(false)
-  const { data, error, retry } = usePage<Pick<Workspace, 'events'>>(view, '/api/community/admin')
-  const events = data?.events ?? []
+  const { data, error, retry } = usePage<EventInfo[]>(view, '/api/community/admin/events')
+  const events = data ?? []
   const activity = events.find(event => event.id === eventId)
   const audience = activity ? t('仅限已签到的群成员 · ', 'Checked-in group members only · ') + activity.title + ' · ' + dateLabel(activity.start)
     : t('能看见这条消息的群成员', 'Group members who can see this message')
