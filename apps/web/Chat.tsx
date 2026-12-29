@@ -172,8 +172,9 @@ export function Chat(props: Props) {
   return <RoomChat key={key} {...props} draftKey={key} />
 }
 
-function RoomChat({ view, client, room, openGroup, draftKey }: Props & { draftKey: string }) {
+function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey }: Props & { draftKey: string }) {
   const { api, user, refresh, toast } = view
+  const attachmentScope = JSON.stringify([server, instanceId, user.id])
   const personal = room.kind === 'main' || room.kind === 'topic'
   const { target, wake } = useDestination(room.id)
   const path = '/api/conversations/' + encodeURIComponent(room.id) + '/messages'
@@ -252,6 +253,7 @@ function RoomChat({ view, client, room, openGroup, draftKey }: Props & { draftKe
         userId={user.id}
         group={room.kind === 'group'}
         client={client}
+        attachmentScope={attachmentScope}
         toast={toast}
         onReply={draft.state.pending ? undefined : reply}
         control={control}
@@ -263,7 +265,7 @@ function RoomChat({ view, client, room, openGroup, draftKey }: Props & { draftKe
         inspect={insights?.runs.has(message.id) ? () => inspect(message.runId) : undefined}
       />
     </Fragment>
-  )), [entries, messages, names, user.id, room.kind, client, toast, draft.state.pending, reply, control, controlling, locale,
+  )), [entries, messages, names, user.id, room.kind, client, attachmentScope, toast, draft.state.pending, reply, control, controlling, locale,
     insights, display, byRun, firstLoaded, loadMore])
 
   return (

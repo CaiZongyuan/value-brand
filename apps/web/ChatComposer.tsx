@@ -17,6 +17,9 @@ import { getLocale, t } from '../../packages/ui/i18n'
 import { Bloom } from './ui'
 import type { useChatDraft } from './ChatDraft'
 import { chatError, excerpt } from './ChatMessage'
+import { byteLimit, exceedsLimits, fileDetails, fileLimit, fileTypes, imageFile, limits } from './attachmentFiles'
+import { ReviewAttachments } from './ReviewAttachments'
+import { VoiceRecorder } from './VoiceRecorder'
 
 type Props = {
   draft: ReturnType<typeof useChatDraft>
@@ -80,6 +83,7 @@ export function ChatComposer({
   const composing = useRef(false)
   const context = useRef<HTMLDivElement>(null)
   const [menu] = useState(() => createTriggerMenuController())
+  const [review, setReview] = useState<File[]>()
   const group = room.kind === 'group'
   const invalidMention = mentions.some(id => !names.has(id))
   const missingReply = !!replyTo && !replyTarget
@@ -88,7 +92,10 @@ export function ChatComposer({
     ? !working.text || isQueued(working) || working.toolSteps?.some(step => step.status === 'running')
       ? 'thinking' : 'speaking'
     : pending ? 'thinking' : hasContent ? 'listening' : 'idle'
-  const canSend = hasContent && !pending && !uploading && !uploadError && !invalidMention && !missingReply
+  const busy = !!pending || !!uploading || !!uploadError || !!review
+  const full = attachments.length >= fileLimit
+  const invalidFiles = exceedsLimits(attachments)
+  const canSend = hasContent && !busy && !invalidMention && !missingReply && !invalidFiles
   const retry = !!clientMessageId && !pending
   useLayoutEffect(() => {
     if (context.current) context.current.scrollTop = context.current.scrollHeight
@@ -161,12 +168,17 @@ export function ChatComposer({
         <FileInput
           multiple
           value={[]}
-          disabled={pending || !!uploading || !!uploadError}
-          maxFiles={64 - attachments.length}
+          disabled={busy || full}
+          accept={fileTypes}
+          maxFiles={Math.max(1, fileLimit - attachments.length)}
           minSize={1}
-          maxSize={8 * 1024 * 1024}
-          onValueChange={files => void upload(files)}
-          onReject={() => view.toast(t('最多 64 个附件，每个文件需非空且不超过 8 MiB。', 'Attach up to 64 files, each between 1 byte and 8 MiB.'))}
+          maxSize={byteLimit}
+          onValueChange={files => {
+            if (files.some(file => imageFile(file) || file.type.startsWith('audio/'))) setReview(files)
+            else void upload(files)
+          }}
+          onReject={rejected => view.toast(rejected.some(item => item.reasons.includes('file-type'))
+            ? t('支持的格式：', 'Supported formats: ') + fileTypes.replaceAll(',', ', ') : limits())}
         >
           <FileInputDropzone className="vb-compose-box" pasteTarget={() => input.current}>
             {conversationBar}
@@ -199,17 +211,21 @@ export function ChatComposer({
                     <Button key={file.id} variant="ghost" disabled={pending}
                       aria-label={t('移除附件 ', 'Remove attachment ') + file.name}
                       onClick={() => change({ attachments: attachments.filter(other => file.id !== other.id) })}>
-                      <FileText size={16} /><span>{file.name}</span><X size={16} />
+                      <FileText size={16} /><span>{file.name}<small>{fileDetails(file)}</small></span><X size={16} />
                     </Button>
                   ))}
                 </div>
               )}
+              {!!attachments.length && <div className="vb-attachment-limits" data-missing={invalidFiles}>
+                {invalidFiles ? limits() : count(attachments.length) + ' / ' + fileLimit + t(' 个附件 · 每个上限 8 MiB', ' files · 8 MiB each')}
+              </div>}
               {uploading && <div className="vb-compose-note" role="status">{t('正在上传 ', 'Uploading ')}{uploading}</div>}
               {uploadError && (
                 <div className="vb-compose-note" role="alert">
                   <span>{uploadError.files[0].name} · {chatError(uploadError.reason)}</span>
                   <Button variant="ghost" onClick={() => upload(uploadError.files)}>{t('重试上传', 'Retry upload')}</Button>
-                  <IconButton aria-label={t('取消上传', 'Cancel upload')} onClick={dismissUpload}><X size={16} /></IconButton>
+                  <IconButton aria-label={t('移除上传失败的附件 ', 'Remove failed upload ') + uploadError.files[0].name}
+                    onClick={dismissUpload}><X size={16} /></IconButton>
                 </div>
               )}
               {pending && <div className="vb-compose-note" role="status">{t('正在发送…', 'Sending…')}</div>}
@@ -246,9 +262,10 @@ export function ChatComposer({
               </div>
             ) : field}
             <div className="vb-composer-actions">
-              <FileInputTrigger aria-label={addLabel} title={addLabel} data-ui-button="ghost" data-ui-icon="">
+              <FileInputTrigger aria-label={addLabel} title={addLabel + ' · ' + limits()} data-ui-button="ghost" data-ui-icon="">
                 {uploading ? <LoaderCircle className="vb-spin" /> : <Paperclip />}
               </FileInputTrigger>
+              <VoiceRecorder disabled={busy || full} review={setReview} toast={view.toast} />
               {group && (
                 <IconButton aria-label={t('提及成员', 'Mention someone')} disabled={pending}
                   onMouseDown={event => event.preventDefault()} onClick={() => { void chooseMember() }}>
@@ -281,6 +298,10 @@ export function ChatComposer({
           </FileInputDropzone>
         </FileInput>
       </form>
+      {review && <ReviewAttachments files={review} cancel={() => setReview(undefined)} confirm={files => {
+        setReview(undefined)
+        void upload(files)
+      }} />}
       {welcome && (
         <Prompts hidden={!!text || !!attachments.length || !!uploading || !!uploadError} choose={text => change({ text })} />
       )}

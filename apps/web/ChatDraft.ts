@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { HttpError } from '../../packages/client-runtime'
 import { jsonPost, type Api, type Attachment, type Draft, type Message } from '../../packages/contracts'
+import { byteLimit, exceedsLimits, fileLimit, limits } from './attachmentFiles'
 
 type Contents = {
   text: string
@@ -71,7 +72,7 @@ function createDraft(api: Api, key: string) {
   async function send(path: string, target?: Draft['execution']) {
     if (state.pending || state.uploading || state.uploadError) return
     const { text, mentions, attachments, replyTo } = state
-    if (!text.trim() && !attachments.length) return
+    if ((!text.trim() && !attachments.length) || exceedsLimits(attachments)) return
     const draft = {
       text: text.trim(), mentions, attachments, replyTo,
       clientMessageId: state.clientMessageId || crypto.randomUUID(),
@@ -94,6 +95,7 @@ function createDraft(api: Api, key: string) {
     for (const [index, item] of files.entries()) {
       update({ ...state, uploading: item.name, uploadError: undefined })
       try {
+        if (!item.size || item.size > byteLimit || state.attachments.length >= fileLimit) throw new Error(limits())
         const body = new FormData()
         body.append('file', item)
         const file = await api<Attachment>('/api/files', { method: 'POST', body })
@@ -107,7 +109,11 @@ function createDraft(api: Api, key: string) {
   }
   return {
     edit, send, upload,
-    dismissUpload: () => update({ ...state, uploadError: undefined }),
+    dismissUpload() {
+      const remaining = state.uploadError?.files.slice(1)
+      update({ ...state, uploadError: undefined })
+      if (remaining?.length) void upload(remaining)
+    },
     snapshot: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener)

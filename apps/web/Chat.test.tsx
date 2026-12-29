@@ -44,6 +44,7 @@ afterEach(() => {
   f.chat.close()
   f.db.close()
   localStorage.clear()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   setLocale('zh-CN')
   approved = false
@@ -242,6 +243,115 @@ test('发送未确认时换房，文字、附件和回执分别归属各自的�
   show(other)
   expect(field().value).toBe('第二个草稿')
   expect((await f.messages(room.id))[0].attachments?.[0].id).toBe('owned')
+})
+
+test('单件 8 MiB、每条六件，限流后只重试失败项和未上传的文件', async () => {
+  const { user, files, container, view } = open(await f.create({ kind: 'main' }))
+  await screen.findByText('周末看展')
+  const input = container.querySelector<HTMLInputElement>('input[type=file]')!
+  await user.upload(input, new File([new Uint8Array(8 * 1024 * 1024 + 1)], 'big.txt'))
+  expect(files).not.toHaveBeenCalled()
+  expect(view.toast).toHaveBeenCalledWith(expect.stringContaining('8 MiB'))
+  const batch = Array.from({ length: 7 }, (_, n) => new File(['abc'], n + '.txt', { type: 'text/plain' }))
+  const succeed = async (file: File) => ({ id: file.name, name: file.name, size: file.size, mime: file.type })
+  files.mockImplementation(succeed).mockImplementationOnce(succeed).mockRejectedValueOnce(new HttpError('', 429))
+  await user.upload(input, batch)
+  await screen.findByText(/请求过于频繁/)
+  expect(button('发送')).toHaveProperty('disabled', true)
+  await user.click(button('重试上传'))
+  await screen.findByRole('button', { name: '移除附件 5.txt' })
+  expect(files.mock.calls.map(([file]) => file.name)).toEqual(['0.txt', '1.txt', '1.txt', '2.txt', '3.txt', '4.txt', '5.txt'])
+  expect(button('添加附件')).toHaveProperty('disabled', true)
+  expect(button('录制语音')).toHaveProperty('disabled', true)
+  await user.click(button('移除附件 1.txt'))
+  expect(button('添加附件')).toHaveProperty('disabled', false)
+  expect(button('发送')).toHaveProperty('disabled', false)
+})
+
+test('图片压缩可预览、键盘切回原图或取消，确认后才上传实际选择的文件', async () => {
+  URL.createObjectURL = vi.fn(() => 'blob:local')
+  URL.revokeObjectURL = vi.fn()
+  const bitmap = { width: 3840, height: 2160, close: vi.fn() }
+  vi.stubGlobal('createImageBitmap', async () => bitmap)
+  const drawImage = vi.fn()
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D)
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback, type) => callback(new Blob(['x'], { type })))
+  const { user, files, container } = open(await f.create({ kind: 'main' }))
+  await screen.findByText('周末看展')
+  const input = container.querySelector<HTMLInputElement>('input[type=file]')!
+  const image = new File(['123456789'], 'photo.png', { type: 'image/png' })
+  await user.upload(input, image)
+  await screen.findByAltText('photo.webp')
+  expect(drawImage).toHaveBeenCalledWith(bitmap, 0, 0, 1920, 1080)
+  expect(bitmap.close).toHaveBeenCalled()
+  screen.getByRole('radio', { name: '压缩图片' }).focus()
+  await user.keyboard('{ArrowRight}')
+  await screen.findByAltText('photo.png')
+  await user.keyboard('{Escape}')
+  expect(files).not.toHaveBeenCalled()
+  expect(URL.revokeObjectURL).toHaveBeenCalled()
+  await user.upload(input, image)
+  await user.click(await screen.findByRole('radio', { name: '原图' }))
+  await user.click(button('上传附件'))
+  await screen.findByRole('button', { name: '移除附件 photo.png' })
+  expect(files.mock.calls[0][0]).toMatchObject({ size: 9, type: 'image/png' })
+  await user.click(button('移除附件 photo.png'))
+  await user.upload(input, image)
+  await screen.findByAltText('photo.webp')
+  const press = () => agent.act({ steps: [{ ref: '上传附件', action: 'press' }] })
+  expect((await press()).ok).toBe(false)
+  approved = true
+  expect((await press()).ok).toBe(true)
+  await screen.findByRole('button', { name: '移除附件 photo.webp' })
+  expect(files.mock.calls[1][0]).toMatchObject({ size: 1, type: 'image/webp' })
+})
+
+test('麦克风只在用户要求时启动，拒绝可重试，取消释放音轨，试听后才上传', async () => {
+  setLocale('en')
+  URL.createObjectURL = vi.fn(() => 'blob:voice')
+  URL.revokeObjectURL = vi.fn()
+  const stop = vi.fn()
+  const stream = { getTracks: () => [{ stop }] }
+  const getUserMedia = vi.fn(async () => stream).mockRejectedValueOnce(new DOMException('denied', 'NotAllowedError'))
+  Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia }, configurable: true })
+  vi.stubGlobal('MediaRecorder', class {
+    static isTypeSupported(type: string) { return type.includes('audio/webm') }
+    state = 'inactive'
+    ondataavailable?: (event: { data: Blob }) => void
+    onstop?: () => void
+    start() { this.state = 'recording' }
+    stop() {
+      this.state = 'inactive'
+      queueMicrotask(() => {
+        this.ondataavailable?.({ data: new Blob(['voice']) })
+        this.onstop?.()
+      })
+    }
+  })
+  const { user, files, view, container } = open(await f.create({ kind: 'main' }))
+  await screen.findByText('Find an exhibit')
+  const record = () => agent.act({ steps: [{ ref: 'Record voice', action: 'press' }] })
+  expect((await record()).ok).toBe(false)
+  expect(getUserMedia).not.toHaveBeenCalled()
+  approved = true
+  expect((await record()).ok).toBe(true)
+  expect(view.toast).toHaveBeenCalledWith(expect.stringContaining('microphone'))
+  await user.click(button('Record voice'))
+  await screen.findByText('Recording')
+  expect(getUserMedia).toHaveBeenCalledWith({ audio: true })
+  await user.click(button('Cancel recording'))
+  expect(stop).toHaveBeenCalledOnce()
+  expect(files).not.toHaveBeenCalled()
+  await user.click(button('Record voice'))
+  await user.click(await screen.findByRole('button', { name: 'Finish recording' }))
+  await screen.findByText('Review attachments')
+  expect(container.querySelector('audio')?.getAttribute('src')).toBe('blob:voice')
+  expect(files).not.toHaveBeenCalled()
+  await user.click(button('Upload files'))
+  await screen.findByRole('button', { name: /Remove attachment voice-/ })
+  expect(files.mock.calls[0][0]).toMatchObject({ size: 5, type: 'audio/webm' })
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:voice')
+  Reflect.deleteProperty(navigator, 'mediaDevices')
 })
 
 test('上滑暂停跟随和已读，新增消息仅在回到最新后确认', async () => {

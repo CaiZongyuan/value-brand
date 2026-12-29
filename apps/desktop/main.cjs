@@ -36,7 +36,7 @@ async function loadAsset(request) {
   const dev = allowLoopback ? ' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*' : ''
   const headers = new Headers(response.headers)
   headers.set('Content-Security-Policy', [
-    "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob: https:",
+    "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob: https:", "media-src 'self' blob:",
     "connect-src 'self' blob: https: wss:" + dev, "object-src 'none'", "frame-src 'none'", "base-uri 'none'", "form-action 'none'",
   ].join('; '))
   return new Response(response.body, { status: response.status, headers })
@@ -151,9 +151,25 @@ app.whenReady().then(() => {
     allowed.add('local-network-access')
     allowed.add('loopback-network')
   }
-  const permitted = (contents, permission) => contents === mainWindow?.webContents && allowed.has(permission)
-  session.defaultSession.setPermissionCheckHandler(permitted)
-  session.defaultSession.setPermissionRequestHandler((contents, permission, callback) => callback(permitted(contents, permission)))
+  let recordingUntil = 0
+  ipcMain.on('host:record-voice', event => {
+    const enabled = trusted(event) && mainWindow.isFocused()
+    if (enabled) recordingUntil = Date.now() + 5000
+    event.returnValue = enabled
+  })
+  const permitted = (contents, permission, details) => {
+    if (!contents || contents !== mainWindow?.webContents) return false
+    if (permission !== 'media') return allowed.has(permission)
+    return Date.now() < recordingUntil && details.isMainFrame && details.requestingUrl?.split('#')[0] === entry
+  }
+  session.defaultSession.setPermissionCheckHandler((contents, permission, origin, details) =>
+    permitted(contents, permission, details) && (permission !== 'media' || details.mediaType === 'audio'))
+  session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+    const audio = details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio'
+    const grant = permitted(contents, permission, details) && (permission !== 'media' || audio)
+    if (grant && permission === 'media') recordingUntil = 0
+    callback(grant)
+  })
   installBridge()
   installDeviceBridge(trusted)
   installUpdates(trusted)

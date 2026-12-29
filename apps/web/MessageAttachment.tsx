@@ -1,0 +1,90 @@
+import { useEffect, useEffectEvent, useState } from 'react'
+import type { createClient } from '../../packages/client-runtime'
+import type { Attachment } from '../../packages/contracts'
+import { Button, IconButton, Modal } from '../../packages/ui/controls'
+import { Download, Eye, FileText, Headphones } from '../../packages/ui/icons'
+import { t } from '../../packages/ui/i18n'
+import { checkAttachment, readAttachment } from './attachmentCache'
+import { fileDetails } from './attachmentFiles'
+import { AttachmentMedia } from './AttachmentMedia'
+import './attachments.css'
+
+type Props = {
+  scope: string
+  file: Attachment
+  request: ReturnType<typeof createClient>['request']
+  download: (path: string, name: string) => Promise<void>
+  onError: (reason: unknown) => void
+}
+
+export function MessageAttachment({ scope, file, request, download, onError }: Props) {
+  const [open, setOpen] = useState(false)
+  const [content, setContent] = useState<Blob>()
+  const path = '/api/files/' + encodeURIComponent(file.id)
+  const image = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.mime)
+  const audio = file.mime?.startsWith('audio/')
+  const label = t('下载 ', 'Download ') + file.name
+  const preview = (image ? t('预览 ', 'Preview ') : t('播放 ', 'Play ')) + file.name
+  function close() {
+    setOpen(false)
+    setContent(undefined)
+  }
+  const fail = useEffectEvent((error: unknown) => {
+    close()
+    onError(error)
+  })
+  useEffect(() => {
+    if (!open) return
+    const controller = new AbortController()
+    const { signal } = controller
+    let nextCheck: ReturnType<typeof setTimeout>
+    async function refresh(initial = false) {
+      try {
+        if (initial) {
+          const blob = await readAttachment(scope, path, request, signal)
+          if (signal.aborted) return
+          setContent(blob)
+        } else {
+          await checkAttachment(scope, path, request, signal)
+        }
+        if (!signal.aborted) nextCheck = setTimeout(refresh, 15000)
+      } catch (error) {
+        if (!signal.aborted) fail(error)
+      }
+    }
+    function dismiss() {
+      controller.abort()
+      close()
+    }
+    window.addEventListener('offline', dismiss)
+    window.addEventListener('pagehide', dismiss)
+    document.addEventListener('visibilitychange', dismiss)
+    void refresh(true)
+    return () => {
+      window.removeEventListener('offline', dismiss)
+      window.removeEventListener('pagehide', dismiss)
+      document.removeEventListener('visibilitychange', dismiss)
+      controller.abort()
+      clearTimeout(nextCheck)
+    }
+  }, [open, path, request, scope])
+  const details = <span>{file.name}<small>{fileDetails(file)}</small></span>
+  const save = () => download(path, file.name)
+  if (!image && !audio) return (
+    <Button className="vb-file" variant="ghost" aria-label={label} onClick={save}>
+      <FileText size={16} />{details}<Download size={16} />
+    </Button>
+  )
+  return (
+    <div className="vb-media-file">
+      <Button className="vb-file" variant="ghost" aria-haspopup="dialog" aria-label={preview} onClick={() => setOpen(true)}>
+        {image ? <Eye /> : <Headphones />}{details}
+      </Button>
+      <IconButton aria-label={label} onClick={save}><Download size={16} /></IconButton>
+      {open && <Modal title={file.name} onClose={close} wide={image}>
+        {content ? <AttachmentMedia blob={content} name={file.name} image={image} autoPlay />
+          : <p role="status">{t('正在加载附件…', 'Loading attachment…')}</p>}
+      </Modal>}
+    </div>
+  )
+}

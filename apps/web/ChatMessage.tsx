@@ -2,7 +2,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from '
 import Markdown from 'react-markdown'
 import gfm from 'remark-gfm'
 import { Button, IconButton } from '../../packages/ui/controls'
-import { Check, Copy, Download, FileText, LoaderCircle, RefreshCcw, Reply, Square, Workflow } from '../../packages/ui/icons'
+import { Check, Copy, Download, LoaderCircle, RefreshCcw, Reply, Square, Workflow } from '../../packages/ui/icons'
 import { ToolProgress, isQueued, streamingStatus } from '../../packages/agent-ui'
 import { getLocale, t } from '../../packages/ui/i18n'
 import { localizeError } from '../../packages/ui/errors'
@@ -10,6 +10,8 @@ import type { Message } from '../../packages/contracts'
 import type { ActivityPreferences, RunInsights } from '../../packages/contracts/agent'
 import { HttpError, type createClient } from '../../packages/client-runtime'
 import { saveAttachment } from '../mobile/bridge'
+import { readAttachment } from './attachmentCache'
+import { MessageAttachment } from './MessageAttachment'
 import { Bloom } from './ui'
 
 const Activity = lazy(() => import('../../packages/agent-ui/activity'))
@@ -21,6 +23,7 @@ type Props = {
   group: boolean
   names: Map<string, string>
   client: ReturnType<typeof createClient>
+  attachmentScope: string
   toast: (message: string) => void
   onReply?: (id: string) => void
   control: (message: Message, action: 'stop' | 'retry') => Promise<void>
@@ -35,8 +38,10 @@ export function chatError(reason: unknown) {
   if (reason instanceof HttpError) {
     if (reason.message.startsWith('The device ') || reason.message.startsWith('This device ')) return reason.message
     if (!reason.status) return t('请检查网络后重试', 'Check your connection and try again')
-    if (reason.status === 413) return t('每个附件最大 8 MiB', 'Each file must be 8 MiB or smaller')
-    if (reason.status === 415) return t(reason.message, 'Choose a text file, PDF, PNG, JPEG, GIF or WebP image')
+    if (reason.status === 413) return t(reason.message, 'Check available storage and the 8 MiB file limit')
+    if (reason.status === 415) return t(reason.message, 'Choose a supported document, image or audio file')
+    if (reason.status === 429) return t('请求过于频繁，请稍后重试', 'Rate limit reached. Try again shortly.')
+    if (reason.status === 401 || reason.status === 410) return t('访问已过期，请重新登录或重选附件', 'Access expired. Sign in again or reselect the file.')
     if (reason.status === 403) return t(reason.message, 'Access denied. Check the conversation and its members.')
     if (reason.status === 404) return t(reason.message, 'This item is no longer available')
     if (reason.status === 409) return t(reason.message, 'This request has changed. Review it and try again.')
@@ -120,7 +125,7 @@ function Timestamp({ at }: { at: number }) {
   return <time dateTime={date.toISOString()}>{time}</time>
 }
 
-export function ChatMessage({ message, quote, userId, names, group, client, toast, onReply, control, controlling, inspect, display, activity, openContext }: Props) {
+export function ChatMessage({ message, quote, userId, names, group, client, attachmentScope, toast, onReply, control, controlling, inspect, display, activity, openContext }: Props) {
   const [copied, setCopied] = useState(false)
   const mine = message.sender.id === userId
   const agent = message.sender.kind === 'agent'
@@ -129,14 +134,21 @@ export function ChatMessage({ message, quote, userId, names, group, client, toas
   const canControl = agent && message.runId && (!group || quote?.sender.id === userId)
   const queued = isQueued(message)
   const liveProcess = streaming && inspect && display && display.thinking !== 'hidden' && !queued
+  const downloads = useRef<AbortController>(null)
+  useEffect(() => () => {
+    downloads.current?.abort()
+    downloads.current = null
+  }, [client, attachmentScope])
   const download = useCallback(async (url: string, name: string) => {
+    downloads.current ??= new AbortController()
+    const { signal } = downloads.current
     try {
-      const response = await client.request(url)
-      await saveAttachment(await response.blob(), name)
+      const blob = await readAttachment(attachmentScope, url, client.request, signal)
+      if (!signal.aborted) await saveAttachment(blob, name)
     } catch (error) {
-      toast(chatError(error))
+      if (!signal.aborted) toast(chatError(error))
     }
-  }, [client, toast])
+  }, [attachmentScope, client, toast])
   useEffect(() => {
     if (!copied) return
     const timer = setTimeout(() => setCopied(false), 1800)
@@ -178,11 +190,8 @@ export function ChatMessage({ message, quote, userId, names, group, client, toas
           </div>
         )}
         {message.attachments?.map(file => (
-          <Button key={file.id} className="vb-file" variant="ghost"
-            aria-label={t('下载 ', 'Download ') + file.name}
-            onClick={() => download('/api/files/' + encodeURIComponent(file.id), file.name)}>
-            <FileText size={16} /><span>{file.name}</span><Download size={16} />
-          </Button>
+          <MessageAttachment key={file.id} file={file} request={client.request} scope={attachmentScope}
+            download={download} onError={reason => toast(chatError(reason))} />
         ))}
         {agent && display && inspect ? (
           <Suspense>

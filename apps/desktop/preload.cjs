@@ -1,6 +1,9 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
 if (process.isMainFrame) {
+  contextBridge.exposeInMainWorld('vivianMicrophone', {
+    begin: () => navigator.userActivation.isActive && ipcRenderer.sendSync('host:record-voice'),
+  })
   contextBridge.exposeInMainWorld('vivianUpdates', {
     update: (action, enabled) => ipcRenderer.invoke('host:update', action, enabled),
   })
