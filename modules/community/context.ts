@@ -4,7 +4,7 @@ import { memberFor, upcoming, visibleEntries } from './database.ts'
 import { attendanceReport } from './report.ts'
 import { tickets, updateTicket } from './requests.ts'
 import { dateLabel, timeZone } from './model.ts'
-import { draftPoll, pollSpec } from './polls.ts'
+import { draftPoll, pollSpec } from './poll-service.ts'
 
 export function agentContext(services: Services, run: Run, enabled: () => boolean): AgentContext {
   const { db } = services

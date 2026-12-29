@@ -8,7 +8,7 @@ import { attendanceReport, requestSummary } from './report.ts'
 import { agentContext } from './context.ts'
 import { assistantTemplates, saveTemplate, templateSchema } from './assistants.ts'
 import { recordUsage, usageReport, usageTrends } from './usage.ts'
-import { mountPolls } from './polls.ts'
+import { mountPolls } from './poll-service.ts'
 
 const version = z.int().nonnegative()
 const shortText = z.string().trim().min(1).max(80)

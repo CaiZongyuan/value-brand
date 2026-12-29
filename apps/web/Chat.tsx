@@ -16,6 +16,8 @@ import { ChatMessage, chatError } from './ChatMessage'
 import { useDestination } from '../../packages/device-client'
 
 const Handoff = lazy(async () => ({ default: (await import('../../modules/community/view')).Handoff }))
+const GroupPolls = lazy(async () => ({ default: (await import('../../modules/community/Polls')).GroupPolls }))
+const PollDrafts = lazy(async () => ({ default: (await import('../../modules/community/Polls')).PollDrafts }))
 const ContextPanel = lazy(() => import('../../packages/agent-ui/context'))
 
 type Props = {
@@ -297,7 +299,16 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey 
                   : t('发出第一条消息吧。', 'Send a message to get started.')}</p>
             </div>
           )}
-          {history}
+          {view.community && room.kind === 'group' ? <Suspense fallback={history}>
+            <GroupPolls view={view} room={room}>
+              {cards => entries?.map(({ id }, index) => (
+                <Fragment key={id}>{history?.[index]}{cards.get(id)}</Fragment>
+              ))}
+            </GroupPolls>
+          </Suspense> : history}
+          {view.community && room.kind === 'ops' && user.role === 'admin' && <Suspense fallback={null}>
+            <PollDrafts view={view} />
+          </Suspense>}
           {personal && <GroupProposal {...view} roomId={room.id} />}
           {personal && <PendingCards {...view} roomId={room.id} />}
         </div>
