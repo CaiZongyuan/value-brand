@@ -95,13 +95,18 @@
   font-size: var(--text-xs);
 }
 .vb-ctx-content { gap: var(--s3) }
+.vb-run-nav .vb-ctx-locate { flex: 0 1 auto; min-width: 0; padding: var(--s1); gap: var(--s1) }
+.vb-run-nav time { display: flex; justify-content: center; gap: 0 var(--s2); flex-wrap: wrap; font-size: var(--text-xs) }
+.vb-run-nav time span { white-space: nowrap }
+.vb-ctx-locate svg { flex: none; color: var(--accent) }
 .vb-ctx-rounds {
   position: relative;
   flex-wrap: nowrap;
   overflow-x: auto;
   overscroll-behavior-inline: contain;
-  padding: var(--s1);
-  margin: calc(-1 * var(--s1));
+  padding-block: var(--s1);
+  margin-block: calc(-1 * var(--s1));
+  min-width: 0;
 }
 .vb-ctx-rounds [data-slot='radio'] {
   flex: 0 0 auto;
@@ -146,6 +151,7 @@
   color: var(--muted);
 }
 .vb-ctx-entry pre {
+  position: relative;
   max-height: clamp(128px, 22dvh, 280px);
   overflow: auto;
   white-space: pre-wrap;
@@ -157,6 +163,7 @@
   line-height: 1.7;
   user-select: text;
 }
+.vb-ctx-entry mark { background: var(--peach); color: var(--accent); font-weight: 600 }
 @media (hover: hover) {
   .vb-ctx-caption:hover:enabled, .vb-ctx-rounds [data-slot='radio']:hover { background: var(--wash) }
 }

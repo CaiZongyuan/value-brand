@@ -3,8 +3,8 @@ import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import type { Conversation, ViewProps } from '../../contracts'
 import type { ConversationRun, RunInsights } from '../../contracts/agent'
 import { Button, IconButton, Modal } from '../../ui/controls'
-import { ArrowLeft, ArrowRight } from '../../ui/icons'
-import { t } from '../../ui/i18n'
+import { ArrowLeft, ArrowRight, ArrowUpRight } from '../../ui/icons'
+import { getLocale, t } from '../../ui/i18n'
 import { RunUsage } from '../RunReport'
 import { Content } from './Content'
 import { History, Hotspots, LoadMore, stamp, type Filter } from './History'
@@ -65,6 +65,11 @@ function Dashboard({ view, room, runs, more, loadMore, initialRunId, close, loca
   const target = selection ?? runs[0]?.runId
   const index = runs.findIndex(run => run.runId === target)
   const run = runs[index]
+  const jumpLabel = run && t('在对话中定位回复 ', 'Go to reply ') + '#' + run.replySeq
+  const timestamp = run && <time aria-live="polite" title={stamp(run)}>
+    <span>{new Date(run.createdAt).toLocaleDateString(getLocale(), { dateStyle: 'short' })}</span>
+    <span>{new Date(run.createdAt).toLocaleTimeString(getLocale(), { timeStyle: 'short' })} · {index === 0 ? t('最新', 'Latest') : '#' + run.replySeq}</span>
+  </time>
   const record = useRun(view.api, tab === 'usage' || tab === 'content' ? run : undefined)
   const round = useRoundSelection(target)
   const detailTabs: DetailTab[] = canManage ? ['content', 'usage'] : ['usage']
@@ -94,13 +99,11 @@ function Dashboard({ view, room, runs, more, loadMore, initialRunId, close, loca
             <div className="vb-agent-pair vb-run-nav">
               <IconButton aria-label={t('较早一次', 'Previous run')} disabled={!runs[index + 1]}
                 onClick={() => select(runs[index + 1].runId)}><ArrowLeft /></IconButton>
-              <time aria-live="polite">{stamp(run)} · {index === 0 ? t('最新', 'Latest') : '#' + run.replySeq}</time>
+              {locate ? <Button variant="ghost" className="vb-ctx-locate" onClick={() => locate(run.replySeq)}
+                aria-label={jumpLabel} title={jumpLabel}>{timestamp}<ArrowUpRight size={16} /></Button> : timestamp}
               <IconButton aria-label={t('较新一次', 'Next run')} disabled={index === 0}
                 onClick={() => select(index === 1 ? undefined : runs[index - 1].runId)}><ArrowRight /></IconButton>
             </div>
-            {locate && <Button variant="ghost" className="vb-ctx-locate" onClick={() => locate(run.replySeq)}>
-              {t('在对话中定位回复 ', 'Go to reply ')}#{run.replySeq}
-            </Button>}
             <RunDetails key={run.runId} brief={run} mode={mode} selection={round} {...record} />
           </> : <>
             <p role="status">{target ? t('已加载的历史中没有这次调用。', 'This run is outside the loaded history.')

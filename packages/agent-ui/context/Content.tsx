@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
 import { Field } from '@ui-sdk/react/field'
 import { Radio, RadioGroup } from '@ui-sdk/react/radio'
@@ -6,7 +6,7 @@ import type { ContextItem, ModelRound, RunInsights } from '../../contracts/agent
 import { Button, Input } from '../../ui/controls'
 import { ChevronDown, Search } from '../../ui/icons'
 import { t } from '../../ui/i18n'
-import { count, duration } from '../format'
+import { count } from '../format'
 import { toolLabel } from '../tools'
 import { NoRounds, type RoundSelection, useVisibleChoice } from './Requests'
 
@@ -16,7 +16,6 @@ type Entry = {
   body?: string
   note?: string
   open?: boolean
-  tokens?: number
 }
 
 function itemEntry(item: ContextItem, position: number, response: boolean): Entry {
@@ -25,7 +24,7 @@ function itemEntry(item: ContextItem, position: number, response: boolean): Entr
     user: t('历史用户消息', 'Earlier user message'), assistant: response ? t('模型回复', 'Assistant reply') : t('历史助手消息', 'Earlier assistant message'),
     input: t('本次输入', 'Current input'), toolCall: t('工具调用参数', 'Tool arguments'), toolResult: t('工具返回', 'Tool result'),
   }
-  const { kind, name, tokens, withheld, truncated } = item
+  const { kind, name, withheld, truncated } = item
   let label = labels[kind]
   if ((kind === 'toolSchema' || kind === 'toolCall' || kind === 'toolResult') && name && /^[\w.-]{1,128}$/.test(name)) {
     const tool = toolLabel(name)
@@ -36,7 +35,7 @@ function itemEntry(item: ContextItem, position: number, response: boolean): Entr
   return {
     id: kind + ':' + position,
     label: label + (response ? t(' · 响应 #', ' · Response #') : t(' · 请求 #', ' · Request #')) + position,
-    body, tokens, open: response || kind === 'instructions' || kind === 'input',
+    body, open: response || kind === 'instructions' || kind === 'input',
     note: withheld ? t('内容受保护', 'Protected content')
       : truncated ? t('已截断', 'Truncated')
       : body == null ? t('未采集正文', 'Body not recorded')
@@ -45,17 +44,18 @@ function itemEntry(item: ContextItem, position: number, response: boolean): Entr
 }
 
 function thinkingEntry(round: ModelRound): Entry {
-  const { thinkingText, thinkingWithheld, thinkingTruncated, publicSummary, thinkingMs } = round
+  const { thinkingText, thinkingWithheld, thinkingTruncated, publicSummary } = round
   const full = !thinkingWithheld && thinkingText?.trim() ? thinkingText : undefined
   const summary = !full && publicSummary?.trim() ? publicSummary : undefined
   const title = summary ? t('模型思考摘要', 'Thinking summary') : t('模型思考', 'Model thinking')
   return {
     id: 'thinking', open: true, body: full ?? summary,
-    label: title + (thinkingMs == null ? '' : ' · ' + duration(thinkingMs)),
+    label: title,
     note: thinkingWithheld ? t('思考正文受保护', 'Thinking is protected')
       : thinkingTruncated ? t('已截断', 'Truncated')
       : full || summary ? undefined
-      : round.thinkingActive ? t('思考中…', 'Thinking…') : t('未记录思考正文', 'Thinking text not recorded'),
+      : round.status === 'running' ? t('等待思考内容…', 'Waiting for model thinking…')
+      : round.response ? t('模型未返回思考正文', 'No thinking text returned') : t('未记录思考正文', 'Thinking text not recorded'),
   }
 }
 
@@ -82,15 +82,28 @@ function sections(round: ModelRound) {
   ]
 }
 
-function ContentRow({ entry, searching }: { entry: Entry; searching: boolean }) {
-  const { label, body, note, tokens } = entry
+function Body({ text, label, query }: { text: string; label: string; query: string }) {
+  const area = useRef<HTMLPreElement>(null)
+  const match = query ? text.toLowerCase().indexOf(query) : -1
+  useLayoutEffect(() => {
+    const pre = area.current
+    if (!pre || !query) return
+    const hit = pre.querySelector('mark')
+    pre.scrollTop = hit ? Math.max(0, hit.offsetTop - pre.clientHeight / 3) : 0
+  }, [query, match])
+  return <pre ref={area} tabIndex={0} aria-label={label} dir="auto">{match < 0 ? text : <>
+    {text.slice(0, match)}<mark>{text.slice(match, match + query.length)}</mark>{text.slice(match + query.length)}
+  </>}</pre>
+}
+
+function ContentRow({ entry, query }: { entry: Entry; query: string }) {
+  const { label, body, note } = entry
   const header = <>
     <strong>{label}</strong>
     {note && <span className="vb-ctx-note">{note}</span>}
-    {tokens != null && <span className="vb-muted">≈ {count(tokens)}{t(' Token', ' tokens')}</span>}
   </>
   if (!body?.trim()) return <div className="vb-ctx-entry vb-ctx-caption">{header}</div>
-  return <Collapsible className="vb-ctx-entry" defaultOpen={searching || entry.open}>
+  return <Collapsible className="vb-ctx-entry" defaultOpen={!!query || entry.open}>
     <CollapsibleTrigger className="vb-ctx-caption" aria-label={label} aria-description={note}>
       {state => <>
         {header}<ChevronDown size={16} aria-hidden="true" />
@@ -98,7 +111,7 @@ function ContentRow({ entry, searching }: { entry: Entry; searching: boolean }) 
       </>}
     </CollapsibleTrigger>
     <CollapsiblePanel>
-      <pre tabIndex={0} aria-label={label} dir="auto">{body}</pre>
+      <Body text={body} label={label} query={query} />
     </CollapsiblePanel>
   </Collapsible>
 }
@@ -127,7 +140,7 @@ export function Content({ run, pinned, pin, loadedThrough }: { run: RunInsights;
         {t('第 ' + round.index + ' 轮', 'Request ' + round.index)}
       </Radio>)}
     </RadioGroup>}
-    {pinned != null && <Button variant="ghost" onClick={() => pin()}>{t('跟随最新一轮', 'Follow latest request')}</Button>}
+    {pinned != null && run.status === 'running' && <Button variant="ghost" onClick={() => pin()}>{t('跟随最新一轮', 'Follow latest request')}</Button>}
     <Field className="vb-ctx-search">
       <Search size={17} aria-hidden="true" />
       <Input type="search" aria-label={placeholder} placeholder={placeholder} value={search} onValueChange={setSearch} />
@@ -139,7 +152,7 @@ export function Content({ run, pinned, pin, loadedThrough }: { run: RunInsights;
       return <section className="vb-ctx-group" key={group.id}>
         {group.title && <h3>{group.title}</h3>}
         {!group.entries.length && <p className="vb-muted">{group.empty}</p>}
-        {group.entries.map(entry => <ContentRow key={current.index + ':' + entry.id + ':' + !!query} entry={entry} searching={!!query} />)}
+        {group.entries.map(entry => <ContentRow key={current.index + ':' + entry.id + ':' + !!query} entry={entry} query={query} />)}
       </section>
     })}
   </div>
