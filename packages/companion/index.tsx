@@ -1,32 +1,33 @@
 import {
-  Component, createContext, lazy, Suspense, useContext, useEffect, useRef, useState,
+  Component, createContext, lazy, Suspense, useContext, useEffect, useLayoutEffect, useRef, useState,
   type CSSProperties, type ReactNode,
 } from 'react'
 import { Radio, RadioGroup } from '@ui-sdk/react/radio'
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
 import { t, useLocale } from '../ui/i18n'
-import { avatars, type Activity, type Avatar } from './avatars'
+import { avatars, bonbon, type Activity, type Avatar } from './avatars'
 import './companion.css'
 
+export type { Activity } from './avatars'
+
 type Preference = { enabled: boolean; avatar: Avatar }
-const initial: Preference = { enabled: false, avatar: avatars[0] }
+const initial: Preference = { enabled: true, avatar: bonbon }
 const CompanionContext = createContext<(Preference & { save: (value: Preference) => void }) | null>(null)
 const Player = lazy(() => import('./Player'))
 
 function readPreference(key: string): Preference {
   try {
     const saved = JSON.parse(localStorage.getItem(key) ?? 'null')
-    const avatar = avatars.find(item => item.shape === saved?.shape)
-    if (avatar) return { enabled: saved.enabled === true, avatar }
+    const avatar = avatars.find(item => item.shape === saved?.shape) ?? bonbon
+    return { enabled: saved?.enabled !== false, avatar }
   } catch {
-    // A blocked or damaged local store should leave the pet off.
+    return initial
   }
-  return initial
 }
 
 export function CompanionProvider({ storageKey, children }: { storageKey: string; children: ReactNode }) {
   const [current, setCurrent] = useState({ key: storageKey, value: initial })
-  useEffect(() => {
+  useLayoutEffect(() => {
     function sync(event?: StorageEvent) {
       if (event?.key && event.key !== storageKey) return
       setCurrent({ key: storageKey, value: readPreference(storageKey) })
@@ -54,11 +55,15 @@ function Portrait({ avatar }: { avatar: Avatar }) {
     aria-hidden="true"
     className="companion-portrait"
     data-shape={avatar.shape}
-    style={{ '--coat': avatar.light, '--night-coat': avatar.dark } as CSSProperties}
+    style={{
+      '--coat': avatar.light,
+      '--night-coat': avatar.dark,
+      '--eyes': avatar === bonbon ? bonbon.eyes : undefined,
+    } as CSSProperties}
   />
 }
 
-export function CompanionSettings() {
+export function CompanionSettings({ reduced }: { reduced?: boolean }) {
   useLocale()
   const preference = useContext(CompanionContext)
   if (!preference) return null
@@ -77,7 +82,7 @@ export function CompanionSettings() {
       </label>
       {enabled && (
         <div className="companion-picker">
-          <Companion state="idle" size={64} fallback={<Portrait avatar={avatar} />} />
+          <Companion state="idle" size={64} reduced={reduced} fallback={null} />
           <RadioGroup<Avatar['shape']>
             aria-label={t('宠物形象', 'Pet appearance')}
             className="vb-segments"
@@ -100,13 +105,13 @@ export function CompanionSettings() {
   )
 }
 
-type Props = { state: Activity; fallback: ReactNode; size?: number }
+type Props = { state: Activity; fallback: ReactNode; size?: number; reduced?: boolean }
 
-export function Companion({ state, fallback, size = 44 }: Props) {
+export function Companion({ state, fallback, size = 44, reduced = false }: Props) {
   const preference = useContext(CompanionContext)
   if (!preference?.enabled) return fallback
   const side = Number.isFinite(size) ? Math.max(24, Math.min(96, Math.round(size))) : 44
-  return <VisiblePet avatar={preference.avatar} state={state} size={side} fallback={fallback} />
+  return <VisiblePet avatar={preference.avatar} state={state} size={side} reduced={reduced} />
 }
 
 class PlayerBoundary extends Component<{ fallback: ReactNode; children: ReactNode }> {
@@ -115,41 +120,58 @@ class PlayerBoundary extends Component<{ fallback: ReactNode; children: ReactNod
   render() { return this.state.failed ? this.props.fallback : this.props.children }
 }
 
-function VisiblePet({ avatar, state, size, fallback }: Props & { avatar: Avatar; size: number }) {
-  const target = useRef<HTMLSpanElement>(null)
-  const [mode, setMode] = useState<'waiting' | 'static' | 'active' | 'paused'>('waiting')
+function useCanvasSize(size: number) {
+  const [density, setDensity] = useState(() => globalThis.devicePixelRatio || 1)
   useEffect(() => {
-    if (!window.matchMedia || !window.IntersectionObserver || !window.ResizeObserver) return
+    const resolution = window.matchMedia?.('(resolution: ' + density + 'dppx)')
+    const resize = () => setDensity(window.devicePixelRatio || 1)
+    resolution?.addEventListener?.('change', resize)
+    return () => resolution?.removeEventListener?.('change', resize)
+  }, [density])
+
+  // Bloub measures the canvas bounds. Fit the still to the same 192-pixel budget before loading it.
+  return Math.max(1, Math.min(size, Math.floor(192 / Math.max(1, density))))
+}
+
+function VisiblePet({ avatar, state, size, reduced }: { avatar: Avatar; state: Activity; size: number; reduced: boolean }) {
+  const target = useRef<HTMLSpanElement>(null)
+  const side = useCanvasSize(size)
+  const [mode, setMode] = useState<'static' | 'active' | 'paused'>('static')
+  useEffect(() => {
+    if (reduced || !window.matchMedia || !window.IntersectionObserver || !window.ResizeObserver) {
+      setMode('static')
+      return
+    }
     const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
     let onScreen = false
     function update() {
-      if (motion.matches) setMode('static')
-      else if (onScreen && !document.hidden && window.WebGL2RenderingContext) setMode('active')
-      else setMode(previous => previous === 'paused' || previous === 'active' ? 'paused' : 'waiting')
+      if (motion.matches || !window.WebGL2RenderingContext) setMode('static')
+      else if (onScreen && !document.hidden) setMode('active')
+      else setMode(previous => previous === 'static' ? 'static' : 'paused')
     }
     const observer = new IntersectionObserver(entries => {
       onScreen = entries.at(-1)?.isIntersecting ?? false
       update()
     })
     observer.observe(target.current!)
-    motion.addEventListener('change', update)
+    motion.addEventListener?.('change', update)
     document.addEventListener('visibilitychange', update)
     update()
     return () => {
       observer.disconnect()
-      motion.removeEventListener('change', update)
+      motion.removeEventListener?.('change', update)
       document.removeEventListener('visibilitychange', update)
     }
-  }, [])
+  }, [reduced])
 
+  const portrait = <Portrait avatar={avatar} />
+  const style = { width: size, height: size, '--companion-side': side + 'px' } as CSSProperties
   return (
-    <span className="companion" ref={target} style={{ width: size, height: size }} data-activity={state}>
-      {mode === 'waiting' && fallback}
-      {mode === 'static' && <Portrait avatar={avatar} />}
-      {(mode === 'active' || mode === 'paused') && (
-        <PlayerBoundary fallback={fallback}>
-          <Suspense fallback={fallback}>
-            <Player avatar={avatar} state={state} size={size} visible={mode === 'active'} fallback={fallback} />
+    <span className="companion" ref={target} style={style} data-activity={state}>
+      {reduced || mode === 'static' ? portrait : (
+        <PlayerBoundary fallback={portrait}>
+          <Suspense fallback={portrait}>
+            <Player avatar={avatar} state={state} size={side} visible={mode === 'active'} fallback={portrait} />
           </Suspense>
         </PlayerBoundary>
       )}

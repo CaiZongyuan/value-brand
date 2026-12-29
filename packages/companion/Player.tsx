@@ -1,36 +1,34 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { BloubBot, type AvatarHandle, type RenderStatus, type StateId, type Theme } from '@meowsora/bloub-react'
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  BloubBot, defineColor, defineExpression,
+  type AvatarHandle, type ExpressionId, type RenderStatus, type StateId, type Theme,
+} from '@meowsora/bloub-react'
 import { Button } from '../ui/controls'
 import { t, useLocale } from '../ui/i18n'
-import type { Activity, Avatar } from './avatars'
+import { bonbon, type Activity, type Avatar } from './avatars'
 
 const Bot = memo(BloubBot)
-const states = {
-  idle: 'idle', listening: 'listen', thinking: 'think', speaking: 'speak',
-} satisfies Record<Activity, StateId>
+const apricot = defineColor({
+  name: bonbon.en, body: bonbon.light, eyes: bonbon.eyes,
+  dark: { body: bonbon.dark, eyes: bonbon.eyes },
+})
+const buttonEyes = defineExpression({
+  name: bonbon.en, gap: 0.61, gaze: { yaw: 2, pitch: -2, roll: -4 },
+  both: { width: 0.275, height: 0.335, oval: 1 }, motion: { amplitude: 0.85 },
+})
+const poses: Record<Activity, { state: StateId; expression?: ExpressionId }> = {
+  idle: { state: 'idle' },
+  listening: { state: 'listen' },
+  thinking: { state: 'think' },
+  speaking: { state: 'speak' },
+  working: { state: 'work', expression: 'focus' },
+  waiting: { state: 'listen', expression: 'curious' },
+  error: { state: 'idle', expression: 'concern' },
+  done: { state: 'idle', expression: 'smile' },
+}
 
 function theme(): Theme {
   return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
-}
-
-function useDisplay(size: number) {
-  const [palette, setPalette] = useState(theme)
-  const [density, setDensity] = useState(window.devicePixelRatio || 1)
-  useEffect(() => {
-    const observer = new MutationObserver(() => setPalette(theme()))
-    observer.observe(document.documentElement, { attributeFilter: ['data-theme'] })
-    const resolution = window.matchMedia('(resolution: ' + density + 'dppx)')
-    const resize = () => setDensity(window.devicePixelRatio || 1)
-    resolution.addEventListener('change', resize)
-    return () => {
-      observer.disconnect()
-      resolution.removeEventListener('change', resize)
-    }
-  }, [density])
-
-  // Bloub sizes its buffer from the actual canvas bounds and device pixel ratio.
-  const side = Math.max(1, Math.min(size, Math.floor(192 / Math.max(1, density))))
-  return { palette, side }
 }
 
 type Props = { avatar: Avatar; state: Activity; size: number; visible: boolean; fallback: ReactNode }
@@ -38,11 +36,21 @@ type Props = { avatar: Avatar; state: Activity; size: number; visible: boolean; 
 export default function Player({ avatar, state, size, visible, fallback }: Props) {
   useLocale()
   const bot = useRef<AvatarHandle>(null)
-  const { palette, side } = useDisplay(size)
+  const [palette, setPalette] = useState(theme)
   const [status, setStatus] = useState<RenderStatus>()
+  const [plushFailed, setPlushFailed] = useState(false)
+  const onPlushError = useCallback(() => setPlushFailed(true), [])
   const [resting, setResting] = useState(false)
   const [gesture, setGesture] = useState<{ action: Avatar['action'] }>()
-  const ready = status === 'ready'
+  const plush = avatar === bonbon
+  const failed = status === 'error' || status === 'unavailable' || (plush && plushFailed)
+  const ready = !failed && status === 'ready'
+
+  useEffect(() => {
+    const observer = new MutationObserver(() => setPalette(theme()))
+    observer.observe(document.documentElement, { attributeFilter: ['data-theme'] })
+    return () => observer.disconnect()
+  }, [])
 
   useEffect(() => {
     if (!visible || !ready) return
@@ -56,13 +64,15 @@ export default function Player({ avatar, state, size, visible, fallback }: Props
       else id = requestAnimationFrame(tick)
     }
     return () => cancelAnimationFrame(id)
-  }, [visible, ready, avatar, state, gesture])
+  }, [visible, ready, avatar, state, gesture, palette, size])
 
-  useLayoutEffect(() => {
+  useEffect(() => {
+    // Bloub ignores gestures until the child has applied paused=false.
     if (gesture) bot.current?.play(gesture.action)
   }, [gesture])
 
-  if (status === 'error' || status === 'unavailable') return fallback
+  if (failed) return fallback
+  const pose = poses[state]
   const name = t(avatar.zh, avatar.en)
   const label = t('摸摸' + name, 'Pet ' + name)
   return (
@@ -82,14 +92,16 @@ export default function Player({ avatar, state, size, visible, fallback }: Props
       >
         <Bot
           ref={bot}
-          material="flat"
-          size={side}
+          material={plush ? 'plush' : 'flat'}
+          size={size}
           shape={avatar.shape}
-          color={avatar[palette]}
+          color={plush ? apricot : avatar[palette]}
           theme={palette}
-          state={states[state]}
+          state={pose.state}
+          expression={pose.expression ?? (plush ? buttonEyes : 'natural')}
           paused={!visible || resting || status === 'lost'}
           onRenderStatus={setStatus}
+          onMaterialError={plush ? onPlushError : undefined}
         />
       </Button>
     </>
