@@ -17,7 +17,7 @@ export function streamingStatus(message: Message) {
   return t('思考中…', 'Thinking…')
 }
 
-function toolLabel(name: string) {
+export function toolLabel(name: string) {
   const labels: Record<string, string> = {
     list_contacts: t('查找联系人', 'Find contacts'),
     propose_group: t('准备建群邀请', 'Prepare group invitation'),
