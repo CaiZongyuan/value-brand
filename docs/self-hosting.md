@@ -42,6 +42,21 @@ bash deploy/vivian.sh status
 - **可选 New API**　设置 `MODEL_GATEWAY=new-api` 并重跑安装，启动带独立数据卷的网关。App 默认通过 `http://new-api:3000` 访问。用 `status` 找到项目名，在主机上执行 `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' 项目名-new-api-1` 获取内网 IP。从管理电脑执行 `ssh -L 13000:内网IP:3000 部署账号@主机`，访问 `http://127.0.0.1:13000/setup`。配置渠道、定价和限权令牌后关闭隧道，把 `NEW_API_ADMIN_TOKEN`、供应商与模型名写入应用配置，再重跑安装。[网关配置与余额核对](../packages/new-api/README.md)
 - **文件**　`FILE_STORAGE=local` 将本地文件与数据库放在 App 的 `/data` 卷。接入私有对象存储时改为 `FILE_STORAGE=s3`，填写 `S3_ENDPOINT`、`S3_BUCKET`、`S3_REGION`、`S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY`。对象存储由部署方单独启用版本与备份，迁移或回退时应同步恢复对应对象版本。脚本的归档覆盖本机两个卷，外部桶中的对象需要单独保护。
 
+### 通过私有连接配置 New API
+
+网关完成初始化后，由部署者使用管理账号维护渠道。应用只使用 `user:read` 与 `user:write` 两项权限的管理令牌。上游密钥填在 New API 的「渠道」里。网关端口留在 Compose 私网。
+
+1. 在支持密钥登录的 Windows 管理机上，从仓库根目录执行 `.\deploy\new-api.ps1 -Server your-ssh-alias`。脚本在 SSH 主机上定位默认实例的网关容器，建立只监听本机的端口转发。打开 `http://127.0.0.1:13000/console/channel`。关闭隧道时使用脚本打印的进程号，容器重建后可重新连接。
+2. 在 New API 添加上游渠道，选择 `default` 分组，填写供应商、接口地址和密钥，启用聊天模型并设置计费倍率。先在渠道管理中测试连接。
+3. 服务器进入部署目录执行 `bash deploy/vivian.sh sync-models`。若部署路径为 `~/vivian-server`，也可在 Windows 运行 `.\deploy\new-api.ps1 -Server your-ssh-alias -SyncModels`。可用 `-DefaultModel 模型ID` 选择默认模型。
+4. 打开 Vivian 的「管理面板 → 模型账户」，给需要使用的个人、社群公共助手、运营助手选择模型并确认分配 Quota 和每月 Token 限额。检查新请求的用量和余额。
+
+同步读取内置网关的可用定价目录。保留同名模型的现有配置。新增模型按支持的聊天协议加入，目录为空时提示先配渠道。当前默认模型已移除时，显式指定替代项。目录改变时短暂重建应用容器，失败后恢复之前的配置。外部网关按[手动模型目录](../packages/model-gateway/README.md)配置。
+
+### 主机已经导入镜像时
+
+若 Docker 守护进程拉取受阻，可先在另一主机拉取并导出完整镜像，再在目标机器导入。用 `docker image inspect 仓库@sha256:摘要` 核对主镜像和依赖。设置 `VIVIAN_PRELOADED=1` 后，安装与更新将用 `docker buildx imagetools inspect` 在线解析标签，再从本机按摘要读取镜像并验证版本。缺少相应的镜像时，先完成导入再更新。
+
 ## 更新和恢复
 
 在仓库目录中执行一条命令更新到同通道的新版本。

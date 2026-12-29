@@ -3,11 +3,11 @@ set -euo pipefail
 umask 077
 
 die() { echo "Vivian: $*" >&2; exit 1; }
-usage='bash deploy/vivian.sh install [vX.Y.Z[-beta.N]] | update [vX.Y.Z[-beta.N]] | status | backup | rollback [backup-directory]'
+usage='bash deploy/vivian.sh install [version] | update [version] | status | backup | rollback [backup-directory] | sync-models [default-model]'
 action=${1:-help}
 argument=${2:-}
 case $action in
-  install|update|rollback) (( $# <= 2 )) || die "$usage" ;;
+  install|update|rollback|sync-models) (( $# <= 2 )) || die "$usage" ;;
   status|backup) (( $# == 1 )) || die "$usage" ;;
   help|-h|--help) echo "$usage"; exit ;;
   *) die "$usage" ;;
@@ -50,8 +50,20 @@ compose() {
 
 start() { compose "$1" up -d --wait --wait-timeout 120 --pull never --remove-orphans; }
 stop() { compose "$1" --profile model-gateway down; }
+ensure_images() {
+  local images image
+  images=$(compose "$1" config --images)
+  while IFS= read -r image; do
+    # Compose may attempt a network pull for an already imported digest.
+    if [[ $image != *@sha256:* ]] || ! docker image inspect "$image" >/dev/null 2>&1; then
+      compose "$1" pull --policy missing
+      return
+    fi
+  done <<< "$images"
+}
+
 reapply() {
-  compose "$current" pull --policy missing
+  ensure_images "$current"
   if ! grep -qx 'MODEL_GATEWAY=new-api' "$current/app.env"; then
     compose "$current" --profile model-gateway rm -sf new-api
   fi
@@ -87,7 +99,7 @@ bootstrap() {
     echo
   fi
   [[ $email != *$'\n'* && $password != *$'\n'* && $password != *$'\r'* ]] || die 'Expected one line per credential.'
-  printf '%s\n%s\n' "$email" "$password" | compose "$next" run --rm --no-deps -T app \
+  printf '%s\n%s\n' "$email" "$password" | compose "$next" run --rm --no-deps --pull never -T app \
     node --import tsx --input-type=module -e "$(<"$deploy/bootstrap.mjs")"
 }
 
@@ -96,8 +108,13 @@ resolve_release() {
   [[ $channel == stable || $channel == beta ]] || die 'Choose stable or beta.'
   local semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta\.(0|[1-9][0-9]*))?$'
   [[ -z $argument || $argument =~ $semver ]] || die "$usage"
-  echo "Pulling $registry:$tag ($channel)"
-  digest=$(docker pull --platform linux/amd64 "$registry:$tag" | sed -n 's/^Digest: //p')
+  echo "Resolving $registry:$tag ($channel)"
+  if [[ ${VIVIAN_PRELOADED:-0} == 1 ]]; then
+    # Resolve the registry tag independently of local tags. The version label is checked below.
+    digest=$(docker buildx imagetools inspect "$registry:$tag" --format '{{.Manifest.Digest}}')
+  else
+    digest=$(docker pull --platform linux/amd64 "$registry:$tag" | sed -n 's/^Digest: //p')
+  fi
   [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]] || die 'Missing image digest.'
   image=$registry@$digest
   version=$(docker image inspect -f '{{.Os}}/{{.Architecture}} v{{index .Config.Labels "org.opencontainers.image.version"}}' "$image")
@@ -179,7 +196,7 @@ recover() {
 begin() {
   # Moving the channel tag can leave the previous digest without a tag.
   # Ensure it is locally available for snapshotting and recovery before stopping.
-  if [[ -d $current ]]; then compose "$current" pull --policy missing; fi
+  if [[ -d $current ]]; then ensure_images "$current"; fi
   echo "$1" > "$state/pending.tmp"
   mv "$state/pending.tmp" "$state/pending"
   trap recover EXIT
@@ -188,6 +205,26 @@ begin() {
     stop "$current"
     snapshot
   fi
+}
+
+sync_models() {
+  local catalog candidate
+  [[ -d $current ]] || die 'Install this instance first.'
+  grep -qx 'MODEL_GATEWAY=new-api' "$current/app.env" || die 'Enable New API before synchronizing models.'
+  catalog=$(compose "$current" exec -T app node --import tsx --input-type=module - "$argument" < "$deploy/new-api-models.mjs")
+  [[ -n $catalog ]] || return 0
+  [[ $catalog == "$(grep -E '^(MODEL_ID|MODEL_CATALOG)=' "$current/app.env")" ]] && return 0
+  candidate=$(mktemp "$current/.catalog.XXXXXXXX")
+  sed -E '/^(MODEL_ID|MODEL_CATALOG)=/d' "$current/app.env" > "$candidate"
+  printf '%s\n' "$catalog" >> "$candidate"
+  cp "$current/app.env" "$current/.previous-models"
+  mv "$candidate" "$current/app.env"
+  if ! compose "$current" up -d --no-deps --pull never --wait --wait-timeout 120 app; then
+    mv "$current/.previous-models" "$current/app.env"
+    compose "$current" up -d --no-deps --pull never --wait --wait-timeout 120 app
+    die 'Model sync failed. Restored the previous catalog.'
+  fi
+  rm -f "$current/.previous-models"
 }
 
 if [[ $action == status ]]; then
@@ -199,6 +236,10 @@ if [[ $action == status ]]; then
   exit
 fi
 if [[ -f $state/pending ]]; then recover; fi
+if [[ $action == sync-models ]]; then
+  sync_models
+  exit
+fi
 if [[ $action == backup ]]; then
   [[ -d $current ]] || die 'Install this instance first.'
   begin backup
@@ -246,7 +287,7 @@ else
 fi
 chmod 644 "$next/centrifugo.json"
 compose "$next" config -q
-compose "$next" pull --policy missing
+ensure_images "$next"
 begin "$generation"
 previous=''
 if [[ -d $current ]]; then

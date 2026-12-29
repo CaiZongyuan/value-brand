@@ -52,6 +52,16 @@ gh run download RUN_ID --name Vivian-TEST-v0.3.0-beta.1 --dir deliverables/Vivia
 
 在 **Variables** 另设 `ANDROID_CERT_SHA256`。用 `keytool -list -v -keystore <密钥库> -alias <别名>` 查看签名证书的 SHA-256 指纹，允许以冒号分隔。对已有安装使用原证书，首发前核对保管的证书副本。Windows 后续版本沿用受信的发布者身份，macOS 沿用团队和应用 ID。Linux 使用 AppImage 内置块映射和更新清单的 SHA-512。
 
+### 在 Windows 上配置 Android 签名
+
+安装 JDK 和 GitHub CLI，以仓库管理员的账号运行 `gh auth login`。在 Vivian 仓库根目录打开 PowerShell。已发行过同包名应用时，使用原签名文件和别名，跳到验证步骤。新建身份只用于首次发行。
+
+1. 首发时运行 `.\scripts\release\android-secrets.ps1 -Create`，在隐藏输入框设置至少 16 位的密码。默认生成 `%USERPROFILE%\.android\vivian-release.p12`，别名为 `vivian`。将密钥库和密码分别备份到安全位置。以后每次发布沿用同一身份。
+2. 运行 `.\scripts\release\android-secrets.ps1 -Preview`。脚本验证私钥和证书，显示 SHA-256，并用 `gh secret set --no-store` 在本机检查四个值能否加密。核对指纹和备份。
+3. 运行 `.\scripts\release\android-secrets.ps1 -Upload`，写入四项 Android Actions Secrets 和一项指纹变量。已有签名文件时为验证和上传命令添加 `-Keystore 'D:\private\release.jks' -Alias 发布别名`。密钥密码与库密码不同时再传 `-KeyPassword (Read-Host -AsSecureString)`。
+
+在 [Actions Secrets](https://github.com/CaiZongyuan/value-brand/settings/secrets/actions) 与 [Actions Variables](https://github.com/CaiZongyuan/value-brand/settings/variables/actions) 核对名称。Android 会校验覆盖安装的签名，调试包和发行包使用不同证书。迁移前先处理设备本地资料。正式标签工作流还需准备上表的 Windows 和 macOS 签名。[Android 配置脚本](../scripts/release/android-secrets.ps1)
+
 ## 推出版本
 
 1. 更新根版本，运行 `node scripts/release/version.mjs` 查看对应标签、通道和 Android 版本码。提交后演练该提交。确认发布仓库允许工作流写入 Releases，客户端可匿名读取发行源。
