@@ -6,6 +6,7 @@ import { createClient, HttpError, serverUrl, type ServerInfo, type Session } fro
 import { jsonPost, type User } from '../../packages/contracts'
 import { Bloom, errorMessage } from './ui'
 import { Preferences } from './Preferences'
+import { JoinMember } from './JoinMember'
 
 export function Login({
   initial,
@@ -16,7 +17,8 @@ export function Login({
   onLogin: (session: Session, server: ServerInfo) => Promise<void>
   onPersonal: (address: string) => void
 }) {
-  const [server, setServer] = useState(initial)
+  const [joining, setJoining] = useState(() => location.hash.startsWith('#join='))
+  const [server, setServer] = useState(joining ? location.origin : initial)
   const [info, setInfo] = useState<ServerInfo>()
   const [expanded, expand] = useState(!initial)
   const [visible, reveal] = useState(false)
@@ -60,6 +62,21 @@ export function Login({
     }
   }, [server, attempt])
 
+  async function signIn(target: string, instance: ServerInfo, email: string, password: string) {
+    const { token, user } = await createClient(target).api<{ token: string; user: User }>(
+      '/api/login',
+      jsonPost({ email: email.trim(), password }),
+    )
+    await onLogin({ server: target, serverId: instance.id, token, user }, instance)
+  }
+
+  function changeServer(value: string) {
+    if (value === server) return
+    setInfo(undefined)
+    setPassword('')
+    setServer(value)
+  }
+
   async function submit(e: FormEvent) {
     e.preventDefault()
     if (busy || checking) return
@@ -72,12 +89,7 @@ export function Login({
     setBusy(true)
     setError('')
     try {
-      const target = serverUrl(server)
-      const { token, user } = await createClient(target).api<{ token: string; user: User }>(
-        '/api/login',
-        jsonPost({ email: email.trim(), password }),
-      )
-      await onLogin({ server: target, serverId: info.id, token, user }, info)
+      await signIn(serverUrl(server), info, email, password)
     } catch (ex) {
       if (ex instanceof HttpError && ex.status === 0) {
         setInfo(undefined)
@@ -111,6 +123,18 @@ export function Login({
           </div>
           <Preferences login />
         </header>
+        {joining ? (
+          <JoinMember
+            server={server}
+            info={info}
+            checking={checking}
+            connectionError={error}
+            changeServer={changeServer}
+            reconnect={() => retry(n => n + 1)}
+            signIn={signIn}
+            back={() => setJoining(false)}
+          />
+        ) : (
         <form onSubmit={submit} aria-busy={busy}>
           <h1>{t('欢迎回来', 'Welcome back')}</h1>
           <p>{t('登录，继续与你的个人助手对话。', 'Sign in to continue with your personal assistant.')}</p>
@@ -182,11 +206,7 @@ export function Login({
                   inputMode="url"
                   value={server}
                   disabled={busy}
-                  onValueChange={(value) => {
-                    setInfo(undefined)
-                    setPassword('')
-                    setServer(value)
-                  }}
+                  onValueChange={changeServer}
                   placeholder="https://example.com"
                 />
               </div>
@@ -204,6 +224,18 @@ export function Login({
           </Button>
           <Button className="vb-login-submit" disabled={busy} onClick={() => onPersonal(server.trim())}>
             {t('个人模式', 'Personal mode')}
+          </Button>
+          <Button
+            variant="ghost"
+            className="w-full mt-2"
+            disabled={busy}
+            onClick={() => {
+              setPassword('')
+              if (info) setError('')
+              setJoining(true)
+            }}
+          >
+            {t('使用入驻邀请', 'Join with an invitation')}
           </Button>
           {info?.development && (
             <div className="vb-fill">
@@ -225,6 +257,7 @@ export function Login({
             </div>
           )}
         </form>
+        )}
       </div>
       <div className="vb-login-photo" aria-hidden="true" />
     </main>

@@ -42,6 +42,7 @@ import {
 import PersonalView from '../../packages/personal/view'
 import { CompanionProvider } from '../../packages/companion'
 import { AgentControlsProvider } from '../../packages/agent-ui'
+import { MemberInvitations } from './MemberInvitations'
 import { AssistantSettings } from './AssistantSettings'
 import { DeviceProvider, Destination } from '../../packages/device-client'
 import { draftKey } from './ChatDraft'
@@ -546,6 +547,7 @@ export function Workspace({
                     </IconButton>
                   </>
                 )}
+                {page === 'admin' && isAdmin && <MemberInvitations api={api} server={session.server} />}
                 {page === 'me' && (
                   <>
                     <Button className="vb-personal-entry" variant="ghost" onClick={onPersonal}>

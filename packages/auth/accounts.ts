@@ -97,5 +97,5 @@ export async function openAccounts(db: DatabaseSync) {
     await auth.api.signUpEmail({ body: { name, email, password } })
   }
   const accounts = db.prepare('SELECT id, name, email, role FROM auth_user ORDER BY rowid')
-  return { auth, users: () => accounts.all() as User[] }
+  return { auth, context, users: () => accounts.all() as User[] }
 }

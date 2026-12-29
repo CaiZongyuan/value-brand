@@ -6,7 +6,19 @@
 
 1. 使用独立的数据目录，设置 `NODE_ENV=production` 和站点的 HTTPS 地址 `BETTER_AUTH_URL`。每个实例为 `BETTER_AUTH_SECRET`、`CENTRIFUGO_TOKEN_SECRET`、`CENTRIFUGO_API_KEY` 分别生成 32 个随机字节，编码为十六进制保存。重启沿用同一组密钥。
 2. 在仅部署方和服务进程可读的临时文件中写入 UTF-8 JSON 数组，设置 `AUTH_BOOTSTRAP_FILE` 为其绝对路径。每条记录有 `email`、`name`、`role` 和 `password`，邮箱唯一，角色取 `user` 或 `admin`，密码 12 至 128 位。首次至少提供一个管理员。启动时 Better Auth 处理密码并创建缺少的账号。
-3. 验证登录后移除该环境变量和临时文件。后续通过同一流程增加账号。已有邮箱的密码和角色以当前数据库记录为准。启用过开发账号的数据库会被生产进程拒绝。
+3. 验证登录后移除该环境变量和临时文件。增加管理员可再次导入，普通会员由管理员邀请。已有邮箱的密码和角色以当前数据库记录为准。启用过开发账号的数据库会被生产进程拒绝。
+
+## 邀请会员入驻
+
+1. 管理员从「我的 → 管理面板 → 邀请会员」打开邀请列表，点击「创建邀请」。每份邀请有效 24 小时，可创建一个普通账号。空白配置和社群配置共用这个入口。
+2. 创建后立即复制链接，或将服务地址与邀请码一起交给受邀人。链接使用管理员当前连接的站点地址，请确保受邀设备可以访问。列表保留编号、时间和领取状态，关闭窗口后可按编号撤销尚未领取的邀请，或刷新查看状态。
+3. 受邀人打开链接，或在登录页选择「使用入驻邀请」并粘贴链接或输入邀请码。核对实例名和服务地址，再填写姓名、邮箱和密码。生产密码为 12 至 128 位，开发实例为 6 至 128 位。账号创建后通过原有登录接口进入个人助手。如果连接在提交后中断，可在原表单重试，也可直接回到登录页使用刚设置的邮箱和密码。
+
+管理员通过 `GET /api/admin/member-invitations` 查看记录，通过同路径 `POST` 携带 UUID `requestId` 创建，撤销使用 `POST /api/admin/member-invitations/:id/revoke`。相同管理员使用同一请求 ID 重试会取得同一份有效邀请。邀请码在链接的 URL 片段中，客户端读取后清除片段。请求体、响应体和完整邀请链接均应排除在日志之外。
+
+客户端向 `POST /api/member-invitations/verify` 提交 `instanceId` 和 `code` 核验邀请，再向 `POST /api/member-invitations/claim` 加上 `requestId`、`name`、`email` 和 `password`。服务端启动时在业务库新增 `auth_member_invites`，保存邀请码摘要和领取记录。服务端使用 Better Auth 的密码策略与散列函数，提交前重新检查状态，在同一 SQLite 事务内写入普通用户、凭据和领取结果。同一领取请求重试只返回成功回执，登录仍通过 `POST /api/login` 验证密码并建立会话。
+
+运行 `pnpm exec vitest run packages/auth apps/web/Login.test.tsx apps/web/MemberInvitations.test.tsx` 验证开发账号、生产首启与重启、并发领取、过期撤销、跨实例隔离和客户端操作。
 
 ## Centrifugo 6
 

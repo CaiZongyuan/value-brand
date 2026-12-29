@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { User } from '../contracts/index.ts'
 import { UserError, type App, type AppEnv, type Base } from '../contracts/server.ts'
 import { openAccounts } from './accounts.ts'
+import { mountMemberInvitations } from './invitations.ts'
 import { createDispatcher } from './outbox.ts'
 
 export { createNotify, mountRealtime } from './sync.ts'
@@ -32,7 +33,7 @@ function copyCookies(c: Context<AppEnv>, headers: Headers) {
 }
 
 export async function createAuth(app: App, base: Base) {
-  const { auth, users } = await openAccounts(base.db)
+  const { auth, context, users } = await openAccounts(base.db)
   const dispatcher = createDispatcher(base.db)
 
   app.post('/api/login', async c => {
@@ -78,7 +79,7 @@ export async function createAuth(app: App, base: Base) {
     return c.json({ success: true })
   })
 
-  // Only expose the session endpoints used by the clients. Registration is local to startup.
+  // Only expose the session endpoints used by the clients.
   app.on(['GET', 'POST'], '/api/auth/*', c => {
     if (!['/api/auth/sign-in/email', '/api/auth/get-session'].includes(c.req.path)) return c.notFound()
     return auth.handler(new Request(c.req.raw, { headers: sessionHeaders(c.req.raw) }))
@@ -95,5 +96,6 @@ export async function createAuth(app: App, base: Base) {
     await next()
   }
 
+  mountMemberInvitations(app, base.db, context, authenticate)
   return { users, authenticate, ...dispatcher }
 }

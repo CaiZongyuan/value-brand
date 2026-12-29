@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { Hono } from 'hono'
 import type { User } from '../contracts/index.ts'
@@ -12,6 +13,9 @@ export async function testServer(path = ':memory:') {
   })
   const db = new DatabaseSync(path)
   try {
+    db.exec('CREATE TABLE IF NOT EXISTS instance(id TEXT PRIMARY KEY)')
+    db.prepare('INSERT INTO instance SELECT ? WHERE NOT EXISTS (SELECT 1 FROM instance)').run(randomUUID())
+    const instanceId = String(db.prepare('SELECT id FROM instance').get()!.id)
     const base: Base = { db, notify: createNotify(db), dir: '', community: false, users: () => [] }
     const auth = await createAuth(app, base)
     base.users = auth.users
@@ -32,7 +36,7 @@ export async function testServer(path = ':memory:') {
       return { user, token, cookie, headers: { authorization: 'Bearer ' + token } }
     }
     return {
-      app, db, auth, login, notify: base.notify,
+      app, db, auth, login, instanceId, notify: base.notify,
       close() {
         auth.close()
         db.close()
