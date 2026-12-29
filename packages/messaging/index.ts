@@ -52,7 +52,7 @@ async function body<T>(request: Request, schema: z.ZodType<T>) {
   return parse(schema, input)
 }
 
-export function createChat(app: App, services: Services): Chat {
+export function createChat(app: App, services: Services): Chat & { visibleFrom: (roomId: string, userId: string) => number } {
   const store = new Store(services)
   const { db } = store
   const runs = createRuns(store)
@@ -187,6 +187,7 @@ export function createChat(app: App, services: Services): Chat {
     c.json(store.write(() => rooms.closeGroup(c.req.param('id'), c.get('user').id))))
 
   return {
+    visibleFrom: (roomId, userId) => store.access(roomId, userId).seat.startSeq,
     main: user => store.write(() => rooms.create(user.id, { kind: 'main' })),
     direct: (user, peerId) => store.write(() => rooms.create(user.id, { kind: 'direct', peerId })),
     send: (user, roomId, input) => send(user, roomId, parse(draft, input)),

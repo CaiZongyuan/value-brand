@@ -15,6 +15,7 @@ import { createFiles } from '../../packages/files/index.ts'
 import { createAgent } from '../../packages/agent/index.ts'
 import { openNewApi } from '../../packages/new-api/index.ts'
 import { createDeviceBroker } from '../../packages/devices/index.ts'
+import { mountConversationInsights } from './insight-routes.ts'
 
 export async function createApplication(dir: string, startWorkers = true) {
   mkdirSync(dir, { recursive: true })
@@ -94,9 +95,11 @@ export async function createApplication(dir: string, startWorkers = true) {
     services.communityModule = createCommunity(app, services)
   }
   services.devices = createDeviceBroker(app, services)
+  const chat = createChat(app, services)
+  services.chat = chat
+  mountConversationInsights(app, db, chat.visibleFrom)
   const agent = createAgent(services, app, openNewApi)
   services.respond = agent.respond
-  services.chat = createChat(app, services)
   const valid = services.chat.valid.bind(services.chat)
   services.chat.valid = (run) => (run.id.startsWith('plan:') ? personal.valid(run) : valid(run))
   app.all('/api/*', (c) => c.json({ error: '请求的接口不存在' }, 404))
