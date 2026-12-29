@@ -63,7 +63,11 @@ The device runs the Pi loop. Model calls still require network access to the ser
 
 Open **Profile** to pick a companion, or create a skill from **Morning brief**, **Source check** or **Weekend plans**. The optional [Bloub](https://github.com/meowsora/bloub) player loads on demand. With reduced motion, the companion uses a still portrait.
 
-Administrators can turn on **Advanced controls** directly. On a personal account, tap the version seven times in Profile. Choose an assigned model and reasoning effort for the next run, inspect the latest tool steps and estimated context, or check **Tool connections**. Unlocking the controls applies to that account on this device. The server enforces model access.
+In **Profile → Preferences**, administrators can enable **Advanced controls** directly. On a personal account, tap the version seven times. Choose an assigned model and reasoning effort for the next run or check **Tool connections**. The server enforces model access.
+
+- **Conversation display** sets thinking summaries and tool calls to Hidden, Folded or Open independently. The default is Folded. Each reply can show observed stages, durations and any public summary the provider supplies. Tool steps include status, size, result counts and source domains when available. Display choices apply to this account and server on this device.
+- **Context** opens from the meter or by sending `/context` on its own. Compare the estimated window size with provider usage, inspect each request, explore trends and jump back to a reply. In a private assistant chat or topic, **Manage** changes the history limit, pauses memory access or sets a fresh starting point. Restoring history respects previous deletions and permissions.
+- **Follow-ups** opens from the bell in a private assistant chat. Review approvals, issues, upcoming deadlines and today’s tasks, then jump to the original conversation or task.
 
 In **Admin → Model accounts**, set allowed models and a monthly token limit for each person, the community or operations. A limit of zero stops new calls. The optional New API gateway reports its own weighted balance. Configure an admission threshold for the deployed channel. The gateway can charge more than a low remaining balance. [Model access](packages/model-gateway/README.md) · [Gateway integration and settlement tests](packages/new-api/README.md)
 

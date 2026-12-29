@@ -205,7 +205,11 @@ Pi Code Mode 按需启动 QuickJS WASM Worker，按用途控制模型工具和�
 
 ## A8 可验证性
 
-推理网关在每轮请求边界采集可展示的上下文构成、阶段用时与服务商计量，工具层仅记录受控的摘要字段。会话批量读取最近调用，单次调用按需下钻，客户端按可见性订阅当前轮次。私聊上下文策略以账号与对话为键，版本化保存；执行开始时固定本轮策略，应用于服务端与设备两条路径。展示偏好只控制本地呈现。[共享数据契约](../packages/contracts/agent.ts)
+推理网关在每轮请求时采集上下文构成、阶段用时与服务商计量。上下文估算按序列化后的 UTF-8 字节数除以 3 逐项向上取整，排除私有推理块。仅对符合条件的个人请求提取供应商明确标记的公开摘要。工具层只记录获准的统计字段和来源域名。[共享数据契约](../packages/contracts/agent.ts)
+
+客户端通过 `GET /api/conversations/:id/insights` 读取最近 24 次调用，向前翻页用回复序号 `before`。前台可见且有本人进行中的回复时，按 1.25 秒间隔刷新最近 4 次。逐项结构由 `GET /api/agent/runs/:runId` 按需返回。两条路径都核对发起人和当前成员可见区间，退出后重入也按新的加入位置校验。展示偏好只控制本地呈现。
+
+私聊主对话与话题通过 `GET / POST /api/conversations/:id/context` 读取和更新上下文策略。服务端检查所有者及版本，冲突返回 409。接收消息入队时把策略固定在执行记录中，设备领取、进程恢复和服务端接续共用该快照。历史起点和条数在可见范围内筛选，记忆与隐私规则继续作用于实际提示内容。
 
 运行洞察仅提供各类上下文长度估计、工具名与状态、模型公开摘要和计量数据。实测区分模拟、直连与网关，保留环境、样本量及延迟分布。
 
@@ -215,10 +219,13 @@ Pi Code Mode 按需启动 QuickJS WASM Worker，按用途控制模型工具和�
 
 ## A9 参考实现与取舍
 
-以下是静态核对的固定版本。两个项目提供的是具体通道或运行时的做法，Value Brand 的授权与数据隔离由本平台实现。
+以下是静态核对的固定版本。Value Brand 的授权与数据隔离由本平台实现。
 
 | 设计问题 | 参考实现与本项目采用的做法 | 源码 |
 | --- | --- | --- |
+| 对话过程 | 参考 Pi Pocket 的展示偏好和步骤折叠，按账号分别保存摘要和工具的展开状态。参考 dsh-claude-style 的过渡效果，允许用户关闭动效 | [展示选项](https://github.com/TannerMidd/pi-pocket/blob/c4cfd0a0ac1e99ab531b00540cbf80e0a9d1dcf9/web/sheets/appearance.js) · [步骤](https://github.com/TannerMidd/pi-pocket/blob/c4cfd0a0ac1e99ab531b00540cbf80e0a9d1dcf9/web/transcript-activity.js) · [动效](https://github.com/Nwflower/dsh-claude-style/blob/adaddcb7a15ea4e74107cd831833365b735d4cfa/packages/client/src/features/chat-fold/fold-motion.css) |
+| 上下文 | 参考 dsh-context 的时间线、增量与结构视图和 nanoMuse 的用量入口。A8 在模型请求处直接采集计量和分类，面板按需读取 | [dsh-context](https://github.com/bowenliang123/dsh-context/blob/fef17a07475c6841c81690399b40186981f7c3d7/README.md) · [用量](https://github.com/nano-muse/nanoMuse/blob/81b6227008c29f8626936d4fb58df2207ff70c4e/android/src/android/app/src/main/java/io/github/nanomuse/chat/ContextUsageMeter.kt) |
+| 个人跟进 | 参考 nanoMuse 的目标跟进，在客户端按用户时区整理任务、确认项和异常结果，复用原有操作入口 | [GoalFollowUps](https://github.com/nano-muse/nanoMuse/blob/81b6227008c29f8626936d4fb58df2207ff70c4e/android/src/android/app/src/main/java/io/github/nanomuse/goals/GoalFollowUps.kt) |
 | 点名与旁听 | OpenClaw 的 Telegram 适配器按群和话题选路，识别对机器人的回复，按上次处理位置截取历史。Hermes 的 Telegram 适配器可把观察与唤醒分开。A5 将这两步放到业务消息事务与后续任务中 | [路由](https://github.com/openclaw/openclaw/blob/dc615a2f6990288ec4423598fc14088234715598/extensions/telegram/src/conversation-route.ts#L65) · [回复判断](https://github.com/openclaw/openclaw/blob/dc615a2f6990288ec4423598fc14088234715598/extensions/telegram/src/bot-message-context.body.ts#L342) · [历史窗口](https://github.com/openclaw/openclaw/blob/dc615a2f6990288ec4423598fc14088234715598/extensions/telegram/src/bot-handlers.message-context.ts#L449) · [静默观察](https://github.com/NousResearch/hermes-agent/blob/c93c0ea686cd454c04ce6a2be900df7306c566aa/plugins/platforms/telegram/adapter.py#L5866) |
 | 防止互相触发 | OpenClaw 的 Discord 适配器按会话及机器人对检测循环。A5 默认只接受人发起的群聊触发，显式委托另计预算 | [机器人对限流](https://github.com/openclaw/openclaw/blob/dc615a2f6990288ec4423598fc14088234715598/extensions/discord/src/monitor/message-handler.preflight.ts#L514) |
 | 记忆范围 | OpenClaw 在群、子任务等场景过滤私人启动文件。Hermes 按来源构造会话键。A6 将范围检查扩展到查询、工具、摘要和输出 | [启动上下文](https://github.com/openclaw/openclaw/blob/dc615a2f6990288ec4423598fc14088234715598/src/agents/workspace.ts#L781) · [会话范围](https://github.com/NousResearch/hermes-agent/blob/c93c0ea686cd454c04ce6a2be900df7306c566aa/gateway/session.py#L752) |

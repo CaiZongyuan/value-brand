@@ -1,5 +1,13 @@
 # Vivian performance measurements
 
+## Conversation activity and context
+
+Measured on 2026-12-29 at `c5bd3a2` with Node 24.18 on Windows x64. The production build contains 208,697 gzip bytes of initial scripts and CSS and 629,838 gzip bytes across 42 chunks. The activity timeline and context inspector load on demand. The desktop worker is 113.86 kB gzip.
+
+With `pnpm bench --samples 12 --desktop` and the mock provider, median conversation list latency was 1.82 ms. Median first visible text was 108.65 ms and median completion was 114.38 ms. One Electron launch reached the email field in 413 ms. Android reported 894 ms for one cold launch on a PHK110 and 1,421 ms on the Android 36 emulator using `am start -W`. These launch times measure the activity opening.
+
+In a separate Android emulator session with GLM-5.3-Flash at low effort, Pi on the device checked group membership and local time in two model requests. The first text arrived at 3.33 s and the reply completed at 3.79 s. The second request recorded 273 ms of reasoning activity. Setting a new history boundary yielded zero prior messages on the next turn. Restoring history included four prior messages. This single run checks the counters and execution path.
+
 ## M3 device execution
 
 Measured on 2026-12-29, Windows x64 and an Android 36 x86_64 emulator. The M3 production web build at `5bb5705` loads 208,187 gzip bytes of initial scripts and CSS. All JS and CSS chunks total 604,955 gzip bytes. The device Worker loads on demand and adds 108.93 kB gzip when used. The Electron worker bundle is 113.86 kB gzip. A local launch of the Android USB build with an existing session took 954 ms according to `am start -W`.
