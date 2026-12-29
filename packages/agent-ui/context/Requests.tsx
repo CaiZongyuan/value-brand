@@ -1,0 +1,166 @@
+import { useEffect, useRef, useState } from 'react'
+import { Meter, MeterIndicator, MeterTrack } from '@ui-sdk/react/meter'
+import { Radio, RadioGroup } from '@ui-sdk/react/radio'
+import type { ContextUsage, ModelRound, RunInsights } from '../../contracts/agent'
+import { Button } from '../../ui/controls'
+import { Workflow } from '../../ui/icons'
+import { getLocale, t } from '../../ui/i18n'
+import { count, duration } from '../format'
+import { toolLabel } from '../tools'
+import { Sources, Structure } from './Structure'
+import './context.css'
+
+const parts = ['instructions', 'history', 'input', 'tools'] as const
+
+function estimate(context: ContextUsage) {
+  return parts.reduce((sum, key) => sum + context[key], 0)
+}
+
+function Bands({ context }: { context: ContextUsage }) {
+  return parts.map(key => <span key={key} data-part={key} style={{ flexGrow: context[key] }} />)
+}
+
+type WindowProps = Pick<RunInsights, 'context' | 'contextWindow'> & { index?: number }
+
+export function Composition({ context, contextWindow, index }: WindowProps) {
+  const labels = {
+    instructions: t('指令', 'Instructions'), history: t('历史消息', 'History'),
+    input: t('本次输入', 'Current input'), tools: t('工具', 'Tools'),
+  }
+  const used = estimate(context)
+  const label = t('上下文组成（估算）', 'Context breakdown (estimated)')
+  const percent = contextWindow > 0
+    ? (used / contextWindow).toLocaleString(getLocale(), { style: 'percent', maximumFractionDigits: 1 })
+    : null
+  const ratio = count(used) + (contextWindow > 0 ? ' / ' + count(contextWindow) : '') + t(' Token', ' tokens')
+  const remaining = contextWindow - used
+  return (
+    <section className="vb-run-context vb-ctx-window">
+      <div className="vb-agent-pair">
+        <h3>{index && t('第 ' + index + ' 轮 · ', 'Request ' + index + ' · ')}{label}</h3>
+        <strong>{percent}</strong>
+      </div>
+      <div className="vb-agent-pair">
+        <p>{ratio}</p>
+        {contextWindow <= 0 ? <span>{t('窗口大小未知', 'Window size unknown')}</span>
+          : remaining < 0 ? <span className="vb-error">{t('超过窗口 ', 'Over by ') + count(-remaining)}</span>
+          : <span>{t('剩余 ', 'Remaining ') + count(remaining)}</span>}
+      </div>
+      {contextWindow > 0 && (
+        <Meter aria-label={label} max={contextWindow} value={Math.min(contextWindow, used)} getValueLabel={() => ratio}>
+          <MeterTrack><MeterIndicator /></MeterTrack>
+        </Meter>
+      )}
+      {used > 0 && <div className="vb-context-share" aria-hidden="true"><Bands context={context} /></div>}
+      <dl>{parts.map(key => (
+        <div key={key} data-part={key}>
+          <dt>{labels[key]}</dt><dd>{count(context[key])}</dd>
+        </div>
+      ))}</dl>
+    </section>
+  )
+}
+
+function Growth({ rounds, current, pin }: {
+  rounds: ModelRound[]
+  current: ModelRound
+  pin: (index: number) => void
+}) {
+  const [mode, setMode] = useState<'total' | 'delta'>('total')
+  const chart = useRef<HTMLDivElement>(null)
+  const total = mode === 'total'
+  const estimates = rounds.map(round => estimate(round.context))
+  const values = estimates.map((size, i) => total ? size : i ? size - estimates[i - 1] : 0)
+  const peak = Math.max(...values, 0)
+  const low = Math.min(...values, 0)
+  const scale = (amount: number) => (amount / (peak - low || 1)) * 100 + '%'
+  useEffect(() => {
+    const list = chart.current
+    const selected = list?.querySelector<HTMLElement>('[data-checked]')
+    if (!list || !selected) return
+    if (selected.offsetLeft < list.scrollLeft) list.scrollLeft = selected.offsetLeft
+    const end = selected.offsetLeft + selected.offsetWidth
+    if (end > list.scrollLeft + list.clientWidth) list.scrollLeft = end - list.clientWidth
+  }, [current.index, mode])
+  return (
+    <section className="vb-ctx-stack">
+      <div className="vb-agent-pair">
+        <h3><Workflow size={17} />{t('上下文增长', 'Context growth')}</h3>
+        <RadioGroup<'total' | 'delta'> aria-label={t('增长视图', 'Chart mode')} className="vb-segments vb-ctx-modes"
+          value={mode} onValueChange={next => next && setMode(next)}>
+          <Radio value="total">{t('累计', 'Total')}</Radio>
+          <Radio value="delta">{t('增量', 'Delta')}</Radio>
+        </RadioGroup>
+      </div>
+      <RadioGroup ref={chart} className="vb-ctx-chart vb-run-context" aria-label={t('选择请求轮次', 'Select request')}
+        value={String(current.index)} onValueChange={value => value && pin(Number(value))}>
+        {rounds.map((round, i) => {
+          const value = values[i]
+          const formatted = !total && !i ? t('基准', 'Base') : (!total && value > 0 ? '+' : '') + count(value)
+          return <Radio key={round.index} value={String(round.index)}
+            onClick={() => { if (current.index === round.index) pin(round.index) }}>
+            <span>{formatted}</span>
+            <span className="vb-ctx-plot" aria-hidden="true">
+              <span className="vb-ctx-zero" style={{ bottom: scale(-low) }} />
+              <span className="vb-ctx-bar" data-negative={value < 0 || undefined}
+                style={{ bottom: scale(Math.min(value, 0) - low), height: scale(Math.abs(value)) }}>
+                {total && <Bands context={round.context} />}
+              </span>
+            </span>
+            <span>{t('第 ' + round.index + ' 轮', 'Request ' + round.index)}</span>
+          </Radio>
+        })}
+      </RadioGroup>
+      <p className="vb-muted">{total ? t('每轮请求的估算 Token，选择一轮查看组成。', 'Estimated tokens per request. Select a bar to inspect it.')
+        : t('与上一轮相比的估算 Token 变化。', 'Change in estimated tokens since the previous request.')}</p>
+    </section>
+  )
+}
+
+function RoundUsage({ round, tools }: { round: ModelRound; tools: RunInsights['tools'] }) {
+  const status = { running: t('进行中', 'In progress'), done: t('已完成', 'Done'),
+    failed: t('失败', 'Failed'), stopped: t('已停止', 'Stopped') }
+  const calls = tools.filter(tool => tool.round === round.index)
+  return (
+    <section className="vb-ctx-stack">
+      <div className="vb-agent-pair">
+        <h3>{t('第 ' + round.index + ' 轮 · 实际计量', 'Request ' + round.index + ' · provider usage')}</h3>
+        <span>{status[round.status]} · +{duration(round.offsetMs)}</span>
+      </div>
+      <dl className="vb-ctx-grid">
+        <div><dt>{t('输入 Token', 'Input tokens')}</dt><dd>{count(round.inputTokens)}</dd></div>
+        <div><dt>{t('输出 Token', 'Output tokens')}</dt><dd>{count(round.outputTokens)}</dd></div>
+        <div><dt>{t('缓存读取', 'Cache read')}</dt><dd>{count(round.cacheReadTokens ?? null)}</dd></div>
+        <div><dt>{t('缓存写入', 'Cache write')}</dt><dd>{count(round.cacheWriteTokens ?? null)}</dd></div>
+        <div><dt>{t('请求耗时', 'Duration')}</dt><dd>{duration(round.durationMs)}</dd></div>
+        <div><dt>{t('首字耗时', 'First token')}</dt><dd>{duration(round.firstTokenMs ?? null)}</dd></div>
+        <div><dt>{t('推理 Token', 'Reasoning tokens')}</dt><dd>{count(round.reasoningTokens ?? null)}</dd></div>
+        <div><dt>{t('推理耗时', 'Reasoning time')}</dt>
+          <dd>{round.thinkingActive && round.thinkingMs == null ? t('推理中', 'Thinking') : duration(round.thinkingMs ?? null)}</dd></div>
+        {round.costUsd != null && <div><dt>{t('费用（美元）', 'Cost (USD)')}</dt>
+          <dd>{round.costUsd.toLocaleString(getLocale(), { maximumSignificantDigits: 5 })}</dd></div>}
+      </dl>
+      {!!calls.length && <p>{t('本轮调用 · ', 'Tools used · ')}{calls.map(call => toolLabel(call.name)).join(t('、', ', '))}</p>}
+    </section>
+  )
+}
+
+export function Requests({ run, loading }: { run: RunInsights; loading?: boolean }) {
+  const [pinned, pin] = useState<number>()
+  const rounds = run.rounds ?? []
+  const current = rounds.find(round => round.index === pinned) ?? rounds.at(-1)
+  return (
+    <div className="vb-ctx-stack vb-ctx-requests">
+      <Composition context={current?.context ?? run.context} contextWindow={run.contextWindow} index={current?.index} />
+      {current ? <>
+        {rounds.length > 1 && <Growth rounds={rounds} current={current} pin={pin} />}
+        {pinned != null && <Button variant="ghost" onClick={() => pin(undefined)}>{t('跟随最新一轮', 'Follow latest request')}</Button>}
+        <RoundUsage round={current} tools={run.tools} />
+        {!loading && <Structure key={current.index} items={current.items} toolNames={current.toolNames} />}
+      </> : !loading && <p className="vb-muted">{run.status === 'running'
+        ? t('等待首轮请求', 'Waiting for the first request')
+        : t('这次调用只记录了汇总数据。', 'Only a summary is available for this run.')}</p>}
+      {run.sources && <Sources sources={run.sources} />}
+    </div>
+  )
+}
