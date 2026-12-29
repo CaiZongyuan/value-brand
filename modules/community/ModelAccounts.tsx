@@ -8,6 +8,7 @@ import { getLocale, t } from '../../packages/ui/i18n'
 import { RefreshCw } from '../../packages/ui/icons'
 import { CheckOption, Loading, Modal, uid, usePage } from './controls.tsx'
 import { errorMessage, number } from './labels.tsx'
+import { NewApiSettings } from './NewApiSettings.tsx'
 import './community.css'
 
 const path = '/api/admin/model-accounts'
@@ -173,6 +174,7 @@ function Accounts({ view }: { view: ViewProps }) {
       {view.community ? <h2>{title}</h2> : <h1>{title}</h1>}
       <Button onClick={retry}><RefreshCw size={16} aria-hidden="true" />{t('刷新账户', 'Refresh accounts')}</Button>
     </div>
+    {data.mode === 'new-api' && <NewApiSettings view={view} />}
     <p className="cm-meta">{mode} · {data.period} · {t('本月已用 Token / 每月限额', 'Monthly tokens used / limit')}</p>
     {data.mode === 'new-api' && <p className="cm-meta">{t('Quota 是 New API 按模型计价的加权额度，余额以网关为准。',
       'Quota is weighted by model pricing. Balances come from New API.')}</p>}
