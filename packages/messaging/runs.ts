@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Message, Participant } from '../contracts/index.ts'
 import { UserError, type Chat, type Run } from '../contracts/server.ts'
-import type { Room, Store } from './store.ts'
+import { defaultContext, type Room, type Store } from './store.ts'
 
 type Job = {
   id: string
@@ -13,6 +13,7 @@ type Job = {
   audienceVersion: number
   status: 'queued' | 'running' | 'sent' | 'failed' | 'stopped'
   historyIds: string | null
+  contextPolicy: string | null
   claim: string | null
 }
 type Collaboration = { rootId: string; summaryId: string }
@@ -44,6 +45,9 @@ export function createRuns(store: Store) {
 
   // Single server per instance. Retain the Pi request ID, history selection and partial reply on restart.
   db.exec("UPDATE chat_runs SET status='queued',claim=NULL WHERE status='running'")
+  // Pre-migration work was accepted under the defaults. Never substitute the room's latest settings.
+  db.prepare(`UPDATE chat_runs SET contextPolicy=? WHERE status='queued' AND contextPolicy IS NULL
+    AND roomId IN (SELECT id FROM chat_rooms WHERE kind IN ('main','topic'))`).run(JSON.stringify(defaultContext))
 
   function job(id: string): Job {
     const found = db.prepare('SELECT * FROM chat_runs WHERE id=?').get(id) as Job | undefined
@@ -58,9 +62,11 @@ export function createRuns(store: Store) {
     let text = waiting ? '排队中…' : ''
     if (options.parentReplyId) text = '等待前一位助手完成…'
     const reply = store.append(room.id, agent, { text, replyTo: options.parentReplyId ?? source.id }, { runId: id })
-    db.prepare(`INSERT INTO chat_runs(id,roomId,requesterId,agentId,sourceId,replyId,audienceVersion,status,retryOf)
-      VALUES (?,?,?,?,?,?,?,'queued',?)`)
-      .run(id, room.id, source.sender.id, agent.id, source.id, reply.id, room.audienceVersion, options.retryOf ?? null)
+    // Freeze the policy at acceptance, including work waiting for a device or a previous answer.
+    const policy = scope(room) === 'private' ? JSON.stringify(store.contextPolicy(room.id)) : null
+    db.prepare(`INSERT INTO chat_runs(id,roomId,requesterId,agentId,sourceId,replyId,audienceVersion,status,retryOf,contextPolicy)
+      VALUES (?,?,?,?,?,?,?,'queued',?,?)`)
+      .run(id, room.id, source.sender.id, agent.id, source.id, reply.id, room.audienceVersion, options.retryOf ?? null, policy)
     queueMicrotask(pump)
     return { id, replyId: reply.id }
   }
@@ -155,8 +161,9 @@ export function createRuns(store: Store) {
       if (!refreshing && access.room.audienceVersion !== work.audienceVersion) return false
       const source = store.message(work.roomId, work.sourceId, access.sharedFrom)
       if (source.sender.id !== work.requesterId || source.sender.kind !== 'human') return false
-      if (source.execution && (scope(access.room) !== 'private' || access.room.ownerId !== work.requesterId ||
-          work.agentId !== 'agent:' + work.requesterId)) return false
+      if (source.execution && scope(access.room) !== 'private') return false
+      if (scope(access.room) === 'private' && (access.room.ownerId !== work.requesterId ||
+          work.agentId !== 'agent:' + work.requesterId || access.members.length !== 2)) return false
       const chain = collaboration(work.id)
       if (chain && refreshing) return false
       for (const id of chain ? source.mentions : [work.agentId]) checkAgent(access, id)
@@ -171,6 +178,7 @@ export function createRuns(store: Store) {
     if (closed || !active.has(run.id)) return false
     const work = job(run.id)
     if (work.claim !== claim || work.status !== 'running' || run.conversationId !== work.roomId ||
+        (work.contextPolicy && work.contextPolicy !== JSON.stringify(run.contextPolicy)) ||
         work.agentId !== run.agent.id || work.requesterId !== run.requester.id ||
         work.sourceId !== run.source.id || work.audienceVersion !== run.audienceVersion) return false
     const access = permitted(work)
@@ -195,22 +203,25 @@ export function createRuns(store: Store) {
     })
   }
 
-  function history(work: Job, source: Message, from: number) {
+  function history(work: Job, source: Message, from: number, policy: Run['contextPolicy']) {
     if (work.historyIds) {
       const ids: string[] = JSON.parse(work.historyIds)
       return ids.map(id => store.message(work.roomId, id, from))
     }
     // Each Run starts with a fresh transcript, including the previous question and answer when still visible.
-    const recent = store.list(work.roomId, from, source.seq, 48)
+    const recent = policy
+      ? store.recentSent(work.roomId, Math.max(from, policy.afterSeq + 1), source.seq, policy.historyLimit)
+      : store.list(work.roomId, from, source.seq, 48).reverse()
     const selected: Message[] = []
     let budget = 24000
-    for (const message of recent.reverse()) {
+    for (const message of recent) {
       if (message.status !== 'sent') continue
       budget -= JSON.stringify(message).length
       if (budget < 0) break
       selected.unshift(message)
     }
-    if (source.replyTo && !selected.some(m => m.id === source.replyTo)) {
+    // A reference must not carry a private message past a restart or a history limit.
+    if (!policy && source.replyTo && !selected.some(m => m.id === source.replyTo)) {
       const reference = store.message(work.roomId, source.replyTo, from)
       if (reference.status === 'sent') selected.unshift(reference)
     }
@@ -250,7 +261,8 @@ export function createRuns(store: Store) {
       return null
     }
     const { room, source, sharedFrom, chain } = access
-    const messages = history(work, source, sharedFrom)
+    const contextPolicy: Run['contextPolicy'] = work.contextPolicy ? JSON.parse(work.contextPolicy) : undefined
+    const messages = history(work, source, sharedFrom, contextPolicy)
     if (work.historyIds === null && store.message(work.roomId, work.replyId, sharedFrom).text) {
       store.revise(work.roomId, work.replyId, 'streaming', '')
     }
@@ -260,6 +272,8 @@ export function createRuns(store: Store) {
       id: work.id, conversationId: work.roomId, requester: { ...access.user },
       source: chain ? taskInput(source, chain, work, sharedFrom) : source,
       ...(source.execution && { execution: source.execution }),
+      ...(contextPolicy && { contextPolicy }),
+      historyExcluded: source.seq - sharedFrom - messages.length,
       ...(chain && { collaborationRootId: chain.rootId }),
       agent: store.participant(work.agentId), scope: scope(room), history: messages,
       audienceVersion: work.audienceVersion,

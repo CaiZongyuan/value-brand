@@ -135,7 +135,7 @@ export class PersonalData {
     return memory
   }
 
-  extract(user: User, message: SourceMessage, completed: boolean) {
+  extract(user: User, message: SourceMessage, completed: boolean, memoryEnabled = true) {
     const raw = message.text.trim()
     const owner = user.id
     const remove = forget.test(raw)
@@ -143,9 +143,16 @@ export class PersonalData {
     const correcting = editing || correction.test(raw)
     const deliberate = explicit.test(raw) || (editing && /以后|永久|长期|今后|偏好/.test(raw))
     const automatic = !deliberate && !correcting && !remove
-    if (automatic && !completed) return
+    if (automatic && !completed && memoryEnabled) return
     const source = chatSource(message, automatic)
-    return this.store.once(owner, 'memory:' + message.id, null, () => {
+    const outcome = this.store.once(owner, 'memory:' + message.id, null, () => {
+      if (!remove && (!memoryEnabled || this.store.memoryPaused(owner, message.id))) {
+        // A paused sensitive request has no confirmation card to keep it out of future history.
+        if (secret.test(raw) || (sensitive.test(raw) && (deliberate || correcting || stable.test(raw)))) {
+          this.store.withdraw(owner, source)
+        }
+        return null
+      }
       if (!raw || raw.length > 600 || secret.test(raw) || /[\r\n？?]|https?:|^>|[“”「」]/.test(raw)) return null
       if (automatic && !this.store.settings(user).profile.autoMemory) return null
       const memories = this.store.list(owner, 'memory')
@@ -172,6 +179,7 @@ export class PersonalData {
       if (old && !correcting) return this.propose(owner, source, { kind: 'memory', text, previous: reference(old) })
       return this.remember(owner, source, text, old && reference(old))
     })
+    return memoryEnabled || remove ? outcome : null
   }
 
   private skill(owner: string, source: Source, input: SkillInput, old?: Skill) {

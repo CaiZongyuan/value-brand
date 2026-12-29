@@ -127,6 +127,77 @@ test('review keeps the earlier unfinished turn eligible when another topic finis
   expect((await get()).memories.map(m => m.text)).toEqual(['我喜欢安静', '我偏爱下午场'])
 })
 
+test('a paused source stays excluded from delayed review and regeneration, while other topics and scheduled work retain access', async () => {
+  const chat = createChat(h.app, h.services)
+  h.services.chat = chat
+  const room = chat.main(alice)
+  const path = '/api/conversations/' + room + '/context'
+  const topic = await (await h.app.request('/api/conversations', jsonPost({ kind: 'topic' }))).json()
+  const memory = await post({ action: 'memory', text: '偏爱竹林' })
+  const skill = await post({ action: 'skill', skill: { name: '交通', instructions: '优先公交' } })
+  await post({ action: 'goal', goal: { ...goal, memoryId: memory.id, skillId: skill.id } })
+  const policy = { version: 0, historyLimit: 48, boundary: 'keep', memoryEnabled: false }
+  expect((await h.app.request(path, jsonPost(policy))).status).toBe(200)
+  let original!: Run
+  h.services.respond = async r => { original = r; return '完成' }
+  chat.send(alice, room, { text: '我喜欢安静', clientMessageId: 'delayed' })
+  await vi.advanceTimersByTimeAsync(1)
+  chat.send(alice, room, { text: '请记住我的年薪是五十万元', clientMessageId: 'delayed-sensitive' })
+  await vi.advanceTimersByTimeAsync(1)
+  restart()
+  h.services.chat = createChat(h.app, h.services)
+  let scheduled!: Run
+  h.services.respond = async r => {
+    const context = h.personal.context(r)
+    if (r.id.startsWith('plan:')) scheduled = r
+    return context.instructions.includes('偏爱竹林') ? '个性化结果' : '无记忆'
+  }
+  vi.setSystemTime(now + 3600000)
+  h.personal.start()
+  h.services.chat.send(alice, topic.id, { text: '推荐', clientMessageId: 'other' })
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(scheduled.contextPolicy).toBeUndefined()
+  expect(scheduled.personalSources).toEqual({ memoryCount: 1, skillCount: 1, goalCount: 1 })
+  expect((await get()).runs[0]).toMatchObject({ status: 'succeeded', result: '个性化结果' })
+  const responses = await (await h.app.request('/api/conversations/' + topic.id + '/messages')).json()
+  expect(responses.at(-1).text).toBe('个性化结果')
+  expect((await h.app.request(path, jsonPost({ ...policy, version: 1, memoryEnabled: true }))).status).toBe(200)
+  expect((await h.app.request('/api/runs/' + original.id + '/retry', jsonPost({}))).status).toBe(200)
+  await vi.advanceTimersByTimeAsync(1000)
+  const dashboard = await get()
+  expect(dashboard.memories.map(m => m.text)).toEqual(['偏爱竹林'])
+  expect(dashboard.cards).toEqual([])
+})
+
+test('pausing blocks recall, explicit corrections, sensitive proposals and automatic writes but still honors forgetting', async () => {
+  const memory = await post({ action: 'memory', text: '偏爱竹林' })
+  const policy = { version: 2, historyLimit: 48, afterSeq: 0, memoryEnabled: false } as const
+  const messages = ['记住我喜欢看展', '以后我喜欢热闹', '我偏爱下午场', '请记住我的年薪是五十万元']
+    .map(text => ({ ...run(text), contextPolicy: policy }))
+  for (const request of messages) {
+    const { tools, instructions } = h.personal.context(request)
+    expect(instructions).not.toMatch(/偏爱竹林|personal_memory|记忆操作已处理/)
+    expect(tools.map(t => t.name)).not.toContain('personal_memory')
+    expect(request.personalSources).toEqual({ memoryCount: 0, skillCount: 0, goalCount: 0 })
+    const propose = tools.find(t => t.name === 'propose_goal')!
+    await expect(propose.execute({ ...goal, memoryId: memory.id }, new AbortController().signal)).rejects.toMatchObject({ status: 403 })
+    h.personal.observe(request, '')
+  }
+  const dashboard = await get()
+  expect(dashboard.cards).toEqual([])
+  expect(dashboard.memories.map(m => m.text)).toEqual(['偏爱竹林'])
+  const remove = { ...run('忘记竹林'), contextPolicy: policy }
+  expect(h.personal.context(remove).instructions).toContain('记忆操作已处理')
+  expect((await get()).memories).toEqual([])
+  const restored = run('继续')
+  restored.historyExcluded = 2
+  restored.history = [messages[0].source, messages[3].source, remove.source]
+  h.personal.context(restored)
+  h.personal.context(restored)
+  expect(restored.history).toEqual([messages[0].source])
+  expect(restored.historyExcluded).toBe(4)
+})
+
 test('sensitive candidates are withheld from later history until confirmed, including after rejection', async () => {
   const source = run('请记住我的年薪是五十万元')
   h.personal.context(source)
@@ -232,6 +303,7 @@ test('private queries load only live skills and memories, including matches beyo
   const request = run('Use jazz 选曲 to organize my list')
   const { instructions, tools } = h.personal.context(request)
   const call = (name: string, args = {}) => tools.find(tool => tool.name === name)!.execute(args, new AbortController().signal)
+  expect(request.personalSources).toEqual({ memoryCount: 1, skillCount: 30, goalCount: 0 })
   expect(instructions).toContain(mine.id)
   expect(instructions).not.toContain(skill.instructions)
   expect(JSON.parse(await call('personal_memory', { countOnly: true }))).toEqual({ total: 1 })
@@ -325,6 +397,7 @@ test('private goal proposals need consent, bind to their source and only expose 
   await expect(suggest(other).execute(update, signal)).rejects.toThrow(/原私人对话/)
   const followUp = run('只需要确认住宿了')
   expect(h.personal.context(followUp).instructions).toContain(previous.id)
+  expect(followUp.personalSources).toEqual({ memoryCount: 0, skillCount: 0, goalCount: 1 })
   await suggest(followUp).execute(update, signal)
   const [edit] = (await get()).cards.filter(c => c.state === 'pending')
   expect(edit.currentGoal?.steps[0]).toEqual({ text: goal.steps[0], completedAt: now })

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { ContextChange } from '../contracts/agent.ts'
 import type { Participant, User } from '../contracts/index.ts'
 import { UserError, type App, type Chat, type Services } from '../contracts/server.ts'
 import { requireOnlineDevice } from '../devices/registry.ts'
@@ -11,6 +12,10 @@ const id = z.string().min(1).max(256).refine(value => !!value.trim() && !value.i
 const memberIds = z.array(id).max(256).transform(ids => [...new Set(ids)])
 const command = z.object({ clientRequestId: id.optional() })
 const decision = z.strictObject({ proposalId: id, action: z.enum(['confirm', 'cancel']) })
+const contextChange: z.ZodType<ContextChange> = z.strictObject({
+  version: z.int().nonnegative(), historyLimit: z.literal([0, 6, 12, 24, 48]),
+  memoryEnabled: z.boolean(), boundary: z.enum(['keep', 'restart', 'restore']),
+})
 const invite = command.extend({ memberIds, delegateId: id.optional() })
 const collaboration = z.strictObject({
   clientRequestId: id,
@@ -131,6 +136,11 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
   app.post('/api/conversations/:id/messages', async c => {
     const data = await body(c.req.raw, draft)
     return c.json(send(c.get('user'), c.req.param('id'), data))
+  })
+  app.get('/api/conversations/:id/context', c => c.json(store.context(c.req.param('id'), c.get('user').id)))
+  app.post('/api/conversations/:id/context', async c => {
+    const change = await body(c.req.raw, contextChange)
+    return c.json(store.write(() => store.context(c.req.param('id'), c.get('user').id, change)))
   })
   app.get('/api/conversations/:id/group-proposal', c =>
     c.json(store.write(() => proposals.read(c.req.param('id'), c.get('user').id))))
