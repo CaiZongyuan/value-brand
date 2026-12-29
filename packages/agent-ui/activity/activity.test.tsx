@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -53,14 +53,12 @@ test('UI SDK exposes unique controls and can operate the two disclosures and con
   for (const entry of controls) expect(entry.label, entry.component).toBeTruthy()
   const labels = ['思考摘要与处理过程 · 消息 4', '工具调用 · 消息 4', '上下文 约 20% · 消息 4']
   expect(controls.map(entry => entry.label)).toEqual(expect.arrayContaining(labels))
-  await act(async () => {
-    const result = await agent.act({ steps: [
-      { ref: labels[0], action: 'setOpen', args: [false] },
-      { ref: labels[1], action: 'setOpen', args: [false] },
-      { ref: labels[2], action: 'press' },
-    ] })
-    expect(result.ok, result.error?.message).toBe(true)
-  })
+  const result = await agent.act({ steps: [
+    { ref: labels[0], action: 'setOpen', args: [false] },
+    { ref: labels[1], action: 'setOpen', args: [false] },
+    { ref: labels[2], action: 'press' },
+  ] })
+  expect(result.ok, result.error?.message).toBe(true)
   expect(inspect).toHaveBeenCalledTimes(1)
   expect(screen.queryByRole('list')).toBeNull()
 })
@@ -149,6 +147,18 @@ test('applies preferences independently and falls back to public legacy fields i
   expect(page.container.childElementCount).toBe(0)
   page.rerender(<Activity message={message} preferences={preferences} />)
   expect(screen.getByText('No activity recorded')).toBeTruthy()
+})
+
+test('keeps the reader’s choice if completion reaches chat before the run record', async () => {
+  const user = userEvent.setup()
+  const folded = { ...preferences, thinking: 'folded' } as const
+  const page = render(<Activity message={{ ...message, status: 'streaming' }} preferences={folded} />)
+  await user.click(screen.getByRole('button', { name: /思考摘要/ }))
+  page.rerender(<Activity message={message} preferences={folded} />)
+  expect(screen.getByText('暂无过程记录')).toBeTruthy()
+  page.rerender(<Activity message={message} preferences={folded} run={run} />)
+  expect(screen.getByRole('button', { name: /思考摘要/ }).getAttribute('aria-expanded')).toBe('true')
+  expect(screen.getByText('核对了出发日期。')).toBeTruthy()
 })
 
 test('handles delayed tool metrics and terminal snapshots without restarting stale progress', () => {

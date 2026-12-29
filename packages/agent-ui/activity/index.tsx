@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
 import type { Message } from '../../contracts'
 import type { ActivityPreferences, RunInsights, ToolInsight } from '../../contracts/agent'
@@ -17,18 +17,21 @@ type Props = {
   openContext?: () => void
 }
 
-function Fold({ label, expanded, live, icon, title, detail, children }: {
+function Fold({ label, expanded, live, icon, title, placeholder, detail, children }: {
   label: string
   expanded: boolean
   live: boolean
   icon: ReactNode
   title: string
+  placeholder?: string
   detail?: ReactNode
   children: ReactNode
 }) {
   const description = useId()
+  const [open, setOpen] = useState(expanded)
+  if (placeholder) return <span>{placeholder}</span>
   return (
-    <Collapsible defaultOpen={expanded}>
+    <Collapsible open={open} onOpenChange={setOpen}>
       <CollapsibleTrigger aria-label={label} aria-describedby={description} data-live={live || undefined}>
         {live ? <span className="vb-activity-dots" aria-hidden="true"><span /></span> : icon}
         <span className="vb-activity-heading" id={description}>
@@ -122,15 +125,13 @@ export default function Activity({ message, run, preferences, openContext }: Pro
   const active = live && steps.find(step => step.status === 'running')
   const failed = steps.filter(step => step.status === 'failed').length
   const suffix = t(' · 消息 ', ' · Message ') + count(message.seq)
-  const noRecord = !run && !steps.length && !live
+  const empty = phase === 'done' ? t('暂无过程记录', 'No activity recorded') : title
   return (
     <div className="vb-activity" key={message.id + ':' + message.runId} data-motion={motion || undefined}
       data-phase={phase} data-kubai-still="">
-      {thinking !== 'hidden' && noRecord && (
-        <span>{phase === 'done' ? t('暂无过程记录', 'No activity recorded') : title}</span>
-      )}
-      {thinking !== 'hidden' && !noRecord && (
+      {thinking !== 'hidden' && (
         <Fold key={'thinking:' + thinking} expanded={thinking === 'open'} live={live && !active}
+          placeholder={!run && !steps.length && !live ? empty : undefined}
           label={t('思考摘要与处理过程', 'Thinking summary and process') + suffix}
           icon={<Sparkles size={16} aria-hidden="true" />} title={title}
           detail={!!measured.length && <span>{t('思考 ', 'Reasoning ') + duration(thinkingTime)}</span>}>
