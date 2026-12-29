@@ -70,10 +70,12 @@ export function FollowUpList({ groups, zone, now, view, open }: {
           const type = 'kind' in item ? 'card' : 'plan'
           const { title, status, label, hint } = summary(row, key)
           const time = stamp(at, zone)
+          const origin = sourceName(source) + ' · ' + stamp(source.at, zone)
           return <TimelineItem key={id} value={id}>
             <TimelineTitle render={<div />}>
               <Button variant="plain" className="follow-up-open" aria-haspopup="dialog"
                 aria-label={t('查看「' + title + '」', 'Review “' + title + '”') + ' · ' + status + ' · ' + time}
+                aria-description={hint ? hint + ' · ' + origin : origin}
                 onClick={event => open({ type, id, trigger: event.currentTarget })}>
                 <span className="follow-up-meta">
                   <span>{status}</span>
@@ -81,12 +83,12 @@ export function FollowUpList({ groups, zone, now, view, open }: {
                 </span>
                 <strong>{title}</strong>
                 {hint && <span className="follow-up-hint">{hint}</span>}
-                <span className="follow-up-origin">{sourceName(source)} · {stamp(source.at, zone)}</span>
+                <span className="follow-up-origin">{origin}</span>
                 <ChevronRight size={18} aria-hidden="true" />
               </Button>
             </TimelineTitle>
             {source.messageId && <Button variant="ghost" className="follow-up-chat"
-              aria-label={t('查看「' + title + '」的原对话', 'View original chat for “' + title + '”')}
+              aria-label={t('查看「' + title + '」的原对话', 'View chat for “' + title + '”')}
               onClick={() => view.openRoom(source.roomId)}>
               {t('原对话', 'View chat')}<ArrowUpRight size={16} aria-hidden="true" />
             </Button>}

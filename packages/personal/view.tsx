@@ -18,10 +18,11 @@ const quick = Object.keys(actions) as (keyof typeof actions)[]
 const uniqueId = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')
 
 function usePersonal<T>(props: ViewProps, path: string, refreshOnReturn = false) {
-  const [result, setResult] = useState<T>()
+  const [snapshot, setSnapshot] = useState<{ api: ViewProps['api']; data: T }>()
   const [error, setError] = useState('')
   const [reload, setReload] = useState(0)
   const { api, revision } = props
+  const result = snapshot?.api === api ? snapshot.data : undefined
   const retry = () => {
     setError('')
     setReload(n => n + 1)
@@ -43,7 +44,7 @@ function usePersonal<T>(props: ViewProps, path: string, refreshOnReturn = false)
     let live = true
     api<T>(path).then(data => {
       if (!live) return
-      setResult(data)
+      setSnapshot({ api, data })
       setError('')
     }).catch(err => {
       if (live) setError(err instanceof Error && err.message ? err.message : '暂时无法连接服务，请检查网络后重试')
@@ -263,8 +264,12 @@ function PlanRow({ plan, data, view, edit, send, followUp = false }: {
     pause: t('后续执行已暂停', 'Future runs paused'), resume: t('任务已恢复', 'Task resumed'), run: t('已提交执行', 'Run requested'),
     stop: t('已停止本次执行', 'Run stopped'), cancel: t('任务已取消', 'Task cancelled'), delete: t('任务已删除', 'Task deleted'),
   }[op])
-  const visible = runs.filter((run, index) => index === 0 || (followUp && deliveryIssue(plan, run, Date.now())))
-  const earlier = runs.filter(run => !visible.includes(run))
+  const visible: Execution[] = []
+  const earlier: Execution[] = []
+  for (const run of runs) {
+    if (run === runs[0] || (followUp && deliveryIssue(plan, run, Date.now()))) visible.push(run)
+    else earlier.push(run)
+  }
   const count = earlier.length.toLocaleString(getLocale())
   return <article className="personal-item">
     <p className="personal-label">{plan.mode === 'goal' ? t('分步目标', 'Step-by-step goal') : modeNames()[plan.mode]} · {statusName(plan.status)}
@@ -333,11 +338,11 @@ function FollowUps({ data, view, send }: { data: Dashboard; view: ViewProps; sen
           <DialogClose className="vb-icon" aria-label={t('关闭', 'Close')}><X size={18} /></DialogClose>
         </div>
         <div className="vb-modal-body">
-          {card && needsDecision(card, now) ? <>
+          {card && (needsDecision(card, now) || (card.kind === 'calendar' && card.state === 'done')) ? <>
             <SourceLink item={card} view={view} />
             <Approval key={card.id} {...{ card, data, view, send, edit }} />
           </> : plan ? <PlanRow key={plan.id} {...{ plan, data, view, send, edit }} followUp /> :
-            <p role="status">{t('这项操作已结束或过期。', 'This request has closed or expired.')}</p>}
+            <p role="status">{card && !openCard(card) ? statusName(card.state) : t('这项操作已结束或过期。', 'This request has closed or expired.')}</p>}
         </div>
         {editor && <EditorForm edit={editor} data={data} send={save} saved={() => {}} close={() => edit(undefined)} />}
       </DialogContent>

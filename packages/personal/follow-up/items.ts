@@ -60,7 +60,7 @@ export function followUps(data: Dashboard, now: number) {
     }
     if (plan.status === 'completed') continue
     const current = runs.find(run => currentInput(plan, run))
-    const active = current && activeRun(current) ? current : undefined
+    const active = runs.find(run => activeRun(run) && currentInput(plan, run))
     const failed = current?.status === 'failed' && (plan.status === 'failed' || plan.updated <= (current.finished ?? current.scheduled))
     if (!active && (plan.status === 'failed' || failed || (plan.status === 'paused' && plan.reason))) {
       issues.push({ item: plan, at: failed ? current.finished ?? current.scheduled : plan.updated, run: failed ? current : undefined })

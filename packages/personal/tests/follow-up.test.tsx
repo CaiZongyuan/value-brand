@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -156,6 +156,7 @@ test('keyboard and agent review a topic request from Tasks without a write, then
   await user.click(button(/^查看「艺术展」 · 等待设备/))
   await user.click(await screen.findByText('写入本机日历'))
   await waitFor(async () => expect((await dashboard()).cards[0].state).toBe('done'))
+  await screen.findByText('日历 · 已完成')
   expect(view.writeCalendar).toHaveBeenCalledTimes(1)
   await user.keyboard('{Escape}')
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -204,4 +205,62 @@ test('goal review follows the selected id through a revision and supports runnin
   await user.click(stop)
   await user.click(button('确认停止本次'))
   await waitFor(async () => expect((await dashboard()).runs[0]).toMatchObject({ status: 'cancelled', planId: target.id }))
+  await user.click(button('修改剩余计划'))
+  const remaining = await screen.findByLabelText('剩余步骤（每行一步）')
+  await user.clear(remaining)
+  await user.type(remaining, '比较民宿')
+  await user.click(button('预览修改'))
+  await screen.findByRole('button', { name: '确认修改' })
+  expect((await dashboard()).plans.find(plan => plan.id === target.id)).toMatchObject({ steps: [{ text: '确认预算' }, { text: '选酒店' }] })
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(screen.getAllByText(goal.text)).toHaveLength(1)
+  expect(screen.queryByText('临近截止')).toBeNull()
+})
+
+test('returning to the foreground reloads the dashboard and changing clients drops the old view and late responses', async () => {
+  store.put(alice.id, 'plan', task)
+  const page = render(<PersonalView {...view} section="followups" />)
+  await screen.findByText(task.text)
+  store.put(alice.id, 'card', card)
+  act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+  await screen.findByText('艺术展')
+  await user.click(button(/^查看「艺术展」 · 待确认/))
+  await screen.findByText('确认日程')
+  let finish!: () => void
+  const late = new Promise<void>(resolve => { finish = resolve })
+  const reconnect: Api = async path => {
+    await late
+    return view.api(path)
+  }
+  page.rerender(<PersonalView {...view} api={reconnect} section="followups" />)
+  expect(screen.queryByText('确认日程')).toBeNull()
+  expect(screen.queryByText(task.text)).toBeNull()
+  const other: Api = async path => (await h.app.request(path, { headers: { 'x-user': admin.id } })).json()
+  page.rerender(<PersonalView {...view} user={admin} api={other} section="followups" />)
+  await screen.findByText('暂时没有待跟进的事项')
+  await act(async () => finish())
+  expect(screen.queryByText('艺术展')).toBeNull()
+  expect(writes).toEqual([])
+})
+
+test('keyboard moves between events and the notification day rolls over without a revision or a write', async () => {
+  const midnight = Date.parse('2026-11-01T16:00Z')
+  store.put(alice.id, 'plan', task)
+  store.put(alice.id, 'plan', { ...task, id: 'another', text: '带上门票', next: now + 2 * hour })
+  store.put(alice.id, 'plan', { ...task, id: 'next', text: '出发', next: midnight })
+  vi.useFakeTimers()
+  vi.setSystemTime(now)
+  await act(async () => { render(<PersonalView {...view} section="followups" />) })
+  const items = screen.getAllByRole('listitem')
+  expect(items).toHaveLength(2)
+  items[0].focus()
+  fireEvent.keyDown(items[0], { key: 'ArrowDown' })
+  expect(document.activeElement).toBe(items[1])
+  fireEvent.keyDown(items[1], { key: 'ArrowUp' })
+  expect(document.activeElement).toBe(items[0])
+  await act(async () => vi.advanceTimersByTimeAsync(midnight - now))
+  expect(screen.getAllByRole('listitem')).toHaveLength(1)
+  expect(screen.getByText('出发')).toBeTruthy()
+  expect(writes).toEqual([])
 })
