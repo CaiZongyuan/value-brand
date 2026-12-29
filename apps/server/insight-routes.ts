@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
-import type { ConversationInsights } from '../../packages/contracts/agent.ts'
+import type { ConversationInsights, RunInsights } from '../../packages/contracts/agent.ts'
 import { UserError, type App } from '../../packages/contracts/server.ts'
 import { publicRun } from '../../packages/agent/insights.ts'
 
@@ -9,7 +9,8 @@ const page = z.object({
   limit: z.coerce.number().int().min(1).max(48).default(24),
 })
 
-export function mountConversationInsights(app: App, db: DatabaseSync, visibleFrom: (room: string, user: string) => number) {
+export function mountConversationInsights(app: App, db: DatabaseSync, visibleFrom: (room: string, user: string) => number,
+  attachThinking: (runs: RunInsights[], userId: string) => void) {
   // A saved run ID must not restore access after leaving a room or rejoining with a new history window.
   app.use('/api/agent/runs/:runId', async (c, next) => {
     const userId = c.get('user').id
@@ -51,6 +52,7 @@ export function mountConversationInsights(app: App, db: DatabaseSync, visibleFro
       ...publicRun(String(row.progress), Number(row.startedAt), false),
       runId: String(row.id), replySeq: Number(row.seq), createdAt: Number(row.createdAt),
     }))
+    if (c.req.query('thinking') === '1') attachThinking(runs, userId)
     return c.json({ runs, more: rows.length > limit } satisfies ConversationInsights)
   })
 }

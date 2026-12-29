@@ -12,6 +12,7 @@ import { authorize, calendarClaim, contextFor, digest, interruptible, maxTurns, 
 import { dispatchDevice } from './device.ts'
 import { deviceJournal } from './device-journal.ts'
 import { createInsights, type Insight } from './insights.ts'
+import { createRunContent } from './run-content.ts'
 import { createModel, modelFailure } from './model.ts'
 import { createTools, RunDoc } from './tools.ts'
 
@@ -62,9 +63,10 @@ async function missingCalendarReceipt(root: Conversation) {
   return !messages.some(item => item.role === 'toolResult' && item.toolName === 'propose_calendar' && !item.isError)
 }
 
-export function createAgent(services: Services, app?: import('../contracts/server.ts').App, openGateway?: OpenGateway) {
+export function createAgent(services: Services, app?: import('../contracts/server.ts').App, openGateway?: OpenGateway,
+  content = createRunContent(services)) {
   const accounts = createAccounts(services, app, openGateway)
-  const start = createInsights(services, accounts, app)
+  const start = createInsights(services, accounts, app, content)
   const directory = join(services.dir, 'agent')
   mkdirSync(directory, { recursive: true })
   const active = new Map<string, Promise<string>>()

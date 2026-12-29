@@ -9,12 +9,15 @@ import { meter } from '../model-gateway/meter.ts'
 import { digest, personalRun } from './context.ts'
 import { measureContext, promptSources, responseSummary, type ToolMeasurements } from './measurements.ts'
 import { publicRun, stopThinking, type Progress, type Round } from './progress.ts'
+import { createRunContent } from './run-content.ts'
 
 export { publicRun }
 
 type ToolStep = NonNullable<Message['toolSteps']>[number]
 
-export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts, app?: App) {
+export function createInsights(services: Pick<Services, 'db'> & { dir?: string }, accounts: Accounts, app?: App,
+  content = createRunContent(services)) {
+  const { db } = services
   db.exec(`CREATE TABLE IF NOT EXISTS agent_runs(
     runId TEXT PRIMARY KEY, requester TEXT NOT NULL, subject TEXT NOT NULL, mode TEXT NOT NULL,
     startedAt INTEGER NOT NULL, binding TEXT NOT NULL, progress TEXT NOT NULL
@@ -23,7 +26,9 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
     const row = db.prepare('SELECT startedAt,progress FROM agent_runs WHERE runId=? AND requester=?')
       .get(c.req.param('runId'), c.get('user').id)
     if (!row) throw new UserError('执行记录不存在。', 404)
-    return c.json(publicRun(String(row.progress), Number(row.startedAt), true))
+    const info = publicRun(String(row.progress), Number(row.startedAt), true)
+    if (c.req.query('content') === '1' && info.runId === c.req.param('runId')) content.attachDetails(info, c.get('user').id)
+    return c.json(info)
   })
 
   return function start(run: Run) {
@@ -124,6 +129,7 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
       progress.summary = '正在生成回复'
       save()
 
+      const capture = content.begin(run, round.index, transcript, measured.items, apiKey)
       const allowSummary = model?.api === 'openai-responses' && personalRun(run) && !run.id.startsWith('plan:') &&
         !progress.sources.attachments && !transcript.messages.some(message => message.role === 'toolResult')
       function providerEvent(event: unknown) {
@@ -136,6 +142,7 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
       }
       function stream(event: AssistantMessageEvent, httpStatus?: number) {
         if (round.status !== 'running') return
+        capture?.(event)
         const now = Date.now()
         if (event.type === 'done' || event.type === 'error') {
           const counts = (event.type === 'done' ? event.message : event.error).usage
@@ -223,6 +230,7 @@ export function createInsights({ db }: Pick<Services, 'db'>, accounts: Accounts,
       save()
     }
     function finish(status: Exclude<RunInsights['status'], 'running'>, error?: unknown) {
+      content.end(run.id)
       if (replay) return
       updateTokens()
       progress.durationMs = Math.max(0, Date.now() - startedAt)

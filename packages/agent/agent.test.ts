@@ -471,12 +471,58 @@ async function api(mode: 'direct' | 'new-api' = 'direct', openGateway?: OpenGate
   }
   return {
     send,
+    async content(id: string, actor = member, status = 200) {
+      const result = await app.request('/api/agent/runs/' + encodeURIComponent(id) + '?content=1', { headers: { user: actor.id } })
+      expect(result.status).toBe(status)
+      const text = await result.text()
+      expect(text).not.toMatch(/direct-secret|gateway-secret|thinkingSignature|encrypted_content/)
+      return JSON.parse(text) as RunInsights
+    },
     configure: (body: AccountPolicy, status = 200, id = member.id) => send<ModelAccount>(user, accountsPath + '/' + id, body, status),
     report: () => send<AccountReport>(user, accountsPath),
     insight: (id: string, actor = member, status = 200) => send<RunInsights>(actor, '/api/agent/runs/' + encodeURIComponent(id), undefined, status),
     ask: (run: Run, abort = signal) => fixture.agent.respond(run, fixture.onText, abort),
   }
 }
+
+it('shows recorded instructions, visible provider text and tool I/O only on the owner content endpoint', async () => {
+  const host = await api()
+  const job = personal('content')
+  job.history = [{ ...source, id: 'yesterday', seq: 1, text: '周日有空' }]
+  request.mockResolvedValueOnce(metered({ reasoning_content: '核对活动场次。', tool_calls: [
+    toolCall(0, 'slot', 'search', { name: '画展' }),
+  ] }, 'tool_calls')).mockResolvedValueOnce(metered({ content: '有名额。', reasoning_content: '核对剩余名额。' }))
+  await host.ask(job)
+  const basic = await host.insight(job.id)
+  expect(JSON.stringify(basic)).not.toMatch(/核对活动场次|有名额|周日有空|画展|"body"/)
+  const info = await host.content(job.id)
+  const [first, second] = info.rounds!
+  expect(first.thinkingText).toBe('核对活动场次。')
+  expect(first.items![0].body).toContain('偏好标记')
+  expect(first.items!.find(row => row.name === 'search')?.body).toContain('根据活动名称查询')
+  expect(first.items!.slice(-2)).toMatchObject([{ kind: 'user', body: '周日有空' }, { kind: 'input', body: job.source.text }])
+  expect(first.response).toMatchObject([{ kind: 'toolCall', name: 'search', body: expect.stringContaining('画展') }])
+  expect(second.items!.at(-1)).toMatchObject({ kind: 'toolResult', name: 'search', body: '活动：画展' })
+  expect(second.thinkingText).toBe('核对剩余名额。')
+  expect(second.response).toMatchObject([{ kind: 'assistant', body: '有名额。' }])
+  await host.content(job.id, peer, 404)
+  await host.content(job.id, user, 404)
+  fixture.personal.mockReturnValue({ instructions: '已变更', tools: [] })
+  expect(await (await api()).content(job.id)).toEqual(info)
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('filters credentials from request and response bodies and protects credential-bearing thinking', async () => {
+  const host = await api()
+  const job = personal('filtered')
+  job.source.text = 'Authorization: Bearer x-abcd'
+  request.mockResolvedValueOnce(metered({ reasoning_content: 'direct-secret', content: '不展示凭据' }))
+  await host.ask(job)
+  const info = await host.content(job.id)
+  expect(info.rounds![0].items!.at(-1)).toMatchObject({ kind: 'input', withheld: true })
+  expect(info.rounds![0].thinkingWithheld).toBe(true)
+  expect(JSON.stringify(info)).not.toMatch(/x-abcd|direct-secret/)
+})
 
 it('enforces assignments and optimistic versions, pins a run to the real Pi model, and persists requester-only insights', async () => {
   const host = await api()
@@ -955,6 +1001,10 @@ it('accepts only issued calls, authenticated rounds and the authoritative server
     tools: [{ name: 'search', status: 'done', round: 1 }, { name: 'folder_read', status: 'done', round: 1,
       inputBytes: Buffer.byteLength(JSON.stringify({ path: 'notes/today.txt' })), outputBytes: Buffer.byteLength('已分享的内容') }] })
   expect(info.rounds![1].items?.slice(-2)).toMatchObject([{ kind: 'toolResult', name: 'search' }, { kind: 'toolResult', name: 'folder_read' }])
+  const content = await host.content(job.id)
+  expect(content.rounds![1].items?.at(-1)).toMatchObject({ kind: 'toolResult', name: 'folder_read', withheld: true })
+  expect(content.rounds![1].thinkingWithheld).toBe(true)
+  expect(JSON.stringify(content)).not.toMatch(/已分享的内容|today.txt|私人答案/)
   expect(stored(job.id).json).not.toMatch(/已分享的内容|notes|today.txt|伪造|隐藏思考|publicSummary|标记/)
   expect(report).toHaveBeenCalledWith(expect.objectContaining({ status: 'succeeded', totalTokens: 60, model: 'openai/reason' }))
   expect(JSON.stringify(fixture.services.db.prepare('SELECT * FROM agent_device_steps').all())).not.toMatch(/隐藏思考|secret|标记|伪造/)
@@ -1223,6 +1273,7 @@ it('streams only public device text into the original reply before the final RPC
   const pending = host.ask(deviceRun('streaming'))
   await writer.write(Buffer.from(chunk({ reasoning_content: '隐藏思考' })))
   await expect.poll(async () => (await host.insight('streaming')).rounds![0].thinkingActive).toBe(true)
+  expect((await host.content('streaming')).rounds![0].thinkingText).toBe('隐藏思考')
   const live = await host.insight('streaming')
   expect(live.firstTokenMs).toBeNull()
   expect(live.rounds).toMatchObject([{ status: 'running', thinkingMs: expect.any(Number) }])

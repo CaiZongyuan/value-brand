@@ -5,11 +5,11 @@ import type { Run } from '../contracts/server.ts'
 import { publicUrl, serverSecrets } from '../files/network.ts'
 import { personalRun, recentHistory } from './context.ts'
 
-function estimate(value: unknown) {
+export function estimate(value: unknown) {
   return Math.ceil(Buffer.byteLength(typeof value === 'string' ? value : JSON.stringify(value)) / 3)
 }
 
-export function measureContext({ messages }: TranscriptContext, priorTools: string[]) {
+export function measureContext({ messages }: Pick<TranscriptContext, 'messages'>, priorTools: string[]) {
   const instructions = estimate(getCurrentSystemPrompt(messages))
   const context: ContextUsage = { instructions, history: 0, input: 0, tools: 0 }
   const items: ContextItem[] = [{ kind: 'instructions', tokens: instructions }]

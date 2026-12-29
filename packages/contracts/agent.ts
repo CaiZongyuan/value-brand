@@ -26,7 +26,7 @@ export type ModelRound = {
   index: number // One-based model request number in this run.
   status: 'running' | 'done' | 'failed' | 'stopped'
   offsetMs: number
-  durationMs: number
+  durationMs: number | null
   firstTokenMs?: number
   thinkingMs?: number
   thinkingActive?: boolean

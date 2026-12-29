@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import { createApplication } from '../apps/server/application.ts'
 import type { Message, User } from '../packages/contracts/index.ts'
-import type { ConversationInsights } from '../packages/contracts/agent.ts'
+import type { ConversationInsights, RunInsights } from '../packages/contracts/agent.ts'
 
 const instances: Awaited<ReturnType<typeof createApplication>>[] = []
 const paths: string[] = []
@@ -99,6 +99,35 @@ test('repeated submission runs one Pi turn, administrator sees only confirmed ha
   expect(JSON.stringify(dashboard)).not.toContain('偏爱下午场')
 })
 
+test('an older private reply recovers only verified Pi request bodies, without re-executing it', async () => {
+  const app = await launch('empty')
+  const owner = await signIn(app, 'user1')
+  const admin = await signIn(app, 'admin')
+  const { id } = await (await owner.send('conversations', { kind: 'main' })).json() as { id: string }
+  const root = 'conversations/' + id
+  await owner.send(root + '/messages', { text: '周日去看展', clientMessageId: 'legacy-1' })
+  const runId = await vi.waitFor(async () => {
+    const messages = await (await owner.send(root + '/messages')).json() as Message[]
+    expect(messages[1]).toMatchObject({ status: 'sent', runId: expect.any(String) })
+    return messages[1].runId!
+  }, { timeout: 8000 })
+  const path = 'agent/runs/' + runId + '?content=1'
+  const detail = async () => await (await owner.send(path)).json() as RunInsights
+  const original = await detail()
+  expect(original.rounds![0].items![0].body).toContain('list_my_groups')
+  expect((await admin.send(path)).status).toBe(404)
+  const db = instances[0].services.db
+  db.prepare('DELETE FROM agent_round_content WHERE runId=?').run(runId)
+  db.prepare('UPDATE agent_runs SET progress=json_remove(progress,?) WHERE runId=?').run('$.rounds', runId)
+  const restored = await detail()
+  expect(restored.rounds![0].items).toEqual(original.rounds![0].items)
+  expect(restored.rounds![0].response).toEqual(original.rounds![0].response)
+  expect(await (await owner.send(root + '/insights?thinking=1')).text()).not.toMatch(/周日去看展|"body"|"items"/)
+  db.prepare('UPDATE agent_model_calls SET turn=? WHERE runId=?').run('mismatch', runId)
+  expect((await detail()).rounds).toBeUndefined()
+  expect(await (await owner.send(root + '/messages')).json()).toHaveLength(2)
+})
+
 test('run history is paginated, requester-only and bounded by the current group membership', async () => {
   const app = await launch('community')
   const owner = await signIn(app, 'admin')
@@ -134,6 +163,7 @@ test('run history is paginated, requester-only and bounded by the current group 
   expect(prior.runs).toHaveLength(1)
   expect(prior.runs[0].replySeq).toBeLessThan(latest.replySeq)
   const detail = 'agent/runs/' + latest.runId
+  expect(await (await member.send(detail + '?content=1')).text()).not.toMatch(/隐藏的测试输入|"body"|"thinkingText"/)
   expect((await member.send(detail)).status).toBe(200)
   expect((await owner.send(detail)).status).toBe(404)
   expect(await (await owner.send(insights)).json()).toEqual({ runs: [], more: false })
