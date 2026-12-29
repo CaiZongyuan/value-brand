@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Radio, RadioGroup } from '@ui-sdk/react/radio'
-import type { ContextItem, PromptSources } from '../../contracts/agent'
+import type { ContextItem, ModelRound, PromptSources } from '../../contracts/agent'
 import { BookOpen, ListChecks } from '../../ui/icons'
 import { t } from '../../ui/i18n'
 import { count } from '../format'
@@ -8,10 +8,13 @@ import { toolLabel } from '../tools'
 
 type Kind = ContextItem['kind']
 
-export function Structure({ items }: { items?: ContextItem[] }) {
+export function Structure({ items, toolNames }: Pick<ModelRound, 'items' | 'toolNames'>) {
   const [filter, setFilter] = useState<Kind | 'all'>('all')
   const [order, setOrder] = useState<'position' | 'size'>('position')
-  if (!items?.length) return <p className="vb-muted">{t('这轮没有记录结构明细。', 'Item details are unavailable for this request.')}</p>
+  if (!items?.length) return <>
+    <p className="vb-muted">{t('这轮没有记录结构明细。', 'Item details are unavailable for this request.')}</p>
+    {!!toolNames.length && <p className="vb-muted">{t('可用工具 · ', 'Available tools · ')}{toolNames.map(toolLabel).join(t('、', ', '))}</p>}
+  </>
   const labels = {
     instructions: t('指令', 'Instructions'), toolSchema: t('工具定义', 'Tool definitions'), user: t('用户消息', 'User messages'),
     assistant: t('助手消息', 'Assistant messages'), toolResult: t('工具返回', 'Tool results'), input: t('本次输入', 'Current input'),

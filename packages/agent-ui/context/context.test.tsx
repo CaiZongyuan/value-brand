@@ -169,6 +169,33 @@ test('切换历史和房间后丢弃慢响应，拒绝错配并可重试，群�
   expect(screen.queryByText('旧记录')).toBeNull()
 })
 
+test('固定最新一轮后新增请求仍保留选择，结束与撤权优先于迟到的详情', async () => {
+  const props = setup()
+  const running: ConversationRun = {
+    ...latest, status: 'running', rounds: [request(1, 400), { ...request(2, 900), toolNames: ['web_search', 'read_webpage'] }],
+    tools: [{ name: 'web_search', round: 2, status: 'done' }],
+  }
+  const updating = deferred<RunInsights>()
+  props.api.mockResolvedValueOnce(running).mockReturnValueOnce(updating.promise).mockResolvedValueOnce(detail)
+  const user = userEvent.setup()
+  const panel = render(<ContextPanel {...props} runs={[running]} />)
+  await screen.findByText('可用工具 · 搜索网页、阅读网页')
+  expect(screen.getByText('本轮调用 · 搜索网页')).toBeTruthy()
+  await user.click(radio(/第 2 轮/))
+  const next = { ...running, rounds: [...running.rounds!, request(3, 600)] }
+  panel.rerender(<ContextPanel {...props} runs={[next]} />)
+  expect(radio(/第 2 轮/).getAttribute('aria-checked')).toBe('true')
+  await user.click(button('跟随最新一轮'))
+  expect(radio(/第 3 轮/).getAttribute('aria-checked')).toBe('true')
+  panel.rerender(<ContextPanel {...props} runs={[latest]} />)
+  await screen.findByText('资料核对完成')
+  await act(async () => updating.resolve({ ...next, summary: '过期记录' }))
+  expect(screen.queryByText('过期记录')).toBeNull()
+  panel.rerender(<ContextPanel {...props} runs={[]} />)
+  expect(screen.queryByText('资料核对完成')).toBeNull()
+  expect(props.api).toHaveBeenCalledTimes(3)
+})
+
 test('英文热点按工具聚合重复调用、标注未知计量，可筛选、补页和切换历史', async () => {
   setLocale('en')
   const props = setup()

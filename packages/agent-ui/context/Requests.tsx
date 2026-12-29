@@ -97,7 +97,8 @@ function Growth({ rounds, current, pin }: {
         {rounds.map((round, i) => {
           const value = values[i]
           const formatted = !total && !i ? t('基准', 'Base') : (!total && value > 0 ? '+' : '') + count(value)
-          return <Radio key={round.index} value={String(round.index)}>
+          return <Radio key={round.index} value={String(round.index)}
+            onClick={() => { if (current.index === round.index) pin(round.index) }}>
             <span>{formatted}</span>
             <span className="vb-ctx-plot" aria-hidden="true">
               <span className="vb-ctx-zero" style={{ bottom: scale(-low) }} />
@@ -116,9 +117,10 @@ function Growth({ rounds, current, pin }: {
   )
 }
 
-function RoundUsage({ round }: { round: ModelRound }) {
+function RoundUsage({ round, tools }: { round: ModelRound; tools: RunInsights['tools'] }) {
   const status = { running: t('进行中', 'In progress'), done: t('已完成', 'Done'),
     failed: t('失败', 'Failed'), stopped: t('已停止', 'Stopped') }
+  const calls = tools.filter(tool => tool.round === round.index)
   return (
     <section className="vb-ctx-stack">
       <div className="vb-agent-pair">
@@ -138,7 +140,7 @@ function RoundUsage({ round }: { round: ModelRound }) {
         {round.costUsd != null && <div><dt>{t('费用（美元）', 'Cost (USD)')}</dt>
           <dd>{round.costUsd.toLocaleString(getLocale(), { maximumSignificantDigits: 5 })}</dd></div>}
       </dl>
-      {!!round.toolNames.length && <p>{t('请求工具 · ', 'Requested tools · ')}{round.toolNames.map(toolLabel).join(t('、', ', '))}</p>}
+      {!!calls.length && <p>{t('本轮调用 · ', 'Tools used · ')}{calls.map(call => toolLabel(call.name)).join(t('、', ', '))}</p>}
     </section>
   )
 }
@@ -153,8 +155,8 @@ export function Requests({ run, loading }: { run: RunInsights; loading?: boolean
       {current ? <>
         {rounds.length > 1 && <Growth rounds={rounds} current={current} pin={pin} />}
         {pinned != null && <Button variant="ghost" onClick={() => pin(undefined)}>{t('跟随最新一轮', 'Follow latest request')}</Button>}
-        <RoundUsage round={current} />
-        {!loading && <Structure key={current.index} items={current.items} />}
+        <RoundUsage round={current} tools={run.tools} />
+        {!loading && <Structure key={current.index} items={current.items} toolNames={current.toolNames} />}
       </> : !loading && <p className="vb-muted">{run.status === 'running'
         ? t('等待首轮请求', 'Waiting for the first request')
         : t('这次调用只记录了汇总数据。', 'Only a summary is available for this run.')}</p>}

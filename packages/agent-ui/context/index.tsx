@@ -25,8 +25,11 @@ type Tab = 'usage' | 'history' | 'hotspots' | 'manage'
 
 // Live list updates carry timings and usage, but only the detail endpoint includes item metadata.
 function withItems(brief: ConversationRun, detail: RunInsights) {
-  if (brief.status === 'running' && (detail.status !== 'running' || brief.durationMs <= detail.durationMs)) return detail
-  if (brief.status !== 'running' && detail.status === brief.status) return detail
+  const latest = brief.rounds?.at(-1)?.index ?? 0
+  const fetched = detail.rounds?.at(-1)?.index ?? 0
+  if (brief.status === 'running') {
+    if (fetched > latest || (fetched === latest && detail.durationMs >= brief.durationMs)) return detail
+  } else if (detail.status === brief.status) return detail
   const items = new Map(detail.rounds?.map(round => [round.index, round.items]))
   return { ...brief, rounds: brief.rounds?.map(round => ({ ...round, items: items.get(round.index) })) }
 }
