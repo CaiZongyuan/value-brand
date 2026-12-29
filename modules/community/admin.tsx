@@ -13,6 +13,7 @@ import { Assistants } from './operations.tsx'
 import { Requests, Usage } from './statistics.tsx'
 import { ModelAccounts } from './ModelAccounts.tsx'
 import { Analysis } from './analysis.tsx'
+import { EventDesk } from './EventDesk.tsx'
 
 function Review({ view, ticket, close }: { view: ViewProps; ticket: Ticket; close: () => void }) {
   const [reply, setReply] = useState(ticket.pendingReply ?? ticket.draft ?? '')
@@ -227,6 +228,7 @@ export function Admin({ view }: { view: ViewProps }) {
     <Tabs defaultValue="analysis">
       <TabsList aria-label={t('管理面板', 'Admin panel')} className="cm-admin-tabs">
         <TabsTab value="analysis">{t('活动报表', 'Attendance')}</TabsTab>
+        <TabsTab value="events">{t('活动现场', 'Event desk')}</TabsTab>
         <TabsTab value="inbox">{t('服务请求', 'Requests')}</TabsTab>
         <TabsTab value="members">{t('会员管理', 'Members')}</TabsTab>
         <TabsTab value="content">{t('内容配置', 'Content')}</TabsTab>
@@ -235,6 +237,7 @@ export function Admin({ view }: { view: ViewProps }) {
         <TabsTab value="usage">{t('运行与用量', 'Runs & usage')}</TabsTab>
       </TabsList>
       <TabsPanel value="analysis"><Analysis view={view} report={data.report} month={month} setMonth={setMonth} failed={!!error} /></TabsPanel>
+      <TabsPanel value="events"><EventDesk view={view} /></TabsPanel>
       <TabsPanel value="inbox">
         <Requests view={view} tickets={data.tickets}>{tickets => <Inbox view={view} tickets={tickets} />}</Requests>
       </TabsPanel>

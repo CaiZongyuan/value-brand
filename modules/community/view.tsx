@@ -8,6 +8,7 @@ import { timeZone, type Activity, type ServicesPage } from './model.ts'
 import { dateLabel, number, statusLabel } from './labels.tsx'
 import { Loading, Quantity, SaveForm, chat, usePage } from './controls.tsx'
 import { SharedContent, Transfer } from './handoff.tsx'
+import { EventEntry } from './EventEntry.tsx'
 // Unsplash License · https://images.unsplash.com/photo-1518998053901-5348d3961a04
 import gallery from './gallery.jpg'
 import './community.css'
@@ -88,11 +89,32 @@ function EventItem({ event, select }: { event: Activity; select: () => void }) {
 }
 
 function Services({ view }: { view: ViewProps }) {
+  const [eventId, setEventId] = useState(() => {
+    const id = new URLSearchParams(globalThis.location?.search).get('event')
+    return id === '.' || id === '..' ? null : id
+  })
+  if (!eventId) return <ServiceList view={view} visit={setEventId} />
+  return <>
+    <div className="cm-heading">
+      <Button variant="ghost" onClick={() => {
+        const url = new URL(location.href)
+        if (url.searchParams.has('event')) {
+          url.searchParams.delete('event')
+          history.replaceState(history.state, '', url)
+        }
+        setEventId(null)
+      }}>{t('返回活动列表', 'Back to events')}</Button>
+    </div>
+    <EventEntry view={view} eventId={eventId} />
+  </>
+}
+
+function ServiceList({ view, visit }: { view: ViewProps; visit: (id: string) => void }) {
   const { data, error, retry } = usePage<ServicesPage>(view, '/api/community')
   const [booking, setBooking] = useState<Activity>()
   const [summary, setSummary] = useState<string>()
   if (!data) return <Loading error={error} retry={retry} />
-  const { member, entries, events, tickets } = data
+  const { member, entries, events, tickets, visits = [] } = data
   const advisor = member.advisor
   const title = t('社群服务', 'Community services')
   return <>
@@ -111,6 +133,12 @@ function Services({ view }: { view: ViewProps }) {
       <TabsPanel value="events">
         {events.length === 0 && <p className="cm-meta">{t('近期暂无开放预约的活动。', 'No upcoming events are open for booking.')}</p>}
         {events.map(event => <EventItem key={event.id} event={event} select={() => setBooking(event)} />)}
+        {visits.map(event => <div key={event.id} className="cm-line cm-between">
+          <div><h2>{event.title}</h2><p className="cm-meta">{dateLabel(event.start)} · {event.location}</p></div>
+          <Button aria-label={t('进入现场 · ', 'Event access · ') + event.title} onClick={() => visit(event.id)}>
+            {t('进入现场', 'Open event')}
+          </Button>
+        </div>)}
       </TabsPanel>
       <TabsPanel value="benefits">
         <h2>{member.groupName}</h2>

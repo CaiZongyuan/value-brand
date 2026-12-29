@@ -60,6 +60,31 @@ export type Activity = {
   seats: number
   version: number
 }
+export type EventInfo = Pick<Activity, 'id' | 'title' | 'start' | 'location'>
+export type EventVisit = EventInfo & { seats: number; checkedIn: boolean; attendees: number }
+export type EventBooking = { userId: string; name: string; seats: number; version: number; attendees: number }
+export type EventTotals = EventInfo & {
+  registrations: number
+  checkedIn: number | null
+  checkedAccounts: number
+  verifiedPeople: number
+}
+export type EventDeskData = EventTotals & { bookings: EventBooking[]; link: string; started: boolean }
+export type EventResult = {
+  id: string
+  question: string
+  endedAt: number
+  voters: number
+  options: { label: string; votes: number }[]
+}
+export type EventReport = EventTotals & {
+  timeZone: string
+  generatedAt: number
+  polls: EventResult[]
+  voters: number | null
+  revision: string
+  plan: string | null
+}
 export type Share = { summary: string; quotes: string[]; attachments: Attachment[] }
 export type Ticket = Share & {
   id: string
@@ -106,6 +131,7 @@ export type Report = {
 export type ServicesPage = {
   member: Member
   events: Activity[]
+  visits: EventInfo[]
   tickets: Ticket[]
   entries: Entry[]
 }

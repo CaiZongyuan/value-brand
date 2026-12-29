@@ -47,6 +47,7 @@
     "hono": "5.0.6",
     "jose": "^6.1.0",
     "kubai-icons-react": "0.36.0",
+    "qrcode.react": "4.2.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-markdown": "^10.1.0",

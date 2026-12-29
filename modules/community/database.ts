@@ -55,6 +55,15 @@ export function initialize(db: DatabaseSync) {
         eventId TEXT REFERENCES community_events(id), userId TEXT, seats INTEGER NOT NULL CHECK(seats >= 0),
         version INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(eventId, userId)
       );
+      CREATE TABLE IF NOT EXISTS community_checkins (
+        eventId TEXT NOT NULL, userId TEXT NOT NULL, attendees INTEGER NOT NULL DEFAULT 1 CHECK(attendees > 0),
+        adminId TEXT NOT NULL, checkedAt INTEGER NOT NULL, PRIMARY KEY(eventId, userId),
+        FOREIGN KEY(eventId, userId) REFERENCES community_bookings(eventId, userId)
+      );
+      CREATE TABLE IF NOT EXISTS community_event_plans (
+        eventId TEXT NOT NULL REFERENCES community_events(id), adminId TEXT NOT NULL, revision TEXT NOT NULL,
+        plan TEXT NOT NULL, confirmedAt INTEGER NOT NULL, PRIMARY KEY(eventId, adminId, revision)
+      );
       CREATE TABLE IF NOT EXISTS community_requests (
         id TEXT PRIMARY KEY, memberId TEXT NOT NULL, advisorId TEXT NOT NULL,
         share TEXT NOT NULL, createdAt INTEGER NOT NULL, roomId TEXT,
@@ -132,6 +141,9 @@ export function reserve(base: Base, user: User, eventId: string, seats: number, 
   const event = upcoming(base.db, user.id).find(item => item.id === eventId)
   if (!event) throw new UserError('活动已开始或已下架。', 409)
   if (event.seats === seats) return
+  if (base.db.prepare('SELECT 1 FROM community_checkins WHERE eventId=? AND userId=?').get(eventId, user.id)) {
+    throw new UserError('已现场签到，无法变更预约。', 409)
+  }
   if (event.version !== version) throw new UserError('预约已变更，请核对当前人数。', 409)
   if (seats > event.remaining + event.seats) throw new UserError('剩余席位不足，请调整人数。', 409)
   base.db.prepare(`INSERT INTO community_bookings (eventId,userId,seats) VALUES (?, ?, ?)

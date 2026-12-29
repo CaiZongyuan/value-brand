@@ -5,6 +5,8 @@ import type { ServicesPage, Workspace } from './model.ts'
 import { initialize, memberFor, person, requireChange, reserve, upcoming, visibleEntries, write } from './database.ts'
 import { handoffSchema, sendReply, submit, tickets, updateTicket } from './requests.ts'
 import { attendanceReport, requestSummary } from './report.ts'
+import { memberEvents, mountEvents } from './events.ts'
+import { eventTotals } from './eventReport.ts'
 import { agentContext } from './context.ts'
 import { assistantTemplates, saveTemplate, templateSchema } from './assistants.ts'
 import { recordUsage, usageReport, usageTrends } from './usage.ts'
@@ -51,10 +53,11 @@ export function createCommunity(app: App, services: Services): Community {
       if (!adminOnly || user.role === 'admin') notify(user.id, 'community', key)
     }
   }
+  mountEvents(app, services, { current, read, broadcast })
   app.get('/api/community', c => {
     const user = current(c)
     const member = memberFor(db, user, services.users())
-    return c.json({ member, events: upcoming(db, user.id), tickets: tickets(services, user, false),
+    return c.json({ member, ...memberEvents(db, user.id), tickets: tickets(services, user, false),
       entries: visibleEntries(db, 'private', member.groupName) } satisfies ServicesPage)
   })
   app.post('/api/community/events/:id/book', async c => {
@@ -153,8 +156,9 @@ export function createCommunity(app: App, services: Services): Community {
     current(c, true)
     const id = c.req.param('id')
     write(db, () => {
-      const seats = db.prepare('SELECT SUM(seats) AS total FROM community_bookings WHERE eventId=?').get(id)
-      if ((data.checkedIn ?? 0) > Number(seats?.total ?? 0)) throw new UserError('签到人数不能超过报名人数。')
+      const { registrations, verifiedPeople } = eventTotals(db, id)
+      if ((data.checkedIn ?? 0) > registrations) throw new UserError('签到人数不能超过报名人数。')
+      if ((data.checkedIn ?? 0) < verifiedPeople) throw new UserError('签到总数不能低于已核销人数。')
       requireChange(db.prepare(`UPDATE community_events SET checkedIn=?,version=version+1
         WHERE id=? AND start<=? AND version=?`).run(data.checkedIn, id, Date.now(), data.version).changes)
       broadcast(id, true)

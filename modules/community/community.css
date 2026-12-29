@@ -90,6 +90,7 @@
 }
 .cm-line { padding-block: var(--s5); border-bottom: 1px solid var(--line); }
 .cm-line:last-child { border-bottom: none; }
+.cm-event-qr { justify-self: center; height: auto; max-width: 100%; }
 .cm-benefits { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(232px, 100%), 1fr)); gap: var(--s4); margin-block: var(--s5); }
 .cm-benefits:empty { display: none; }
 .cm-card { display: flex; flex-direction: column; padding: var(--s5); background: var(--panel); border-radius: var(--r-xl); box-shadow: var(--shadow); }
