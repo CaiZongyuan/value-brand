@@ -7,9 +7,53 @@ import test from 'node:test'
 import { MacUpdater } from 'electron-updater'
 import { findFile, parseUpdateInfo, resolveFiles } from 'electron-updater/out/providers/Provider.js'
 import { apkName, assemble, checksum, desktopTargets, yaml } from './artifacts.mjs'
-import { releaseContext, releaseVersion, repository, requireSigning } from './version.mjs'
+import { releaseContext, releaseVersion, requireSigning } from './version.mjs'
+import { selectProduct, validateProduct, verifyWebBuild, webIdentity } from '../../products/config.ts'
+
+const vivian = selectProduct('vivian')
+const { repository } = vivian
+const vivianContext = (env, version) => releaseContext(env, version, vivian)
 
 const push = version => ({ GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/tags/v' + version, GITHUB_REPOSITORY: repository })
+
+test('Vivian keeps its installed identity and blank derivatives must choose their own source', () => {
+  assert.equal(vivian.name, 'Vivian')
+  assert.equal(vivian.desktopId, 'com.valuebrand.desktop')
+  assert.equal(vivian.androidId, 'com.valuebrand.app')
+  assert.equal(repository, 'CaiZongyuan/value-brand')
+  const blank = selectProduct('blank')
+  assert.notEqual(blank.androidId, vivian.androidId)
+  assert.notEqual(blank.desktopId, vivian.desktopId)
+  assert.notEqual(blank.repository, repository)
+  assert.throws(() => selectProduct('../vivian'))
+  assert.throws(() => releaseContext(push('1.0.0'), '1.0.0', { ...blank, repository: '' }))
+  const maple = validateProduct({ ...blank, repository: 'Example/Maple', assetPrefix: 'Maple', defaultServerUrl: 'https://demo.example' })
+  assert.throws(() => releaseContext(push('1.0.0'), '1.0.0', maple))
+  const env = { ...push('1.0.0'), GITHUB_REPOSITORY: maple.repository }
+  const context = releaseContext(env, '1.0.0', maple)
+  assert.equal(apkName(context), 'Maple-Android-v1.0.0.apk')
+  assert.equal(desktopTargets(context)['darwin-arm64'].base, 'Maple-macOS-arm64-v1.0.0')
+  assert.equal(releaseContext({}, '1.0.0', maple).prefix, 'Maple-TEST')
+  for (const invalid of [
+    { name: '..' }, { assetPrefix: '../Maple' }, { assetPrefix: 'Maple-TEST' }, { icon: '../icon.png' },
+    { androidId: 'invalid' }, { desktopId: 'com.unsafe/id' }, { repository: 'https://example.org/downloads' },
+    { repository: 'Example/..' }, { repository: 'Example/repo?redirect' }, { repository: 'Example/Repo\nname=bad' },
+    { defaultServerUrl: 'http://example.org' }, { defaultServerUrl: 'https://key@example.org/' },
+    { defaultServerUrl: 'https://example.org/private' },
+  ]) assert.throws(() => validateProduct({ ...maple, ...invalid }), JSON.stringify(invalid))
+})
+
+test('native packaging rejects stale web versions and mixed products', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'product-check-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const write = overrides => writeFileSync(join(dir, 'product.json'), JSON.stringify({ ...webIdentity, ...overrides }))
+  write({})
+  verifyWebBuild(dir)
+  for (const overrides of [{ version: 'stale' }, { repository: 'other/repo' }, { name: 'mixed' }]) {
+    write(overrides)
+    assert.throws(() => verifyWebBuild(dir), /mismatch/)
+  }
+})
 
 test('Android version codes increase across beta, stable, patch, minor and major releases', () => {
   assert.equal(releaseVersion('0.3.0-beta.1').versionCode, 300001)
@@ -25,14 +69,14 @@ test('Android version codes increase across beta, stable, patch, minor and major
 test('only matching trusted tag pushes select production assets', () => {
   const version = '1.2.3-beta.4'
   const env = push(version)
-  assert.equal(apkName(releaseContext(env, version)), 'Vivian-Android-v1.2.3-beta.4.apk')
+  assert.equal(apkName(vivianContext(env, version)), 'Vivian-Android-v1.2.3-beta.4.apk')
   for (const overrides of [{ GITHUB_REPOSITORY: 'other/repo' }, { GITHUB_REF: 'refs/heads/v' + version },
     { GITHUB_REF: 'refs/tags/v1.2.3' }, { GITHUB_EVENT_NAME: 'pull_request' }]) {
-    assert.throws(() => releaseContext({ ...env, ...overrides }, version))
+    assert.throws(() => vivianContext({ ...env, ...overrides }, version))
   }
-  const manual = releaseContext({ ...env, GITHUB_EVENT_NAME: 'workflow_dispatch' }, version)
+  const manual = vivianContext({ ...env, GITHUB_EVENT_NAME: 'workflow_dispatch' }, version)
   assert.equal(apkName(manual), 'Vivian-TEST-Android-v1.2.3-beta.4.apk')
-  assert.equal(releaseContext({}, version).test, true)
+  assert.equal(vivianContext({}, version).test, true)
   assert.throws(() => requireSigning(['CSC_LINK', 'APPLE_ID'], { CSC_LINK: 'secret' }), /Configure APPLE_ID/)
 })
 
@@ -58,7 +102,7 @@ async function matrix(t, context) {
 
 for (const [version, channel] of [['1.2.3', 'latest'], ['1.2.4-beta.1', 'beta']]) {
   test('electron-updater resolves ' + channel + ' installers for both Mac architectures, Windows and Linux', async t => {
-    const context = releaseContext(push(version), version)
+    const context = vivianContext(push(version), version)
     const workspace = await matrix(t, context)
     await assemble(workspace, context)
     const dest = join(workspace, 'verified')
@@ -88,7 +132,7 @@ for (const [version, channel] of [['1.2.3', 'latest'], ['1.2.4-beta.1', 'beta']]
 }
 
 test('an incomplete matrix, tampering or a wrong architecture cannot produce a verified release', async t => {
-  const context = releaseContext({}, '0.3.0-beta.1')
+  const context = vivianContext({}, '0.3.0-beta.1')
   const target = desktopTargets(context)['darwin-arm64']
   const mac = 'client-darwin-arm64/'
   for (const damage of [

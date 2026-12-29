@@ -5,13 +5,17 @@ def releaseJson = providers.exec {
     commandLine 'node', 'scripts/release/version.mjs'
 }.standardOutput.asText.get()
 def appVersion = new groovy.json.JsonSlurper().parseText(releaseJson)
+def product = appVersion.product
 
 android {
     namespace = 'com.valuebrand.app'
     compileSdk = 37
     buildFeatures { buildConfig = true }
     defaultConfig {
-        applicationId = 'com.valuebrand.app'
+        applicationId = product.androidId
+        buildConfigField 'String', 'UPDATE_REPOSITORY', groovy.json.JsonOutput.toJson(product.repository)
+        buildConfigField 'String', 'ASSET_PREFIX', groovy.json.JsonOutput.toJson(product.assetPrefix)
+        manifestPlaceholders = [productIcon: product.icon ? '@drawable/product_icon' : '@drawable/ic_launcher']
         minSdk = 26
         targetSdk = 37
         versionCode = appVersion.versionCode
@@ -22,6 +26,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_21
     }
     sourceSets.main.assets.srcDir(layout.buildDirectory.dir('webAssets').get().asFile)
+    sourceSets.main.res.srcDir(layout.buildDirectory.dir('productResources').get().asFile)
 }
 
 dependencies {
@@ -33,13 +38,29 @@ dependencies {
 }
 
 def webDist = rootProject.file(findProperty('webDist') ?: '../../web/dist')
+def syncProduct = tasks.register('syncProduct', Sync) {
+    inputs.property('productName', product.name)
+    from('src/main/product') {
+        filter { line -> line.replace('%PRODUCT_NAME%', product.name) }
+        filteringCharset = 'UTF-8'
+    }
+    if (product.icon) {
+        from(rootProject.file('../../../products/' + product.icon)) {
+            into 'drawable-nodpi'
+            rename { 'product_icon.png' }
+        }
+    }
+    into layout.buildDirectory.dir('productResources')
+}
 def syncWeb = tasks.register('syncWeb', Sync) {
     from webDist
     into layout.buildDirectory.dir('webAssets/public')
 }
 tasks.named('preBuild') {
-    dependsOn syncWeb
+    dependsOn syncWeb, syncProduct
     doFirst {
         if (!new File(webDist, 'index.html').isFile()) throw new GradleException('Run pnpm build first')
+        def identity = new groovy.json.JsonSlurper().parse(new File(webDist, 'product.json'), 'UTF-8')
+        if (identity != product + [version: appVersion.version]) throw new GradleException('Web product or version mismatch')
     }
 }

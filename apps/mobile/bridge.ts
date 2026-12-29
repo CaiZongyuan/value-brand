@@ -1,6 +1,7 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import type { CalendarEvent } from '../../packages/contracts/index.ts'
 import { getLocale, t } from '../../packages/ui/i18n'
+import { clientProduct } from '../../products/client'
 
 type OpenRoom = (roomId: string) => void
 interface DesktopHost {
@@ -38,7 +39,8 @@ const device = Capacitor.getPlatform()
 export const platform = desktop ? 'desktop' : device === 'android' || device === 'ios' ? device : 'web'
 const isMobile = platform === 'android' || platform === 'ios'
 const debugAndroid = platform === 'android' && location.protocol === 'http:'
-export const defaultServerUrl: string = import.meta.env?.VITE_SERVER_URL || desktop?.defaultServerUrl ||
+export const defaultServerUrl: string = import.meta.env?.VITE_SERVER_URL ||
+  (platform !== 'web' && clientProduct.defaultServerUrl) || desktop?.defaultServerUrl ||
   (debugAndroid ? 'http://10.0.2.2:4310' : '')
 
 export function updateAppearance(dark: boolean, background: string) {

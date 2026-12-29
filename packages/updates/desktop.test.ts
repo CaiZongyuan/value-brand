@@ -9,6 +9,7 @@ import { NsisUpdater } from 'electron-updater'
 import { ElectronHttpExecutor } from 'electron-updater/out/electronHttpExecutor'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { UpdateStatus } from '../contracts/updates'
+import vivian from '../../products/vivian.json'
 
 const require = createRequire(import.meta.url)
 const source = readFileSync(new URL('../../apps/desktop/update.cjs', import.meta.url), 'utf8')
@@ -24,6 +25,7 @@ afterEach(() => { vi.useRealTimers() })
 function desktop({
   current = '1.0.0', platform = 'win32', arch = 'x64', env = {}, packaged = true,
   metadata = true, automatic = false, missingModule = false, publisher = 'Vivian', baseCachePath = 'cache',
+  product = { repository: vivian.repository, assetPrefix: vivian.assetPrefix },
 } = {}) {
   const app = Object.assign(new EventEmitter(), {
     isPackaged: packaged, getPath: () => 'data', getVersion: () => current,
@@ -45,7 +47,7 @@ function desktop({
   function release(version: string, files: { url: string; sha512?: string }[] = [installer(version)], tag = 'v' + version) {
     request.mockImplementation(async ({ path }) => {
       if (path.endsWith('.atom')) {
-        return '<feed><entry><link href="https://github.com/CaiZongyuan/value-brand/releases/tag/' + tag + '"/></entry></feed>'
+        return '<feed><entry><link href="https://github.com/' + product.repository + '/releases/tag/' + tag + '"/></entry></feed>'
       }
       if (path.endsWith('/latest')) return JSON.stringify({ tag_name: tag })
       if (!version.includes('-') && path.includes('/beta-')) throw new Error('404')
@@ -84,21 +86,44 @@ function desktop({
     },
   })
   const main = {}
-  module.exports.installUpdates((event: object) => event === main)
+  const notify = vi.fn()
+  module.exports.installUpdates((event: object) => event === main, product, notify)
   function update(action: unknown = 'status', enabled?: unknown) {
     return invoke(main, action, enabled)
   }
-  return { app, native, fs, preferences, update, invoke, updater, webRequest, request, release, load }
+  return { app, native, fs, preferences, update, invoke, updater, webRequest, request, release, load, notify }
 }
 
 test.each([
   { packaged: false }, { metadata: false }, { env: { PORTABLE_EXECUTABLE_DIR: 'portable' } },
   { platform: 'linux' }, { platform: 'linux', arch: 'arm64' }, { platform: 'freebsd' },
+  { product: { repository: '', assetPrefix: 'Blank' } },
 ])('unsupported packages keep the version visible without loading the updater: %j', options => {
   const { update, load } = desktop(options)
   expect(update('check')).toMatchObject({ phase: 'unsupported', current: '1.0.0' })
   expect(vi.getTimerCount()).toBe(0)
   expect(load).not.toHaveBeenCalled()
+})
+
+test('scheduled checks notify the UI and only follow the built product source and filenames', async () => {
+  const product = { repository: 'Example/Maple', assetPrefix: 'Maple' }
+  const { release, update, webRequest, request, notify } = desktop({ product })
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(notify).toHaveBeenCalledTimes(1)
+  expect(update()).toMatchObject({ phase: 'error', message: 'verification' })
+  expect(request.mock.calls.map(([options]) => options.path)).toEqual([
+    '/Example/Maple/releases.atom', '/Example/Maple/releases/latest', '/Example/Maple/releases/download/v1.1.0/latest.yml',
+  ])
+  const [[filter]] = webRequest.onBeforeRequest.mock.calls
+  const done = vi.fn()
+  filter({ url: 'https://github.com/CaiZongyuan/value-brand/releases.atom' }, done)
+  expect(done).toHaveBeenLastCalledWith({ cancel: true })
+  filter({ url: 'https://github.com/Example/Maple/releases.atom' }, done)
+  expect(done).toHaveBeenLastCalledWith({ cancel: false })
+  release('1.1.0', [file('Maple-Windows-x64-v1.1.0.exe')])
+  await vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1000)
+  expect(notify).toHaveBeenCalledTimes(2)
+  expect(update()).toMatchObject({ phase: 'available', version: '1.1.0' })
 })
 
 test('missing runtime dependency and untrusted or malformed host requests are isolated', () => {

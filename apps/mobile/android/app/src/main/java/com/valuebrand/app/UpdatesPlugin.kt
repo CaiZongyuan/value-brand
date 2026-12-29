@@ -22,7 +22,10 @@ import kotlinx.coroutines.withContext
 
 @CapacitorPlugin(name = "VivianUpdates")
 class UpdatesPlugin : Plugin() {
-    private val current = UpdateVersion.parse(BuildConfig.VERSION_NAME).takeUnless { BuildConfig.DEBUG }
+    private val current = UpdateVersion.parse(BuildConfig.VERSION_NAME).takeUnless {
+        BuildConfig.DEBUG || BuildConfig.UPDATE_REPOSITORY.isEmpty()
+    }
+    private val source = "${BuildConfig.UPDATE_REPOSITORY}/${BuildConfig.ASSET_PREFIX}"
     private val prefs by lazy { context.getSharedPreferences("updates", Context.MODE_PRIVATE) }
     private val apk by lazy { UpdatePackage(context) }
     private lateinit var installer: ActivityResultLauncher<Intent>
@@ -41,6 +44,14 @@ class UpdatesPlugin : Plugin() {
             )
         }
         automatic = prefs.getBoolean("automatic", false)
+        if (prefs.getString("source", null) != source) {
+            apk.discard()
+            prefs.edit {
+                clear()
+                putString("source", source)
+                putBoolean("automatic", automatic)
+            }
+        }
         val version = UpdateVersion.parse(prefs.getString("version", null).orEmpty())
         val size = prefs.getLong("size", 0)
         if (version != null && installed.accepts(version) && size in 1..MAX_APK_BYTES) {

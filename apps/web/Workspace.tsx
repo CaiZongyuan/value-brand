@@ -45,6 +45,7 @@ import { AgentControlsProvider } from '../../packages/agent-ui'
 import { MemberInvitations } from './MemberInvitations'
 import { AttachmentCacheSettings } from './AttachmentCacheSettings'
 import { AssistantSettings } from './AssistantSettings'
+import { clientProduct } from '../../products/client'
 import { DeviceProvider, Destination } from '../../packages/device-client'
 import { draftKey } from './ChatDraft'
 import { writeCalendar, onNotification, showNotification } from '../mobile/bridge'
@@ -96,7 +97,7 @@ export function Workspace({
   const [user, setUser] = useState(session.user)
   const [rooms, setRooms] = useState<Conversation[]>([])
   const [profile, setProfile] = useState<Profile>({
-    assistant: 'Vivian',
+    assistant: clientProduct.name,
     nickname: user.name,
     tone: '',
     instructions: '',
@@ -461,7 +462,7 @@ export function Workspace({
             <aside className="vb-aside vb-desktop">
               <div className="vb-brand" translate="no">
                 <Bloom />
-                <span>Vivian</span>
+                <span>{clientProduct.name}</span>
               </div>
               {sidebar}
             </aside>
@@ -470,7 +471,7 @@ export function Workspace({
               <DrawerContent className="vb-aside vb-drawer" initialFocus="content">
                 <div className="vb-brand">
                   <Bloom />
-                  <DrawerTitle translate="no">Vivian</DrawerTitle>
+                  <DrawerTitle translate="no">{clientProduct.name}</DrawerTitle>
                   <DrawerClose className="vb-icon" aria-label={t('收起菜单', 'Close menu')}>
                     <X />
                   </DrawerClose>
@@ -506,7 +507,7 @@ export function Workspace({
                   </IconButton>
                 )}
                 <div className="vb-title">
-                  <span title={currentTitle}>{currentTitle || 'Vivian'}</span>
+                  <span title={currentTitle}>{currentTitle || clientProduct.name}</span>
                   <i
                     title={statusText[status]}
                     aria-label={statusText[status]}

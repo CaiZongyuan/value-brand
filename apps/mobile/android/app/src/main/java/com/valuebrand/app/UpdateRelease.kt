@@ -2,6 +2,8 @@ package com.valuebrand.app
 
 internal const val MAX_APK_BYTES = 512L * 1024 * 1024
 
+private fun apkName(tag: String) = "${BuildConfig.ASSET_PREFIX}-Android-$tag.apk"
+
 internal class UpdateVersion private constructor(val name: String, val code: Long, val beta: Boolean) {
     fun accepts(next: UpdateVersion) = (beta || !next.beta) && next.code > code
 
@@ -29,7 +31,7 @@ internal data class GitHubRelease(
 
 internal class UpdateRelease(val version: UpdateVersion, val size: Long, val notes: String?) {
     private val tag = "v${version.name}"
-    val apkUrl = "https://github.com/CaiZongyuan/value-brand/releases/download/$tag/Vivian-Android-$tag.apk"
+    val apkUrl = "https://github.com/${BuildConfig.UPDATE_REPOSITORY}/releases/download/$tag/${apkName(tag)}"
 }
 
 internal data class UpdateCheck(val release: UpdateRelease?, val message: String? = null)
@@ -39,12 +41,12 @@ internal fun selectUpdate(current: UpdateVersion, releases: List<GitHubRelease>)
     val candidates = releases.mapNotNull { item ->
         if (item.draft || !item.tag.startsWith('v')) return@mapNotNull null
         val version = UpdateVersion.parse(item.tag.drop(1)) ?: return@mapNotNull null
-        if (!current.accepts(version) || (item.prerelease && !version.beta)) return@mapNotNull null
-        if (item.assets.none { it.name == "Vivian-Android-${item.tag}.apk" }) return@mapNotNull null
+        if (!current.accepts(version) || item.prerelease != version.beta) return@mapNotNull null
+        if (item.assets.none { it.name == apkName(item.tag) }) return@mapNotNull null
         version to item
     }
     val (version, item) = candidates.maxByOrNull { it.first.code } ?: return UpdateCheck(null)
-    val apk = requireNotNull(item.assets.singleOrNull { it.name == "Vivian-Android-${item.tag}.apk" })
+    val apk = requireNotNull(item.assets.singleOrNull { it.name == apkName(item.tag) })
     val checksum = item.assets.singleOrNull { it.name == "${apk.name}.sha256" }
     val release = UpdateRelease(version, apk.size, item.notes?.take(8192))
     require(apk.size in 1..MAX_APK_BYTES && apk.url == release.apkUrl)

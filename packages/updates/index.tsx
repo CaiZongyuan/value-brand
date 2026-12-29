@@ -1,31 +1,16 @@
-import { Capacitor, registerPlugin } from '@capacitor/core'
 import {
   AlertDialog, AlertDialogBackdrop, AlertDialogClose, AlertDialogContent,
   AlertDialogDescription, AlertDialogTitle, AlertDialogTrigger,
 } from '@ui-sdk/react/alert-dialog'
 import { Progress, ProgressIndicator, ProgressLabel, ProgressTrack, ProgressValue } from '@ui-sdk/react/progress'
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import type { UpdateAction, UpdateHost, UpdateStatus } from '../contracts/updates'
-import { Button } from '../ui/controls'
+import { useContext, useState } from 'react'
+import type { UpdateStatus } from '../contracts/updates'
+import { clientProduct } from '../../products/client'
+import { Button, Modal } from '../ui/controls'
+import { UpdateContext, UpdateProvider } from './status'
 import { t, useLocale } from '../ui/i18n'
 import './updates.css'
-
-declare global {
-  interface Window { vivianUpdates?: UpdateHost }
-}
-
-interface AndroidUpdates {
-  update(options: { action: UpdateAction; enabled?: boolean }): Promise<UpdateStatus>
-}
-
-let plugin: AndroidUpdates | undefined
-const android: UpdateHost = {
-  update(action, enabled) {
-    plugin ??= registerPlugin<AndroidUpdates>('VivianUpdates')
-    return plugin.update(enabled === undefined ? { action } : { action, enabled })
-  },
-}
 
 function description(status: UpdateStatus, mobile: boolean) {
   const version = status.version || ''
@@ -55,7 +40,7 @@ function InstallUpdate({ mobile, version, install }: { mobile: boolean; version?
   const label = mobile ? t('安装更新', 'Install update') : t('重启并安装', 'Restart and install')
   const detail = mobile
     ? t('将在系统安装器中打开更新包，请按提示完成安装。', 'Follow the prompts in the system installer to finish updating.')
-    : t('Vivian 将关闭并重启，请先保存手头的工作。', 'Vivian will close and restart. Save your work first.')
+    : clientProduct.name + t(' 将关闭并重启，请先保存手头的工作。', ' will close and restart. Save your work first.')
   return (
     <AlertDialog onOpenChange={(open, details) => {
       if (!open && details.returnValue === 'confirm') install()
@@ -76,64 +61,55 @@ function InstallUpdate({ mobile, version, install }: { mobile: boolean; version?
   )
 }
 
-export function UpdateSettings() {
+export function UpdateNotice() {
   useLocale()
-  const desktop = typeof window !== 'undefined' && window.vivianUpdates
-  const host = desktop || (Capacitor.getPlatform() === 'android' ? android : undefined)
-  const [status, setStatus] = useState<UpdateStatus>()
-  const [failed, setFailed] = useState<UpdateAction>()
-  const [pending, setPending] = useState(false)
-  const request = useRef(0)
-  const run = useCallback(async (action: UpdateAction, enabled?: boolean) => {
-    if (!host) return
-    const id = ++request.current
-    setPending(action !== 'status')
+  const updates = useContext(UpdateContext)
+  const [open, setOpen] = useState(false)
+  const [later, setLater] = useState(() => localStorage.getItem('vb-update-later'))
+  const status = updates?.status
+  if (!updates?.host) return null
+  if (open) return (
+    <Modal title={t('软件更新', 'Software updates')} onClose={() => setOpen(false)}>
+      <UpdatePanel inDialog />
+    </Modal>
+  )
+  if (!status?.version || status.version === later || !['available', 'downloading', 'ready'].includes(status.phase)) {
+    return null
+  }
+  const version = status.version
+  function dismiss() {
+    setLater(version)
     try {
-      const next = await host.update(action, enabled)
-      if (request.current !== id) return
-      setStatus({ ...next })
-      setFailed(undefined)
+      localStorage.setItem('vb-update-later', version)
     } catch {
-      if (request.current === id) setFailed(action)
-    } finally {
-      if (request.current === id) setPending(false)
+      // A full device can still dismiss this version for the current session.
     }
-  }, [host])
+  }
+  return (
+    <aside className="vb-update-notice" aria-label={t('软件更新', 'Software updates')}>
+      <span role="status">{status.phase === 'ready' ? description(status, updates.mobile)
+        : t('发现新版本 ' + version, 'Version ' + version + ' is available.')}</span>
+      <div className="vb-update-buttons">
+        <Button variant="ghost" onClick={dismiss}>{t('稍后', 'Later')}</Button>
+        <Button variant="primary" onClick={() => { dismiss(); setOpen(true) }}>
+          {t('查看更新', 'View update')}
+        </Button>
+      </div>
+    </aside>
+  )
+}
 
-  useEffect(() => {
-    if (!host) return
-    function refresh() {
-      if (!document.hidden) void run('status')
-    }
-    refresh()
-    document.addEventListener('visibilitychange', refresh)
-    return () => {
-      request.current++
-      document.removeEventListener('visibilitychange', refresh)
-    }
-  }, [host, run])
+export function UpdateSettings() {
+  const updates = useContext(UpdateContext)
+  return updates ? <UpdatePanel /> : <UpdateProvider><UpdatePanel /></UpdateProvider>
+}
 
+function UpdatePanel({ inDialog = false }: { inDialog?: boolean }) {
+  useLocale()
+  const updates = useContext(UpdateContext)
+  if (!updates?.host) return null
+  const { mobile, status, failed, pending, busy, run } = updates
   const phase = status?.phase
-  const busy = phase === 'checking' || phase === 'downloading' || phase === 'installing'
-  useEffect(() => {
-    if (!busy || pending || failed || document.hidden) return
-    const timer = setTimeout(() => {
-      if (!document.hidden) void run('status')
-    }, 1500)
-    return () => clearTimeout(timer)
-  }, [busy, pending, failed, status, run])
-
-  useEffect(() => {
-    if (!desktop || phase !== 'idle') return
-    // The profile may already be open when the desktop's delayed startup check runs.
-    const timer = setTimeout(() => {
-      if (!document.hidden) void run('status')
-    }, 35_000)
-    return () => clearTimeout(timer)
-  }, [desktop, phase, run])
-
-  if (!host) return null
-  const mobile = host === android
   const title = t('软件更新', 'Software updates')
   const automatic = t('自动下载更新', 'Download updates automatically')
   const retryDownload = !mobile && phase === 'error' && status?.message === 'download' && Boolean(status.version)
@@ -144,7 +120,7 @@ export function UpdateSettings() {
   return (
     <section className="vb-updates" aria-label={title}>
       <div className="vb-update-row">
-        <h3>{title}</h3>
+        {!inDialog && <h3>{title}</h3>}
         {status?.current && <span>{t('已安装 ', 'Installed ')}{status.current}</span>}
       </div>
       {message && <div role="status" className={failed || phase === 'error' ? 'vb-error' : 'vb-muted'}>{message}</div>}

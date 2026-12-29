@@ -9,12 +9,13 @@ const entry = 'app://localhost/index.html'
 const allowLoopback = !app.isPackaged || app.commandLine.hasSwitch('local-server')
 const web = app.isPackaged ? path.join(__dirname, 'web')
   : path.resolve(process.env.VALUE_BRAND_WEB_DIST || path.join(__dirname, '../web/dist'))
+const product = app.isPackaged ? require('./package.json').product : require(path.join(web, 'product.json'))
 const notices = new Map()
 let mainWindow
 
-app.setName(app.isPackaged ? 'Vivian' : 'Vivian Development')
+app.setName(app.isPackaged ? product.name : product.name + ' Development')
 if (!app.commandLine.hasSwitch('user-data-dir')) app.setPath('userData', path.join(app.getPath('appData'), app.name))
-if (process.platform === 'win32') app.setAppUserModelId(process.execPath)
+if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? product.desktopId : process.execPath)
 protocol.registerSchemesAsPrivileged([{
   scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
 }])
@@ -45,7 +46,7 @@ async function loadAsset(request) {
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1220, height: 820, minWidth: 640, minHeight: 500,
-    title: 'Vivian', backgroundColor: '#faf9f6', autoHideMenuBar: true,
+    title: product.name, backgroundColor: '#faf9f6', autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'), sandbox: true,
       contextIsolation: true, nodeIntegration: false, webSecurity: true,
@@ -81,7 +82,7 @@ function clearNotifications() {
 function showNotification({ roomId, locale }) {
   if (!Notification.isSupported() || typeof roomId !== 'string' || !roomId || roomId.length > 512) return false
   notices.get(roomId)?.close()
-  const notice = new Notification({ title: 'Vivian', body: locale === 'en' ? 'You have a new message.' : '你有新的消息，点击查看' })
+  const notice = new Notification({ title: product.name, body: locale === 'en' ? 'You have a new message.' : '你有新的消息，点击查看' })
   notices.set(roomId, notice)
   notice.on('click', () => {
     if (notices.get(roomId) !== notice || !mainWindow) return
@@ -172,7 +173,7 @@ app.whenReady().then(() => {
   })
   installBridge()
   installDeviceBridge(trusted)
-  installUpdates(trusted)
+  installUpdates(trusted, product, () => mainWindow?.webContents.send('host:update-changed'))
   createWindow()
   app.on('activate', () => {
     if (!mainWindow) createWindow()

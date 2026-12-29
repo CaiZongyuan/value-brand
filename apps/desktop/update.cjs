@@ -1,7 +1,6 @@
 const { existsSync, readFileSync, renameSync, writeFileSync } = require('node:fs')
 const path = require('node:path')
 
-const feed = { provider: 'github', owner: 'CaiZongyuan', repo: 'value-brand' }
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.(0|[1-9]\d*))?$/
 const checkInterval = 6 * 60 * 60 * 1000
 
@@ -15,27 +14,27 @@ function supported(app, current) {
   return platform === 'win32' && !process.windowsStore && !env.PORTABLE_EXECUTABLE_DIR && !env.PORTABLE_EXECUTABLE_FILE
 }
 
-function allowedSource(raw) {
+function allowedSource(raw, repository) {
   const url = URL.parse(raw)
   if (url?.protocol !== 'https:' || url.port || url.username || url.password) return false
   if (url.hostname === 'github.com') {
-    const base = '/' + feed.owner + '/' + feed.repo + '/releases'
+    const base = '/' + repository + '/releases'
     return url.pathname === base + '.atom' || url.pathname.startsWith(base + '/')
   }
   return url.hostname === 'release-assets.githubusercontent.com' || url.hostname === 'objects.githubusercontent.com'
 }
 
-function validRelease(info, beta, arch) {
+function validRelease(info, beta, arch, prefix) {
   const { files, tag, version } = info
   if (typeof version !== 'string' || !versionPattern.test(version) || tag !== 'v' + version ||
       (!beta && version.includes('-')) || !Array.isArray(files) || info.packages) return false
   const target = {
-    win32: 'Vivian-Windows-x64-' + tag + '.exe',
-    linux: 'Vivian-Linux-x64-' + tag + '.AppImage',
-    darwin: 'Vivian-macOS-' + arch + '-' + tag + '.zip',
+    win32: prefix + '-Windows-x64-' + tag + '.exe',
+    linux: prefix + '-Linux-x64-' + tag + '.AppImage',
+    darwin: prefix + '-macOS-' + arch + '-' + tag + '.zip',
   }[process.platform]
   const allowed = process.platform === 'darwin'
-    ? ['x64', 'arm64'].flatMap(cpu => ['zip', 'dmg'].map(ext => 'Vivian-macOS-' + cpu + '-' + tag + '.' + ext))
+    ? ['x64', 'arm64'].flatMap(cpu => ['zip', 'dmg'].map(ext => prefix + '-macOS-' + cpu + '-' + tag + '.' + ext))
     : [target]
   return files.some(file => file?.url === target) && files.every(file =>
     allowed.includes(file?.url) && typeof file.sha512 === 'string' && /^[A-Za-z0-9+/]{86}==$/.test(file.sha512))
@@ -89,12 +88,12 @@ function prepareMacInstall(native) {
   })
 }
 
-function installUpdates(trusted) {
+function installUpdates(trusted, { repository, assetPrefix }, notify) {
   const { app, ipcMain } = require('electron')
   const current = app.getVersion()
   const beta = current.includes('-beta.')
   const preference = path.join(app.getPath('userData'), 'auto-download')
-  let state = { phase: supported(app, current) ? 'idle' : 'unsupported' }
+  let state = { phase: repository && supported(app, current) ? 'idle' : 'unsupported' }
   let autoDownload = false
   let updater
   let timer
@@ -108,8 +107,9 @@ function installUpdates(trusted) {
     autoUpdater.channel = beta ? 'beta' : 'latest'
     // Setting channel implicitly allows downgrades in electron-updater.
     autoUpdater.allowDowngrade = false
-    autoUpdater.setFeedURL(feed)
-    autoUpdater.netSession.webRequest.onBeforeRequest(({ url }, done) => done({ cancel: !allowedSource(url) }))
+    const [owner, repo] = repository.split('/')
+    autoUpdater.setFeedURL({ provider: 'github', owner, repo })
+    autoUpdater.netSession.webRequest.onBeforeRequest(({ url }, done) => done({ cancel: !allowedSource(url, repository) }))
     autoUpdater.on('download-progress', ({ percent }) => {
       if (state.phase === 'downloading' && Number.isFinite(percent)) {
         state.percent = Math.max(0, Math.min(100, Math.floor(percent)))
@@ -136,7 +136,7 @@ function installUpdates(trusted) {
       }
       const info = result.updateInfo
       const arch = app.runningUnderARM64Translation ? 'arm64' : process.arch
-      if (!validRelease(info, beta, arch)) {
+      if (!validRelease(info, beta, arch, assetPrefix)) {
         state = { phase: 'error', message: 'verification' }
         return
       }
@@ -145,6 +145,8 @@ function installUpdates(trusted) {
     } catch (error) {
       if (error?.code === 'MODULE_NOT_FOUND') return disable()
       state = failure(error, 'network')
+    } finally {
+      if (!manual) notify()
     }
   }
 

@@ -34,7 +34,7 @@ private fun PackageInfo.identity(): ApkIdentity {
 
 internal class UpdatePackage(private val context: Context) {
     private val directory = File(context.cacheDir, "updates")
-    private val apk = File(directory, "Vivian.apk")
+    private val apk = File(directory, "${BuildConfig.ASSET_PREFIX}.apk")
 
     fun exists(release: UpdateRelease) = apk.length() == release.size
 
@@ -44,7 +44,7 @@ internal class UpdatePackage(private val context: Context) {
 
     suspend fun download(release: UpdateRelease, progress: (Int) -> Unit): String {
         val job = coroutineContext
-        val temporary = File.createTempFile("vivian-", ".apk", context.cacheDir)
+        val temporary = File.createTempFile("update-", ".apk", context.cacheDir)
         try {
             val sha = GitHubUpdates.download(release, temporary) {
                 job.ensureActive()

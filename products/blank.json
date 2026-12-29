@@ -1,0 +1,10 @@
+{
+  "name": "Value Brand",
+  "assetPrefix": "ValueBrand",
+  "desktopId": "com.valuebrand.blank.desktop",
+  "androidId": "com.valuebrand.blank.app",
+  "repository": "",
+  "defaultServerUrl": "",
+  "icon": "",
+  "modules": []
+}

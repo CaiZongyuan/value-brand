@@ -1,6 +1,28 @@
 # Vivian 客户端发版
 
-入口是 [Vivian release](../.github/workflows/release.yml)。软件版本取自[根 package.json](../package.json) 的 `version`。GitHub 发布源固定为 [CaiZongyuan/value-brand](https://github.com/CaiZongyuan/value-brand/releases)，客户端通过公开 HTTPS 获取更新。产品验收见 [P3、P8、P9](PRODUCT.md)，发行源边界见 [A4](ARCHITECHTURE.md)。
+当前模板仓库直接发行 Vivian。工作流读取根清单的 `version` 作为四个平台的软件版本，协议版本由服务端管理。运行 `node scripts/release/version.mjs` 可查看本次选中的产品、版本、标签、通道和 Android 版本码。[发行工作流](../.github/workflows/release.yml) · [根清单](../package.json) · [产品验收](PRODUCT.md) · [更新边界](ARCHITECHTURE.md#a4-客户端通信)
+
+## 选择构建产品
+
+默认 `VALUE_BRAND_PRODUCT=vivian`。桌面安装 ID 为 `com.valuebrand.desktop`，数据目录沿用 `Vivian`，Linux 可执行文件沿用 `vivian`，Android 包名为 `com.valuebrand.app`。旧安装继续使用原仓库、签名、通道和下表中的附件名升级。[Vivian 配置](../products/vivian.json) · [发行源](https://github.com/CaiZongyuan/value-brand/releases)
+
+派生项目编辑空白配置，本地和 Actions 仓库变量都设置 `VALUE_BRAND_PRODUCT=blank`。从 Web 构建到原生打包及汇总，全程使用同一配置。原生打包会核对 Web 构建中的产品和版本，切换配置后先重新构建 Web。[空白配置](../products/blank.json) · [校验逻辑](../products/config.ts)
+
+| 字段 | 配置方法 |
+| --- | --- |
+| `name`、`assetPrefix` | 显示名也用于桌面数据目录。附件前缀用英文字母开头，可含数字和连字符。首次发行后保持两者稳定 |
+| `desktopId`、`androidId` | 分别填写自有的反向域名标识。Android 的 Kotlin 命名空间可继续用 `com.valuebrand.app` |
+| `repository` | 填写派生项目的公开 GitHub `owner/repo`。空值关闭应用内更新，完整发行演练和标签发布都要求填好。标签推送仓库与受信仓库须一致 |
+| `defaultServerUrl` | 预设实例的 HTTPS 源，留空时安装版登录页可手填。Web 默认同源，已有 `VITE_SERVER_URL` 构建覆盖和用户保存的地址仍可用 |
+| `icon`、`modules` | 可选 `products/` 内的方形 PNG 文件名，留空沿用各端内置图标。模块默认值分别为 `[]` 和 `["community"]`，客户端入口按当前实例实际开放能力显示 |
+
+~~~sh
+export VALUE_BRAND_PRODUCT=blank
+node scripts/release/version.mjs
+pnpm build
+~~~
+
+桌面从打包的应用清单读取仓库与前缀，Android 从编译出的 `BuildConfig` 读取。切换实例只改变业务连接。派生项目使用自己的签名凭据和仓库，在验收时核对桌面 `app-update.yml` 的 owner、repo、channel 及 Android 的 `UPDATE_REPOSITORY`、`ASSET_PREFIX`。以下命令和附件名以 Vivian 为例。
 
 ## 先演练
 
@@ -14,7 +36,7 @@ gh run view RUN_ID
 gh run download RUN_ID --name Vivian-TEST-v0.3.0-beta.1 --dir deliverables/Vivian-TEST-v0.3.0-beta.1
 ~~~
 
-在 GitHub Actions 选择 **Vivian release → Run workflow**，选待测分支或标签后运行。手动入口只演练，所有作业使用只读仓库权限。构建不需要发行凭据，Windows 使用未签名 NSIS，macOS 使用 ad hoc 签名，Android 使用调试签名。请用独立测试环境安装，调试 APK 和正式 APK 具有相同包名，签名不同会导致 Android 拒绝覆盖安装。
+在 GitHub Actions 选择 **Client release → Run workflow**，选待测分支或标签后运行。手动入口只演练，所有作业使用只读仓库权限。Windows 使用未签名 NSIS，macOS 使用 ad hoc 签名，Android 使用调试签名。桌面测试版使用独立的 `.test` 安装 ID 与数据目录。测试版关闭应用内更新。请用独立测试环境安装，调试 APK 和正式 APK 具有相同包名，签名不同会导致 Android 拒绝覆盖安装。
 
 五个目标全部通过后，从本次运行的 Artifacts 下载 `Vivian-TEST-v<版本>`，保留 14 天。测试安装包带 `Vivian-TEST-` 前缀。解压后在目录内执行 `sha256sum --check --strict SHA256SUMS`，macOS 可用 `shasum -a 256 -c SHA256SUMS`。Linux 下载后给 AppImage 添加执行权限。单平台中间产物保留两天，两份 macOS 清单在最终包内合并。
 
@@ -46,6 +68,8 @@ git push origin refs/tags/v0.3.0-beta.1
 
 ## 客户端更新行为
 
+桌面和 Android 发行版发现适用的新版本时，登录页和应用内都显示版本提示。「查看更新」打开说明、下载进度和安装操作，关闭后回到原页面。选择「稍后」或查看后，本机记住该版本，可随时从「我的 → 软件更新」继续。发现另一个新版会再次提示。Web 跟随实例部署。
+
 桌面安装版启动约 30 秒后检查，以后每 6 小时检查。Android 发行版启动时对照上次检查时间，成功后间隔 6 小时，失败后间隔 15 分钟。可从「我的 → 软件更新」主动检查。自动下载默认关闭。Windows 通过 NSIS 和 Authenticode 校验，macOS 通过系统签名和 Squirrel 更新，Linux 使用 AppImage。Android 下载完成后复核摘要和已安装应用签名，由用户在系统界面完成安装。Android 调试包与未包含更新配置的桌面便携包提供手动安装。更新器只访问固定的项目发行源及 GitHub 授权的资产下载域名。应用服务器地址与更新源分开配置。
 
 | 目标 | 发行附件，以 `<tag>` 表示含 v 前缀的标签 | 更新清单 |
@@ -70,6 +94,7 @@ Windows 和 macOS 还发布同名 `.blockmap`。Android 的 `versionName` 与根
 ~~~sh
 pnpm install --frozen-lockfile
 node --test scripts/release/*.test.mjs
+pnpm exec vitest run packages/updates
 pnpm build
 node apps/desktop/build-runtime.mjs
 node scripts/release/desktop.mjs x64

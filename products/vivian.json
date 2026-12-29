@@ -1,0 +1,10 @@
+{
+  "name": "Vivian",
+  "assetPrefix": "Vivian",
+  "desktopId": "com.valuebrand.desktop",
+  "androidId": "com.valuebrand.app",
+  "repository": "CaiZongyuan/value-brand",
+  "defaultServerUrl": "",
+  "icon": "",
+  "modules": ["community"]
+}

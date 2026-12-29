@@ -5,31 +5,42 @@ import { open } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, join } from 'node:path'
 import { Arch, Platform, build } from 'electron-builder'
+import checksums from 'electron/checksums.json' with { type: 'json' }
 import manifest from '../../package.json' with { type: 'json' }
+import { iconPath, product, verifyWebBuild } from '../../products/config.ts'
 import { desktopTargets, output, yaml } from './artifacts.mjs'
 import { releaseContext, repository, requireSigning } from './version.mjs'
 
 const apps = join(import.meta.dirname, '../../apps')
 const required = ['main.cjs', 'preload.cjs', 'device.cjs', 'device-preload.cjs', 'device-files.cjs', 'update.cjs', 'out/device-worker.cjs']
 const updaterVersion = manifest.devDependencies['electron-updater']
+const context = releaseContext()
+const installed = context.test ? {
+  ...product, name: product.name + ' TEST', desktopId: product.desktopId + '.test', repository: '',
+} : product
+const executableName = context.prefix.toLowerCase()
 
-function stage(dir, desktop, version) {
+function stage(dir, desktop) {
+  verifyWebBuild(join(apps, 'web/dist'))
   mkdirSync(dir, { recursive: true })
   const helpers = readdirSync(desktop).filter(name => /^device.+\.cjs$/.test(name) && !required.includes(name))
   for (const file of [...required, ...helpers]) cpSync(join(desktop, file), join(dir, file))
   cpSync(join(apps, 'web/dist'), join(dir, 'web'), { recursive: true })
   writeFileSync(join(dir, 'package.json'), JSON.stringify({
-    name: 'vivian', version, main: 'main.cjs', description: 'Vivian desktop client', author: 'Value Brand',
+    name: executableName, version: context.version, main: 'main.cjs', product: installed,
+    description: installed.name + ' desktop client', author: product.name,
     dependencies: { 'electron-updater': updaterVersion },
   }))
 }
 
-function verifyApp(resources, dir, context) {
+function verifyApp(resources, dir) {
   const builder = createRequire(import.meta.resolve('electron-builder'))
   const asar = createRequire(builder.resolve('app-builder-lib'))('@electron/asar')
   asar.extractAll(join(resources, 'app.asar'), dir)
   const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
   assert.equal(pkg.version, context.version)
+  assert.deepEqual(pkg.product, installed)
+  verifyWebBuild(join(dir, 'web'))
   assert.deepEqual(pkg.dependencies, { 'electron-updater': updaterVersion })
   for (const file of [...required, 'web/index.html']) assert(existsSync(join(dir, file)), file)
   // A missing dependency must not silently fall back to the workspace node_modules.
@@ -70,7 +81,6 @@ async function verifyBinary(binary, arch, test) {
 }
 
 async function buildDesktop(arch) {
-  const context = releaseContext()
   const key = process.platform + '-' + arch
   const target = desktopTargets(context)[key]
   if (!target) throw new Error('Unsupported release target ' + key)
@@ -90,8 +100,7 @@ async function buildDesktop(arch) {
   const projectDir = join(work, 'stage')
   const dist = join(work, 'dist')
   rmSync(work, { recursive: true, force: true })
-  stage(projectDir, join(apps, 'desktop'), context.version)
-  const product = context.test ? 'Vivian TEST' : 'Vivian'
+  stage(projectDir, join(apps, 'desktop'))
   const [owner, repo] = repository.split('/')
   const platform = Platform.current()
   const formats = windows ? ['nsis'] : mac ? ['dmg', 'zip'] : ['AppImage']
@@ -102,9 +111,11 @@ async function buildDesktop(arch) {
     targets: platform.createTarget(formats, Arch[arch]),
     publish: 'never',
     config: {
-      appId: context.test ? 'com.valuebrand.desktop.test' : 'com.valuebrand.desktop',
-      productName: product,
+      appId: installed.desktopId,
+      productName: installed.name,
+      icon: iconPath || undefined,
       electronVersion: manifest.devDependencies.electron,
+      electronDownload: { checksums },
       artifactName: target.base + '.${ext}',
       directories: { output: dist },
       npmRebuild: false,
@@ -112,15 +123,15 @@ async function buildDesktop(arch) {
       publish: { provider: 'github', owner, repo, channel: context.channel },
       forceCodeSigning: !context.test && (windows || mac),
       mac: context.test ? { identity: '-', hardenedRuntime: false, notarize: false } : { type: 'distribution', notarize: true },
-      linux: { category: 'Utility', executableName: 'vivian' },
+      linux: { category: 'Utility', executableName },
       afterPack: async ({ appOutDir, packager }) => {
         unpacked = appOutDir
         resources = packager.getResourcesDir(appOutDir)
       },
     },
   })
-  verifyApp(resources, join(work, 'check'), context)
-  const binary = mac ? product + '.app' : windows ? product + '.exe' : 'vivian'
+  verifyApp(resources, join(work, 'check'))
+  const binary = mac ? installed.name + '.app' : windows ? installed.name + '.exe' : executableName
   await verifyBinary(join(unpacked, binary), arch, context.test)
   const part = join(output, 'parts', 'client-' + key)
   rmSync(part, { recursive: true, force: true })

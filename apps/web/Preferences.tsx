@@ -4,6 +4,7 @@ import { Button, Modal } from '../../packages/ui/controls'
 import { Check, Languages, Monitor, Moon, Sun } from '../../packages/ui/icons'
 import { setLocale, t, useLocale, type Locale } from '../../packages/ui/i18n'
 import { updateAppearance } from '../mobile/bridge'
+import { clientProduct } from '../../products/client'
 
 type Theme = 'system' | 'light' | 'dark'
 const themeKey = 'vb-theme'
@@ -27,7 +28,7 @@ export function usePreferences() {
   const locale = useLocale()
   useLayoutEffect(() => {
     document.documentElement.lang = locale
-    document.title = t('Vivian · 个人助手', 'Vivian · Personal assistant')
+    document.title = clientProduct.name + t(' · 个人助手', ' · Personal assistant')
   }, [locale])
   useLayoutEffect(() => {
     const system = window.matchMedia('(prefers-color-scheme: dark)')

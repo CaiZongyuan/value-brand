@@ -12,7 +12,7 @@ import java.security.DigestInputStream
 import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
 
-private const val RELEASES = "https://api.github.com/repos/CaiZongyuan/value-brand/releases?per_page=100"
+internal const val RELEASES = "https://api.github.com/repos/${BuildConfig.UPDATE_REPOSITORY}/releases?per_page=100"
 
 internal object GitHubUpdates {
     fun check(current: UpdateVersion): UpdateCheck {
@@ -55,7 +55,7 @@ internal object GitHubUpdates {
                 connection.readTimeout = 20_000
                 connection.useCaches = false
                 connection.instanceFollowRedirects = false
-                connection.setRequestProperty("User-Agent", "Vivian-Android")
+                connection.setRequestProperty("User-Agent", "${BuildConfig.ASSET_PREFIX}-Android")
                 when (val status = connection.responseCode) {
                     200 -> return connection.inputStream.use(read)
                     301, 302, 303, 307, 308 -> {

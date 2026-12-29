@@ -7,6 +7,7 @@ import { jsonPost, type User } from '../../packages/contracts'
 import { Bloom, errorMessage } from './ui'
 import { Preferences } from './Preferences'
 import { JoinMember } from './JoinMember'
+import { clientProduct } from '../../products/client'
 
 export function Login({
   initial,
@@ -119,7 +120,7 @@ export function Login({
         <header>
           <div className="vb-brand" translate="no">
             <Bloom />
-            Vivian
+            {clientProduct.name}
           </div>
           <Preferences login />
         </header>

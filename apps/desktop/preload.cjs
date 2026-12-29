@@ -6,6 +6,11 @@ if (process.isMainFrame) {
   })
   contextBridge.exposeInMainWorld('vivianUpdates', {
     update: (action, enabled) => ipcRenderer.invoke('host:update', action, enabled),
+    onChange(callback) {
+      const listener = () => callback()
+      ipcRenderer.on('host:update-changed', listener)
+      return () => ipcRenderer.removeListener('host:update-changed', listener)
+    },
   })
   contextBridge.exposeInMainWorld('valueBrand', {
     defaultServerUrl: ipcRenderer.sendSync('host:config'),

@@ -18,10 +18,18 @@ class UpdatesTest {
     private val abcSha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 
     private fun published(tag: String): GitHubRelease {
-        val name = "Vivian-Android-$tag.apk"
-        val url = "https://github.com/CaiZongyuan/value-brand/releases/download/$tag/$name"
+        val name = "${BuildConfig.ASSET_PREFIX}-Android-$tag.apk"
+        val url = "https://github.com/${BuildConfig.UPDATE_REPOSITORY}/releases/download/$tag/$name"
         val assets = listOf(UpdateAsset(name, url, 3), UpdateAsset("$name.sha256", "$url.sha256", 120))
         return GitHubRelease(tag, false, tag.contains("-beta."), "Changes for $tag", assets)
+    }
+
+    @Test fun readsOnlyTheCompiledRepositoryAndAssetPrefix() {
+        assertEquals("https://api.github.com/repos/${BuildConfig.UPDATE_REPOSITORY}/releases?per_page=100", RELEASES)
+        val item = published("v0.3.0")
+        val differentProduct = item.assets.map { it.copy(name = "Other-${it.name}") }
+        assertNull(selectUpdate(stable, listOf(item.copy(assets = differentProduct))).release)
+        assertEquals(item.assets.first().url, selectUpdate(stable, listOf(item)).release?.apkUrl)
     }
 
     @Test fun mapsStrictReleaseVersionsToAndroidCodes() {
@@ -50,17 +58,18 @@ class UpdatesTest {
 
     @Test fun ignoresDraftsTestPackagesAndNonAndroidOrNonReleaseAssets() {
         val item = published("v0.3.0")
-        val test = item.assets.map { it.copy(name = it.name.replace("Vivian-", "Vivian-TEST-")) }
+        val test = item.assets.map { it.copy(name = it.name.replace("-Android-", "-TEST-Android-")) }
         val feed = listOf(item.copy(draft = true), item.copy(prerelease = true), item.copy(assets = test),
             item.copy(assets = emptyList()), published("0.3.0"), published("v0.3.0-RC.1"),
             published("v0.3.0-beta.2").copy(prerelease = false))
         assertNull(selectUpdate(stable, feed).release)
+        assertNull(selectUpdate(beta, feed).release)
     }
 
     @Test fun checksBothCanonicalAssetUrlsAndRequiresAPairedChecksum() {
         val item = published("v0.3.0")
         val (apk, checksum) = item.assets
-        val wrongRepo = apk.url.replace("CaiZongyuan", "elsewhere")
+        val wrongRepo = apk.url.replace("github.com/", "github.com/elsewhere/")
         val badPairs = listOf(listOf(apk), listOf(apk.copy(url = wrongRepo), checksum),
             listOf(apk.copy(size = MAX_APK_BYTES + 1), checksum), listOf(apk, checksum.copy(url = "http://example.org")),
             listOf(apk, checksum.copy(url = checksum.url + "?other")))
@@ -109,7 +118,7 @@ class UpdatesTest {
     }
 
     @Test fun verifiesPackageCodeTagAndExactNonemptySigningSet() {
-        val installed = ApkIdentity("com.valuebrand.app", "0.2.0-beta.1", 200001L, setOf("certificate"))
+        val installed = ApkIdentity(BuildConfig.APPLICATION_ID, "0.2.0-beta.1", 200001L, setOf("certificate"))
         val next = installed.copy(version = beta.name, code = beta.code)
         verifyIdentity(installed, next, beta)
         val invalid = listOf(next.copy(packageName = "unrelated"), next.copy(code = next.code + 1),

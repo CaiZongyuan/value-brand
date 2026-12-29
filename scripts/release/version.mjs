@@ -1,7 +1,8 @@
 import { appendFileSync } from 'node:fs'
 import manifest from '../../package.json' with { type: 'json' }
+import { product } from '../../products/config.ts'
 
-export const repository = 'CaiZongyuan/value-brand'
+export const repository = product.repository
 
 export function releaseVersion(version) {
   const parts = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.(0|[1-9]\d*))?$/.exec(version)
@@ -16,14 +17,16 @@ export function releaseVersion(version) {
   return { version, versionCode, tag: 'v' + version, channel: stable ? 'latest' : 'beta' }
 }
 
-export function releaseContext(env = process.env, version = manifest.version) {
+export function releaseContext(env = process.env, version = manifest.version, identity = product) {
   const info = releaseVersion(version)
+  const { repository, assetPrefix } = identity
+  if (!repository) throw new Error('Set the trusted GitHub repository in products/ before a release rehearsal')
   const event = env.GITHUB_EVENT_NAME
   const test = !event || event === 'workflow_dispatch'
   if (!test && (event !== 'push' || env.GITHUB_REF !== 'refs/tags/' + info.tag || env.GITHUB_REPOSITORY !== repository)) {
     throw new Error('Expected a push of ' + info.tag + ' to ' + repository + ' or a manual rehearsal')
   }
-  return { ...info, test, prefix: test ? 'Vivian-TEST' : 'Vivian' }
+  return { ...info, test, prefix: test ? assetPrefix + '-TEST' : assetPrefix }
 }
 
 export function requireSigning(names, env = process.env) {
@@ -36,8 +39,9 @@ export function requireSigning(names, env = process.env) {
 if (import.meta.main) {
   if (process.argv[2] === 'ci') {
     const { tag, channel, prefix } = releaseContext()
-    appendFileSync(process.env.GITHUB_OUTPUT, 'tag=' + tag + '\nchannel=' + channel + '\nprefix=' + prefix + '\n')
+    const outputs = { tag, channel, prefix, repository, name: product.name }
+    appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(outputs).map(([key, value]) => key + '=' + value + '\n').join(''))
   } else {
-    console.log(JSON.stringify(releaseVersion(manifest.version)))
+    console.log(JSON.stringify({ ...releaseVersion(manifest.version), product }))
   }
 }

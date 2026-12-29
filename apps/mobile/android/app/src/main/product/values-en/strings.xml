@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">%PRODUCT_NAME%</string>
+    <string name="notifications">Messages and tasks</string>
+    <string name="notification_body">New message. Tap to view.</string>
+    <string name="local_calendar">%PRODUCT_NAME% local calendar</string>
+    <string name="health_privacy_title">How %PRODUCT_NAME% uses health data</string>
+    <string name="health_privacy_message">When you tap Read, %PRODUCT_NAME% gets the steps, distance and sleep duration you allow for today from Health Connect. Reads happen only while the app is in the foreground. Your summary stays on this device by default.\n\nYou can select items, preview them and confirm adding them to a private chat draft. When you tap Send, your selected items go to your current server and personal assistant as a chat message.\n\nYou can revoke access at any time in Health Connect app permissions.</string>
+</resources>

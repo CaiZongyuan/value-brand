@@ -5,7 +5,8 @@ import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { UpdateHost, UpdateStatus } from '../contracts/updates'
 import { setLocale } from '../ui/i18n'
-import { UpdateSettings } from './index'
+import { UpdateSettings, UpdateNotice } from './index'
+import { UpdateProvider } from './status'
 
 const device = vi.hoisted(() => ({ getPlatform: vi.fn(), update: vi.fn(), registerPlugin: vi.fn() }))
 vi.mock('@capacitor/core', () => ({ Capacitor: { getPlatform: device.getPlatform }, registerPlugin: device.registerPlugin }))
@@ -31,12 +32,16 @@ const button = (name: string) => screen.findByRole('button', { name })
 beforeEach(() => {
   approve = false
   device.getPlatform.mockReturnValue('web')
-  device.registerPlugin.mockReturnValue({ update: device.update })
+  device.registerPlugin.mockImplementation(name => {
+    expect(name).toBe('VivianUpdates')
+    return { update: device.update }
+  })
   window.vivianUpdates = { update }
   update.mockResolvedValue(idle)
 })
 afterEach(() => {
   cleanup()
+  localStorage.removeItem('vb-update-later')
   delete window.vivianUpdates
   setLocale('zh-CN')
   vi.useRealTimers()
@@ -47,8 +52,70 @@ afterEach(() => {
 test.each(['web', 'ios'])('%s omits the native settings and plugin', platform => {
   delete window.vivianUpdates
   device.getPlatform.mockReturnValue(platform)
-  expect(render(<UpdateSettings />).container.childElementCount).toBe(0)
+  expect(render(<UpdateProvider><UpdateNotice /><UpdateSettings /></UpdateProvider>).container.childElementCount).toBe(0)
   expect(device.registerPlugin).not.toHaveBeenCalled()
+})
+
+test('a scheduled update appears outside settings, Later dismisses that version and settings still show its notes', async () => {
+  let refresh!: () => void
+  const unsubscribe = vi.fn()
+  window.vivianUpdates = { update, onChange(listener) { refresh = listener; return unsubscribe } }
+  const view = render(<UpdateProvider><UpdateNotice /></UpdateProvider>)
+  await act(async () => { update.mockResolvedValue(next); refresh() })
+  await button('稍后')
+  expect(screen.getByText('发现新版本 0.3.0')).toBeTruthy()
+  const controls = agent.snapshot().filter(control => !control.offPage)
+  expect(controls.map(control => control.label)).toEqual(expect.arrayContaining(['稍后', '查看更新']))
+  expect((await agent.act({ steps: [{ ref: '稍后', action: 'press' }] })).ok).toBe(true)
+  expect(screen.queryByRole('button')).toBeNull()
+  expect(update.mock.calls.map(call => call[0])).toEqual(['status', 'status'])
+  view.unmount()
+  expect(unsubscribe).toHaveBeenCalledOnce()
+  update.mockResolvedValue(ready)
+  render(<UpdateProvider><UpdateNotice /><UpdateSettings /></UpdateProvider>)
+  await button('重启并安装')
+  expect(screen.getByText(next.notes!)).toBeTruthy()
+  expect(screen.queryByText('查看更新')).toBeNull()
+  await act(async () => { update.mockResolvedValue({ ...ready, version: '0.3.1' }); refresh() })
+  expect(await button('查看更新')).toBeTruthy()
+})
+
+test('View update shares the active download, escapes to the same page and never installs on its own', async () => {
+  const user = userEvent.setup()
+  setLocale('en')
+  update.mockResolvedValueOnce(next).mockResolvedValueOnce(ready)
+  render(<UpdateProvider><input aria-label="Draft" defaultValue="unsent" /><UpdateNotice /></UpdateProvider>)
+  await button('View update')
+  expect((await agent.act({ steps: [{ ref: 'View update', action: 'press' }] })).ok).toBe(true)
+  await screen.findByRole('dialog', { name: 'Software updates' })
+  expect(screen.getByText(next.notes!)).toBeTruthy()
+  expect(document.querySelector('img')).toBeNull()
+  await user.click(await button('Download now'))
+  await button('Restart and install')
+  await user.keyboard('{Escape}')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.getByDisplayValue('unsent')).toBeTruthy()
+  expect(update.mock.calls.map(call => call[0])).toEqual(['status', 'download'])
+})
+
+test('Android shows a verified update after a background check and only reads status when opening the notice', async () => {
+  vi.useFakeTimers()
+  delete window.vivianUpdates
+  device.getPlatform.mockReturnValue('android')
+  device.update.mockResolvedValueOnce({ ...idle, phase: 'checking' }).mockResolvedValueOnce(ready)
+  await act(async () => { render(<UpdateProvider><UpdateNotice /></UpdateProvider>) })
+  expect(screen.queryByRole('button')).toBeNull()
+  await act(() => vi.advanceTimersByTimeAsync(1500))
+  expect(screen.getByText('版本 0.3.0 已下载')).toBeTruthy()
+  await act(async () => { screen.getByRole('button', { name: '查看更新' }).click() })
+  expect(screen.getByRole('button', { name: '安装更新' })).toBeTruthy()
+  expect(device.update.mock.calls).toEqual([[{ action: 'status' }], [{ action: 'status' }]])
+})
+
+test.each(['unsupported', 'current', 'error', 'installing'] as const)('%s never displays a stale prompt', async phase => {
+  update.mockResolvedValue({ ...next, phase })
+  await act(async () => { render(<UpdateProvider><UpdateNotice /></UpdateProvider>) })
+  expect(screen.queryByRole('button')).toBeNull()
 })
 
 test('unsupported desktop still shows the installed version, without actions', async () => {
@@ -99,7 +166,6 @@ test('Android passes plugin options, supports cancellation and opens the system 
   setLocale('en')
   render(<UpdateSettings />)
   await screen.findByText('Installed 0.3.0-beta.1')
-  expect(device.registerPlugin).toHaveBeenCalledWith('VivianUpdates')
   expect(device.update).toHaveBeenCalledWith({ action: 'status' })
   await user.click(screen.getByRole('switch', { name: 'Download updates automatically' }))
   expect(device.update).toHaveBeenLastCalledWith({ action: 'automatic', enabled: true })

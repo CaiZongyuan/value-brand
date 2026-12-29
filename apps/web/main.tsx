@@ -8,10 +8,12 @@ import { PersonalMode } from './PersonalMode'
 import { Bloom } from './ui'
 import { usePreferences } from './Preferences'
 import { t } from '../../packages/ui/i18n'
+import { UpdateProvider } from '../../packages/updates/status'
 import './styles.css'
 
 const loadWorkspace = () => import('./Workspace')
 const Workspace = lazy(async () => ({ default: (await loadWorkspace()).Workspace }))
+const UpdateNotice = lazy(async () => ({ default: (await import('../../packages/updates')).UpdateNotice }))
 
 async function persist(value: Session | null) {
   if (platform === 'web') {
@@ -130,6 +132,9 @@ class Fallback extends Component<{ children: ReactNode }, { failed: boolean }> {
 }
 createRoot(document.getElementById('root')!).render(
   <Fallback>
-    <App />
+    <UpdateProvider>
+      <App />
+      {(platform === 'desktop' || platform === 'android') && <Suspense><UpdateNotice /></Suspense>}
+    </UpdateProvider>
   </Fallback>,
 )

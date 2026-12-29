@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apkName, checksum, output } from './artifacts.mjs'
 import { releaseContext, requireSigning } from './version.mjs'
+import { product } from '../../products/config.ts'
 
 const context = releaseContext()
 const tools = join(process.env.ANDROID_HOME, 'build-tools/36.0.0')
@@ -21,7 +22,7 @@ function apksigner(...args) {
 
 function sign() {
   requireSigning(['ANDROID_KEYSTORE_BASE64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD', 'ANDROID_CERT_SHA256'])
-  const dir = mkdtempSync(join(tmpdir(), 'vivian-sign-'))
+  const dir = mkdtempSync(join(tmpdir(), 'android-sign-'))
   try {
     const store = join(dir, 'release.jks')
     writeFileSync(store, Buffer.from(process.env.ANDROID_KEYSTORE_BASE64, 'base64'), { mode: 0o600 })
@@ -44,6 +45,7 @@ if (!context.test) {
   assert.equal(/^Signer #1 certificate SHA-256 digest: (\w+)$/m.exec(certs)?.[1], fingerprint, 'Unexpected signing certificate')
 }
 const badging = execFileSync(join(tools, 'aapt'), ['dump', 'badging', apk], { encoding: 'utf8' })
-assert(badging.startsWith(`package: name='com.valuebrand.app' versionCode='${context.versionCode}' versionName='${context.version}'`), 'APK package or version mismatch')
+assert(badging.startsWith(`package: name='${product.androidId}' versionCode='${context.versionCode}' versionName='${context.version}'`), 'APK package or version mismatch')
+assert(badging.includes(`application-label:'${product.name}'`), 'APK product name mismatch')
 assert.equal(/^application-debuggable/m.test(badging), context.test, 'APK variant mismatch')
 writeFileSync(apk + '.sha256', await checksum(dest, name))
