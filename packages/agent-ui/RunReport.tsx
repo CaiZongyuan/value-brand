@@ -1,12 +1,14 @@
 import { useState } from 'react'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
+import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import type { RunInsights } from '../contracts/agent'
 import { ChevronDown } from '../ui/icons'
 import { t } from '../ui/i18n'
 import { count, duration, intensity } from './format'
 import { ToolProgress } from './tools'
 import { localizeError } from '../ui/errors'
-import { Composition, Requests } from './context/Requests'
+import { Content } from './context/Content'
+import { Composition, Requests, type RoundSelection, useRoundSelection } from './context/Requests'
 
 export function runStatus(status: RunInsights['status']) {
   return {
@@ -46,18 +48,26 @@ export function RunSummary({ run }: { run: RunInsights }) {
   )
 }
 
-export default function RunReport({ run }: { run: RunInsights }) {
+export function RunUsage({ run, loading, compact, ...selection }: {
+  run: RunInsights
+  loading?: boolean
+  compact?: boolean
+} & RoundSelection) {
   const [open, setOpen] = useState(false)
+  const requests = <Requests run={run} loading={loading} {...selection} />
   return (
     <>
       <RunSummary run={run} />
-      {(!open || !run.rounds?.length) && <Composition context={run.rounds?.at(-1)?.context ?? run.context} contextWindow={run.contextWindow} />}
-      {!!run.rounds?.length && <Collapsible open={open} onOpenChange={setOpen}>
-        <CollapsibleTrigger className="vb-ctx-expand" data-ui-button="outline">
-          {t('分轮详情', 'Request details')} · {count(run.rounds.length)}<ChevronDown size={16} />
-        </CollapsibleTrigger>
-        <CollapsiblePanel><Requests run={run} /></CollapsiblePanel>
-      </Collapsible>}
+      {compact ? <>
+        {run.status !== 'running' && <p className="vb-muted">{t('这次调用未采集正文。', 'Content was not recorded for this run.')}</p>}
+        {(!open || !run.rounds?.length) && <Composition context={run.rounds?.at(-1)?.context ?? run.context} contextWindow={run.contextWindow} />}
+        {!!run.rounds?.length && <Collapsible open={open} onOpenChange={setOpen}>
+          <CollapsibleTrigger className="vb-ctx-expand" data-ui-button="outline">
+            {t('分轮详情', 'Request details')} · {count(run.rounds.length)}<ChevronDown size={16} />
+          </CollapsibleTrigger>
+          <CollapsiblePanel>{requests}</CollapsiblePanel>
+        </Collapsible>}
+      </> : requests}
       {!!run.tools.length && (
         <section>
           <h3>{t('工具步骤', 'Tool steps')}</h3>
@@ -66,4 +76,21 @@ export default function RunReport({ run }: { run: RunInsights }) {
       )}
     </>
   )
+}
+
+export default function RunReport({ run }: { run: RunInsights }) {
+  const selection = useRoundSelection(run.runId)
+  const hasContent = run.rounds?.some(round => round.thinkingText || round.thinkingWithheld || round.publicSummary ||
+    round.response?.length || round.items?.some(item => item.body != null || item.withheld))
+  if (!hasContent) return <RunUsage run={run} compact {...selection} />
+  return <Tabs className="vb-ctx vb-ctx-stack" defaultValue="content">
+    <TabsList aria-label={t('调用详情视图', 'Run views')}>
+      <TabsTab value="content">{t('内容', 'Content')}</TabsTab>
+      <TabsTab value="usage">{t('用量', 'Usage')}</TabsTab>
+    </TabsList>
+    <TabsPanel value="content"><Content run={run} {...selection} /></TabsPanel>
+    <TabsPanel value="usage">
+      <div className="vb-ctx-stack"><RunUsage run={run} {...selection} /></div>
+    </TabsPanel>
+  </Tabs>
 }

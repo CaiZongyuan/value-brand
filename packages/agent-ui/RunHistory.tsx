@@ -1,11 +1,11 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense } from 'react'
 import type { Api, Message } from '../contracts'
-import type { RunInsights } from '../contracts/agent'
 import { Button, IconButton, Modal } from '../ui/controls'
 import { ArrowLeft, ArrowRight } from '../ui/icons'
 import { getLocale, t } from '../ui/i18n'
 import { count } from './format'
 import { isQueued } from './tools'
+import { useRun } from './context/useRun'
 
 const RunReport = lazy(() => import('./RunReport'))
 
@@ -27,37 +27,11 @@ export function conversationRuns(messages: Map<string, Message>, userId: string,
 }
 
 function RunRecord({ api, message }: { api: Api; message: RunMessage }) {
-  const [record, setRecord] = useState<RunInsights | null>()
-  const [attempt, retry] = useState(0)
-  const { runId, status } = message
-  useEffect(() => {
-    let active = true
-    let timer: ReturnType<typeof setTimeout>
-    async function load() {
-      try {
-        const data = await api<RunInsights>('/api/agent/runs/' + encodeURIComponent(runId))
-        if (!active) return
-        if (data.runId !== runId) return setRecord(null)
-        setRecord(data)
-        if (data.status === 'running') timer = setTimeout(poll, 2000)
-      } catch {
-        if (active) setRecord(null)
-      }
-    }
-    function poll() {
-      if (document.hidden) timer = setTimeout(poll, 2000)
-      else void load()
-    }
-    void load()
-    return () => {
-      active = false
-      clearTimeout(timer)
-    }
-  }, [api, runId, status, attempt])
+  const { detail: record, reload } = useRun(api, message)
   if (record === null) return (
     <div className="vb-agent-pair">
       <p role="alert" className="vb-error">{t('暂时无法查看这次调用', 'Run details unavailable')}</p>
-      <Button onClick={() => { setRecord(undefined); retry(attempt + 1) }}>{t('重试', 'Retry')}</Button>
+      <Button onClick={reload}>{t('重试', 'Retry')}</Button>
     </div>
   )
   const loading = <p role="status">{t('正在读取调用记录…', 'Loading run…')}</p>
@@ -71,7 +45,7 @@ export function RunHistory({ api, runs, selected, select }: Props) {
   if (!message) return null
   const date = new Date(message.createdAt)
   return (
-    <Modal title={t('调用详情', 'Run details')} onClose={() => select()}>
+    <Modal wide title={t('调用详情', 'Run details')} onClose={() => select()}>
       <div className="vb-agent-panel">
         <div className="vb-agent-pair vb-run-nav">
           <IconButton aria-label={t('较早一次', 'Previous run')} disabled={index === 0}
