@@ -1,0 +1,37 @@
+.vb-personal-entry { color: var(--accent); padding-inline: var(--s2); flex-shrink: 0 }
+.vb-connection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s1);
+  padding-block: var(--s1);
+  overflow: auto;
+  max-height: 30%;
+  flex: none;
+}
+.vb-connection button { min-height: var(--hit); padding: var(--s1) var(--s2); text-decoration: underline }
+.vb-direct { height: 100%; display: flex; flex-direction: column; min-width: 0 }
+.vb-direct .vb-topbar { border-bottom: 1px solid var(--line) }
+.vb-direct .vb-topbar > button:first-child { padding-inline: var(--s2) }
+.vb-direct-setup { flex: 1; min-height: 0; overflow: auto }
+.vb-direct-setup form {
+  grid-template-columns: minmax(0, 1fr);
+  width: min(100%, 496px);
+  margin-inline: auto;
+  padding: var(--gutter) var(--gutter) calc(var(--s8) + env(safe-area-inset-bottom));
+}
+.vb-direct-setup h1 { font: 500 32px/1.3 var(--serif); margin-bottom: var(--s2) }
+.vb-direct-setup [data-slot='field'] { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2) }
+.vb-direct-setup [data-slot='field-label'] { font-weight: 500 }
+.vb-direct-setup .vb-segments [data-slot='radio'] { text-align: center; line-height: 1.4 }
+.vb-direct-consent { overflow-wrap: anywhere; color: var(--muted) }
+.vb-direct-consent bdi { color: var(--fg) }
+.vb-direct .vb-chat { flex: 1 }
+.vb-direct-summary { text-align: center; margin-bottom: var(--s6); font-size: var(--text-sm); color: var(--muted) }
+.vb-direct-summary h2 { color: var(--fg); font-weight: 500 }
+.vb-direct-model { padding-inline: var(--s2); text-overflow: ellipsis; white-space: nowrap; overflow: hidden }
+.vb-direct .vb-dock .vb-error { margin-bottom: var(--s2) }
+@media (max-width: 480px) {
+  .vb-direct .vb-topbar { gap: 0 }
+}

@@ -4,6 +4,7 @@ import { defaultServerUrl, platform, readSession, saveSession } from '../mobile/
 import { createClient, serverUrl, type ServerInfo, type Session } from '../../packages/client-runtime'
 import type { User } from '../../packages/contracts'
 import { Login } from './Login'
+import { PersonalMode } from './PersonalMode'
 import { Bloom } from './ui'
 import { usePreferences } from './Preferences'
 import { t } from '../../packages/ui/i18n'
@@ -21,6 +22,7 @@ async function persist(value: Session | null) {
 function App() {
   usePreferences()
   const [restoring, setRestoring] = useState(true)
+  const [personal, setPersonal] = useState(false)
   const [data, setData] = useState<{ session: Session; info: ServerInfo }>()
   const [origin, setOrigin] = useState(
     localStorage.getItem('vb-server') ||
@@ -35,12 +37,13 @@ function App() {
         const s: Session = JSON.parse(raw)
         void loadWorkspace().catch(() => {})
         const target = serverUrl(s.server)
-        const info = await createClient(target).api<ServerInfo>('/api/server-info')
+        const signal = AbortSignal.timeout(6500)
+        const info = await createClient(target).api<ServerInfo>('/api/server-info', { signal })
         if (info.id !== s.serverId || info.version !== 1) {
           await persist(null)
           return
         }
-        const user = await createClient(target, s.token).api<User>('/api/me')
+        const user = await createClient(target, s.token).api<User>('/api/me', { signal })
         if (user.id === s.user.id) setData({ session: { ...s, user }, info })
       } catch {
         /* The login view can reconnect when the server returns. */
@@ -56,6 +59,18 @@ function App() {
         <Bloom />
       </main>
     )
+  if (personal) {
+    const owner = data ? [data.session.server, data.info.id, data.session.user.id] : ['guest']
+    const scope = 'vb.personal:' + JSON.stringify(owner)
+    return (
+      <PersonalMode
+        key={scope}
+        scope={scope}
+        instance={data?.session.server ?? origin}
+        onExit={() => setPersonal(false)}
+      />
+    )
+  }
   if (data)
     return (
       <Suspense
@@ -67,6 +82,7 @@ function App() {
       >
         <Workspace
           {...data}
+          onPersonal={() => setPersonal(true)}
           signOut={() => {
             setData(undefined)
             void persist(null)
@@ -77,6 +93,10 @@ function App() {
   return (
     <Login
       initial={origin}
+      onPersonal={(address) => {
+        setOrigin(address)
+        setPersonal(true)
+      }}
       onLogin={async (session, info) => {
         await persist(session)
         localStorage.setItem('vb-server', session.server)

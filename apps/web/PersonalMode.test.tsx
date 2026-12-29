@@ -1,0 +1,251 @@
+// @vitest-environment jsdom
+import { webcrypto } from 'node:crypto'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { createAgent } from '@ui-sdk/react/agent'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { setLocale } from '../../packages/ui/i18n'
+import * as runtime from '../../packages/client-runtime'
+import { PersonalMode } from './PersonalMode'
+import { usePreferences } from './Preferences'
+import { Workspace } from './Workspace'
+
+Object.assign(globalThis, { __UI_SDK_STRICT__: true })
+HTMLElement.prototype.showPopover = () => {}
+HTMLElement.prototype.hidePopover = () => {}
+Element.prototype.getAnimations = () => []
+Element.prototype.scrollIntoView = () => {}
+Element.prototype.checkVisibility = () => true
+document.elementFromPoint = () => null
+document.elementsFromPoint = () => []
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+document.head.append(Object.assign(document.createElement('style'), {
+  textContent: '[popover] { display: block !important }',
+}))
+
+const base = 'https://provider.test/v1'
+const instance = 'https://instance.test'
+const token = 'mock-provider-key'
+const onExit = vi.fn()
+let approve = false
+const agent = createAgent({ allow: step => !step.confirm || approve })
+const fetchMock = vi.fn<typeof fetch>()
+const answer = (content: string) => Response.json({ choices: [{ message: { content } }] })
+
+function delayedReply() {
+  let resolve!: (response: Response) => void
+  const promise = new Promise<Response>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+function Page({ scope }: { scope: string }) {
+  usePreferences()
+  return <PersonalMode key={scope} scope={scope} instance={instance} onExit={onExit} />
+}
+
+beforeEach(() => {
+  vi.stubGlobal('crypto', webcrypto)
+  vi.stubGlobal('fetch', fetchMock)
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }))
+})
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  fetchMock.mockReset()
+  onExit.mockReset()
+  setLocale('zh-CN')
+  localStorage.clear()
+  sessionStorage.clear()
+  approve = false
+})
+
+test('settings stay reachable during a stalled workspace load and reconnect restarts live notifications', async () => {
+  const session: runtime.Session = {
+    server: instance, serverId: 'instance', token: 'test-only',
+    user: { id: 'alice', name: 'Alice', email: 'alice@example.test', role: 'user' },
+  }
+  const info = { id: 'instance', name: 'Test', version: 1, community: false, development: false, model: null, realtime: null }
+  fetchMock.mockReturnValue(new Promise(() => {}))
+  const disconnect = vi.fn()
+  const follow = vi.spyOn(runtime, 'follow').mockImplementation((api, session, info, change, status) => {
+    status('sync')
+    return disconnect
+  })
+  const onPersonal = vi.fn()
+  render(<Workspace session={session} info={info} signOut={vi.fn()} onPersonal={onPersonal} />)
+  screen.getByText(/实时通知未连接/)
+  fireEvent.click(screen.getByText('重试连接'))
+  expect(follow).toHaveBeenCalledTimes(2)
+  expect(disconnect).toHaveBeenCalledOnce()
+  act(() => follow.mock.calls[1][4]('offline'))
+  screen.getByText(/群聊和同步暂不可用/)
+  fireEvent.click(screen.getAllByRole('button', { name: '我的' })[0])
+  const open = await agent.act({ steps: [{ ref: '个人模式', action: 'press' }] })
+  expect(open.ok, open.error?.message).toBe(true)
+  expect(onPersonal).toHaveBeenCalledOnce()
+})
+
+function fill(label: string, value: string) {
+  fireEvent.input(screen.getByLabelText(label), { target: { value } })
+}
+async function start(key = token, url = base) {
+  fill('接口地址', url)
+  fill('模型名称', 'test-model')
+  fill('API 密钥', key)
+  fireEvent.click(screen.getByText('确认开启个人模式'))
+  return screen.findByLabelText('输入个人消息')
+}
+
+test('agent needs confirmation to activate, send and delete, and the instance never receives personal content', async () => {
+  localStorage.setItem('vb:instance:user:main:draft', 'private server draft')
+  sessionStorage.setItem('vb-session', 'private session token')
+  const user = userEvent.setup()
+  render(<Page scope="alice" />)
+  const entries = agent.snapshot().filter(entry => !entry.offPage && !['more', 'closed'].includes(entry.component))
+  for (const entry of entries) expect(entry.label, entry.component).toBeTruthy()
+  expect(entries.map(entry => entry.label)).toEqual(expect.arrayContaining([
+    '返回实例', '重试实例连接', '模型供应商', '接口地址', '模型名称', 'API 密钥', '确认开启个人模式', '外观与语言',
+  ]))
+  expect(screen.getByText('确认开启个人模式')).toHaveProperty('disabled', true)
+  const configure = await agent.act({ steps: [
+    { ref: '模型供应商', action: 'setValue', args: ['Anthropic'] },
+    { ref: '模型供应商', action: 'setValue', args: ['OpenAI 兼容'] },
+    { ref: '接口地址', action: 'setValue', args: [base] },
+    { ref: '模型名称', action: 'setValue', args: ['test-model'] },
+    { ref: 'API 密钥', action: 'setValue', args: [token] },
+  ] })
+  expect(configure.ok, configure.error?.message).toBe(true)
+  expect(JSON.stringify(agent.snapshot())).not.toContain(token)
+  const press = (ref: string) => agent.act({ steps: [{ ref, action: 'press' }] })
+  expect((await press('确认开启个人模式')).ok).toBe(false)
+  approve = true
+  expect((await press('确认开启个人模式')).ok).toBe(true)
+  await screen.findByLabelText('输入个人消息')
+  expect((await agent.act({ steps: [{ ref: '输入个人消息', action: 'setValue', args: ['hello'] }] })).ok).toBe(true)
+  approve = false
+  expect((await press('发送消息')).ok).toBe(false)
+  expect(fetchMock).not.toHaveBeenCalled()
+  approve = true
+  fetchMock.mockResolvedValueOnce(answer('world'))
+  expect((await press('发送消息')).ok).toBe(true)
+  await screen.findByText('world')
+  const [target, init] = fetchMock.mock.calls[0]
+  expect(target).toBe(base + '/chat/completions')
+  expect(init).toMatchObject({ credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', cache: 'no-store' })
+  expect(JSON.parse(String(init?.body)).messages).toEqual([{ role: 'user', content: 'hello' }])
+  expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer ' + token)
+  expect(JSON.stringify([localStorage, sessionStorage])).not.toContain(token)
+  fetchMock.mockResolvedValueOnce(Response.json({ version: 1, id: 'server' }))
+  expect((await press('重试实例连接')).ok).toBe(true)
+  await screen.findByText(/实例已可用/)
+  expect(fetchMock.mock.calls[1][0]).toBe(instance + '/api/server-info')
+  expect(new Headers(fetchMock.mock.calls[1][1]?.headers).has('Authorization')).toBe(false)
+  expect(fetchMock.mock.calls[1][1]?.body).toBeUndefined()
+  expect((await press('模型设置')).ok).toBe(true)
+  expect(screen.getByLabelText('API 密钥')).toHaveProperty('value', '')
+  const remove = screen.getByText('删除配置')
+  await user.click(remove)
+  await user.click(await screen.findByText('取消'))
+  await waitFor(() => expect(document.activeElement).toBe(remove))
+  expect(onExit).not.toHaveBeenCalled()
+  approve = false
+  const erase = () => agent.act({ steps: [{ ref: '删除配置', action: 'press', args: ['确认清除'] }] })
+  expect((await erase()).ok).toBe(false)
+  expect(localStorage.getItem('alice')).toBeTruthy()
+  approve = true
+  const erased = await erase()
+  expect(erased.ok, erased.error?.message).toBe(true)
+  expect(onExit).toHaveBeenCalledOnce()
+  expect(Object.keys(localStorage)).toEqual(['vb:instance:user:main:draft'])
+})
+
+test('IME, cancellation, a late response, rate limits and retry preserve a single turn and the current draft', async () => {
+  const deferred = delayedReply()
+  fetchMock.mockReturnValueOnce(deferred.promise).mockResolvedValueOnce(new Response(token, { status: 429 }))
+    .mockResolvedValueOnce(answer('completed'))
+  render(<Page scope="alice" />)
+  const input = await start()
+  expect(document.activeElement).toBe(input)
+  fill('输入个人消息', '你好')
+  fireEvent.compositionStart(input)
+  fireEvent.keyDown(input, { key: 'Enter' })
+  fireEvent.compositionEnd(input)
+  fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })
+  expect(fetchMock).not.toHaveBeenCalled()
+  fireEvent.keyDown(input, { key: 'Enter' })
+  fill('输入个人消息', 'draft')
+  fireEvent.click(await screen.findByLabelText('停止回复'))
+  expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true)
+  fireEvent.click(screen.getByText('重试消息'))
+  await screen.findByText(/达到调用上限/)
+  expect(document.body.textContent).not.toContain(token)
+  fireEvent.click(screen.getByText('重试消息'))
+  await screen.findByText('completed')
+  await act(async () => deferred.resolve(answer('late')))
+  expect(screen.queryByText('late')).toBeNull()
+  expect(screen.getAllByText('你好')).toHaveLength(1)
+  expect(new Set(fetchMock.mock.calls.map(([, init]) => init?.body)).size).toBe(1)
+  act(() => setLocale('en'))
+  expect(screen.getByLabelText('Personal message')).toHaveProperty('value', 'draft')
+  act(() => window.dispatchEvent(new Event('value-brand-back', { cancelable: true })))
+  expect(onExit).toHaveBeenCalledOnce()
+})
+
+test('only the same profile, credential and destination restore history, and exit invalidates pending replies', async () => {
+  fetchMock.mockResolvedValueOnce(answer('private reply'))
+  const page = render(<Page scope="alice" />)
+  await start()
+  fill('输入个人消息', 'my question')
+  fireEvent.click(screen.getByLabelText('发送消息'))
+  await screen.findByText('private reply')
+  page.rerender(<Page scope="bob" />)
+  await start()
+  expect(screen.queryByText('private reply')).toBeNull()
+  page.rerender(<Page scope="alice" />)
+  await start('another-credential')
+  expect(screen.queryByText('private reply')).toBeNull()
+  fireEvent.click(screen.getByLabelText('模型设置'))
+  await start(token, 'https://other.test')
+  expect(screen.queryByText('private reply')).toBeNull()
+  fireEvent.click(screen.getByLabelText('模型设置'))
+  await start()
+  expect(screen.getByText('private reply')).toBeTruthy()
+  expect(fetchMock).toHaveBeenCalledOnce()
+  const pending = delayedReply()
+  fetchMock.mockReturnValueOnce(pending.promise)
+  fill('输入个人消息', 'new question')
+  fireEvent.click(screen.getByLabelText('发送消息'))
+  page.unmount()
+  expect(fetchMock.mock.calls[1][1]?.signal?.aborted).toBe(true)
+  await act(async () => pending.resolve(answer('discard this')))
+  expect(JSON.stringify(localStorage)).not.toContain('discard this')
+})
+
+test('an invalid destination clears the key and a provider outage can be retried without persistent storage', async () => {
+  render(<Page scope="guest" />)
+  fill('API 密钥', token)
+  fill('接口地址', instance + '/api')
+  expect(screen.getByLabelText('API 密钥')).toHaveProperty('value', '')
+  expect(screen.getByText('确认开启个人模式')).toHaveProperty('disabled', true)
+  screen.getByText(/请使用独立的 HTTPS/)
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('storage full') })
+  fetchMock.mockRejectedValueOnce(new Error(token)).mockResolvedValueOnce(answer('echo ' + token))
+  await start()
+  screen.getByText(/无法保存到本机/)
+  fill('输入个人消息', 'hello ' + token)
+  expect(screen.getByLabelText('发送消息')).toHaveProperty('disabled', true)
+  fill('输入个人消息', 'hello')
+  fireEvent.click(screen.getByLabelText('发送消息'))
+  await screen.findByText(/无法连接自选模型/)
+  expect(document.body.textContent).not.toContain(token)
+  fireEvent.click(screen.getByText('重试消息'))
+  await screen.findByText('echo •••')
+  expect(localStorage.length).toBe(0)
+  fireEvent.click(screen.getByText('返回实例'))
+  expect(onExit).toHaveBeenCalledOnce()
+})

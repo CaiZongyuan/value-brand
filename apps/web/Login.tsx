@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Button, IconButton, Input } from '../../packages/ui/controls'
 import { ArrowRight, Eye, EyeOff, Server, ChevronDown, Check, LoaderCircle } from '../../packages/ui/icons'
 import { t } from '../../packages/ui/i18n'
-import { createClient, serverUrl, type ServerInfo, type Session } from '../../packages/client-runtime'
+import { createClient, HttpError, serverUrl, type ServerInfo, type Session } from '../../packages/client-runtime'
 import { jsonPost, type User } from '../../packages/contracts'
 import { Bloom, errorMessage } from './ui'
 import { Preferences } from './Preferences'
@@ -10,9 +10,11 @@ import { Preferences } from './Preferences'
 export function Login({
   initial,
   onLogin,
+  onPersonal,
 }: {
   initial: string
   onLogin: (session: Session, server: ServerInfo) => Promise<void>
+  onPersonal: (address: string) => void
 }) {
   const [server, setServer] = useState(initial)
   const [info, setInfo] = useState<ServerInfo>()
@@ -77,6 +79,10 @@ export function Login({
       )
       await onLogin({ server: target, serverId: info.id, token, user }, info)
     } catch (ex) {
+      if (ex instanceof HttpError && ex.status === 0) {
+        setInfo(undefined)
+        expand(true)
+      }
       setError(errorMessage(ex))
     } finally {
       setBusy(false)
@@ -187,6 +193,7 @@ export function Login({
               {error && (
                 <p className="vb-error" role="alert">
                   {error}
+                  {!info && t(' 实例未连接，群聊和同步暂不可用。', ' Server disconnected. Groups and sync are unavailable.')}
                 </p>
               )}
             </div>
@@ -194,6 +201,9 @@ export function Login({
           <Button type="submit" variant="primary" className="vb-login-submit" disabled={busy || checking}>
             {action}
             {busy || checking ? <LoaderCircle className="vb-spin" /> : <ArrowRight />}
+          </Button>
+          <Button className="vb-login-submit" disabled={busy} onClick={() => onPersonal(server.trim())}>
+            {t('个人模式', 'Personal mode')}
           </Button>
           {info?.development && (
             <div className="vb-fill">

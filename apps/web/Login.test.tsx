@@ -9,6 +9,15 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
 })
+test('personal mode remains available while the shared server is offline', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')))
+  const onPersonal = vi.fn()
+  render(<Login initial="https://instance.test" onLogin={vi.fn()} onPersonal={onPersonal} />)
+  await screen.findByText(/群聊和同步暂不可用/)
+  expect((await agent.act({ steps: [{ ref: '个人模式', action: 'press' }] })).ok).toBe(true)
+  expect(onPersonal).toHaveBeenCalledWith('https://instance.test')
+})
+
 test('a developer can select a fixture or type credentials and sign into the displayed instance', async () => {
   const fetchMock = vi
     .fn()
@@ -16,7 +25,7 @@ test('a developer can select a fixture or type credentials and sign into the dis
     .mockResolvedValueOnce(Response.json({ user: { id: 'u' }, token: 'test-only' }))
   vi.stubGlobal('fetch', fetchMock)
   const onLogin = vi.fn()
-  render(<Login initial="http://localhost:4310" onLogin={onLogin} />)
+  render(<Login initial="http://localhost:4310" onLogin={onLogin} onPersonal={vi.fn()} />)
   await screen.findByText('用户一')
   const labels = agent.snapshot().map((entry) => entry.label)
   expect(labels).toContain('邮箱')

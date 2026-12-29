@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Bell,
@@ -77,17 +77,19 @@ export function Workspace({
   session,
   info,
   signOut,
+  onPersonal,
 }: {
   session: Session
   info: ServerInfo
   signOut: () => void
+  onPersonal: () => void
 }) {
   const titles = pageNames()
   const statusText = {
     online: t('已连接', 'Connected'),
     connecting: t('正在连接', 'Connecting…'),
-    sync: t('周期同步', 'Syncing periodically'),
-    offline: t('离线，等待重连', 'Offline · Reconnecting…'),
+    sync: t('实时通知未连接，消息改为定期同步。', 'Live notifications disconnected. Messages sync periodically.'),
+    offline: t('实例连接中断，群聊和同步暂不可用。', 'Server disconnected. Groups and sync are unavailable.'),
   }
   const [user, setUser] = useState(session.user)
   const [rooms, setRooms] = useState<Conversation[]>([])
@@ -111,16 +113,20 @@ export function Workspace({
   const [note, setNote] = useState('')
   const [revision, bump] = useState(0)
   const [status, setStatus] = useState<Connection>('connecting')
+  const [connectionAttempt, reconnect] = useState(0)
   const [invites, setInvites] = useState(0)
   const [ready, setReady] = useState(false)
   const [accountError, setError] = useState('')
   const [roomError, setRoomError] = useState('')
   const error = roomError || accountError
   const [creating, setCreating] = useState(false)
-  const expire = useRef(signOut)
-  expire.current = signOut
+  const expire = useRef<(() => void) | null>(signOut)
+  useLayoutEffect(() => {
+    expire.current = signOut
+    return () => { expire.current = null }
+  }, [signOut])
   const client = useMemo(
-    () => createClient(session.server, session.token, () => expire.current(), session.user.id),
+    () => createClient(session.server, session.token, () => expire.current?.(), session.user.id),
     [session],
   )
   const { api } = client
@@ -173,7 +179,7 @@ export function Workspace({
     const timeout = setTimeout(() => setNote(''), 3500)
     return () => clearTimeout(timeout)
   }, [note])
-  useEffect(() => follow(api, session, info, syncChanges, setStatus), [api, session, info, syncChanges])
+  useEffect(() => follow(api, session, info, syncChanges, setStatus), [api, session, info, syncChanges, connectionAttempt])
   useEffect(() => onNotification(openRoom), [openRoom])
   const previousUnread = useRef(new Map<string, number>())
   useEffect(() => {
@@ -542,6 +548,9 @@ export function Workspace({
                 )}
                 {page === 'me' && (
                   <>
+                    <Button className="vb-personal-entry" variant="ghost" onClick={onPersonal}>
+                      {t('个人模式', 'Personal mode')}
+                    </Button>
                     <Preferences />
                     <IconButton aria-label={label.leave} onClick={() => openPanel('leave')}>
                       <LogOut />
@@ -549,16 +558,20 @@ export function Workspace({
                   </>
                 )}
               </header>
-              {error ? (
-                <button className="vb-warning" onClick={refresh}>
-                  {error} · {t('点击重试', 'Retry')}
-                </button>
-              ) : (
-                status === 'offline' && (
-                  <div className="vb-warning" role="status">
-                    {statusText.offline}
-                  </div>
-                )
+              {(error || status === 'offline' || status === 'sync') && (
+                <div className="vb-warning vb-connection" role="status">
+                  <span>{status === 'offline' ? statusText.offline : error || statusText.sync}</span>
+                  <Button variant="ghost" onClick={() => {
+                    refresh()
+                    setStatus('connecting')
+                    reconnect(value => value + 1)
+                  }}>
+                    {t('重试连接', 'Reconnect')}
+                  </Button>
+                  {page !== 'me' && status !== 'sync' && (
+                    <Button variant="ghost" onClick={onPersonal}>{t('个人模式', 'Personal mode')}</Button>
+                  )}
+                </div>
               )}
               <main className="vb-view" id="main" tabIndex={-1}>
                 {!ready || (!current && !error) ? (
