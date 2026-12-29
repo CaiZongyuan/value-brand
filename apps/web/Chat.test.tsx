@@ -5,6 +5,9 @@ import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { createClient, HttpError } from '../../packages/client-runtime'
 import { AgentControlsProvider, AgentControlsSettings } from '../../packages/agent-ui'
+import { CompanionProvider } from '../../packages/companion'
+import { avatars } from '../../packages/companion/avatars'
+import { DeviceProvider } from '../../packages/device-client'
 import { fixture } from '../../packages/messaging/tests/fixture'
 import type { Conversation, Draft, ViewProps } from '../../packages/contracts'
 import type { AgentPreferences, AgentSettings, ConversationRun, RunInsights } from '../../packages/contracts/agent'
@@ -45,6 +48,7 @@ afterEach(() => {
   f.db.close()
   localStorage.clear()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   setLocale('zh-CN')
   approved = false
   touch = false
@@ -75,9 +79,14 @@ function open(room: Conversation) {
   const props = { view, room, server: 'local', instanceId: 'instance', client: createClient('local'), openGroup: vi.fn() }
   function workspace(next: Conversation, instanceId: string, me = false) {
     const current = { ...view }
+    const storageKey = [props.server, instanceId, view.user.id].join(':')
     return (
-      <AgentControlsProvider view={current} storageKey={[props.server, instanceId, view.user.id].join(':')}>
-        {me ? <AgentControlsSettings /> : <Chat {...props} view={current} room={next} instanceId={instanceId} />}
+      <AgentControlsProvider view={current} storageKey={storageKey}>
+        <DeviceProvider key={storageKey} view={current} storageKey={storageKey} signal={0}>
+          <CompanionProvider storageKey={storageKey + ':companion'}>
+            {me ? <AgentControlsSettings /> : <Chat {...props} view={current} room={next} instanceId={instanceId} />}
+          </CompanionProvider>
+        </DeviceProvider>
       </AgentControlsProvider>
     )
   }
@@ -86,7 +95,7 @@ function open(room: Conversation) {
     view.revision++
     page.rerender(workspace(next, instanceId, me))
   }
-  return { ...page, show, view, drafts, receipt, files, read, user: userEvent.setup({ pointerEventsCheck: 0 }) }
+  return { ...page, show, view, drafts, receipt, files, read, openGroup: props.openGroup, user: userEvent.setup({ pointerEventsCheck: 0 }) }
 }
 
 async function group() {
@@ -100,14 +109,18 @@ const button = (name: string) => screen.getByRole('button', { name })
 
 test('欢迎页提供具名控件，语言切换保留草稿，代理发送须经确认', async () => {
   const { show, drafts } = open(await f.create({ kind: 'main' }))
-  await screen.findByText('旅行灵感')
+  await screen.findByText('规划京都三日游')
   const controls = agent.snapshot().filter(item => !item.offPage && !['more', 'closed'].includes(item.component))
   for (const entry of controls) expect(entry.label, entry.component).toBeTruthy()
-  expect(controls.map(entry => entry.label)).toEqual(expect.arrayContaining(['输入消息', '添加附件', '发起群聊', '专属顾问', '发送']))
+  expect(controls.map(entry => entry.label)).toEqual(expect.arrayContaining([
+    '输入消息', '添加到对话', '添加附件', '执行位置', '发送', '周末去哪看展？', '规划京都三日游', '每周推荐新展',
+  ]))
   expect((await agent.act({ steps: [{ ref: '输入消息', action: 'setValue', args: ['京都'] }] })).ok).toBe(true)
   setLocale('en')
   show()
   expect(screen.getByLabelText('Message')).toHaveProperty('value', '京都')
+  expect(button('Run on').textContent).toBe('Server')
+  expect(button('Add to conversation').getAttribute('aria-expanded')).toBe('false')
   const press = () => agent.act({ steps: [{ ref: 'Send', action: 'press' }] })
   expect((await press()).ok).toBe(false)
   expect(drafts).toHaveLength(0)
@@ -115,6 +128,102 @@ test('欢迎页提供具名控件，语言切换保留草稿，代理发送须�
   expect((await press()).ok).toBe(true)
   await screen.findByText('Delivered')
   expect(drafts[0].text).toBe('京都')
+})
+
+test('按本地时段问候，空态宠物随输入响应，发送后输入区只保留操作', async () => {
+  const hour = vi.spyOn(Date.prototype, 'getHours').mockReturnValue(12)
+  localStorage.setItem('local:instance:alice:companion', JSON.stringify({ enabled: true, shape: avatars[0].shape }))
+  const { view, show, user, container } = open(await f.create({ kind: 'main' }))
+  const heading = await screen.findByRole('heading', { name: '中午好，alice' })
+  expect(heading.querySelector<HTMLElement>('.companion')?.style.width).toBe('92px')
+  hour.mockReturnValue(23)
+  view.profile.nickname = '小夏'
+  show()
+  expect(heading.textContent).toBe('夜深了，小夏')
+  await user.type(field(), '你好')
+  expect(heading.querySelector('.companion')?.getAttribute('data-activity')).toBe('listening')
+  await user.keyboard('{Enter}')
+  await screen.findByText('已送达')
+  expect(container.querySelector('.vb-dock .companion')).toBeNull()
+})
+
+test('快捷短句填入草稿并聚焦，键盘可开合菜单、选附件和发起群聊', async () => {
+  const { user, drafts, openGroup, container } = open(await f.create({ kind: 'main' }))
+  await user.click(await screen.findByRole('button', { name: '规划京都三日游' }))
+  const input = field()
+  expect(document.activeElement).toBe(input)
+  expect(input.value).toContain('京都')
+  const picker = vi.spyOn(container.querySelector<HTMLInputElement>('input[type=file]')!, 'click')
+  const trigger = button('添加到对话')
+  await user.tab()
+  expect(document.activeElement).toBe(trigger)
+  await user.keyboard('{ArrowDown}')
+  const attach = await screen.findByRole('menuitem', { name: '添加附件' })
+  expect(document.activeElement).toBe(attach)
+  await user.keyboard('{ArrowDown}{ArrowUp}{Enter}')
+  expect(picker).toHaveBeenCalledTimes(1)
+  await waitFor(() => expect(document.activeElement).toBe(trigger))
+  await user.keyboard('{Enter}{Escape}')
+  await waitFor(() => expect(document.activeElement).toBe(trigger))
+  expect(screen.queryByRole('menu')).toBeNull()
+  await user.keyboard(' {ArrowDown}{Enter}')
+  expect(openGroup).toHaveBeenCalledOnce()
+  expect(drafts).toHaveLength(0)
+  expect(field().value).toContain('京都')
+})
+
+test('代理可从加号菜单联系顾问，关闭社群后只保留通用操作', async () => {
+  f.app.get('/api/community', c => c.json({ member: { advisor: null } }))
+  const { view, user, show, openGroup, container } = open(await f.create({ kind: 'main' }))
+  const picker = vi.spyOn(container.querySelector<HTMLInputElement>('input[type=file]')!, 'click')
+  const select = (item: string) => agent.act({ steps: [{ ref: '添加到对话', action: 'press', args: [item] }] })
+  const upload = await select('添加附件')
+  expect(upload.ok, upload.error?.message).toBe(true)
+  expect(picker).toHaveBeenCalledOnce()
+  const result = await select('专属顾问')
+  expect(result.ok, result.error?.message).toBe(true)
+  await screen.findByRole('dialog', { name: '专属顾问' })
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  view.community = false
+  touch = true
+  show()
+  await user.pointer({ target: button('添加到对话'), keys: '[TouchA]' })
+  expect(screen.getAllByRole('menuitem')).toHaveLength(2)
+  expect(screen.queryByText('专属顾问')).toBeNull()
+  const start = await select('发起群聊')
+  expect(start.ok, start.error?.message).toBe(true)
+  expect(openGroup).toHaveBeenCalledOnce()
+})
+
+test('对话选择的设备名始终可见，切换话题各自独立，真人和群聊保留直接附件入口', async () => {
+  f.app.get('/api/devices', c => c.json([{ id: 'mac', name: '书房电脑', platform: 'desktop', online: true }]))
+  const main = await f.create({ kind: 'main' })
+  const topic = await f.create({ kind: 'topic', title: '读书' })
+  const { user, show, drafts } = open(main)
+  expect(button('执行位置').textContent).toBe('服务器')
+  const result = await agent.act({ steps: [{ ref: '执行位置', action: 'press' }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  expect(screen.getByRole('dialog').closest('form')).toBeNull()
+  await user.click(await screen.findByRole('radio', { name: /书房电脑/ }))
+  await user.click(button('应用到后续消息'))
+  expect(button('执行位置').textContent).toBe('书房电脑')
+  show(topic)
+  expect(button('执行位置').textContent).toBe('服务器')
+  show(main)
+  expect(button('执行位置').textContent).toBe('书房电脑')
+  await user.type(field(), '读取资料{Enter}')
+  await screen.findByRole('button', { name: '重试发送' })
+  const stored = localStorage.getItem(['vb', 'local', 'instance', 'alice', main.id, 'draft'].join(':'))
+  expect(JSON.parse(stored!).execution).toEqual({ deviceId: 'mac', allowHandoff: false })
+  for (const room of [await f.create({ kind: 'direct', peerId: 'bob' }), await group()]) {
+    show(room)
+    expect(screen.queryByRole('button', { name: '执行位置' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '添加到对话' })).toBeNull()
+    expect(button('添加附件')).toBeDefined()
+  }
+  expect(button('提及成员')).toBeDefined()
+  expect(drafts).toHaveLength(0)
 })
 
 test('选词回车和 Shift+Enter 均不发送，手机回车换行，快捷键提交一次', async () => {
@@ -177,7 +286,7 @@ test('同名助手按点选 ID 与回复合并，丢失回执后原样重试只�
   await user.keyboard('哪一场有票？{Enter}')
   await screen.findByRole('button', { name: '重试发送' })
   show(await f.create({ kind: 'main' }))
-  await screen.findByText('周末看展')
+  await screen.findByText('周末去哪看展？')
   show()
   await screen.findByText('三点后', { selector: '.vb-md p' })
   await user.click(button('重试发送'))
@@ -215,6 +324,55 @@ test('粘贴名字保持纯文本，主动选择后可移除，离群成员与�
   expect(button('发送')).toHaveProperty('disabled', false)
 })
 
+test('多次选择附件累计六件，拒绝空文件和超过 8 MiB 的文件，移除后可再加', async () => {
+  const { user, files, container, view } = open(await f.create({ kind: 'main' }))
+  files.mockImplementation(async file => ({ id: file.name, name: file.name, size: file.size, mime: file.type }))
+  const picker = container.querySelector<HTMLInputElement>('input[type=file]')!
+  const max = 8 * 1024 * 1024
+  await user.upload(picker, [new File([], '空.txt'), new File([new Uint8Array(max + 1)], '过大.pdf')])
+  expect(files).not.toHaveBeenCalled()
+  expect(view.toast).toHaveBeenCalledWith(expect.stringContaining('8 MiB'))
+  await user.upload(picker, new File([new Uint8Array(max)], '刚好.pdf'))
+  await screen.findByRole('button', { name: '移除附件 刚好.pdf' })
+  await user.upload(picker, Array.from({ length: 6 }, (_, index) => new File(['a'], index + '.txt')))
+  await screen.findByRole('button', { name: '移除附件 4.txt' })
+  expect(files).toHaveBeenCalledTimes(6)
+  expect(view.toast).toHaveBeenLastCalledWith(expect.stringContaining('6'))
+  await user.click(button('添加到对话'))
+  expect(screen.getByRole('menuitem', { name: '添加附件' }).getAttribute('aria-disabled')).toBe('true')
+  await user.keyboard('{Escape}')
+  const rejected = vi.mocked(view.toast).mock.calls.length
+  await user.click(field())
+  fireEvent.paste(field(), { clipboardData: { files: [new File(['b'], '多余.txt')], types: ['Files'], getData: () => '' } })
+  expect(files).toHaveBeenCalledTimes(6)
+  expect(view.toast).toHaveBeenCalledTimes(rejected + 1)
+  await user.click(button('移除附件 4.txt'))
+  await user.upload(picker, new File(['b'], '补充.txt'))
+  await screen.findByRole('button', { name: '移除附件 补充.txt' })
+  expect(files).toHaveBeenCalledTimes(7)
+})
+
+test('旧草稿超限时所有附件可见，回车无法误发，移除超额附件后可继续', async () => {
+  const room = await f.create({ kind: 'topic', title: '读书' })
+  const key = ['vb', 'local', 'instance', 'alice', room.id, 'draft'].join(':')
+  const attachments = Array.from({ length: 7 }, (_, id) => ({ id: String(id), name: id + '.txt', size: 1, mime: 'text/plain' }))
+  attachments[1].size = 8 * 1024 * 1024 + 1
+  localStorage.setItem(key, JSON.stringify({ text: '旧稿', attachments }))
+  const { user, drafts } = open(room)
+  expect(screen.getAllByRole('button', { name: /^移除附件/ })).toHaveLength(7)
+  expect(screen.getByText(/最多 6 个附件/)).toBeDefined()
+  expect(button('发送')).toHaveProperty('disabled', true)
+  await user.type(field(), '{Enter}')
+  expect(drafts).toHaveLength(0)
+  await user.click(button('移除附件 0.txt'))
+  expect(screen.getByRole('alert').textContent).toContain('8 MiB')
+  expect(button('发送')).toHaveProperty('disabled', true)
+  await user.click(button('移除附件 1.txt'))
+  expect(button('发送')).toHaveProperty('disabled', false)
+  expect(field().value).toBe('旧稿')
+  expect(JSON.parse(localStorage.getItem(key)!).attachments).toEqual(attachments.slice(2))
+})
+
 test('发送未确认时换房，文字、附件和回执分别归属各自的实例与房间', async () => {
   const room = await f.create({ kind: 'main' })
   const other = await f.create({ kind: 'topic', title: '读书' })
@@ -223,7 +381,7 @@ test('发送未确认时换房，文字、附件和回执分别归属各自的�
   const gate = new Promise<void>(resolve => { acknowledge = resolve })
   receipt.mockImplementationOnce(() => gate)
   files.mockRejectedValueOnce(new HttpError('未连线', 0))
-  await screen.findByText('周末看展')
+  await screen.findByText('周末去哪看展？')
   await user.upload(container.querySelector<HTMLInputElement>('input[type=file]')!, new File(['a'], '资料.txt'))
   await user.click(await screen.findByRole('button', { name: '重试上传' }))
   await screen.findByRole('button', { name: '移除附件 资料.txt' })
@@ -332,7 +490,7 @@ test('普通账号连按七次版本解锁，切换身份与实例隔离，键�
   const { get } = agentRoutes()
   const room = await f.create({ kind: 'main' })
   const { user, view, show } = open(room)
-  await screen.findByText('周末看展')
+  await screen.findByText('周末去哪看展？')
   show(room, 'instance', true)
   const version = screen.getByRole('button', { name: /^版本 / })
   for (let i = 0; i < 6; i++) await user.click(version)
@@ -353,7 +511,7 @@ test('普通账号连按七次版本解锁，切换身份与实例隔离，键�
   await user.keyboard(' ')
   expect(toggle().getAttribute('aria-checked')).toBe('false')
   show()
-  await screen.findByText('周末看展')
+  await screen.findByText('周末去哪看展？')
   expect(screen.queryByRole('button', { name: '模型与用量' })).toBeNull()
   show(room, 'instance', true)
   expect(toggle().getAttribute('aria-checked')).toBe('false')
@@ -369,7 +527,7 @@ test('管理员可直接启用，代理只能选择分配的模型和匹配强�
   expect(toggle.ok, toggle.error?.message).toBe(true)
   await screen.findByText('Swift · 关闭')
   show()
-  await screen.findByText('周末看展')
+  await screen.findByText('周末去哪看展？')
   await user.type(field(), '草稿')
   const modelButton = button('模型与用量')
   await user.click(modelButton)
@@ -609,9 +767,11 @@ test('上次调用只按需读取，历史切换隔离迟到结果，估算、�
   }
   localStorage.setItem('local:instance:alice:agent-controls', 'on')
   const { user, show } = open(room)
-  const latest = await screen.findByRole('button', { name: '上次调用' })
-  expect(inspect).not.toHaveBeenCalled()
+  await screen.findByText('消息三')
+  const latest = button('添加到对话')
   await user.click(latest)
+  expect(inspect).not.toHaveBeenCalled()
+  await user.click(await screen.findByRole('menuitem', { name: '上次调用' }))
   await screen.findByText('已核对资料')
   expect(inspect.mock.calls).toEqual([[f.calls[2].id]])
   expect(screen.getByText('1,530')).toBeTruthy()
@@ -673,8 +833,8 @@ test('代理按需查询上次调用，错配的响应隐藏，重试后只显�
   inspect.mockResolvedValueOnce({ ...report(id), status: 'failed', errorCode: 'model_denied', summary: '访问被拒绝' })
   localStorage.setItem('local:instance:alice:agent-controls', 'on')
   open(room)
-  await screen.findByRole('button', { name: '上次调用' })
-  const result = await agent.act({ steps: [{ ref: '上次调用', action: 'press' }] })
+  await screen.findByText('你好')
+  const result = await agent.act({ steps: [{ ref: '添加到对话', action: 'press', args: ['上次调用'] }] })
   expect(result.ok, result.error?.message).toBe(true)
   await screen.findByText('暂时无法查看这次调用')
   expect(screen.queryByText('其他账号的记录')).toBeNull()

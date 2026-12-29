@@ -1,22 +1,26 @@
 import { useLayoutEffect, useRef, useState, type RefObject, type ReactNode } from 'react'
-import { FileInput, FileInputDropzone, FileInputTrigger } from '@ui-sdk/react/file-input'
+import { createFileInputController, FileInput, FileInputDropzone, FileInputTrigger, formatFileSize } from '@ui-sdk/react/file-input'
+import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@ui-sdk/react/menu'
 import {
   createTriggerMenuController, TriggerMenu, TriggerMenuContent, TriggerMenuEmpty,
   TriggerMenuInput, TriggerMenuItem, TriggerMenuList, TriggerMenuStatus, type TriggerMenuDataItem,
 } from '@ui-sdk/react/trigger-menu'
 import type { Conversation, Message, ViewProps } from '../../packages/contracts'
-import { AgentBar, isQueued } from '../../packages/agent-ui'
+import { AgentBar } from '../../packages/agent-ui'
 import { Companion } from '../../packages/companion'
-import { ExecutionNote } from '../../packages/device-client'
+import { Destination, ExecutionNote } from '../../packages/device-client'
 import { Button, IconButton, Textarea } from '../../packages/ui/controls'
 import {
-  ArrowUp, AtSign, CalendarDays, Compass, FileText, HandHeart, LoaderCircle,
-  MapPin, Paperclip, RefreshCcw, Reply, Square, UserRoundPlus, X,
+  ArrowUp, ArrowUpRight, AtSign, CalendarDays, Clock3, Compass, FileText, HandHeart, LoaderCircle,
+  MapPin, Paperclip, Plus, RefreshCcw, Reply, Square, UserRoundPlus, X,
 } from '../../packages/ui/icons'
 import { getLocale, t } from '../../packages/ui/i18n'
 import { Bloom } from './ui'
 import type { useChatDraft } from './ChatDraft'
 import { chatError, excerpt } from './ChatMessage'
+
+const maxFiles = 6
+const maxSize = 8 * 1024 * 1024
 
 type Props = {
   draft: ReturnType<typeof useChatDraft>
@@ -28,6 +32,7 @@ type Props = {
   working?: Message
   controlling: boolean
   welcome: boolean
+  hideCompanion?: boolean
   personal: boolean
   loaded: boolean
   openGroup: () => void
@@ -40,23 +45,25 @@ type Props = {
 
 function greeting(name: string) {
   const hour = new Date().getHours()
-  const hello = hour < 12 ? t('早上好', 'Good morning')
-    : hour < 18 ? t('下午好', 'Good afternoon') : t('晚上好', 'Good evening')
-  return hello + t('，', ', ') + name
+  if (hour < 5 || hour >= 23) return t('夜深了，', 'Good to see you, ') + name
+  if (hour < 11) return t('早上好，', 'Good morning, ') + name
+  if (hour < 14) return t('中午好，', 'Hello, ') + name
+  if (hour < 18) return t('下午好，', 'Good afternoon, ') + name
+  return t('晚上好，', 'Good evening, ') + name
 }
 
 function Prompts({ choose, hidden }: { choose: (value: string) => void; hidden: boolean }) {
   const prompts = [
     {
-      Icon: MapPin, label: t('周末看展', 'Find an exhibit'),
+      Icon: MapPin, label: t('周末去哪看展？', 'Find a weekend exhibit'),
       text: t('周末想和两位朋友一起看展，帮我看看有什么活动。', 'Find an exhibition for me and two friends this weekend.'),
     },
     {
-      Icon: Compass, label: t('旅行灵感', 'Plan a trip'),
+      Icon: Compass, label: t('规划京都三日游', 'Plan three days in Kyoto'),
       text: t('帮我规划一次三天的京都旅行，每天只安排一两个地方。', 'Plan three days in Kyoto with just one or two stops each day.'),
     },
     {
-      Icon: CalendarDays, label: t('持续关注', 'Set a reminder'),
+      Icon: CalendarDays, label: t('每周推荐新展', 'Track new exhibits weekly'),
       text: t('请每周一上午 9 点帮我关注新的艺术活动。', 'Look for new art events every Monday at 9 AM and let me know.'),
     },
   ]
@@ -64,15 +71,55 @@ function Prompts({ choose, hidden }: { choose: (value: string) => void; hidden: 
     <div className="vb-prompts" inert={hidden}>
       {prompts.map(({ Icon, label, text }) => (
         <Button key={label} data-ui-round="" onClick={() => choose(text)}>
-          <Icon size={16} />{label}
+          <Icon size={18} />{label}<ArrowUpRight size={16} />
         </Button>
       ))}
     </div>
   )
 }
 
+function ComposerMenu({ attach, disabled, count, openGroup, openHandoff, onLastRun }: {
+  attach: () => void
+  disabled: boolean
+  count: number
+  openGroup: () => void
+  openHandoff?: () => void
+  onLastRun?: () => void
+}) {
+  const label = t('添加到对话', 'Add to conversation')
+  const addLabel = t('添加附件', 'Attach files')
+  return (
+    <Menu>
+      <MenuTrigger className="vb-compose-plus" data-ui-button="ghost" data-ui-icon="" data-ui-round=""
+        aria-label={label} title={label}>
+        <Plus trigger="none" />
+      </MenuTrigger>
+      <MenuContent className="vb-compose-menu" side="top" align="start" sideOffset={8} collisionPadding={12}>
+        <MenuItem value="attach" label={addLabel} aria-label={addLabel} onSelect={attach} disabled={disabled}>
+          <Paperclip />
+          <span>{addLabel} <small>{count} / {maxFiles} · {t('每件最多 8 MiB', '8 MiB per file')}</small></span>
+        </MenuItem>
+        <MenuItem value="group" onSelect={openGroup}>
+          <UserRoundPlus />{t('发起群聊', 'Start group chat')}
+        </MenuItem>
+        {openHandoff && (
+          <MenuItem value="advisor" onSelect={openHandoff}>
+            <HandHeart />{t('专属顾问', 'Advisor')}
+          </MenuItem>
+        )}
+        {onLastRun && <>
+          <MenuSeparator />
+          <MenuItem value="last-run" onSelect={onLastRun}>
+            <Clock3 />{t('上次调用', 'Last run')}
+          </MenuItem>
+        </>}
+      </MenuContent>
+    </Menu>
+  )
+}
+
 export function ChatComposer({
-  draft, view, room, names, input, replyTarget, working, controlling, welcome, personal,
+  draft, view, room, names, input, replyTarget, working, controlling, welcome, hideCompanion, personal,
   loaded, openGroup, openHandoff, onLastRun, conversationBar, stop, send,
 }: Props) {
   const { state, edit, upload, dismissUpload } = draft
@@ -80,15 +127,16 @@ export function ChatComposer({
   const composing = useRef(false)
   const context = useRef<HTMLDivElement>(null)
   const [menu] = useState(() => createTriggerMenuController())
+  const [picker] = useState(createFileInputController)
   const group = room.kind === 'group'
   const invalidMention = mentions.some(id => !names.has(id))
   const missingReply = !!replyTo && !replyTarget
   const hasContent = !!text.trim() || !!attachments.length
-  const activity = working
-    ? !working.text || isQueued(working) || working.toolSteps?.some(step => step.status === 'running')
-      ? 'thinking' : 'speaking'
-    : pending ? 'thinking' : hasContent ? 'listening' : 'idle'
-  const canSend = hasContent && !pending && !uploading && !uploadError && !invalidMention && !missingReply
+  const busy = !!pending || !!uploading || !!uploadError
+  const activity = pending || uploading ? 'thinking' : hasContent ? 'listening' : 'idle'
+  const remaining = maxFiles - attachments.length
+  const badFile = attachments.find(file => !Number.isSafeInteger(file.size) || file.size < 1 || file.size > maxSize)
+  const canSend = hasContent && !busy && !invalidMention && !missingReply && remaining >= 0 && !badFile
   const retry = !!clientMessageId && !pending
   useLayoutEffect(() => {
     if (context.current) context.current.scrollTop = context.current.scrollHeight
@@ -131,7 +179,7 @@ export function ChatComposer({
     <>
       {welcome && (
         <h1 className="vb-welcome">
-          <Companion state={activity} fallback={<Bloom />} size={64} />
+          {hideCompanion ? <Bloom /> : <Companion state={activity} fallback={<Bloom />} size={92} />}
           <span>{room.kind === 'topic' ? room.title : greeting(view.profile.nickname || view.user.name)}</span>
         </h1>
       )}
@@ -158,18 +206,30 @@ export function ChatComposer({
           if (!event.repeat) event.currentTarget.requestSubmit()
         }}
       >
+        {personal && (
+          <div className="vb-compose-tools">
+            <AgentBar />
+            {conversationBar}
+          </div>
+        )}
         <FileInput
+          controller={picker}
+          aria-label={addLabel}
           multiple
           value={[]}
-          disabled={pending || !!uploading || !!uploadError}
-          maxFiles={64 - attachments.length}
+          disabled={busy}
+          maxFiles={Math.max(0, remaining)}
           minSize={1}
-          maxSize={8 * 1024 * 1024}
+          maxSize={maxSize}
+          announcement={({ added, rejected }) => t(
+            '已选 ' + count(added.length) + ' 个附件，跳过 ' + count(rejected.length) + ' 个。',
+            count(added.length) + ' selected, ' + count(rejected.length) + ' skipped.',
+          )}
           onValueChange={files => void upload(files)}
-          onReject={() => view.toast(t('最多 64 个附件，每个文件需非空且不超过 8 MiB。', 'Attach up to 64 files, each between 1 byte and 8 MiB.'))}
+          onReject={() => view.toast(t('最多 6 个附件，每个文件需非空且不超过 8 MiB。', 'Attach up to 6 files, each between 1 byte and 8 MiB.'))}
         >
           <FileInputDropzone className="vb-compose-box" pasteTarget={() => input.current}>
-            {conversationBar}
+            {!personal && conversationBar}
             {personal && <ExecutionNote room={room.id} retry={!!clientMessageId} target={state.execution} />}
             <div className="vb-compose-context" ref={context}>
               {replyTo && (
@@ -196,14 +256,22 @@ export function ChatComposer({
                     )
                   })}
                   {attachments.map(file => (
-                    <Button key={file.id} variant="ghost" disabled={pending}
+                    <Button key={file.id} variant="ghost" disabled={pending} title={file.name}
                       aria-label={t('移除附件 ', 'Remove attachment ') + file.name}
                       onClick={() => change({ attachments: attachments.filter(other => file.id !== other.id) })}>
-                      <FileText size={16} /><span>{file.name}</span><X size={16} />
+                      <FileText size={16} /><span>{file.name}</span>
+                      {file.size > 0 && <small>{formatFileSize(file.size, getLocale())}</small>}
+                      <X size={16} />
                     </Button>
                   ))}
                 </div>
               )}
+              {remaining < 0 && <div className="vb-compose-note" role="alert">
+                {t('每条消息最多 6 个附件，请移除多出的附件。', 'Remove extra attachments to send up to 6 files.')}
+              </div>}
+              {badFile && <div className="vb-compose-note" role="alert">
+                {badFile.name} · {t('请移除空文件或超过 8 MiB 的附件。', 'Remove empty files or files over 8 MiB.')}
+              </div>}
               {uploading && <div className="vb-compose-note" role="status">{t('正在上传 ', 'Uploading ')}{uploading}</div>}
               {uploadError && (
                 <div className="vb-compose-note" role="alert">
@@ -239,30 +307,24 @@ export function ChatComposer({
                   </TriggerMenuList>
                 </TriggerMenuContent>
               </TriggerMenu>
-            ) : personal ? (
-              <div className="vb-draft-row">
-                {!welcome && <Companion state={activity} fallback={null} />}
-                {field}
-              </div>
             ) : field}
             <div className="vb-composer-actions">
-              <FileInputTrigger aria-label={addLabel} title={addLabel} data-ui-button="ghost" data-ui-icon="">
-                {uploading ? <LoaderCircle className="vb-spin" /> : <Paperclip />}
-              </FileInputTrigger>
+              {personal ? (
+                <>
+                  <ComposerMenu attach={() => picker.open()} disabled={busy || remaining <= 0} count={attachments.length}
+                    openGroup={openGroup} openHandoff={view.community ? openHandoff : undefined} onLastRun={onLastRun} />
+                  <Destination room={room.id} />
+                </>
+              ) : (
+                <FileInputTrigger aria-label={addLabel} title={addLabel} data-ui-button="ghost" data-ui-icon="">
+                  {uploading ? <LoaderCircle className="vb-spin" /> : <Paperclip />}
+                </FileInputTrigger>
+              )}
               {group && (
                 <IconButton aria-label={t('提及成员', 'Mention someone')} disabled={pending}
                   onMouseDown={event => event.preventDefault()} onClick={() => { void chooseMember() }}>
                   <AtSign />
                 </IconButton>
-              )}
-              {personal && (
-                <IconButton aria-label={t('发起群聊', 'Start group chat')} onClick={openGroup}><UserRoundPlus /></IconButton>
-              )}
-              {personal && <AgentBar onLastRun={onLastRun} />}
-              {personal && view.community && (
-                <Button className="vb-consult" variant="ghost" aria-label={t('专属顾问', 'Advisor')} onClick={openHandoff}>
-                  <HandHeart size={18} /><span>{t('专属顾问', 'Advisor')}</span>
-                </Button>
               )}
               {working && !hasContent && !pending ? (
                 <IconButton className="vb-submit" variant="primary" data-ui-round="" disabled={controlling}

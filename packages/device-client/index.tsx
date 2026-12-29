@@ -1,4 +1,5 @@
 import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
 import { Radio, RadioGroup } from '@ui-sdk/react/radio'
 import type { DeviceAdapters } from '../device-ui'
@@ -13,7 +14,7 @@ import type {
 import { platform } from '../../apps/mobile/bridge'
 import { Button, IconButton, Input, Modal } from '../ui/controls'
 import { t } from '../ui/i18n'
-import { Check, ChevronRight, LoaderCircle, Monitor, RefreshCw, Server, Smartphone } from '../ui/icons'
+import { Check, ChevronDown, ChevronRight, LoaderCircle, Monitor, RefreshCw, Server, Smartphone } from '../ui/icons'
 import { createDeviceHost, type HostState, type HostStatus } from './host'
 import './device.css'
 
@@ -442,21 +443,28 @@ export function Destination({ room }: { room: string }) {
   const [open, setOpen] = useState(false)
   if (!device) return null
   const choice = device.choices.get(room)
-  const label = choice?.label ?? t('服务器', 'Server')
+  const label = choice && choice.target.deviceId === device.state.device?.id
+    ? device.name
+    : choice?.label ?? t('服务器', 'Server')
   return (
     <>
       <Button
         className="vb-destination"
         variant="ghost"
         aria-label={t('执行位置', 'Run on')}
+        aria-description={label}
+        aria-haspopup="dialog"
+        aria-expanded={open}
         title={label}
+        data-ui-round=""
         data-local={!!choice || undefined}
         onClick={() => setOpen(true)}
       >
-        {choice ? <Monitor /> : <Server />}
+        {choice ? <Monitor size={18} /> : <Server size={18} />}
         <span>{label}</span>
+        <ChevronDown size={16} trigger="none" />
       </Button>
-      {open && <Picker device={device} room={room} close={() => setOpen(false)} />}
+      {open && createPortal(<Picker device={device} room={room} close={() => setOpen(false)} />, document.body)}
     </>
   )
 }
