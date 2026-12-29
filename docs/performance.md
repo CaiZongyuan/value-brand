@@ -1,5 +1,11 @@
 # Vivian performance measurements
 
+## Per-request content
+
+At `4815d3c` on Windows x64, the production build loads 208,697 gzip bytes of initial scripts and CSS. The 42 chunks total 633,688 gzip bytes. Chat requests only the optional thinking text when enabled. Opening the inspector fetches the selected reply’s request and response bodies. The server keeps live text in memory and writes completed text once per model request.
+
+An Android emulator running Pi on the device completed a two-request clock query with GLM-5.3-Flash at low effort. The chat and inspector displayed identical text. The APK started in 787 ms on the PHK110 and 1,538 ms on the emulator in one cold start each, measured with `am start -W`.
+
 ## Conversation activity and context
 
 Measured on 2026-12-29 at `c5bd3a2` with Node 24.18 on Windows x64. The production build contains 208,697 gzip bytes of initial scripts and CSS and 629,838 gzip bytes across 42 chunks. The activity timeline and context inspector load on demand. The desktop worker is 113.86 kB gzip.

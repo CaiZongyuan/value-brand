@@ -37,6 +37,7 @@ M2 以 06ebaa1 为产品基线。先固定模型与网关接口，再并行推�
 
 | 阶段 | 进度 | 集成提交与证据 |
 | --- | --- | --- |
+| M3 逐轮正文 | 集成通过 | `4815d3c`，基线 `4863c11`。两个客户端工作树和服务端集成，452 项 Vitest 和 70 步 Hono CLI 流程通过。GLM 实测群数查询、历史输入、实时思考和原始应用指令。Android 模拟器核对本机工具和聊天与 Context 的正文一致性，真机和模拟器覆盖安装 beta.3 并连线。Electron 320px 验证逐轮切换和正文搜索。旧服务端记录核对 Pi 存档与计量请求，验证不匹配时跳过。 |
 | M3 对话与上下文 | 集成通过 | `c5bd3a2`，基线 `220a23d`。五个工作树合入。437 项 Vitest、Hono CLI 核心 24 步、模型与上下文 26 步、设备 20 步通过。覆盖退群重入、跨账号、迟到结果、设置冲突及旧记录。Electron 320px 验证折叠、独立隐藏、/context 和定位。Android WebView 验证中英文、深浅色、GLM 本机工具、重设与恢复历史。真机和模拟器均覆盖安装 beta.2 并连线。iOS 已同步 Web 资源，待 Mac 编译及实机验收。[实测记录](performance.md) |
 | 客户端发行 | 演练通过 | `3b80421`，五个构建目标和 16 项摘要校验通过。[GitHub Actions](https://github.com/CaiZongyuan/value-brand/actions/runs/52384830837)。正式签名、原地更新和真实发行待验证 |
 | M3 | 设备运行通过 | `5bb5705`。Android WebView、Windows Utility Process、真实 GLM、同账号文件委派、隐私确认与服务端接管。[详细验收](m3-plan.md) · [发版说明](release.md) |
