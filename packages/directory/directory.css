@@ -86,6 +86,22 @@
 .dir-filter[data-pressed] { color: var(--accent); background: var(--peach); font-weight: 600; }
 .dir-tools > .dir-filter { border: 1px solid var(--line); }
 .dir-tools > .dir-filter[data-pressed] { border-color: var(--accent); }
+.dir-root[data-mode='messages'] .dir-tabs {
+  background: var(--wash);
+  padding: var(--s1);
+  border: 0;
+  gap: var(--s1);
+  border-radius: var(--r-lg);
+}
+.dir-root[data-mode='messages'] .dir-tabs [data-slot='tabs-tab'] {
+  flex: 1;
+  padding-inline: var(--s1);
+  border: 0;
+  border-radius: var(--r-md);
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.dir-root[data-mode='messages'] .dir-tabs [data-selected] { background: var(--panel); box-shadow: var(--shadow) }
+.dir-root[data-mode='messages'] [data-slot='tabs-panel'] { animation: vb-enter var(--fast) var(--ease) }
 
 .dir-search {
   position: relative;
@@ -165,6 +181,15 @@
 .dir-summary strong { font-weight: 500; }
 .dir-link[data-unread] .dir-summary strong { font-weight: 650; }
 .dir-link[data-unread] .dir-summary > span { color: var(--fg); }
+.dir-link[data-unread] time { color: var(--accent) }
+.dir-link + .dir-link { position: relative }
+.dir-link + .dir-link::before {
+  content: '';
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: var(--s16) var(--s3);
+  border-top: 1px solid var(--line);
+}
 .dir-action { color: var(--accent); }
 .dir-root .dir-empty { display: grid; justify-items: center; gap: var(--s4); padding-block: var(--s8); text-align: center; }
 .dir-error {

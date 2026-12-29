@@ -63,7 +63,7 @@ function Portrait({ avatar }: { avatar: Avatar }) {
   />
 }
 
-export function CompanionSettings({ reduced }: { reduced?: boolean }) {
+export function CompanionSettings({ reduced, preview = true }: { reduced?: boolean; preview?: boolean }) {
   useLocale()
   const preference = useContext(CompanionContext)
   if (!preference) return null
@@ -82,7 +82,7 @@ export function CompanionSettings({ reduced }: { reduced?: boolean }) {
       </label>
       {enabled && (
         <div className="companion-picker">
-          <Companion state="idle" size={64} reduced={reduced} fallback={null} />
+          {preview && <Companion state="idle" size={64} reduced={reduced} fallback={null} />}
           <RadioGroup<Avatar['shape']>
             aria-label={t('宠物形象', 'Pet appearance')}
             className="vb-segments"
@@ -120,7 +120,7 @@ class PlayerBoundary extends Component<{ fallback: ReactNode; children: ReactNod
   render() { return this.state.failed ? this.props.fallback : this.props.children }
 }
 
-function useCanvasSize(size: number) {
+function useCanvasSize(size: number, plush: boolean) {
   const [density, setDensity] = useState(() => globalThis.devicePixelRatio || 1)
   useEffect(() => {
     const resolution = window.matchMedia?.('(resolution: ' + density + 'dppx)')
@@ -129,13 +129,14 @@ function useCanvasSize(size: number) {
     return () => resolution?.removeEventListener?.('change', resize)
   }, [density])
 
-  // Bloub measures the canvas bounds. Fit the still to the same 192-pixel budget before loading it.
-  return Math.max(1, Math.min(size, Math.floor(192 / Math.max(1, density))))
+  // High-density screens need a larger buffer to keep the full-size plush portrait legible.
+  const pixels = plush && size >= 92 ? 256 : 192
+  return Math.max(1, Math.min(size, Math.floor(pixels / Math.max(1, density))))
 }
 
 function VisiblePet({ avatar, state, size, reduced }: { avatar: Avatar; state: Activity; size: number; reduced: boolean }) {
   const target = useRef<HTMLSpanElement>(null)
-  const side = useCanvasSize(size)
+  const side = useCanvasSize(size, avatar === bonbon)
   const [mode, setMode] = useState<'static' | 'active' | 'paused'>('static')
   useEffect(() => {
     if (reduced || !window.matchMedia || !window.IntersectionObserver || !window.ResizeObserver) {

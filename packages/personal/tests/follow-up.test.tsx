@@ -8,7 +8,7 @@ import { setLocale } from '../../ui/i18n'
 import { followUps } from '../follow-up/items.ts'
 import { stamp } from '../labels.tsx'
 import { Store } from '../store.ts'
-import type { Dashboard, Execution, PendingCard, Plan, Ref, Source } from '../types.ts'
+import type { Attention, Dashboard, Execution, PendingCard, Plan, Ref, Source } from '../types.ts'
 import PersonalView from '../view.tsx'
 import { admin, alice, host } from './host.ts'
 
@@ -130,7 +130,7 @@ test('keyboard and agent review a topic request from Tasks without a write, then
   expect(screen.queryByText('其他账号')).toBeNull()
   expect(screen.getByText('有效至 ' + stamp(card.expires, 'Asia/Shanghai'))).toBeTruthy()
   await user.click(button('查看「艺术展」的原对话'))
-  expect(view.openRoom).toHaveBeenCalledWith(source.roomId)
+  expect(view.openRoom).toHaveBeenCalledWith(source.roomId, source.messageId)
   const trigger = button(/^查看「艺术展」 · 待确认/)
   trigger.focus()
   await user.keyboard(' ')
@@ -161,6 +161,22 @@ test('keyboard and agent review a topic request from Tasks without a write, then
   await user.keyboard('{Escape}')
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   expect(screen.queryByText('艺术展')).toBeNull()
+})
+
+test('the private header counts only actionable items and schedules a missing receipt check', async () => {
+  store.put(alice.id, 'card', card)
+  store.put(alice.id, 'card', { ...card, id: 'sending', state: 'writing', updated: now - 30_000 })
+  store.put(alice.id, 'card', { ...card, id: 'old', expires: now })
+  store.put(admin.id, 'card', { ...card, id: 'other' })
+  store.put(alice.id, 'plan', task)
+  store.put(alice.id, 'run', run)
+  const before = h.events.length
+  const read = () => view.api<Attention>('/api/personal/attention')
+  expect(await read()).toEqual({ decisions: 1, issues: 1, running: 0, deadlines: 0, nextChange: now + 30_000 })
+  vi.mocked(Date.now).mockReturnValue(now + 30_000)
+  expect(await read()).toMatchObject({ decisions: 2, device: 'unknown' })
+  expect(h.events).toHaveLength(before)
+  expect(writes).toEqual([])
 })
 
 test('one task surfaces an earlier failed delivery and retries that exact result without rerunning', async () => {

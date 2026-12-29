@@ -433,7 +433,9 @@ test('calendar card uses room filter, approved event and expiry, native receipt 
   await waitFor(async () => expect((await dashboard()).cards[0].state).toBe('done'))
   expect(view.writeCalendar).toHaveBeenCalledTimes(1)
   expect(view.writeCalendar).toHaveBeenCalledWith(expect.objectContaining({ title: '周末展览', expires: card.expires }))
+  expect(await screen.findByText('周末展览 · 已写入手机日历')).toBeTruthy()
   await act(async () => room.rerender(<PendingCards {...view} roomId="other" />))
+  expect(screen.queryByText('周末展览 · 已写入手机日历')).toBeNull()
   expect(screen.queryByText('写入本机日历')).toBeNull()
 })
 

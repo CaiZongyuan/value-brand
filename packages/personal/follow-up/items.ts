@@ -20,7 +20,7 @@ export function deliveryIssue(plan: Plan, run: Execution, now: number) {
     && plan.status !== 'cancelled' && plan.status !== 'expired' && (plan.deadline === undefined || plan.deadline > now)
 }
 
-export function followUps(data: Dashboard, now: number) {
+export function followUps(data: Pick<Dashboard, 'notifications' | 'cards' | 'plans' | 'runs'>, now: number) {
   const { zone } = data.notifications
   const today = localAt(now, zone).slice(0, 10)
   // Advance the calendar date before resolving midnight in the notification time zone.

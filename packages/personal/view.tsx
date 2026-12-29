@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Capacitor } from '@capacitor/core'
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { jsonPost, type ViewProps } from '../contracts/index.ts'
 import { Button, Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from '../ui/controls'
 import { getLocale, t } from '../ui/i18n'
-import { ArrowUpRight, Bell, BookOpen, CalendarDays, CalendarPlus, Check, Clock3, ListChecks, ListPlus, PencilLine, Plus, RefreshCw, Smartphone, X } from '../ui/icons'
+import { ArrowUpRight, Bell, BookOpen, CalendarDays, CalendarPlus, Check, CheckCheck, Clock3, ListChecks, ListPlus, MapPin, PencilLine, Plus, RefreshCw, Smartphone, X } from '../ui/icons'
 import { deliveryIssue, followUps, needsDecision } from './follow-up/items.ts'
 import { FollowUpList, sourceName, type Selection } from './follow-up/list.tsx'
 import { Confirm, EditorForm, ProfileForm, refOf, type Action, type Editor, type Send } from './forms.tsx'
@@ -17,16 +17,16 @@ const actions = { memory: BookOpen, plan: ListPlus, calendar: CalendarPlus, skil
 const quick = Object.keys(actions) as (keyof typeof actions)[]
 const uniqueId = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')
 
-function usePersonal<T>(props: ViewProps, path: string, refreshOnReturn = false) {
+export function usePersonal<T>(props: ViewProps, path: string, refreshOnReturn = false) {
   const [snapshot, setSnapshot] = useState<{ api: ViewProps['api']; data: T }>()
   const [error, setError] = useState('')
   const [reload, setReload] = useState(0)
   const { api, revision } = props
   const result = snapshot?.api === api ? snapshot.data : undefined
-  const retry = () => {
+  const retry = useCallback(() => {
     setError('')
     setReload(n => n + 1)
-  }
+  }, [])
   const last = useRef<{ payload: string; requestId: string } | null>(null)
   useEffect(() => {
     if (!refreshOnReturn) return
@@ -77,7 +77,7 @@ function SourceLink({ item, view }: { item: Entry; view: ViewProps }) {
   const { source } = item
   return <div className="personal-source">
     <span>{t('来源', 'Source')} · {sourceName(source)} · {stamp(source.at)}</span>
-    {source.messageId && <Button variant="ghost" onClick={() => view.openRoom(source.roomId)}>
+    {source.messageId && <Button variant="ghost" onClick={() => view.openRoom(source.roomId, source.messageId)}>
       {t('查看对话', 'View chat')}<ArrowUpRight size={16} />
     </Button>}
   </div>
@@ -169,16 +169,32 @@ function Approval({ card, view, send, edit, data }: {
   const decision = card.kind === 'goal' ? (card.previous ? t('确认修改', 'Approve changes') : t('接受目标', 'Accept goal')) : undefined
   const name = editorNames()[card.kind]
   const title = name.charAt(0).toUpperCase() + name.slice(1)
-  return <article className="personal-card" data-pending={openCard(card)}>
+  const [submitting, setSubmitting] = useState(false)
+  async function decide(action: 'approve' | 'reject') {
+    if (submitting) return
+    setSubmitting(true)
+    const success = action === 'reject' ? t('已拒绝', 'Declined') : card.kind === 'calendar'
+      ? t('已确认，等待手机写入', 'Approved. Add it on your phone.') : t('已确认', 'Approved')
+    try {
+      await send({ action, target }, success)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+  return <article className="personal-card" data-pending={openCard(card)} data-state={card.state}>
     <div className="personal-row personal-between">
       <h3>{title} · {statusName(card.state)}</h3>
       {edit && card.kind === 'calendar' && ['pending', 'waiting'].includes(card.state) &&
-        <Button variant="ghost" onClick={() => edit({ type: 'calendar', item: card })}><PencilLine size={16} />{t('修改日程', 'Edit event')}</Button>}
+        <Button variant="ghost" disabled={submitting} onClick={() => edit({ type: 'calendar', item: card })}><PencilLine size={16} />{t('修改日程', 'Edit event')}</Button>}
     </div>
     {card.kind === 'calendar' && <>
-      <strong>{card.event.title}</strong>
-      <p>{t('Vivian 本机日历', 'Local Vivian calendar')} · {deviceZone()}<br />{stamp(card.event.start)} – {stamp(card.event.end)}</p>
-      {card.event.location && <p>{t('地点', 'Location')} · {card.event.location}</p>}
+      <div className="personal-event">
+        <strong>{card.event.title}</strong>
+        <p><CalendarDays size={16} />{new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium', timeStyle: 'short' })
+          .formatRange(new Date(card.event.start), new Date(card.event.end))}</p>
+        {card.event.location && <p><MapPin size={16} />{card.event.location}</p>}
+        <p><Smartphone size={16} />{t('Vivian 本机日历', 'Local Vivian calendar')} · {deviceZone()}</p>
+      </div>
       {card.receipt && <p>{t('回执', 'Receipt')} · {receiptLabel(card.receipt)}</p>}
       <CalendarDevice {...{ card, view, send }} />
     </>}
@@ -203,12 +219,12 @@ function Approval({ card, view, send, edit, data }: {
     </>}
     {card.state === 'pending' && <>
       <p>{t('请于 ' + stamp(card.expires) + ' 前决定', 'Decide by ' + stamp(card.expires))}</p>
-      <div className="personal-row">
-        <Button variant="primary" data-agent-confirm={decision ?? t('同意' + name, 'Approve ' + name)}
-          onClick={() => send({ action: 'approve', target }, card.kind === 'calendar' ? t('已确认，等待手机写入', 'Approved. Add it on your phone.') : t('已确认', 'Approved'))}>
+      <div className="personal-row personal-decision" aria-busy={submitting}>
+        <Button variant="primary" disabled={submitting} data-agent-confirm={decision ?? t('同意' + name, 'Approve ' + name)}
+          onClick={() => decide('approve')}>
           <Check size={16} />{decision ?? (card.kind === 'calendar' ? t('确认日程', 'Approve event') : t('确认保存', 'Approve and save'))}
         </Button>
-        <Button data-agent-confirm={t('拒绝此请求', 'Decline this request')} onClick={() => send({ action: 'reject', target }, t('已拒绝', 'Declined'))}>
+        <Button disabled={submitting} data-agent-confirm={t('拒绝此请求', 'Decline this request')} onClick={() => decide('reject')}>
           {t('拒绝', 'Decline')}
         </Button>
       </div>
@@ -216,7 +232,7 @@ function Approval({ card, view, send, edit, data }: {
   </article>
 }
 
-function LoadError({ error, retry, room }: { error: string; retry: () => void; room?: boolean }) {
+export function LoadError({ error, retry, room }: { error: string; retry: () => void; room?: boolean }) {
   return <div className="personal-row personal-error">
     <p role="alert">{feedback(error)}</p>
     <Button onClick={retry}><RefreshCw size={16} />{room ? t('重试加载确认卡', 'Retry approvals') : t('重新加载', 'Reload')}</Button>
@@ -225,10 +241,22 @@ function LoadError({ error, retry, room }: { error: string; retry: () => void; r
 
 function RoomCards({ view, roomId }: { view: ViewProps; roomId: string }) {
   const { result, send, error, retry } = usePersonal<PendingCard[]>(view, '/api/personal/pending?roomId=' + encodeURIComponent(roomId))
-  if (!result?.length && !error) return null
+  const [receipt, setReceipt] = useState<{ id: string; title: string }>()
+  const submit: Send = async (command, success, options) => {
+    const ref = await send(command, success, options)
+    if (ref && ((command.action === 'receipt' && command.receipt) || (command.action === 'verify' && command.written))) {
+      const card = result?.find(item => item.id === ref.id)
+      if (card?.kind === 'calendar') setReceipt({ id: card.id, title: card.event.title })
+    }
+    return ref
+  }
+  if (!result?.length && !error && !receipt) return null
   return <div className="personal-ui personal-pending">
     {error && <LoadError {...{ error, retry }} room />}
-    {result?.map(card => <Approval key={card.id} {...{ card, send, view }} />)}
+    {receipt && <p role="status" className="personal-receipt">
+      <CheckCheck size={18} />{receipt.title} · {t('已写入手机日历', 'Added to your phone calendar')}
+    </p>}
+    {result?.map(card => card.id !== receipt?.id && <Approval key={card.id} {...{ card, view }} send={submit} />)}
   </div>
 }
 
@@ -247,7 +275,7 @@ function RunLog({ run, plan, send, view }: { run: Execution; plan: Plan; send: S
       onClick={() => send({ action: 'retryDelivery', id: run.id }, t('已重新提交投递', 'Delivery requested again'))}>
       {t('重试投递', 'Retry delivery')}
     </Button>}
-    {run.messageId && <Button variant="ghost" onClick={() => view.openRoom(plan.source.roomId)}>{t('打开结果对话', 'View result in chat')}<ArrowUpRight size={16} /></Button>}
+    {run.messageId && <Button variant="ghost" onClick={() => view.openRoom(plan.source.roomId, run.messageId)}>{t('打开结果对话', 'View result in chat')}<ArrowUpRight size={16} /></Button>}
   </div>
 }
 
@@ -307,8 +335,28 @@ function PlanRow({ plan, data, view, edit, send, followUp = false }: {
   </article>
 }
 
-function FollowUps({ data, view, send }: { data: Dashboard; view: ViewProps; send: Send }) {
-  const list = useRef<HTMLElement>(null)
+type DashboardProps = { data: Dashboard; view: ViewProps; send: Send }
+
+export function MemoryList({ data, view, send, edit }: DashboardProps & { edit: (item: Editor) => void }) {
+  return <>
+    {!data.memories.length && <p>{t('保存的偏好仅用于你的私人对话。', 'Saved preferences apply only to your private chats.')}</p>}
+    {data.memories.map(item => <article key={item.id} className="personal-item">
+      <h3>{item.text}</h3>
+      <SourceLink {...{ item, view }} />
+      <div className="personal-row">
+        <Button onClick={() => edit({ type: 'memory', item })}><PencilLine size={16} />{t('更正', 'Correct')}</Button>
+        <Confirm title={t('忘记「' + item.text + '」', 'Forget “' + item.text + '”')} label={t('忘记', 'Forget')}
+          description={t('助手将停止调用这条记忆，原对话保留。依赖它的任务会暂停，等你补充条件。', 'Your assistant will stop using this memory. The original chat stays. Tasks that rely on it will pause until you update their requirements.')}
+          submit={() => send({ action: 'forget', target: refOf(item) }, t('已忘记这条记忆', 'Memory forgotten'))} />
+      </div>
+    </article>)}
+  </>
+}
+
+export function PersonalDetails({ data, view, send, children }: DashboardProps & {
+  children?: (open: (item: Selection) => void, edit: (item: Editor) => void) => ReactNode
+}) {
+  const list = useRef<HTMLDivElement>(null)
   const [selection, select] = useState<Selection>()
   const [editor, edit] = useState<Editor>()
   const [, tick] = useState(0)
@@ -327,8 +375,8 @@ function FollowUps({ data, view, send }: { data: Dashboard; view: ViewProps; sen
     }
     return result
   }
-  return <section className="follow-up-list" ref={list} tabIndex={-1} aria-label={t('待跟进', 'Follow-ups')}>
-    <FollowUpList {...{ groups, now, view }} zone={data.notifications.zone} open={select} />
+  return <div className="follow-up-list" ref={list} tabIndex={-1}>
+    {children ? children(select, edit) : <FollowUpList {...{ groups, now, view }} zone={data.notifications.zone} open={select} />}
     {selection && <Dialog defaultOpen onOpenChangeComplete={open => { if (!open) select(undefined) }}>
       <DialogBackdrop />
       <DialogContent className="personal-ui vb-modal vb-wide" initialFocus="content"
@@ -347,7 +395,8 @@ function FollowUps({ data, view, send }: { data: Dashboard; view: ViewProps; sen
         {editor && <EditorForm edit={editor} data={data} send={save} saved={() => {}} close={() => edit(undefined)} />}
       </DialogContent>
     </Dialog>}
-  </section>
+    {!selection && editor && <EditorForm edit={editor} data={data} send={send} saved={() => {}} close={() => edit(undefined)} />}
+  </div>
 }
 
 type Section = 'me' | 'tasks' | 'followups'
@@ -367,8 +416,8 @@ function Workspace({ view, section, children, onSectionChange }: { view: ViewPro
     <div className="personal-inner">
       <header className="personal-heading personal-row personal-between">
         <div>
-          <h2>{following ? t('待跟进', 'Follow-ups') : section === 'me' ? t('我的助手', 'My assistant') : t('我的任务', 'My tasks')}</h2>
-          {!following && <p>{section === 'me' ? view.user.name + ' · ' + view.user.email : view.profile.assistant + ' · ' + deviceZone()}</p>}
+          <h2>{following ? t('待跟进', 'Follow-ups') : section === 'me' ? view.user.name : t('我的任务', 'My tasks')}</h2>
+          {!following && <p>{section === 'me' ? view.user.email : view.profile.assistant + ' · ' + deviceZone()}</p>}
         </div>
         {tab === 'plan' && <Button className="follow-up-switch" onClick={() => {
           if (onSectionChange) onSectionChange(following ? 'tasks' : 'followups')
@@ -381,7 +430,9 @@ function Workspace({ view, section, children, onSectionChange }: { view: ViewPro
       {error && <LoadError {...{ error, retry }} />}
       {!data && !error && <p role="status">{t('正在加载…', 'Loading…')}</p>}
       {data && <>
-        {following ? <FollowUps {...{ data, view, send }} /> : <div className="personal-quick">
+        {following ? <section aria-label={t('待跟进', 'Follow-ups')}>
+          <PersonalDetails {...{ data, view, send }} />
+        </section> : <div className="personal-quick">
           {quick.map(type => {
             const Icon = actions[type]
             return <Button key={type} onClick={() => edit({ type })}><Icon size={20} />{t('新建' + names[type], 'New ' + names[type])}</Button>
@@ -400,17 +451,7 @@ function Workspace({ view, section, children, onSectionChange }: { view: ViewPro
             <ProfileForm {...{ data, send }} />
           </TabsPanel>
           <TabsPanel value="memory">
-            {!data.memories.length && <p>{t('保存的偏好仅用于你的私人对话。', 'Saved preferences apply only to your private chats.')}</p>}
-            {data.memories.map(item => <article key={item.id} className="personal-item">
-              <h3>{item.text}</h3>
-              <SourceLink {...{ item, view }} />
-              <div className="personal-row">
-                <Button onClick={() => edit({ type: 'memory', item })}><PencilLine size={16} />{t('更正', 'Correct')}</Button>
-                <Confirm title={t('忘记「' + item.text + '」', 'Forget “' + item.text + '”')} label={t('忘记', 'Forget')}
-                  description={t('助手将停止调用这条记忆，原对话保留。依赖它的任务会暂停，等你补充条件。', 'Your assistant will stop using this memory. The original chat stays. Tasks that rely on it will pause until you update their requirements.')}
-                  submit={() => send({ action: 'forget', target: refOf(item) }, t('已忘记这条记忆', 'Memory forgotten'))} />
-              </div>
-            </article>)}
+            <MemoryList {...{ data, view, send, edit }} />
           </TabsPanel>
           <TabsPanel value="skill">
             {!data.skills.length && <p>{t('保存常用做法，交给助手在对话和多项任务中使用。', 'Save instructions to reuse across chats and tasks.')}</p>}

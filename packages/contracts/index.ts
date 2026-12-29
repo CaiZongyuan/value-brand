@@ -59,7 +59,7 @@ export interface ViewProps {
   agentRevision?: number
   pollRevision?: number
   refresh: () => void
-  openRoom: (id: string) => void
+  openRoom: (id: string, messageId?: string) => void
   toast: (message: string) => void
   writeCalendar: (event: CalendarEvent & { expires?: number; claimExpires?: number }) => Promise<string>
 }

@@ -145,6 +145,7 @@ body, #root { margin: 0; height: 100dvh; overflow: hidden }
   font-weight: 600;
 }
 .vb-nav-btn[aria-current] svg { color: var(--accent) }
+.vb-aside .vb-nav-btn[aria-current] { background: var(--peach); color: var(--accent) }
 .vb-nav-btn b {
   margin-inline-start: auto;
   font-size: 11px;
@@ -264,6 +265,8 @@ body, #root { margin: 0; height: 100dvh; overflow: hidden }
   animation: vb-enter var(--normal) var(--ease-out);
 }
 .vb-warning { text-align: center; background: var(--peach); padding: var(--s2) var(--s4); color: var(--accent); font-size: var(--text-sm) }
+.vb-connection[data-periodic] { background: var(--wash); color: var(--muted); padding-block: 0; font-size: var(--text-xs) }
+.vb-connection[data-periodic] button { color: var(--accent); font-size: var(--text-xs) }
 @media (hover: hover) {
   .vb-nav-btn:hover, .vb-blank-link:hover, .vb-results button:hover, .vb-account button:hover {
     background: color-mix(in srgb, var(--fg) 6%, transparent);
@@ -309,12 +312,27 @@ body, #root { margin: 0; height: 100dvh; overflow: hidden }
     color: var(--muted);
     font-size: var(--text-xs);
     padding: var(--s2) var(--s1);
+    isolation: isolate;
   }
+  .vb-bottom .vb-nav-btn::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset-block-start: var(--s1);
+    width: min(75%, 56px);
+    height: var(--s8);
+    background: var(--peach);
+    border-radius: var(--r-pill);
+    opacity: 0;
+    scale: .7 1;
+    transition: scale var(--normal) var(--ease), opacity var(--fast) var(--ease-out);
+  }
+  .vb-bottom .vb-nav-btn[aria-current]::before { opacity: 1; scale: 1 }
   .vb-bottom .vb-nav-btn[aria-current] { color: var(--accent); font-weight: 600 }
   .vb-bottom .vb-nav-btn:active { background: var(--wash) }
   .vb-bottom .vb-nav-btn :is(svg, .vb-bloom) { width: var(--s6); height: var(--s6) }
   .vb-bottom .vb-nav-btn .vb-bloom { color: currentColor }
-  .vb-bottom b { position: absolute; top: var(--s1); left: 56% }
+  .vb-bottom b { position: absolute; top: 0; inset-inline-start: calc(50% + var(--s2)) }
   .vb-toast { bottom: calc(80px + env(safe-area-inset-bottom)) }
 }
 @media (max-width: 480px) {

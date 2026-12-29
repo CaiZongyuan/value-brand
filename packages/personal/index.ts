@@ -5,7 +5,8 @@ import { command, eventInput, goalProposal, parse, planInput, profileInput, skil
 import { chatSource, PersonalData } from './personal.ts'
 import { reference, Store } from './store.ts'
 import { localAt } from './time.ts'
-import { openCard, receiptTimeout, type Dashboard, type Plan, type Proposal } from './types.ts'
+import { openCard, receiptTimeout, type Attention, type Dashboard, type Plan, type Proposal } from './types.ts'
+import { followUps } from './follow-up/items.ts'
 
 const offset = z.int().nonnegative().optional()
 const search = z.strictObject({ keyword: z.string().trim().min(1).max(80).optional(), offset })
@@ -213,6 +214,33 @@ export function createPersonal(app: App, services: Services): Personal & { valid
       plans: store.list(user.id, 'plan'), cards: store.list(user.id, 'card').map(card => data.preview(user.id, card)), runs: store.list(user.id, 'run'),
     }
     return c.json(dashboard)
+  })
+  app.get('/api/personal/attention', c => {
+    const user = store.account(c.get('user').id)
+    const now = Date.now()
+    const groups = followUps({
+      notifications: store.settings(user).notifications,
+      cards: store.list(user.id, 'card').filter(openCard).map(card => data.preview(user.id, card)),
+      plans: store.list(user.id, 'plan'),
+      runs: store.list(user.id, 'run'),
+    }, now)
+    let nextChange = groups.nextChange
+    const decisions = groups.decisions.filter(({ item }) => {
+      if (!('kind' in item) || item.state !== 'writing' || item.updated + receiptTimeout <= now) return true
+      nextChange = Math.min(nextChange, item.updated + receiptTimeout)
+      return false
+    })
+    const first = decisions[0]?.item
+    let device: Attention['device']
+    if (!first && groups.decisions.length) device = 'writing'
+    if (first && 'kind' in first && first.kind === 'calendar' && first.state !== 'pending') {
+      device = first.state === 'waiting' ? 'waiting' : 'unknown'
+    }
+    return c.json({
+      decisions: decisions.length, device, issues: groups.issues.length, deadlines: groups.deadlines.length,
+      running: [...groups.agenda, ...groups.deadlines].filter(row => row.run).length,
+      nextChange,
+    } satisfies Attention)
   })
   app.get('/api/personal/pending', c => {
     const user = store.account(c.get('user').id)

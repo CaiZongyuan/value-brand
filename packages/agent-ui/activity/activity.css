@@ -34,7 +34,8 @@
   gap: var(--s1) var(--s2);
   font-size: var(--text-xs);
 }
-.vb-activity-phase { display: inline-block }
+.vb-activity-phase { display: inline-block; max-inline-size: 100%; text-wrap: balance }
+.vb-activity-heading > span:first-child { flex-shrink: 0; max-inline-size: 100% }
 .vb-activity-preview {
   display: flex;
   flex: 0 0 100%;

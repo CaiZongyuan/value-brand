@@ -86,6 +86,14 @@ export type Dashboard = Settings & {
   cards: PendingCard[]
   runs: Execution[]
 }
+export type Attention = {
+  decisions: number
+  device?: 'waiting' | 'writing' | 'unknown'
+  issues: number
+  deadlines: number
+  running: number
+  nextChange: number
+}
 export const openCard = (card: Card) => ['pending', 'waiting', 'writing', 'unknown'].includes(card.state)
 export const activeRun = (run: Execution) => run.status === 'queued' || run.status === 'running'
 export const frequencies = { once: '仅一次', hourly: '每小时', daily: '每天', weekly: '每周' }

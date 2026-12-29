@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState } from 'react'
-import { AgentControlsSettings } from '../../packages/agent-ui'
+import { AgentControlsSettings, useConversationDisplay } from '../../packages/agent-ui'
 import { CompanionSettings } from '../../packages/companion'
 import { DeviceSettings } from '../../packages/device-client'
 import type { ViewProps } from '../../packages/contracts'
@@ -46,9 +46,10 @@ function PhoneHealth({ view, mainKey, mainId }: { view: ViewProps; mainKey: stri
 }
 
 export function AssistantSettings(props: { view: ViewProps; mainKey: string; mainId: string }) {
+  const display = useConversationDisplay()
   return (
     <section className="vb-assistant-settings" aria-label={t('助手与设备', 'Assistant and device')}>
-      <CompanionSettings />
+      <CompanionSettings reduced={display?.motion === false} />
       <DeviceSettings />
       {(platform === 'android' || platform === 'ios') && <PhoneHealth {...props} />}
       <AgentControlsSettings />

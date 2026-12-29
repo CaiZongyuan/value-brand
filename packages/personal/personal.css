@@ -64,7 +64,12 @@
   height: auto;
   padding: var(--s2);
   gap: var(--s2);
+  background: var(--panel);
+  border-radius: var(--r-lg);
 }
+.personal-quick [data-ui-button]:hover { background: var(--wash) }
+.personal-view .vb-assistant-settings { padding: var(--s4); background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-xl) }
+.personal-view .vb-assistant-settings > * + * { border-top: 1px solid var(--line); padding-block-start: var(--s3) }
 .personal-quick svg { color: var(--accent); }
 .personal-view [data-slot='tabs-list'] { gap: 0; overflow-x: auto; margin-bottom: var(--s5); }
 .personal-view [data-slot='tabs-tab'] { flex: 1 0 auto; min-width: var(--s11); }
@@ -178,8 +183,41 @@
   border-radius: var(--card-radius);
   background: var(--panel);
 }
-.personal-card[data-pending='true'] { border-color: var(--accent); }
-.personal-card[data-pending='true'] h3 { color: var(--accent); }
+.personal-card[data-pending='true'] {
+  gap: var(--s3);
+  padding: var(--s4);
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+  box-shadow: var(--shadow);
+}
+.personal-card[data-pending='true'] h3 { color: var(--accent); font-size: var(--text-sm) }
+.personal-card[data-state='unknown'] h3 { color: var(--warning) }
+.personal-event {
+  display: grid;
+  gap: var(--s2);
+  padding: var(--s4);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--wash) 65%, var(--panel));
+}
+.personal-event strong { font: 600 var(--text-lg)/1.4 var(--serif) }
+.personal-event p, .personal-ui .personal-receipt {
+  display: flex;
+  gap: var(--s2);
+  align-items: center;
+}
+.personal-ui .personal-receipt {
+  color: var(--success);
+  font-weight: 500;
+  padding: var(--s3) var(--s4);
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--success) 7%, var(--panel));
+}
+.personal-receipt + .personal-card { margin-top: var(--s3) }
+.personal-decision { gap: var(--s2) }
+.personal-decision button { min-height: var(--s11); flex: 1 1 auto; border-radius: var(--r-md) }
+.personal-decision [data-ui-button='primary'] { flex-grow: 2 }
+@media (prefers-reduced-motion: no-preference) {
+  .vb-chat:not([data-reduced]) .personal-receipt { animation: vb-enter var(--normal) var(--ease) }
+}
 .personal-card + .personal-card, .personal-log + .personal-log { margin-top: var(--s3); }
 .personal-stack .personal-card { margin: 0; }
 .personal-item + .personal-item {

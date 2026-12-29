@@ -44,9 +44,9 @@ import { CompanionProvider } from '../../packages/companion'
 import { AgentControlsProvider } from '../../packages/agent-ui'
 import { MemberInvitations } from './MemberInvitations'
 import { AttachmentCacheSettings } from './AttachmentCacheSettings'
-import { AssistantSettings } from './AssistantSettings'
 import { clientProduct } from '../../products/client'
-import { DeviceProvider, Destination } from '../../packages/device-client'
+import { AssistantSettings } from './AssistantSettings'
+import { DeviceProvider } from '../../packages/device-client'
 import { draftKey } from './ChatDraft'
 import { writeCalendar, onNotification, showNotification } from '../mobile/bridge'
 import { Preferences } from './Preferences'
@@ -104,6 +104,8 @@ export function Workspace({
     autoMemory: true,
   })
   const [roomId, setRoomId] = useState('')
+  const [source, setSource] = useState<{ roomId: string; messageId: string }>()
+  const [assistantHeader, setAssistantHeader] = useState<HTMLDivElement | null>(null)
   const [page, setPage] = useState<Page>(() =>
     info.community && new URLSearchParams(location.search).get('event') ? 'services' : 'chat',
   )
@@ -162,13 +164,15 @@ export function Workspace({
   )
   const toast = useCallback((message: string) => setNote(localizeError(message)), [])
   const navigate = useCallback((next: Page) => {
+    setSource(undefined)
     setPage(next)
     drawer(false)
     setPanel(null)
     if (next === 'chat') setRoomId('')
   }, [])
   const openRoom = useCallback(
-    (id: string) => {
+    (id: string, messageId?: string) => {
+      setSource(messageId ? { roomId: id, messageId } : undefined)
       setRoomId(id)
       setPage('chat')
       setPanel(null)
@@ -335,6 +339,7 @@ export function Workspace({
   if (info.community) items.push(['services', Globe])
   items.push(['me', UserRound])
   const backToMessages = active === 'messages' && page === 'chat'
+  const privateChat = ready && page === 'chat' && (current?.kind === 'main' || current?.kind === 'topic')
   const currentTitle = page === 'chat' && current ? roomTitle(current) : titles[page]
   const label = {
     new: t('新建话题', 'New topic'),
@@ -506,14 +511,14 @@ export function Workspace({
                     <Menu />
                   </IconButton>
                 )}
-                <div className="vb-title">
+                {privateChat ? <div className="vb-assistant-slot" ref={setAssistantHeader} /> : <div className="vb-title">
                   <span title={currentTitle}>{currentTitle || clientProduct.name}</span>
                   <i
                     title={statusText[status]}
                     aria-label={statusText[status]}
                     className={'vb-dot ' + status}
                   />
-                </div>
+                </div>}
                 <span className="vb-flex" />
                 {page === 'chat' && current?.kind === 'group' && (
                   <>
@@ -534,20 +539,14 @@ export function Workspace({
                     </Button>
                   </>
                 )}
-                {page === 'chat' && ['main', 'topic'].includes(current?.kind ?? '') && (
-                  <>
-                    {current && <Destination key={current.id} room={current.id} />}
-                    <IconButton aria-label={titles.followups} onClick={() => navigate('followups')}>
-                      <Bell />
-                    </IconButton>
-                    <IconButton
-                      title={label.new}
-                      aria-label={t('创建独立话题', 'Create a topic')}
-                      onClick={() => openPanel('new')}
-                    >
-                      <SquarePen />
-                    </IconButton>
-                  </>
+                {privateChat && (
+                  <IconButton
+                    title={label.new}
+                    aria-label={t('创建独立话题', 'Create a topic')}
+                    onClick={() => openPanel('new')}
+                  >
+                    <SquarePen />
+                  </IconButton>
                 )}
                 {page === 'admin' && isAdmin && <MemberInvitations api={api} server={session.server} />}
                 {page === 'me' && (
@@ -563,7 +562,7 @@ export function Workspace({
                 )}
               </header>
               {(error || status === 'offline' || status === 'sync') && (
-                <div className="vb-warning vb-connection" role="status">
+                <div className="vb-warning vb-connection" data-periodic={!error && status === 'sync' || undefined} role="status">
                   <span>{status === 'offline' ? statusText.offline : error || statusText.sync}</span>
                   <Button variant="ghost" onClick={() => {
                     refresh()
@@ -598,6 +597,11 @@ export function Workspace({
                         room={current}
                         server={session.server}
                         instanceId={info.id}
+                        assistant={privateChat && assistantHeader ? {
+                          header: assistantHeader, rooms, revision, connection: status, connectionLabel: statusText[status],
+                        } : undefined}
+                        source={source?.roomId === current.id ? source : undefined}
+                        onLocated={() => setSource(undefined)}
                         openGroup={() => openPanel('create')}
                       />
                     )}

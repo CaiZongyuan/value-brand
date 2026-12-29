@@ -2,18 +2,20 @@ import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useM
 import { ArrowDown } from '../../packages/ui/icons'
 import { Button } from '../../packages/ui/controls'
 import { getLocale, t } from '../../packages/ui/i18n'
-import { jsonPost, type Conversation, type Message, type Participant, type ViewProps } from '../../packages/contracts'
+import { jsonPost, type Conversation, type Message, type ViewProps } from '../../packages/contracts'
 import { HttpError, type createClient } from '../../packages/client-runtime'
 import { conversationRuns, RunHistory, useConversationDisplay } from '../../packages/agent-ui'
 import { useConversationInsights } from '../../packages/agent-ui/conversation-insights'
 import { ConversationBar } from '../../packages/agent-ui/ConversationBar'
 import { PendingCards } from '../../packages/personal/view'
 import { GroupProposal } from '../../packages/directory/GroupProposal'
+import { identity } from '../../packages/directory/shared'
 import { Bloom } from './ui'
 import { draftKey, useChatDraft } from './ChatDraft'
 import { ChatComposer } from './ChatComposer'
 import { ChatMessage, chatError } from './ChatMessage'
 import { useDestination } from '../../packages/device-client'
+import { AssistantHome, type AssistantSlot } from './AssistantHome'
 
 const Handoff = lazy(async () => ({ default: (await import('../../modules/community/view')).Handoff }))
 const GroupPolls = lazy(async () => ({ default: (await import('../../modules/community/Polls')).GroupPolls }))
@@ -27,26 +29,17 @@ type Props = {
   server: string
   instanceId: string
   openGroup: () => void
+  assistant?: AssistantSlot
+  source?: { roomId: string; messageId: string }
+  onLocated?: () => void
 }
 
-function memberLabels(members: Participant[], { profile, user }: ViewProps) {
-  const names = new Map(members.map(person => [person.id, person.id === 'agent:' + user.id ? profile.assistant : person.name]))
-  const labels = new Map<string, string>()
-  for (const person of members) {
-    const name = names.get(person.id)!
-    const matches = members.filter(other => names.get(other.id) === name)
-    if (matches.length === 1) {
-      labels.set(person.id, name)
-      continue
-    }
-    const owner = person.ownerId && names.get(person.ownerId)
-    const uniqueOwner = owner && matches.every(other => other.id === person.id || names.get(other.ownerId ?? '') !== owner)
-    const suffix = person.ownerId === user.id || person.id === 'agent:' + user.id
-      ? t('我的助手', 'My assistant')
-      : uniqueOwner ? t(owner + '的助手', owner + '’s assistant') : person.id
-    labels.set(person.id, name + ' · ' + suffix)
-  }
-  return labels
+function memberLabels(room: Conversation, { profile, user }: ViewProps) {
+  const people = room.members.map(person => person.id === 'agent:' + user.id
+    ? { ...person, name: profile.assistant } : person)
+  return new Map(people.map(person => [person.id,
+    room.kind === 'group' ? identity(person, { people, user }) : person.name,
+  ]))
 }
 
 function useMessages(view: ViewProps, path: string) {
@@ -140,8 +133,9 @@ function useFeed(entries: Message[] | undefined, room: Conversation, view: ViewP
     holdPosition()
     requestAnimationFrame(() => {
       const article = document.getElementById('vb-message-' + message.id)
-      article?.scrollIntoView({ block: 'center' })
-      article?.focus({ preventScroll: true })
+      if (!article || !feed.current?.contains(article)) return
+      article.scrollIntoView({ block: 'center' })
+      article.focus({ preventScroll: true })
     })
   }
   useLayoutEffect(() => {
@@ -174,7 +168,7 @@ export function Chat(props: Props) {
   return <RoomChat key={key} {...props} draftKey={key} />
 }
 
-function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey }: Props & { draftKey: string }) {
+function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey, assistant, source, onLocated }: Props & { draftKey: string }) {
   const { api, user, refresh, toast } = view
   const attachmentScope = JSON.stringify([server, instanceId, user.id])
   const personal = room.kind === 'main' || room.kind === 'topic'
@@ -184,6 +178,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey 
   const { feed, onScroll, latest, locate, holdPosition, paused, changed } = useFeed(entries, room, view)
   const draft = useChatDraft(api, draftKey)
   const [handoff, setHandoff] = useState(false)
+  const [homeOpen, setHomeOpen] = useState(false)
   const [controlling, setControlling] = useState<string>()
   const [inspected, inspect] = useState<string>()
   const preferences = useConversationDisplay()
@@ -194,7 +189,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey 
   const input = useRef<HTMLTextAreaElement>(null)
   const chat = useRef<HTMLDivElement>(null)
   const locale = getLocale()
-  const names = useMemo(() => memberLabels(room.members, view), [room.members, user.id, view.profile.assistant, locale])
+  const names = useMemo(() => memberLabels(room, view), [room.members, room.kind, user.id, view.profile.assistant, locale])
   const messages = useMemo(() => new Map(entries?.map(row => [row.id, row])), [entries])
   const insights = useMemo(() => advanced ? conversationRuns(messages, user.id, room.kind === 'group') : null,
     [advanced, messages, room.kind, user.id])
@@ -207,6 +202,14 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey 
   const welcome = personal && entries?.length === 0
   const working = entries?.find(row => row.status === 'streaming' && row.runId &&
     (room.kind !== 'group' || messages.get(row.replyTo ?? '')?.sender.id === user.id))
+
+  useEffect(() => {
+    if (!source || source.roomId !== room.id || !entries) return
+    const original = messages.get(source.messageId)
+    if (original) locate(original.seq)
+    else toast(t('原消息已不可用', 'The original message is unavailable'))
+    onLocated?.()
+  }, [source, entries, room.id, messages, onLocated, toast])
 
   useLayoutEffect(() => {
     const viewport = window.visualViewport
@@ -272,6 +275,10 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey 
 
   return (
     <div className={'vb-chat' + (welcome ? ' vb-empty' : '')} ref={chat} data-reduced={display?.motion === false || undefined}>
+      {personal && assistant && <AssistantHome slot={assistant} view={view} room={room} welcome={welcome}
+        working={working} latest={entries?.at(-1)} typing={!!draft.state.text.trim() || !!draft.state.attachments.length}
+        open={homeOpen} onOpenChange={setHomeOpen} controlling={!!controlling}
+        stop={() => working && control(working, 'stop')} />}
       <div className="vb-feed" ref={feed} onScroll={onScroll} tabIndex={welcome ? -1 : 0}
         onClickCapture={event => {
           if ((event.target as Element).closest('.vb-activity button[aria-expanded="false"]')) holdPosition()
@@ -320,6 +327,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey 
           </Button>
         )}
         <ChatComposer {...{ draft, view, room, welcome, personal, names, input, openGroup, working }}
+          hideCompanion={homeOpen}
           conversationBar={display && <ConversationBar latest={activity.runs[0]} error={activity.error}
             loading={activity.loading} retry={activity.reload} open={display.context ? () => setContext({}) : undefined} />}
           replyTarget={messages.get(draft.state.replyTo ?? '')}

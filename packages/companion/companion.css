@@ -34,6 +34,7 @@
 .companion > * { grid-area: 1 / 1 }
 .companion-pet { width: 100%; height: 100%; border-radius: var(--r-pill); corner-shape: round }
 .companion-pet[aria-hidden='true'] { opacity: 0; pointer-events: none }
+.companion-pet canvas { filter: drop-shadow(0 3px 3px #71412214) }
 .companion-portrait {
   position: relative;
   display: inline-block;

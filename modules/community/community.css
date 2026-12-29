@@ -203,13 +203,20 @@
 .cm-report :is(th, td) { padding: var(--s3) var(--s2); text-align: end; border-bottom: 1px solid var(--line); font-weight: 450; }
 .cm-report th:first-child { text-align: start; max-width: 16ch; }
 .cm-report thead th { font-size: var(--text-sm); color: var(--muted); }
+.cm-scope .cm-admin-tabs[data-slot='tabs-list'] { gap: var(--s4); overflow-x: auto }
+.cm-admin-tabs [data-slot='tabs-tab'] { flex: none; white-space: nowrap }
+.cm-report tbody tr { transition: background-color var(--fast) var(--ease-out) }
+@media (hover: hover) {
+  .cm-report tbody tr:hover { background: var(--wash) }
+}
 .cm-footnote { margin: var(--s3) 0 var(--s8); line-height: 1.8; }
 .cm-template { padding-bottom: var(--s6); border-bottom: 1px solid var(--line); gap: var(--s3); }
 .cm-template .cm-field { max-width: 400px; }
 .cm-sources > div { display: grid; grid-template-columns: 24% minmax(0, 1fr) 24%; gap: var(--s3); padding-block: var(--s2); }
 .cm-sources .cm-accent { text-align: end; }
 .cm-scope .cm-usage { margin-block: var(--s4); display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s3); }
-.cm-usage dd { font-size: var(--text-lg); font-variant-numeric: tabular-nums; }
+.cm-usage > div { padding: var(--s3) var(--s4); background: var(--wash); border-radius: var(--r-lg) }
+.cm-usage dd { margin-block-start: var(--s1); font-size: var(--text-lg); font-variant-numeric: tabular-nums; }
 .cm-window {
   display: flex; flex-wrap: wrap; padding: var(--s1); border-radius: var(--r-lg);
   background: var(--wash); font-size: var(--text-sm); gap: var(--s1);
@@ -219,7 +226,7 @@
 }
 .cm-window [data-checked] { background: var(--accent); color: var(--on-accent); }
 .cm-bar { display: block; height: var(--s2); border-radius: var(--r-pill); background: var(--line); overflow: hidden; }
-.cm-bar > * { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+.cm-bar > * { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width var(--normal) var(--ease); }
 .cm-rate { display: grid; grid-template-columns: minmax(0, 1fr) 9ch; align-items: center; margin-inline-start: auto; width: min(100%, 240px); }
 .cm-report:not(.cm-trends) td:last-child { width: 36%; }
 .cm-distribution { display: grid; gap: var(--s1); margin-block: var(--s4); }

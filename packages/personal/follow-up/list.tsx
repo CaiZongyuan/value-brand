@@ -89,7 +89,7 @@ export function FollowUpList({ groups, zone, now, view, open }: {
             </TimelineTitle>
             {source.messageId && <Button variant="ghost" className="follow-up-chat"
               aria-label={t('查看「' + title + '」的原对话', 'View chat for “' + title + '”')}
-              onClick={() => view.openRoom(source.roomId)}>
+              onClick={() => view.openRoom(source.roomId, source.messageId)}>
               {t('原对话', 'View chat')}<ArrowUpRight size={16} aria-hidden="true" />
             </Button>}
           </TimelineItem>
