@@ -82,16 +82,21 @@ cp "$tmp/v0.1.0-beta.1" "$tmp/beta"
 run install
 project=vivian-$(<"$VIVIAN_HOME/project")
 app() { command docker exec -i "$project-app-1" "$@"; }
-exercise() { app node --input-type=module -e "$(<"$deploy/test-data.mjs")" "$1" < "$tmp/password"; }
+exercise() { app node --input-type=module -e "$(<"$deploy/test-data.mjs")" "$@" < "$tmp/password"; }
 exercise seed
+direct=https://203.0.113.8:8443
+echo "TRUSTED_ORIGINS=$direct,https://other.example.test" >> "$current/app.env"
 cp "$current/instance.env" "$tmp/keys"
 check() {
   cmp "$tmp/keys" "$current/instance.env"
   grep -qx "VERSION=v0.1.0-beta.$1" "$current/release.env"
-  exercise verify
+  exercise verify "$direct"
 }
 unset VIVIAN_ADMIN_PASSWORD_FILE VIVIAN_ADMIN_EMAIL
 run install
+origins=$(command docker exec "$project-realtime-1" printenv CENTRIFUGO_CLIENT_ALLOWED_ORIGINS)
+[[ $origins == "$VIVIAN_URL https://localhost app://localhost $direct" ]]
+exercise verify
 run status
 run update
 check 1

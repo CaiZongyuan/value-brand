@@ -24,6 +24,7 @@ test.each([
   { platform: 'android', previous: 'http://10.0.2.2:4310', expected: preset },
   { platform: 'android', previous: local, expected: preset },
   { platform: 'desktop', previous: team, expected: team },
+  { platform: 'android', previous: 'https://203.0.113.8:8443', expected: 'https://203.0.113.8:8443' },
   { platform: 'android', previous: local, expected: local, confirmed: true },
   { platform: 'desktop', previous: local, expected: local, defaultServerUrl: '' },
   { platform: 'web', previous: local, expected: local, defaultServerUrl: '' },

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
+import { Field, FieldDescription, FieldLabel } from '@ui-sdk/react/field'
 import { Button, IconButton, Input } from '../../packages/ui/controls'
 import { ArrowRight, Eye, EyeOff, Server, ChevronDown, Check, LoaderCircle } from '../../packages/ui/icons'
 import { t } from '../../packages/ui/i18n'
-import { createClient, HttpError, serverUrl, type ServerInfo, type Session } from '../../packages/client-runtime'
+import { createClient, HttpError, serverAddress, serverUrl, type ServerInfo, type Session } from '../../packages/client-runtime'
 import { jsonPost, type User } from '../../packages/contracts'
 import { Bloom, errorMessage } from './ui'
 import { Preferences } from './Preferences'
@@ -11,10 +13,12 @@ import { clientProduct } from '../../products/client'
 
 export function Login({
   initial,
+  preset,
   onLogin,
   onPersonal,
 }: {
   initial: string
+  preset?: string
   onLogin: (session: Session, server: ServerInfo) => Promise<void>
   onPersonal: (address: string) => void
 }) {
@@ -30,6 +34,7 @@ export function Login({
   const [attempt, retry] = useState(0)
   const [checking, check] = useState(true)
   const address = useRef<HTMLInputElement>(null)
+  const target = serverAddress(server)
   useEffect(() => {
     const abort = new AbortController()
     check(Boolean(server.trim()))
@@ -41,16 +46,16 @@ export function Login({
         const data = await createClient(serverUrl(server)).api<ServerInfo>('/api/server-info', {
           signal: AbortSignal.any([abort.signal, AbortSignal.timeout(6500)]),
         })
-        if (data.version !== 1 || !data.id)
+        if (data.version !== 1 || typeof data.id !== 'string' || !data.id.trim())
           throw new Error(t('此服务与当前版本不兼容', 'Incompatible server version.'))
         if (!abort.signal.aborted) setInfo(data)
       } catch (e) {
         if (!abort.signal.aborted) {
-          setError(
-            e instanceof Error && e.name === 'TimeoutError'
-              ? t('连接超时，请检查服务地址', 'Connection timed out. Check the server address.')
-              : errorMessage(e),
-          )
+          if (target?.direct && e instanceof HttpError && e.status === 0) {
+            setError(t('直连失败，请核对 IP、端口和 HTTPS 证书。', 'Check the IP, port and HTTPS certificate.'))
+          } else if (e instanceof Error && e.name === 'TimeoutError') {
+            setError(t('连接超时，请检查服务地址', 'Connection timed out. Check the server address.'))
+          } else setError(errorMessage(e))
           expand(true)
         }
       } finally {
@@ -75,13 +80,14 @@ export function Login({
     if (value === server) return
     setInfo(undefined)
     setPassword('')
+    reveal(false)
     setServer(value)
   }
 
   async function submit(e: FormEvent) {
     e.preventDefault()
     if (busy || checking) return
-    if (!info) {
+    if (!info || !target) {
       expand(true)
       address.current?.focus()
       if (server.trim()) retry((n) => n + 1)
@@ -90,7 +96,7 @@ export function Login({
     setBusy(true)
     setError('')
     try {
-      await signIn(serverUrl(server), info, email, password)
+      await signIn(target.origin, info, email, password)
     } catch (ex) {
       if (ex instanceof HttpError && ex.status === 0) {
         setInfo(undefined)
@@ -164,6 +170,7 @@ export function Login({
                 <Input
                   id="password"
                   name="password"
+                  data-agent-secret=""
                   type={visible ? 'text' : 'password'}
                   autoComplete="current-password"
                   placeholder={t('输入密码…', 'Enter your password…')}
@@ -183,47 +190,64 @@ export function Login({
                 </IconButton>
               </div>
             </div>
-            <div className="vb-server">
-              <button
-                type="button"
-                aria-controls="server-url"
-                aria-expanded={expanded}
-                disabled={busy}
-                title={status}
-                onClick={() => expand((v) => !v)}
-              >
+            <Collapsible className="vb-server" open={expanded} onOpenChange={expand} disabled={busy}>
+              <CollapsibleTrigger title={status}>
                 <Server size={16} />
-                <span>{server || t('选择服务器', 'Choose server')}</span>
+                <span>{target?.origin || server || t('选择服务器', 'Choose server')}</span>
+                {target?.direct && <b>{t('IP 直连', 'Direct IP')}</b>}
                 {info && <Check className="vb-connected" size={16} aria-label={status} />}
                 <ChevronDown size={16} />
-              </button>
-              <div id="server-url" hidden={!expanded}>
-                <Input
-                  ref={address}
-                  aria-label={t('服务地址', 'Server address')}
-                  autoComplete="off"
-                  spellCheck={false}
-                  name="server"
-                  inputMode="url"
-                  value={server}
-                  disabled={busy}
-                  onValueChange={changeServer}
-                  placeholder="https://example.com"
-                />
-              </div>
+              </CollapsibleTrigger>
+              <CollapsiblePanel>
+                <Field name="server" disabled={busy}>
+                  <div className="vb-server-label">
+                    <FieldLabel>{t('服务地址', 'Server address')}</FieldLabel>
+                    {preset && preset !== server && (
+                      <Button variant="ghost" disabled={busy} onClick={() => changeServer(preset)}>
+                        {t('恢复默认地址', 'Use default address')}
+                      </Button>
+                    )}
+                  </div>
+                  <Input
+                    ref={address}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    inputMode="url"
+                    value={server}
+                    onValueChange={changeServer}
+                    placeholder="https://example.com"
+                  />
+                  <FieldDescription>
+                    {t('可填 IP 或 IP:端口，通过 HTTPS 直连。', 'Enter an IP or IP:port to connect directly over HTTPS.')}
+                  </FieldDescription>
+                </Field>
+              </CollapsiblePanel>
+              {target?.direct && info && (
+                <p className="vb-server-identity">
+                  {typeof info.name === 'string' && <strong><bdi>{info.name}</bdi> · </strong>}
+                  {t('请核对 IP 后再登录。', 'Verify the IP before signing in.')}
+                </p>
+              )}
               {error && (
                 <p className="vb-error" role="alert">
                   {error}
                   {!info && t(' 实例未连接，群聊和同步暂不可用。', ' Server disconnected. Groups and sync are unavailable.')}
                 </p>
               )}
-            </div>
+            </Collapsible>
           </div>
-          <Button type="submit" variant="primary" className="vb-login-submit" disabled={busy || checking}>
+          <Button
+            type="submit"
+            variant="primary"
+            className="vb-login-submit"
+            disabled={busy || checking}
+            data-agent-confirm={info && target?.direct ? action + ' · ' + target.origin : undefined}
+          >
             {action}
             {busy || checking ? <LoaderCircle className="vb-spin" /> : <ArrowRight />}
           </Button>
-          <Button className="vb-login-submit" disabled={busy} onClick={() => onPersonal(server.trim())}>
+          <Button className="vb-login-submit" disabled={busy} onClick={() => onPersonal(target?.origin ?? server.trim())}>
             {t('个人模式', 'Personal mode')}
           </Button>
           <Button
