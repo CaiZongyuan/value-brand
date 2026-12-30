@@ -116,10 +116,10 @@ export function GardenPicker({ scene, light, close, save, pet }: {
       <LayerChoices label={t('右侧花枝', 'Right flowers')} choices={flowers} current={draft.right} select={right => apply({ right })} />
       <Weather apply={apply} />
       <label>{t('每天换一景', 'New scene each day')}
-        <Switch checked={draft.daily} onCheckedChange={daily => setDraft({ ...draft, daily })}><SwitchThumb /></Switch>
+        <Switch aria-label={t('每天换一景', 'New scene each day')} checked={draft.daily} onCheckedChange={daily => setDraft({ ...draft, daily })}><SwitchThumb /></Switch>
       </label>
       {pet && <label>{t('让宠物偶尔出声问候', 'Occasional spoken greetings')}
-        <Switch checked={draft.speak} onCheckedChange={speak => setDraft({ ...draft, speak })}
+        <Switch aria-label={t('让宠物偶尔出声问候', 'Occasional spoken greetings')} checked={draft.speak} onCheckedChange={speak => setDraft({ ...draft, speak })}
           data-agent-confirm={draft.speak ? undefined : t('允许宠物主动出声', 'Allow spoken greetings')}><SwitchThumb /></Switch>
       </label>}
       <footer>

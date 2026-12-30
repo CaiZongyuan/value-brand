@@ -238,6 +238,7 @@ export function Garden({ controls, view, room, header, latest, typing, covered, 
   const pet = useCompanion()
   const greetingLine = useGardenGreeting(!!pet && visible && !typing, scene.speak)
   function save(next: Scene) {
+    if (next.sky === 'stars' && controls.choice !== 'auto' && controls.choice !== 'night') controls.select('night')
     setScene(next)
     setPicking(false)
     try { localStorage.setItem(key, JSON.stringify(next)) } catch { /* session only */ }
