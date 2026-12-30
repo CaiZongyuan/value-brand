@@ -3,6 +3,7 @@ import type { Context, MiddlewareHandler } from 'hono'
 import { z } from 'zod'
 import type { User } from '../contracts/index.ts'
 import { UserError, type App, type AppEnv, type Base } from '../contracts/server.ts'
+import { initMembership } from '../membership/store.ts'
 import { openAccounts } from './accounts.ts'
 import { mountMemberInvitations } from './invitations.ts'
 import { createDispatcher } from './outbox.ts'
@@ -34,6 +35,7 @@ function copyCookies(c: Context<AppEnv>, headers: Headers) {
 
 export async function createAuth(app: App, base: Base) {
   const { auth, context, users } = await openAccounts(base.db)
+  initMembership(base.db)
   const dispatcher = createDispatcher(base.db)
 
   app.post('/api/login', async c => {

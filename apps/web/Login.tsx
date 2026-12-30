@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
 import { Field, FieldDescription, FieldLabel } from '@ui-sdk/react/field'
 import { Button, IconButton, Input } from '../../packages/ui/controls'
@@ -9,7 +9,9 @@ import { jsonPost, type User } from '../../packages/contracts'
 import { Bloom, errorMessage } from './ui'
 import { Preferences } from './Preferences'
 import { JoinMember } from './JoinMember'
+import { LoginRegistration } from './LoginRegistration'
 import { clientProduct } from '../../products/client'
+import './registration.css'
 
 export function Login({
   initial,
@@ -22,8 +24,9 @@ export function Login({
   onLogin: (session: Session, server: ServerInfo) => Promise<void>
   onPersonal: (address: string) => void
 }) {
-  const [joining, setJoining] = useState(() => location.hash.startsWith('#join='))
-  const [server, setServer] = useState(joining ? location.origin : initial)
+  const [view, setView] = useState<'login' | 'register' | 'invite'>(() => location.hash.startsWith('#join=') ? 'invite' : 'login')
+  const [server, setServer] = useState(view === 'invite' ? location.origin : initial)
+  const join = useCallback(() => setView('invite'), [])
   const [info, setInfo] = useState<ServerInfo>()
   const [expanded, expand] = useState(!initial)
   const [visible, reveal] = useState(false)
@@ -130,7 +133,7 @@ export function Login({
           </div>
           <Preferences login />
         </header>
-        {joining ? (
+        {view === 'invite' ? (
           <JoinMember
             server={server}
             info={info}
@@ -139,7 +142,16 @@ export function Login({
             changeServer={changeServer}
             reconnect={() => retry(n => n + 1)}
             signIn={signIn}
-            back={() => setJoining(false)}
+            back={() => setView('login')}
+          />
+        ) : view === 'register' && info && target ? (
+          <LoginRegistration
+            server={target.origin}
+            direct={target.direct}
+            info={info}
+            signIn={signIn}
+            join={join}
+            back={() => setView('login')}
           />
         ) : (
         <form onSubmit={submit} aria-busy={busy}>
@@ -247,21 +259,19 @@ export function Login({
             {action}
             {busy || checking ? <LoaderCircle className="vb-spin" /> : <ArrowRight />}
           </Button>
-          <Button className="vb-login-submit" disabled={busy} onClick={() => onPersonal(target?.origin ?? server.trim())}>
-            {t('个人模式', 'Personal mode')}
-          </Button>
-          <Button
-            variant="ghost"
-            className="w-full mt-2"
-            disabled={busy}
-            onClick={() => {
+          <div className="vb-registration-actions">
+            <Button disabled={busy} onClick={() => {
               setPassword('')
+              reveal(false)
               if (info) setError('')
-              setJoining(true)
-            }}
-          >
-            {t('使用入驻邀请', 'Join with an invitation')}
-          </Button>
+              setView(info?.capabilities?.membership ? 'register' : 'invite')
+            }}>
+              {info?.capabilities?.membership ? t('注册账号', 'Sign up') : t('使用入驻邀请', 'Join with an invitation')}
+            </Button>
+            <Button variant="ghost" disabled={busy} onClick={() => onPersonal(target?.origin ?? server.trim())}>
+              {t('个人模式', 'Personal mode')}
+            </Button>
+          </div>
           {info?.development && (
             <div className="vb-fill">
               <small>{t('开发账号', 'Test accounts')}</small>
