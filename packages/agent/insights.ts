@@ -102,11 +102,12 @@ export function createInsights(services: Pick<Services, 'db'> & { dir?: string }
       else if (progress.errorCode === 'settlement_unknown') delete progress.errorCode
     }
     function readCounts(round: Round, counts?: Usage) {
-      const row = db.prepare("SELECT inputTokens,outputTokens FROM agent_model_calls WHERE id=? AND runId=? AND state='settled'")
+      const row = db.prepare("SELECT inputTokens,outputTokens,costMicros FROM agent_model_calls WHERE id=? AND runId=? AND state='settled'")
         .get(round.callId, run.id)
       if (!row) return
       round.inputTokens = Number(row.inputTokens)
       round.outputTokens = Number(row.outputTokens)
+      if (typeof row.costMicros === 'number') round.costUsd = row.costMicros / 1_000_000
       if (counts) {
         round.cacheReadTokens = counts.cacheRead
         round.cacheWriteTokens = counts.cacheWrite
@@ -154,7 +155,6 @@ export function createInsights(services: Pick<Services, 'db'> & { dir?: string }
           const counts = (event.type === 'done' ? event.message : event.error).usage
           usage.settle(id, counts, httpStatus)
           readCounts(round, counts)
-          if (counts.cost.totalFromProvider) round.costUsd = counts.cost.total
           endRound(round, event.type === 'done' ? 'done' : event.reason === 'aborted' ? 'stopped' : 'failed', now)
           updateTokens()
           save()
@@ -226,12 +226,12 @@ export function createInsights(services: Pick<Services, 'db'> & { dir?: string }
       }
       // Pi measures its own stream only. Include the separately metered attachment in the operations report.
       const totals = usage.totals()
+      measured.cost = totals.costMicros === null ? null : totals.costMicros / 1_000_000
       // Device turns stream directly through the meter, without a second server-side Pi Harness.
       if (!totals.attachments && !run.execution) return
       measured.inputTokens = totals.unknown ? null : totals.inputTokens
       measured.outputTokens = totals.unknown ? null : totals.outputTokens
       measured.totalTokens = totals.unknown ? null : totals.totalTokens
-      if (totals.attachments || totals.unknown) measured.cost = null
     }
     function tool(taskId: number, step: ToolStep, measurements?: ToolMeasurements, round?: number) {
       const previous = progress.steps[taskId]

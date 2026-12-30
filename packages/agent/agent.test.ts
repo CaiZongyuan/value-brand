@@ -439,7 +439,7 @@ it('allows only bounded Responses summary_text for a personal chat, never privat
   }
 })
 
-async function api(mode: 'direct' | 'new-api' = 'direct', openGateway?: OpenGateway) {
+async function api(mode: 'direct' | 'new-api' = 'direct', openGateway?: OpenGateway, extraModels: object[] = []) {
   await fixture.agent.close()
   vi.stubEnv('MODEL_GATEWAY', mode)
   vi.stubEnv('MODEL_ID', 'fast')
@@ -447,6 +447,7 @@ async function api(mode: 'direct' | 'new-api' = 'direct', openGateway?: OpenGate
   vi.stubEnv('MODEL_CATALOG', JSON.stringify([
     { id: 'fast', levels: ['off'] },
     { id: 'reason', label: '智能', contextWindow: 65536, levels: ['off', 'minimal', 'low', 'high', 'xhigh', 'max'], thinkingLevelMap: { high: 'high' } },
+    ...extraModels,
   ]))
   const app = new Hono<AppEnv>()
   const { services } = fixture
@@ -484,6 +485,79 @@ async function api(mode: 'direct' | 'new-api' = 'direct', openGateway?: OpenGate
     ask: (run: Run, abort = signal) => fixture.agent.respond(run, fixture.onText, abort),
   }
 }
+
+it.each(['direct', 'new-api'] as const)('sends only supported GLM efforts on %s calls and keeps the selection in history', async mode => {
+  const id = 'zhipu/GLM-5.3-Flash'
+  const host = await api(mode, () => gateway(), [{ id }])
+  await host.configure({ ...policy, allowedModels: [id] })
+  expect(await host.send(member, settingsPath)).toMatchObject({ models: [{ id, levels: ['off', 'low', 'high', 'max'] }] })
+  await host.send(member, settingsPath, { model: id, reasoning: 'medium' }, 403)
+  for (const reasoning of ['off', 'low', 'high', 'max']) {
+    const preference = { model: id, reasoning }
+    await host.send(member, settingsPath, preference)
+    const job = personal('glm-' + reasoning)
+    request.mockResolvedValueOnce(metered())
+    await host.ask(job)
+    const body = payload(request.mock.calls.length - 1)
+    expect(body).toMatchObject({ model: id, thinking: { type: reasoning === 'off' ? 'disabled' : 'enabled' } })
+    expect(body.reasoning_effort).toBe(reasoning === 'off' ? undefined : reasoning)
+    expect(await host.insight(job.id)).toMatchObject(preference)
+  }
+})
+
+it('settles cached input, output and fixed-price rounds in microdollars across retries and legacy policy writes', async () => {
+  const cost = { input: 2, output: 8, cacheRead: 1 }
+  const models = [{ id: 'priced', cost }, { id: 'flat', cost: { input: 0, output: 0, requestUsd: 0.01 } }]
+  const host = await api('direct', undefined, models)
+  const initial = { ...policy, allowedModels: ['priced', 'flat', 'fast'], monthlyTokens: null, monthlyBudgetMicros: 100_000 }
+  await host.configure({ ...initial, monthlyBudgetMicros: -1 }, 400)
+  await host.configure({ ...initial, monthlyBudgetMicros: 0.1 }, 400)
+  expect(await host.configure(initial)).toMatchObject({ monthlyBudgetMicros: 100_000, usedMicros: 0 })
+  expect((await host.report()).models.find(model => model.id === 'priced')?.cost).toEqual(cost)
+  request.mockResolvedValueOnce(metered())
+  const job = personal('budget')
+  await host.ask(job)
+  await host.ask(job)
+  expect(await host.insight(job.id)).toMatchObject({ totalTokens: 30, rounds: [{ costUsd: 0.000108 }] })
+  expect(await host.send(member, settingsPath)).toMatchObject({ usedMicros: 108, reservedMicros: 0, usedTokens: 30 })
+  await host.send(member, settingsPath, { model: 'fast', reasoning: 'off' })
+  await expect(host.ask(personal('missing-price'))).rejects.toMatchObject({ code: 'account_not_ready' })
+  await host.send(member, settingsPath, { model: 'flat', reasoning: 'off' })
+  await host.configure({ ...initial, version: 1, operationId: 'cap', monthlyBudgetMicros: 10108 })
+  let finish!: (value: Response) => void
+  request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const pending = host.ask(personal('fixed-price'))
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+  expect(await host.send(member, settingsPath)).toMatchObject({ usedMicros: 108, reservedMicros: 10000 })
+  await expect(host.ask(personal('parallel'))).rejects.toMatchObject({ code: 'quota_exhausted' })
+  finish(metered())
+  await pending
+  const reopened = await api('direct', undefined, models)
+  await reopened.configure({ ...policy, allowedModels: ['flat'], operationId: 'legacy', version: 2 })
+  expect(await reopened.send(member, settingsPath)).toMatchObject({ usedMicros: 10108, monthlyBudgetMicros: 10108, reservedMicros: 0 })
+  await expect(reopened.ask(personal('full'))).rejects.toMatchObject({ code: 'quota_exhausted' })
+  fixture.services.db.prepare("UPDATE agent_model_calls SET period='2000-01'").run()
+  expect(await reopened.send(member, settingsPath)).toMatchObject({ usedMicros: 0, usedTokens: 0 })
+  await reopened.configure({ ...initial, version: 3, operationId: 'zero', monthlyBudgetMicros: 0 })
+  await expect(reopened.ask(personal('none'))).rejects.toMatchObject({ code: 'quota_exhausted' })
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('retains unconfirmed charges after restart and releases gateway holds on preflight failure', async () => {
+  const remote = gateway()
+  const models = [{ id: 'flat', cost: { input: 0, output: 0, requestUsd: 0.04 } }]
+  const host = await api('new-api', () => remote, models)
+  await host.configure({ ...policy, allowedModels: ['flat'], monthlyTokens: null, monthlyBudgetMicros: 40000 })
+  remote.balance.mockResolvedValueOnce(null)
+  await expect(host.ask(personal('preflight'))).rejects.toMatchObject({ code: 'gateway_unavailable' })
+  expect(await host.send(member, settingsPath)).toMatchObject({ usedMicros: 0, reservedMicros: 0 })
+  request.mockResolvedValueOnce(response('reply without usage'))
+  await host.ask(personal('unpriced'))
+  const reopened = await api('new-api', () => remote, models)
+  expect(await reopened.send(member, settingsPath)).toMatchObject({ usedMicros: 0, reservedMicros: 40000 })
+  await expect(reopened.ask(personal('overspend'))).rejects.toMatchObject({ code: 'quota_exhausted' })
+  expect(request).toHaveBeenCalledOnce()
+})
 
 it('sends extended efforts on the provider request and reads them back from run history', async () => {
   const host = await api()
@@ -902,6 +976,7 @@ it('reports the provider billed price independently of the quota token counts', 
     'data: ' + JSON.stringify({ choices: [], usage }) + '\n\ndata: [DONE]\n\n', { headers }))
   await host.ask(personal('price'))
   expect(await host.insight('price')).toMatchObject({ totalTokens: 15, rounds: [{ costUsd: usage.cost }] })
+  expect(await host.send(member, settingsPath)).toMatchObject({ usedMicros: 1250 })
 })
 
 it('closes the active reasoning interval when the user stops the model', async () => {

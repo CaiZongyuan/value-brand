@@ -90,12 +90,20 @@ function Trends({ data }: { data: UsageTrends }) {
   const date = new Intl.DateTimeFormat(getLocale(), { timeZone: data.timeZone, month: 'numeric', day: 'numeric' })
   const maxRuns = Math.max(...data.periods.map(period => period.runs))
   const maxTokens = Math.max(...data.periods.map(period => period.tokens ?? 0))
+  const maxSpend = Math.max(...data.periods.map(period => period.cost ?? 0))
+  const currency = new Intl.NumberFormat(getLocale(), { style: 'currency', currency: 'USD', maximumFractionDigits: 6 })
+  const spend = t('已知费用', 'Known spend')
   const runs = t('运行次数', 'Runs')
   const tokens = t('已知 Token', 'Known tokens')
-  return <table className="cm-report cm-trends" aria-label={t('运行与 Token 趋势', 'Runs and token trends')}>
-    <thead><tr><th>{t('结束日期', 'Ended')}</th><th>{runs}</th><th>{tokens}</th></tr></thead>
+  return <table className="cm-report cm-trends" aria-label={t('费用与用量趋势', 'Spend and usage trends')}>
+    <thead><tr><th>{t('结束日期', 'Ended')}</th><th>{spend}</th><th>{runs}</th><th>{tokens}</th></tr></thead>
     <tbody>{data.periods.map(period => <tr key={period.start}>
       <th scope="row">{date.formatRange(period.start, period.end)}</th>
+      <td data-label={spend}>
+        {period.cost != null && <Bar value={period.cost} max={maxSpend} />}
+        {!period.runs ? '—' : period.cost == null ? t('待核对', 'Unverified') : currency.format(period.cost)}
+        {period.priced < period.runs && <small className="cm-warning">{t('缺 ', 'Missing ')}{number(period.runs - period.priced)}{t(' 次', ' runs')}</small>}
+      </td>
       <td data-label={runs}><Bar value={period.runs} max={maxRuns} />{number(period.runs)}</td>
       <td data-label={tokens}>
         {period.tokens !== null && <Bar value={period.tokens} max={maxTokens} />}
@@ -132,8 +140,8 @@ export function Usage({ view }: { view: ViewProps }) {
         </dl>
         <Trends data={report} />
         <p className="cm-footnote">{t(
-          '来源 · Pi 运行记录。按结束时间统计，按运行编号去重。各列以本列峰值为满格。Token 仅计已返回的用量，输入含缓存。费用缺失时留空。',
-          'Source · Pi runs by finish time, counted once per run ID. Bars scale to each column’s peak. Only reported tokens are summed. Input includes cache. Incomplete costs are blank.',
+          '来源 · Pi 运行记录。按结束时间统计，按运行编号去重。费用采用供应商回报或调用时的模型价格。趋势只汇总已知用量，按模型汇总时费用缺失则留空。',
+          'Pi runs by finish time, counted once per run ID. Spend uses reported costs or model rates at request time. Trends sum known usage. Incomplete model totals are blank.',
         )}</p>
         <h2>{t('各模型用量', 'Usage by model')}</h2>
         {models.map(row => <article className="cm-line" key={row.model}>

@@ -40,6 +40,11 @@ export function newApiClient(origin: string, admin: string) {
   }
 
   return {
+    async quotaPerUnit() {
+      const { quota_per_unit } = z.object({ quota_per_unit: z.int().positive() }).parse(await request('/status', ''))
+      return quota_per_unit
+    },
+
     async account(id: number, username: string) {
       const result = user.parse(await request('/user/' + id, admin))
       if (result.id !== id || result.username !== username) throw unavailable()

@@ -78,7 +78,7 @@ afterEach(async () => {
 test('admin-only sync, pinned per-user grants and no quota writes on catalog changes', async () => {
   const { send, accounts } = open()
   await send('', undefined, member, 403)
-  for (const route of ['/sync', '/settings', '/channels']) await send(route, {}, member, 403)
+  for (const route of ['/sync', '/settings', '/channels', '/upstream-models', '/price']) await send(route, {}, member, 403)
   expect(network).not.toHaveBeenCalled()
   const state = await send()
   expect(state).toMatchObject({ models: ['x','y'], defaultModel: 'x', consoleUrl: 'https://newapi.example.test/console/channel', autoSync: true })
@@ -134,4 +134,46 @@ test('rechecks the admin role when a response is delayed', async () => {
   const { send } = open()
   network.mockImplementationOnce(async () => { current = [member]; return pricing(['y']) })
   await send('/sync', {}, admin, 403)
+})
+
+test('reads upstream models only for an authorized admin and never sends fields from a mixed query', async () => {
+  const { send } = open()
+  manager.upstreamModels = vi.fn(async () => ['glm-5.3-flash'])
+  const body = { baseUrl: 'https://api.example.com', provider: 'openai', apiKey: 'secret-value' }
+  await send('/upstream-models', { ...body, id: 42 }, admin, 400)
+  await send('/upstream-models', { ...body, baseUrl: 'http://127.0.0.1' }, admin, 400)
+  expect(manager.upstreamModels).not.toHaveBeenCalled()
+  expect(await send('/upstream-models', body)).toEqual({ models: ['glm-5.3-flash'] })
+  manager.upstreamModels = async () => { current = [member]; return ['secret-token'] }
+  await send('/upstream-models', { id: 1, revision: 'r1' }, admin, 403)
+})
+
+test('updates one fixed price, rejects stale changes, and redacts unrelated gateway options', async () => {
+  vi.stubEnv('NEW_API_PRICING_TOKEN', 'secret-token')
+  const { send } = open()
+  let prices: Record<string, number> = { other: 0.3 }
+  const write = vi.fn()
+  vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
+    if (url.endsWith('/pricing')) return pricing(['x'])
+    expect(url).toBe('https://gateway.example.test/api/option/')
+    expect(new Headers(options.headers).get('authorization')).toBe('Bearer secret-token')
+    if (options.method === 'PUT') {
+      const { key, value } = JSON.parse(String(options.body))
+      expect(key).toBe('ModelPrice')
+      prices = JSON.parse(value)
+      write(prices)
+      return Response.json({ success: true })
+    }
+    return Response.json({ success: true, data: [{ key: 'ModelPrice', value: JSON.stringify(prices) }, { key: 'secret', value: 'secret-value' }] })
+  })
+  const change = { previous: null, model: 'x', priceUsd: 0.02 }
+  expect(await send('/price?model=x')).toEqual({ priceUsd: null })
+  await send('/price', { ...change, priceUsd: -1 }, admin, 400)
+  await send('/price', { ...change, model: 'other' }, admin, 409)
+  await send('/price', change)
+  await send('/price', change)
+  expect(write).toHaveBeenCalledExactlyOnceWith({ x: 0.02, other: 0.3 })
+  await send('/price', { ...change, priceUsd: 0.04 }, admin, 409)
+  await send('/price', { ...change, previous: 0.02, priceUsd: null })
+  expect(prices).toEqual({ other: 0.3 })
 })

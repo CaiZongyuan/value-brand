@@ -27,7 +27,7 @@ export function usageTrends(db: DatabaseSync, days?: string): UsageTrends {
   const count = range.days === 7 ? 7 : 6
   const interval = range.days / count * dayMs
   const rows = db.prepare(`SELECT cast((finishedAt - ?) / ? AS integer) AS bucket, count(*) AS runs,
-      count(totalTokens) AS metered, sum(totalTokens) AS tokens
+      count(totalTokens) AS metered, sum(totalTokens) AS tokens, count(cost) AS priced, sum(cost) AS cost
     FROM community_usage WHERE finishedAt BETWEEN ? AND ? GROUP BY bucket`)
     .all(range.from, interval, range.from, range.until)
   const periods = Array.from({ length: count }, (_, i) => {
@@ -35,7 +35,7 @@ export function usageTrends(db: DatabaseSync, days?: string): UsageTrends {
     const end = Math.min(range.until, start + interval - 1)
     const row = rows.find(item => item.bucket === i)
     return { start, end, runs: Number(row?.runs ?? 0), metered: Number(row?.metered ?? 0),
-      tokens: row ? row.tokens as number | null : null }
+      tokens: row ? row.tokens as number | null : null, priced: Number(row?.priced ?? 0), cost: row ? row.cost as number | null : null }
   })
   return { ...range, periods, models: usageReport(db, range.from, range.until) }
 }

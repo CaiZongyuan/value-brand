@@ -30,7 +30,7 @@ export type ModelUsage = {
 export type ReportWindow = { days: number; from: number; until: number; timeZone: typeof timeZone }
 export type UsageTrends = ReportWindow & {
   models: ModelUsage[]
-  periods: { start: number; end: number; runs: number; metered: number; tokens: number | null }[]
+  periods: { start: number; end: number; runs: number; metered: number; tokens: number | null; cost: number | null; priced: number }[]
 }
 export type RequestSummary = ReportWindow & {
   total: number

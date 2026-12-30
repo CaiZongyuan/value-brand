@@ -1,0 +1,31 @@
+.vb-monthly-usage {
+  display: flex;
+  gap: var(--s4);
+  align-items: center;
+  background: var(--bg);
+  color: var(--muted);
+  border-radius: var(--r-lg);
+  padding: var(--s4);
+}
+.vb-monthly-usage h3 { margin-bottom: var(--s1); }
+.vb-usage-ring {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--s16);
+  aspect-ratio: 1;
+  color: var(--fg);
+  font-weight: 600;
+  border-radius: 50%;
+  background: radial-gradient(circle closest-side, var(--bg) calc(100% - 5px), transparent calc(100% - 4px)),
+    conic-gradient(var(--ring, var(--accent)) var(--meter-value), var(--line) 0);
+}
+.vb-monthly-usage[data-exhausted] { --ring: var(--danger); }
+.vb-model-apply {
+  position: sticky;
+  bottom: 0;
+  background: var(--panel);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--line);
+}
+.vb-model-apply button { margin-inline-start: auto; }

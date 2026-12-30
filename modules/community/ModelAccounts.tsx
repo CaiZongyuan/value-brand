@@ -1,11 +1,12 @@
 import { useRef, useState } from 'react'
 import { Field, FieldDescription, FieldError, FieldLabel } from '@ui-sdk/react/field'
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
 import { Meter, MeterIndicator, MeterTrack } from '@ui-sdk/react/meter'
-import type { AccountPolicy, AccountReport, ModelAccount } from '../../packages/contracts/agent.ts'
+import type { AccountPolicy, AccountReport, ModelAccount, ModelCost } from '../../packages/contracts/agent.ts'
 import { jsonPost, type ViewProps } from '../../packages/contracts/index.ts'
 import { Button, Input } from '../../packages/ui/controls'
 import { getLocale, t } from '../../packages/ui/i18n'
-import { RefreshCw } from '../../packages/ui/icons'
+import { ChevronDown, RefreshCw } from '../../packages/ui/icons'
 import { CheckOption, Loading, Modal, uid, usePage } from './controls.tsx'
 import { errorMessage, number } from './labels.tsx'
 import { NewApiSettings } from './NewApiSettings.tsx'
@@ -23,8 +24,27 @@ function tokenLimit(limit: number | null) {
   return limit === null ? t('不限', 'Unlimited') : number(limit)
 }
 
-function balance(quota: number | null) {
-  return t('网关余额', 'Gateway balance') + ' · ' + (quota === null ? t('待核对', 'Unverified') : number(quota) + ' Quota')
+function money(micros: number | null | undefined) {
+  if (micros == null) return t('不限', 'Unlimited')
+  return (micros / 1_000_000).toLocaleString(getLocale(), { style: 'currency', currency: 'USD', maximumFractionDigits: 6 })
+}
+
+function priceLabel(cost?: ModelCost) {
+  if (!cost) return t('未计价', 'Unpriced')
+  if (cost.requestUsd != null) return money(cost.requestUsd * 1_000_000) + t(' / 次', ' / request')
+  return t('每百万输入 / 输出', 'Per million in / out') + ' · ' + money(cost.input * 1_000_000) + ' / ' + money(cost.output * 1_000_000)
+}
+
+function parseMoney(value: string) {
+  if (!/^[+-]?\d+(?:\.\d{1,6})?$/.test(value)) return NaN
+  const [whole, fraction = ''] = value.replace(/^[+-]/, '').split('.')
+  const micros = Number(whole + fraction.padEnd(6, '0'))
+  return Number.isSafeInteger(micros) ? (value.startsWith('-') ? -micros : micros) : NaN
+}
+
+function balance(quota: number | null, unit?: number | null) {
+  const value = quota === null ? t('待核对', 'Unverified') : unit ? money(quota * 1_000_000 / unit) : number(quota) + ' Quota'
+  return t('网关余额', 'Gateway balance') + ' · ' + value
 }
 
 function modelList(ids: string[]) {
@@ -44,28 +64,42 @@ function EditAccount({ view, account, report, close }: {
   const needle = query.trim().toLowerCase()
   const matching = report.models.filter(model => (model.id + ' ' + model.label).toLowerCase().includes(needle))
   const [limit, setLimit] = useState(account.monthlyTokens?.toString() ?? '')
+  const [budget, setBudget] = useState(account.monthlyBudgetMicros == null ? '' : String(account.monthlyBudgetMicros / 1_000_000))
   const [delta, setDelta] = useState('')
   const [policy, setPolicy] = useState<AccountPolicy>()
   const [failure, setFailure] = useState<Error>()
   const [saving, setSaving] = useState(false)
   const submitting = useRef(false)
   const gateway = report.mode === 'new-api'
+  const [unit] = useState(report.quotaPerUnit)
+  const priced = report.models.some(model => model.cost) || account.monthlyBudgetMicros != null
   const current = report.accounts.find(item => item.id === account.id)
   const allowedModels = report.models.filter(model => selected.includes(model.id)).map(model => model.id)
   const monthlyTokens = limit === '' ? null : Number(limit)
-  const quotaDelta = gateway ? Number(delta) : 0
+  const monthlyBudgetMicros = budget === '' ? null : parseMoney(budget)
+  const invalidBudget = monthlyBudgetMicros !== null && (!Number.isSafeInteger(monthlyBudgetMicros) || monthlyBudgetMicros < 0)
+  const unpriced = report.models.filter(model => allowedModels.includes(model.id) && !model.cost)
+  const missingPrice = enabled && !!monthlyBudgetMicros && unpriced.length > 0
+  const adjustment = unit ? parseMoney(delta) * unit / 1_000_000 : Number(delta)
+  const quotaDelta = gateway && delta ? Math.round(adjustment) : 0
   const invalidLimit = limit !== '' && (!/^\d+$/.test(limit) || !Number.isSafeInteger(monthlyTokens))
-  const invalidDelta = gateway && delta !== '' && (!/^[+-]?\d+$/.test(delta) || !Number.isSafeInteger(quotaDelta))
+  const invalidDelta = gateway && delta !== '' && (!Number.isSafeInteger(quotaDelta) ||
+    (unit ? !quotaDelta && adjustment !== 0 : !/^[+-]?\d+$/.test(delta)))
+  const available = Math.max(0, (monthlyBudgetMicros ?? 0) - (account.usedMicros ?? 0))
+  const shortfall = unit && (account.remainingQuota !== null || !account.version) && available > 0
+    ? Math.max(0, Math.ceil(available * unit / 1_000_000) - (account.remainingQuota ?? 0)) : 0
   const missingModels = enabled && !allowedModels.length
   const changed = enabled !== account.enabled || account.monthlyTokens !== monthlyTokens || quotaDelta !== 0 ||
+    (account.monthlyBudgetMicros ?? null) !== monthlyBudgetMicros || (gateway && !account.version) ||
     allowedModels.length !== account.allowedModels.length || allowedModels.some(id => !account.allowedModels.includes(id))
-  const invalid = !changed || invalidLimit || invalidDelta || missingModels
+  const invalid = !changed || invalidLimit || invalidDelta || invalidBudget || missingModels || missingPrice
   const status = failure && 'status' in failure ? Number(failure.status) : 0
-  const stale = current?.version !== account.version || status === 409 || (policy && (
+  const stale = current?.version !== account.version || status === 409 || unit !== report.quotaPerUnit || (policy && (
     policy.allowedModels.some(id => !allowedModels.includes(id)) || (policy.quotaDelta && !gateway)))
   const description = account.name + ' · ' + kindLabel(account) + ' · ' + account.id
   const monthlyLabel = t('每月 Token 限额', 'Monthly token limit')
-  const deltaLabel = t('调整网关额度（Quota）', 'Quota adjustment')
+  const budgetLabel = t('每月预算（美元）', 'Monthly budget (USD)')
+  const deltaLabel = unit ? t('调整网关余额（美元）', 'Adjust balance (USD)') : t('调整网关额度（Quota）', 'Quota adjustment')
   const modelLabel = t('允许使用的模型', 'Allowed models')
   const confirm = t('确认应用配置', 'Confirm changes')
 
@@ -99,7 +133,9 @@ function EditAccount({ view, account, report, close }: {
     const uncertain = failure && (!status || status >= 500)
     const amount = policy.quotaDelta
     const confirmDetails = [confirm, description, access(policy.enabled), modelList(policy.allowedModels), monthlyLabel, tokenLimit(policy.monthlyTokens)]
-    if (amount) confirmDetails.push(deltaLabel, number(amount))
+    if (priced) confirmDetails.push(budgetLabel, money(policy.monthlyBudgetMicros))
+    const adjustment = amount && (unit ? money(amount * 1_000_000 / unit) : number(amount))
+    if (adjustment) confirmDetails.push(deltaLabel, adjustment)
     return <Modal title={t('核对模型账户', 'Review model account')} description={description} close={close}
       busy={saving} onSubmit={event => event.preventDefault()} actions={<>
         {failure && <p role="alert">{uncertain ? t('提交结果待核对，请先核实操作记录。', 'Check the operation record before retrying.') : errorMessage(failure)}
@@ -115,47 +151,67 @@ function EditAccount({ view, account, report, close }: {
       <dl className="cm-review">
         <div><dt>{t('模型访问', 'Model access')}</dt><dd>{access(account.enabled)} → {access(policy.enabled)}</dd></div>
         <div><dt>{modelLabel}</dt><dd>{modelList(account.allowedModels)} → {modelList(policy.allowedModels)}</dd></div>
-        <div><dt>{monthlyLabel}</dt><dd>{tokenLimit(account.monthlyTokens)} → {tokenLimit(policy.monthlyTokens)}</dd></div>
-        {amount !== undefined && <div><dt>{balance(current?.remainingQuota ?? null)}</dt>
-          <dd className="cm-warning">{deltaLabel} · {amount > 0 ? '+' : ''}{number(amount)}</dd></div>}
+        {priced && <div><dt>{budgetLabel}</dt><dd>{money(account.monthlyBudgetMicros)} → {money(policy.monthlyBudgetMicros)}</dd></div>}
+        {(!priced || account.monthlyTokens !== null || policy.monthlyTokens !== null) &&
+          <div><dt>{monthlyLabel}</dt><dd>{tokenLimit(account.monthlyTokens)} → {tokenLimit(policy.monthlyTokens)}</dd></div>}
+        {amount !== undefined && <div><dt>{balance(current?.remainingQuota ?? null, unit)}</dt>
+          <dd className="cm-warning">{deltaLabel} · {amount > 0 ? '+' : ''}{adjustment}</dd></div>}
       </dl>
     </Modal>
   }
+
+  const tokens = <Field className="cm-field" invalid={invalidLimit || undefined}>
+    <FieldLabel>{monthlyLabel}</FieldLabel>
+    <Input inputMode="numeric" value={limit} onValueChange={setLimit} />
+    <FieldDescription className="cm-meta">{t('留空表示不限。设为 0 将阻止新的模型调用。', 'Leave blank for unlimited. Set to 0 to block new calls.')}</FieldDescription>
+    {invalidLimit && <FieldError match>{t('请输入非负整数。', 'Enter a non-negative whole number.')}</FieldError>}
+  </Field>
 
   return <Modal title={t('配置模型账户', 'Model account settings')} description={description} close={close}
     onSubmit={event => {
       event.preventDefault()
       if (!invalid) setPolicy({ operationId: uid(), enabled, allowedModels, monthlyTokens, version: account.version,
+        ...(priced && { monthlyBudgetMicros }),
         ...(quotaDelta ? { quotaDelta } : {}) })
     }} actions={<>
       <Button variant="ghost" onClick={close}>{t('取消', 'Cancel')}</Button>
       <Button type="submit" variant="primary" disabled={invalid}>{t('核对变更', 'Review changes')}</Button>
     </>}>
     <CheckOption text={t('启用模型访问', 'Enable model access')} checked={enabled} set={setEnabled} />
+    {priced && <Field className="cm-field" invalid={invalidBudget || undefined}>
+      <FieldLabel>{budgetLabel}</FieldLabel>
+      <Input inputMode="decimal" value={budget} onValueChange={setBudget} placeholder={t('不限', 'Unlimited')} />
+      <FieldDescription className="cm-meta">{t('按 UTC 自然月结算。留空不限，0 暂停新调用。', 'Resets monthly in UTC. Leave blank for unlimited, or use 0 to stop new calls.')}</FieldDescription>
+      {invalidBudget && <FieldError match>{t('请输入非负金额，最多六位小数。', 'Enter a non-negative amount with up to six decimals.')}</FieldError>}
+    </Field>}
     <fieldset className="cm-options">
       <legend>{modelLabel}</legend>
       {report.models.length > 6 && <Input type="search" aria-label={t('筛选模型', 'Filter models')}
         placeholder={t('搜索模型名称或 ID…', 'Search by name or ID…')} value={query} onValueChange={setQuery} />}
+      {matching.length > 1 && <Button variant="plain" className="cm-link" onClick={() => setSelected([...new Set([...selected, ...matching.map(m => m.id)])])}>
+        {t('全选当前列表', 'Select all shown')}</Button>}
       <div className="cm-allowed-models">
       {!matching.length && <p role="status">{t('没有匹配的模型', 'No matching models')}</p>}
       {matching.map(model => <CheckOption key={model.id} text={model.label === model.id ? model.label : model.label + ' · ' + model.id}
+        size={priced ? priceLabel(model.cost) : undefined}
         checked={selected.includes(model.id)} set={checked => setSelected(checked ? [...selected, model.id] : selected.filter(id => id !== model.id))} />)}
       </div>
       {missingModels && <p className="cm-warning">{t('启用访问时请至少选择一个模型。', 'Select at least one model to enable access.')}</p>}
+      {missingPrice && <p className="cm-warning">{t('请先设置价格或移除未计价模型', 'Price or remove these models first')} · {modelList(unpriced.map(m => m.id))}</p>}
     </fieldset>
-    <Field className="cm-field" invalid={invalidLimit || undefined}>
-      <FieldLabel>{monthlyLabel}</FieldLabel>
-      <Input inputMode="numeric" value={limit} onValueChange={setLimit} />
-      <FieldDescription className="cm-meta">{t('留空表示不限。设为 0 将阻止新的模型调用。', 'Leave blank for unlimited. Set to 0 to block new calls.')}</FieldDescription>
-      {invalidLimit && <FieldError match>{t('请输入非负整数。', 'Enter a non-negative whole number.')}</FieldError>}
-    </Field>
     {gateway && <Field className="cm-field" invalid={invalidDelta || undefined}>
       <FieldLabel>{deltaLabel}</FieldLabel>
-      <Input value={delta} onValueChange={setDelta} />
-      <FieldDescription className="cm-meta">{balance(current?.remainingQuota ?? null)} · {t('正数增加，负数扣减，留空保持当前额度。',
+      <Input value={delta} onValueChange={setDelta} inputMode={unit ? 'decimal' : 'text'} />
+      <FieldDescription className="cm-meta">{balance(current?.remainingQuota ?? null, unit)} · {t('正数增加，负数扣减，留空保持当前额度。',
         'Positive adds credit, negative deducts it. Leave blank to keep the current quota.')}</FieldDescription>
-      {invalidDelta && <FieldError match>{t('请输入正负整数。', 'Enter a whole number.')}</FieldError>}
+      {unit && shortfall > 0 && enabled && monthlyTokens !== 0 && <Button onClick={() => setDelta((shortfall / unit).toFixed(6))}>
+        {t('一次补足本月预算', 'Top up to this month’s budget')} · +{money(shortfall * 1_000_000 / unit)}</Button>}
+      {invalidDelta && <FieldError match>{unit ? t('请核对金额和最小计价单位。', 'Check the amount and minimum unit.') : t('请输入正负整数。', 'Enter a whole number.')}</FieldError>}
     </Field>}
+    {priced && account.monthlyTokens === null ? <Collapsible>
+      <CollapsibleTrigger className="cm-link">{t('附加限额', 'Additional limit')}<ChevronDown size={16} aria-hidden="true" /></CollapsibleTrigger>
+      <CollapsiblePanel>{tokens}</CollapsiblePanel>
+    </Collapsible> : tokens}
   </Modal>
 }
 
@@ -167,6 +223,7 @@ function Accounts({ view }: { view: ViewProps }) {
   const query = search.trim().toLocaleLowerCase(getLocale())
   const rows = data.accounts.filter(account => [account.id, account.name, kindLabel(account)].some(value => value.toLocaleLowerCase(getLocale()).includes(query)))
   const mode = { 'new-api': 'New API', mock: t('模拟', 'Mock'), direct: t('直连', 'Direct') }[data.mode]
+  const priced = data.models.some(model => model.cost) || data.accounts.some(account => account.monthlyBudgetMicros != null)
   const title = t('模型账户', 'Model accounts')
   const filter = t('搜索账户名称、编号或类型', 'Search by account, ID or type')
   return <>
@@ -175,19 +232,30 @@ function Accounts({ view }: { view: ViewProps }) {
       <Button onClick={retry}><RefreshCw size={16} aria-hidden="true" />{t('刷新账户', 'Refresh accounts')}</Button>
     </div>
     {data.mode === 'new-api' && <NewApiSettings view={view} />}
-    <p className="cm-meta">{mode} · {data.period} · {t('本月已用 Token / 每月限额', 'Monthly tokens used / limit')}</p>
-    {data.mode === 'new-api' && <p className="cm-meta">{t('Quota 是 New API 按模型计价的加权额度，余额以网关为准。',
-      'Quota is weighted by model pricing. Balances come from New API.')}</p>}
+    <h3>{t('分配模型与预算', 'Assign models and budgets')}</h3>
+    <p className="cm-meta">{mode} · {data.period} · {priced ? t('本月费用 / 预算（美元）', 'Monthly spend / budget (USD)')
+      : t('本月已用 Token / 每月限额', 'Monthly tokens used / limit')}</p>
+    {data.mode === 'new-api' && <p className="cm-meta">{data.quotaPerUnit
+      ? t('预算按模型价格和用量核算。网关余额单独扣减，补额为一次性操作。',
+        'Budgets use model rates and usage. The gateway bills its own balance. Top-ups are one-time.')
+      : t('未取得网关换算单位，当前显示原始额度。', 'Conversion unavailable. Showing gateway units.')}</p>}
+    {data.mode !== 'mock' && !priced && <p className="cm-warning">{data.mode === 'direct'
+      ? t('在模型目录中配置单价后可使用金额预算。', 'Set model rates in the catalog to use monetary budgets.')
+      : t('同步模型价格后可设置预算。按次定价需要 NEW_API_PRICING_TOKEN。', 'Sync rates to set budgets. Per-request pricing requires NEW_API_PRICING_TOKEN.')}</p>}
     {error && <Loading error={error} retry={retry} />}
     <Input className="cm-account-search" type="search" aria-label={filter} placeholder={filter} value={search} onValueChange={setSearch} />
     {!rows.length && <p className="cm-meta" role="status">{query ? t('没有匹配的账户。', 'No matching accounts.') : t('暂无模型账户。', 'No model accounts yet.')}</p>}
     {rows.map(account => {
       const label = account.name + ' · ' + account.id
-      const limit = account.monthlyTokens
-      const exhausted = limit !== null && account.usedTokens >= limit
+      const useMoney = account.monthlyBudgetMicros != null || (priced && account.monthlyTokens === null)
+      const limit = useMoney ? account.monthlyBudgetMicros ?? null : account.monthlyTokens
+      const used = useMoney ? account.usedMicros ?? 0 : account.usedTokens
+      const exhausted = (limit !== null && used >= limit) || (account.monthlyTokens !== null && account.usedTokens >= account.monthlyTokens)
+      const unconfigured = data.mode === 'new-api' && account.version === 0 && account.remainingQuota === null
       return <article className="cm-line cm-account" key={account.id}>
         <div>
-          <div className="cm-row"><h3>{account.name}</h3><span className={account.enabled ? 'cm-accent' : 'cm-warning'}>{access(account.enabled)}</span></div>
+          <div className="cm-row"><h3>{account.name}</h3><span className={account.enabled && !unconfigured ? 'cm-accent' : 'cm-warning'}>
+            {unconfigured ? t('待开通', 'Not provisioned') : access(account.enabled)}</span></div>
           <p className="cm-meta">{kindLabel(account)} · {account.id}</p>
           {account.allowedModels.length > 3 ? (
             <details><summary>{number(account.allowedModels.length)} {t('个授权模型', 'allowed models')}</summary>
@@ -196,14 +264,18 @@ function Accounts({ view }: { view: ViewProps }) {
           ) : <p>{modelList(account.allowedModels)}</p>}
         </div>
         <div>
-          <p className={exhausted ? 'cm-warning' : undefined}>{number(account.usedTokens)} / {tokenLimit(limit)} Token</p>
-          {limit !== null && limit > 0 && <Meter value={account.usedTokens} max={limit} className="cm-budget" aria-label={t('月用量占比 · ', 'Monthly usage · ') + label}>
+          <p className={exhausted ? 'cm-warning' : undefined}>{useMoney ? money(used) + ' / ' + money(limit) : number(used) + ' / ' + tokenLimit(limit) + ' Token'}</p>
+          {limit !== null && limit > 0 && <Meter value={used} max={limit} className="cm-budget" aria-label={t('月用量占比 · ', 'Monthly usage · ') + label}>
             <MeterTrack className="cm-bar"><MeterIndicator /></MeterTrack>
           </Meter>}
           {exhausted && <p className="cm-warning">{t('已达月限额', 'Monthly limit reached')}</p>}
-          {data.mode === 'new-api' && <p className="cm-meta">{balance(account.remainingQuota)}</p>}
+          {useMoney && !!account.reservedMicros && <p className="cm-meta">{t('预留', 'Reserved')} · {money(account.reservedMicros)}</p>}
+          {useMoney && !!account.unpricedCalls && <p className="cm-meta">{number(account.unpricedCalls)} {t('次调用缺少价格', 'unpriced calls')}</p>}
+          {useMoney && account.monthlyTokens !== null && <p className="cm-meta">{number(account.usedTokens)} / {tokenLimit(account.monthlyTokens)} Token</p>}
+          {data.mode === 'new-api' && <p className="cm-meta">{balance(account.remainingQuota, data.quotaPerUnit)}</p>}
         </div>
-        <Button aria-label={t('配置账户 · ', 'Configure account · ') + label} onClick={() => setEditing(account)}>{t('配置', 'Configure')}</Button>
+        <Button aria-label={t('配置账户 · ', 'Configure account · ') + label} onClick={() => setEditing(account)}>
+          {unconfigured ? t('开通', 'Set up') : t('配置', 'Configure')}</Button>
       </article>
     })}
     {editing && <EditAccount view={view} account={editing} report={data} close={() => setEditing(undefined)} />}

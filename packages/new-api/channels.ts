@@ -5,6 +5,7 @@ import { z } from 'zod'
 import type { ChannelEdit, ChannelManager, NewApiChannel } from '../contracts/new-api.ts'
 import { UserError } from '../contracts/server.ts'
 import { publicUrl } from '../files/network.ts'
+import { chatId } from '../model-gateway/discovery.ts'
 import { Rejected, unavailable } from './client.ts'
 
 const types = { openai: 1, anthropic: 14 }
@@ -42,16 +43,25 @@ const name = z.string().trim().min(1).max(255).regex(/^[^\p{Cc}]+$/u).refine(val
 const model = z.string().min(1).max(255).regex(/^[^\s,?#\\\p{Cc}]+$/u)
   .refine(value => Buffer.byteLength(value) <= 255 && !value.includes('://') && !secretPattern.test(value))
 
+const destination = {
+  provider: z.enum(['openai', 'anthropic']),
+  baseUrl: z.string().trim().max(2048).refine(safeAddress).transform(value => value.replace(/\/$/, '')),
+}
+const key = z.string().min(1).max(4096).regex(/^[!-~]+$/)
+export const upstreamQuery = z.union([
+  z.strictObject({ id: z.int().positive(), revision: z.string().min(1).max(128) }),
+  z.strictObject({ ...destination, apiKey: key }).refine(input => !input.baseUrl.includes(input.apiKey)),
+])
+
 export const channelEditSchema = z.strictObject({
   operationId: z.string().trim().min(1).max(128).regex(/^[^\p{Cc}]+$/u),
   id: z.int().positive().optional(),
   revision: z.string().min(1).max(128).optional(),
   name,
-  provider: z.enum(['openai', 'anthropic']),
-  baseUrl: z.string().trim().max(2048).refine(safeAddress).transform(value => value.replace(/\/$/, '')),
+  ...destination,
   models: z.array(model).min(1).max(1024).refine(values => new Set(values).size === values.length),
   enabled: z.boolean(),
-  apiKey: z.string().min(1).max(4096).regex(/^[!-~]+$/).optional(),
+  apiKey: key.optional(),
 }).refine(input => input.id ? !!input.revision : !input.revision && !!input.apiKey)
   .refine(input => !input.apiKey || ![input.name, input.baseUrl, ...input.models].some(value => value.includes(input.apiKey!)))
 
@@ -224,6 +234,28 @@ export function createChannelManager(db: DatabaseSync, origin: string, token: st
   }
 
   return {
+    async upstreamModels(query, authorize) {
+      const input = upstreamQuery.parse(query)
+      try {
+        let data: unknown
+        if ('id' in input) {
+          const current = present(await detail(input.id))
+          if (!current.editable || current.revision !== input.revision) throw conflict()
+          await checkDestination(current.baseUrl)
+          authorize()
+          data = await request('fetch_models/' + input.id)
+        } else {
+          await checkDestination(input.baseUrl)
+          authorize()
+          data = await request('fetch_models', 'POST', { type: types[input.provider], base_url: input.baseUrl, key: input.apiKey })
+        }
+        const ids = z.array(z.string()).max(10000).parse(data).filter(id => chatId(id) && model.safeParse(id).success &&
+          !id.includes(token) && !('apiKey' in input && id.includes(input.apiKey)))
+        return [...new Set(ids)].sort().slice(0, 1024)
+      } catch (error) {
+        throw error instanceof UserError ? error : unavailable()
+      }
+    },
     async list() {
       try {
         return (await rows()).map(present)

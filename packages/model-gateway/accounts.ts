@@ -18,9 +18,10 @@ const update = z.strictObject({
   enabled: z.boolean(), version: z.int().nonnegative(), monthlyTokens: z.int().nonnegative().nullable(),
   allowedModels: z.array(z.string()), operationId: z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/),
   quotaDelta: z.int().optional(),
+  monthlyBudgetMicros: z.int().nonnegative().nullable().optional(),
 })
 type Subject = Pick<ModelAccount, 'id' | 'kind' | 'name' | 'role'>
-type Policy = Pick<ModelAccount, 'enabled' | 'version' | 'monthlyTokens' | 'allowedModels'>
+type Policy = Pick<ModelAccount, 'enabled' | 'version' | 'monthlyTokens' | 'allowedModels' | 'monthlyBudgetMicros'>
 
 export class ModelError extends UserError {
   constructor(readonly code: string, message: string, status: number) {
@@ -79,6 +80,10 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
     CREATE INDEX IF NOT EXISTS agent_active_by_subject ON agent_model_calls(subject) WHERE state='reserved';
     UPDATE agent_model_calls SET state='unknown' WHERE state='reserved';
   `)
+  const columns = db.prepare('PRAGMA table_info(agent_model_calls)').all()
+  for (const [name, type] of [['costMicros', 'INTEGER'], ['reservedMicros', 'INTEGER NOT NULL DEFAULT 0'], ['pricing', 'TEXT']]) {
+    if (!columns.some(column => column.name === name)) db.exec('ALTER TABLE agent_model_calls ADD COLUMN ' + name + ' ' + type)
+  }
   // Invalid provider configuration must not prevent login, history or non-model work.
   let config: Catalog | undefined
   let adapter: ModelGateway | undefined
@@ -119,9 +124,10 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
     const row = db.prepare('SELECT policy FROM agent_policies WHERE subject=?').get(subject.id)
     if (!row) {
       const allowed = subject.role === 'admin' ? models : models.slice(0, 1)
-      return { enabled: true, allowedModels: allowed.map(m => m.id), monthlyTokens: null, version: 0 }
+      return { enabled: true, allowedModels: allowed.map(m => m.id), monthlyTokens: null, monthlyBudgetMicros: null, version: 0 }
     }
     const current: Policy = JSON.parse(String(row.policy))
+    current.monthlyBudgetMicros ??= null
     current.allowedModels = current.allowedModels.filter(id => byId.has(id))
     return current
   }
@@ -147,8 +153,16 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
   }
 
   function totals(id: string, month: string) {
-    return db.prepare(`SELECT coalesce(sum(totalTokens),0) AS used, coalesce(sum(reserved),0) AS held
-        FROM agent_model_calls WHERE subject=? AND period=?`).get(id, month) as { used: number; held: number }
+    return db.prepare(`SELECT coalesce(sum(totalTokens),0) AS usedTokens, coalesce(sum(reserved),0) AS reservedTokens,
+        coalesce(sum(costMicros),0) AS usedMicros, coalesce(sum(reservedMicros),0) AS reservedMicros,
+        count(*) FILTER (WHERE state='settled' AND costMicros IS NULL) AS unpricedCalls
+        FROM agent_model_calls WHERE subject=? AND period=?`).get(id, month) as {
+      usedTokens: number; reservedTokens: number; usedMicros: number; reservedMicros: number; unpricedCalls: number
+    }
+  }
+
+  async function quotaPerUnit() {
+    return adapter?.quotaPerUnit?.().catch(() => null) ?? null
   }
 
   async function balance({ kind, id }: GatewaySubject) {
@@ -191,13 +205,13 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
     return {
       mode: catalog().mode, model: model?.id ?? '', reasoning, models: models.map(publicModel),
       enabled: current.enabled && !!model, monthlyTokens: current.monthlyTokens,
-      usedTokens: totals(user.id, month).used, remainingQuota, period: month,
+      monthlyBudgetMicros: current.monthlyBudgetMicros, ...totals(user.id, month), remainingQuota, period: month,
     }
   }
 
   async function account(subject: Subject, month: string): Promise<ModelAccount> {
     const remainingQuota = await balance(subject)
-    return { ...subject, ...policy(subject), usedTokens: totals(subject.id, month).used, remainingQuota }
+    return { ...subject, ...policy(subject), ...totals(subject.id, month), remainingQuota }
   }
 
   const configuring = new Map<string, Promise<ModelAccount>>()
@@ -244,7 +258,8 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
         throw unavailable()
       }
     }
-    const next: Policy = { enabled, monthlyTokens, allowedModels, version: version + 1 }
+    const monthlyBudgetMicros = input.monthlyBudgetMicros === undefined ? policy(subject).monthlyBudgetMicros : input.monthlyBudgetMicros
+    const next: Policy = { enabled, monthlyTokens, monthlyBudgetMicros, allowedModels, version: version + 1 }
     const result = { ...await account(subject, period()), ...next }
     db.exec('BEGIN IMMEDIATE')
     try {
@@ -284,9 +299,10 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
   app?.get('/api/admin/model-accounts', async c => {
     admin(c.get('user'))
     const month = period()
-    const accounts = await Promise.all(subjects().map(subject => account(subject, month)))
+    const [accounts, unit] = await Promise.all([Promise.all(subjects().map(subject => account(subject, month))), quotaPerUnit()])
     admin(c.get('user'))
-    const report: AccountReport = { mode: catalog().mode, period: month, models: catalog().models.map(publicModel), accounts }
+    const models = catalog().models.map(model => ({ ...publicModel(model), cost: model.cost }))
+    const report: AccountReport = { mode: catalog().mode, period: month, models, accounts, quotaPerUnit: unit }
     return c.json(report)
   })
   app?.post('/api/admin/model-accounts/:id', async c => {
@@ -299,7 +315,7 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
     if (!subject) throw new UserError('模型账号不存在。', 404)
     return c.json(await configure(actor, subject, parsed.data))
   })
-  return { catalog, selection, check, totals, credentials, admin, replaceGatewayCatalog }
+  return { catalog, selection, check, totals, credentials, admin, replaceGatewayCatalog, quotaPerUnit }
 }
 
 export type Accounts = ReturnType<typeof createAccounts>

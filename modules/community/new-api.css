@@ -32,6 +32,23 @@
 }
 .cm-channel-editor > .cm-between, .cm-channel-models { grid-column: 1 / -1; }
 .cm-channel-editor textarea { resize: vertical; }
+.cm-channel-editor .cm-picker { display: grid; gap: var(--s2); }
+.cm-channel-submit {
+  position: sticky;
+  bottom: 0;
+  padding-block: var(--s2);
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+}
+.cm-channel-summary .cm-row::before {
+  content: '';
+  flex: none;
+  width: var(--s2);
+  height: var(--s2);
+  border-radius: 50%;
+  background: var(--success);
+}
+.cm-channel-summary .cm-row:has(.cm-warning)::before { background: var(--warning); }
 @container community (max-width: 600px) {
   .cm-gateway { padding: var(--s3); }
   .cm-gateway .cm-catalog, .cm-channel-editor { grid-template-columns: minmax(0, 1fr); }

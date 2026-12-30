@@ -8,6 +8,7 @@ export type GatewayUpdate = {
   quotaDelta?: number
 }
 export interface ModelGateway {
+  quotaPerUnit?(): Promise<number | null>
   balance(subject: GatewaySubject): Promise<number | null>
   configure(subject: GatewaySubject, policy: GatewayUpdate): Promise<void>
   credentials(subject: GatewaySubject, model: string): Promise<{ apiKey: string; baseUrl: string }>

@@ -53,7 +53,7 @@ function controls(...names: string[]) {
   expect(entries.map(item => item.label)).toEqual(expect.arrayContaining(names))
 }
 
-async function step(ref: string, action = 'press', ...args: string[]) {
+async function step(ref: string, action = 'press', ...args: (string | boolean)[]) {
   const result = await agent.act({ steps: [{ ref, action, args }] })
   expect(result.ok, result.error?.message).toBe(true)
 }
@@ -349,7 +349,7 @@ test('键盘进入运行与用量，按模型显示已返回的令牌，未知�
   expect(screen.getByText('费用（美元）').nextElementSibling?.textContent).toBe('')
   controls('运行统计时段')
   await step('运行统计时段', 'setValue', '7 天')
-  const trend = await screen.findByRole('table', { name: '运行与 Token 趋势' })
+  const trend = await screen.findByRole('table', { name: '费用与用量趋势' })
   expect(trend.querySelectorAll('tbody tr')).toHaveLength(7)
   expect(trend.querySelector('tbody tr:last-child')?.textContent).toContain('20')
 })
@@ -403,6 +403,29 @@ function modelView(mode: AccountReport['mode'] = 'new-api') {
   }
   return { view, report, save, read }
 }
+
+test('金额预算按微美元提交，按网关单位一次补足差额，保留已有 Token 硬限额', async () => {
+  const { view, report, save } = modelView()
+  report.quotaPerUnit = 500000
+  report.models[0].cost = { input: 1, output: 2 }
+  Object.assign(report.accounts[0], { monthlyTokens: 2000, monthlyBudgetMicros: 2000000, usedMicros: 500000, remainingQuota: 750000 })
+  render(<ModelAccounts view={view} />)
+  await screen.findByText('林顾问')
+  await step('配置账户 · 林顾问 · user:lin')
+  controls('每月预算（美元）', '调整网关余额（美元）', '每月 Token 限额')
+  await step('每月预算（美元）', 'setValue', '3.0000001')
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '核对变更' }).disabled).toBe(true)
+  await step('每月预算（美元）', 'setValue', '3.25')
+  await step('B · b', 'setChecked', true)
+  expect(screen.getByText(/移除未计价模型/)).toBeTruthy()
+  await step('B · b', 'setChecked', false)
+  await userEvent.setup().click(screen.getByRole('button', { name: /一次补足本月预算/ }))
+  await step('核对变更')
+  approve = true
+  await step('确认应用配置')
+  expect(save).toHaveBeenCalledWith('user:lin', { enabled: true, allowedModels: ['a'], monthlyBudgetMicros: 3250000,
+    monthlyTokens: 2000, quotaDelta: 625000, version: 3, operationId: expect.any(String) })
+})
 
 test('管理员个人模型、启停、零月限额及负额度经二次核对并确认，双击只提交一次', async () => {
   const { view, save } = modelView()

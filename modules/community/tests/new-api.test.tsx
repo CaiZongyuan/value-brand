@@ -227,6 +227,48 @@ test('编辑渠道可停用和保留原密钥，地址或协议变化必须重�
   }])
 })
 
+test('读取已保存渠道的上游模型，追加选择并保持其他 ID，变更地址后清除读取结果', async () => {
+  const { view, post } = setup()
+  render(<Page view={view} />)
+  await screen.findByRole('button', { name: edit })
+  await step(edit, 'setOpen', true)
+  controls('读取上游模型')
+  await refused('读取上游模型')
+  expect(post).not.toHaveBeenCalled()
+  approved = true
+  await step('读取上游模型')
+  expect(post).toHaveBeenCalledWith(path + '/upstream-models', { id: 8, revision: 'v1' })
+  await step('gamma', 'setChecked', true)
+  expect(screen.getByLabelText<HTMLTextAreaElement>('模型列表').value).toBe('alpha, beta, gamma')
+  await step('上游地址', 'setValue', 'https://another.example.org')
+  expect(screen.queryByRole('checkbox', { name: 'gamma' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '读取上游模型' })).toBeNull()
+  await step('上游密钥', 'setValue', token)
+  await step('读取上游模型')
+  expect(post).toHaveBeenLastCalledWith(path + '/upstream-models', {
+    baseUrl: 'https://another.example.org', provider: 'openai', apiKey: token,
+  })
+  expect(JSON.stringify(agent.snapshot())).not.toContain(token)
+})
+
+test('为已同步模型设置按次定价，要求明确确认', async () => {
+  const { view, status, post } = setup()
+  const api = view.api
+  status.canPrice = true
+  view.api = async <T,>(url: string, init?: RequestInit) => url.startsWith(path + '/price?')
+    ? { priceUsd: null } as T : api<T>(url, init)
+  render(<Page view={view} />)
+  await screen.findByRole('button', { name: '按次定价' })
+  await step('按次定价', 'setOpen', true)
+  await screen.findByLabelText('单次价格（美元）')
+  controls('计价模型', '单次价格（美元）')
+  await step('单次价格（美元）', 'setValue', '0.007')
+  await refused('保存单价')
+  approved = true
+  await step('保存单价')
+  expect(post).toHaveBeenCalledExactlyOnceWith(path + '/price', { model: 'alpha', priceUsd: 0.007, previous: null })
+})
+
 test('密钥轮换回执丢失时复用同一操作，防止连点，冲突后重读渠道', async () => {
   const { view, post, status, read } = setup()
   const user = userEvent.setup()

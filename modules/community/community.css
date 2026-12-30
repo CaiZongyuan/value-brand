@@ -238,7 +238,7 @@
 .cm-distribution strong { text-align: end; font-weight: 550; }
 .cm-distribution button:hover { background: var(--wash); }
 .cm-distribution button[aria-pressed='true'] { background: var(--peach); color: var(--accent); outline: 1px solid currentColor; }
-.cm-trends td { width: 36%; position: relative; padding-bottom: var(--s5); }
+.cm-trends td { width: 26%; position: relative; padding-bottom: var(--s5); }
 .cm-trends td .cm-bar { position: absolute; inset-inline: var(--s2); bottom: var(--s2); }
 .cm-trends td:last-child .cm-bar > * { background: var(--success); }
 .cm-trends small { margin-inline-start: var(--s2); }

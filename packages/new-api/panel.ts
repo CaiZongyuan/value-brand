@@ -5,8 +5,9 @@ import type { ChannelManager, GatewayModel, NewApiChannel, NewApiStatus } from '
 import { type App, type AppEnv, type Services, UserError } from '../contracts/server.ts'
 import type { Accounts } from '../model-gateway/accounts.ts'
 import { discoverModels, gatewayCatalog } from '../model-gateway/discovery.ts'
-import { channelEditSchema, createChannelManager } from './channels.ts'
+import { channelEditSchema, createChannelManager, upstreamQuery } from './channels.ts'
 import { gatewayOrigin } from './index.ts'
+import { newApiPrices, priceChange } from './pricing.ts'
 
 const intervalSeconds = 60
 const settings = z.strictObject({ autoSync: z.boolean().optional(), defaultModel: z.string().min(1).max(256).optional() })
@@ -48,6 +49,8 @@ export function mountCatalog(app: App, services: Pick<Services, 'db' | 'notify' 
   const shutdown = new AbortController()
   const { signal } = shutdown
   const url = consoleUrl()
+  const priceToken = process.env.NEW_API_PRICING_TOKEN?.trim()
+  const prices = manager && priceToken ? newApiPrices(origin, priceToken) : undefined
   const initial = process.env.NEW_API_AUTO_SYNC?.trim() || (manager ? '1' : '0')
   db.exec(`CREATE TABLE IF NOT EXISTS new_api_catalog (
     origin TEXT PRIMARY KEY, autoSync INTEGER NOT NULL, preferred TEXT, models TEXT, syncedAt INTEGER
@@ -96,7 +99,7 @@ export function mountCatalog(app: App, services: Pick<Services, 'db' | 'notify' 
   function status(c: Context<AppEnv>): NewApiStatus {
     authorize(c)
     const models = accounts.catalog().models.map(model => model.id)
-    return { consoleUrl: url, channels: channels ?? [], canManage: !!manager, autoSync,
+    return { consoleUrl: url, channels: channels ?? [], canManage: !!manager, canPrice: !!prices, autoSync,
       intervalSeconds, lastSyncAt, error, models, defaultModel: models[0] ?? null }
   }
 
@@ -129,9 +132,9 @@ export function mountCatalog(app: App, services: Pick<Services, 'db' | 'notify' 
     try {
       const listed = await manager?.list()
       signal.throwIfAborted()
-      const pricing = await priceList(origin, signal)
+      const [pricing, unit] = await Promise.all([priceList(origin, signal), accounts.quotaPerUnit()])
       signal.throwIfAborted()
-      const models = discoverModels(pricing, listed)
+      const models = discoverModels(pricing, listed, unit)
       const changed = JSON.stringify(channels) !== JSON.stringify(listed)
       commit(models, preferred, autoSync, Date.now(), changed)
       channels = listed
@@ -176,6 +179,44 @@ export function mountCatalog(app: App, services: Pick<Services, 'db' | 'notify' 
   app.post(path + '/sync', async c => {
     authorize(c)
     await sync()
+    return c.json(status(c))
+  })
+  app.post(path + '/upstream-models', async c => {
+    authorize(c)
+    if (!manager?.upstreamModels) throw new UserError('尚未配置渠道管理权限。', 403)
+    const input = upstreamQuery.safeParse(await c.req.json().catch(() => null))
+    if (!input.success) throw new UserError('请核对渠道地址和密钥。')
+    const models = await manager.upstreamModels(input.data, () => authorize(c))
+    authorize(c)
+    c.header('Cache-Control', 'no-store')
+    return c.json({ models })
+  })
+  function checkModel(model: string) {
+    if (Object.hasOwn(Object.prototype, model) || !accounts.catalog().models.some(item => item.id === model)) {
+      throw new UserError('模型已不可用，请刷新列表。', 409)
+    }
+  }
+  app.get(path + '/price', async c => {
+    authorize(c)
+    if (!prices) throw new UserError('尚未配置网关定价权限。', 403)
+    const model = c.req.query('model') ?? ''
+    checkModel(model)
+    const priceUsd = await prices.current(model)
+    authorize(c)
+    c.header('Cache-Control', 'no-store')
+    return c.json({ priceUsd })
+  })
+  app.post(path + '/price', async c => {
+    authorize(c)
+    if (!prices) throw new UserError('尚未配置网关定价权限。', 403)
+    const input = priceChange.safeParse(await c.req.json().catch(() => null))
+    if (!input.success) throw new UserError('请核对模型和单次价格。')
+    await serialized(async () => {
+      authorize(c)
+      checkModel(input.data.model)
+      await prices.save(input.data, () => authorize(c))
+      await refresh()
+    })
     return c.json(status(c))
   })
   app.post(path + '/settings', async c => {

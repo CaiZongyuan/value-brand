@@ -217,6 +217,7 @@ export const openNewApi: OpenGateway = db => {
   }
 
   return {
+    quotaPerUnit: api.quotaPerUnit,
     async configure(subject, update) {
       const key = subjectKey(subject)
       const { operationId: id, enabled, allowedModels, quotaDelta: delta = 0 } = update

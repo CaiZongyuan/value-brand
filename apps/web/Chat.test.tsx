@@ -1066,6 +1066,27 @@ function agentRoutes() {
   return { settings, get, save, inspect, report, thinkingRun }
 }
 
+test('金额预算显示百分比圆环，GLM Flash 仅提供实际档位并提交选择', async () => {
+  const { settings, save } = agentRoutes()
+  const model = 'zhipu/glm-5.3-flash'
+  settings.model = model
+  settings.models = [{ id: model, label: 'GLM Flash', contextWindow: 32768, levels: ['off', 'low', 'high', 'max'] }]
+  settings.monthlyBudgetMicros = 2_000_000
+  settings.usedMicros = 850_000
+  localStorage.setItem('local:instance:alice:agent-controls', 'on')
+  const { user } = open(await f.create({ kind: 'main' }))
+  await user.click(await screen.findByRole('button', { name: '模型与用量' }))
+  const meter = await screen.findByRole('meter', { name: '本月已用' })
+  expect(meter.textContent).toBe('42%')
+  expect(meter.style.getPropertyValue('--meter-value')).toBe('42%')
+  expect(screen.getByRole('dialog').textContent).not.toMatch(/Token|Quota|850000|40,000/)
+  expect(screen.queryByRole('radio', { name: '中' })).toBeNull()
+  const pick = await agent.act({ steps: [{ ref: '思考强度', action: 'setValue', args: ['高'] }] })
+  expect(pick.ok).toBe(true)
+  await user.click(button('保存选择'))
+  expect(save.mock.calls).toEqual([[{ model, reasoning: 'high' }]])
+})
+
 test('思考强度按模型展示全部已授权档位，支持最高和不思考', async () => {
   const { settings, save } = agentRoutes()
   settings.models[0].levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
@@ -1133,10 +1154,11 @@ test('管理员可直接启用，代理只能选择分配的模型和匹配强�
   await user.type(field(), '草稿')
   const modelButton = button('模型与用量')
   await user.click(modelButton)
-  await screen.findByText('1,234 / 40,000')
+  await screen.findByText('3%')
+  expect(screen.getByRole('meter', { name: '本月已用' }).getAttribute('aria-valuenow')).toBe('3')
   expect(screen.getByRole('dialog').closest('form')).toBeNull()
   expect(screen.getByText('2026年12月')).toBeTruthy()
-  expect(screen.getByText('300 Quota')).toBeTruthy()
+  expect(screen.getByRole('dialog').textContent).not.toMatch(/Token|Quota|1,234|40,000/)
   expect(screen.queryByRole('radio', { name: '高' })).toBeNull()
   expect(button('保存选择')).toHaveProperty('disabled', true)
   const components = agent.snapshot().filter(entry => !entry.offPage && !['more', 'closed'].includes(entry.component))
@@ -1182,7 +1204,7 @@ test('撤销模型、零额度及未取得网关余额均可恢复，隐藏原�
   await user.click(button('重新加载'))
   await screen.findByText('模型访问已停用')
   expect(screen.queryByRole('radio')).toBeNull()
-  expect(screen.getByText('本月 Token 额度已用尽')).toBeTruthy()
+  expect(screen.getByText('本月额度已用尽')).toBeTruthy()
   expect(screen.getByText('网关额度已用尽')).toBeTruthy()
   await user.click(button('关闭'))
   setLocale('en')
@@ -1190,8 +1212,8 @@ test('撤销模型、零额度及未取得网关余额均可恢复，隐藏原�
   Object.assign(settings, { enabled: true, models: [], monthlyTokens: null, remainingQuota: null })
   await user.click(button('Model and usage'))
   await screen.findByText('No models assigned')
-  expect(screen.getByText('1,234 / Unlimited')).toBeTruthy()
-  expect(screen.getByText('Unavailable')).toBeTruthy()
+  expect(screen.getByText('No monthly limit')).toBeTruthy()
+  expect(screen.getByText('Gateway balance unavailable')).toBeTruthy()
 })
 
 test('对话展示的独立选项可恢复，隐藏用量后 /context 仍只在本机打开', async () => {
