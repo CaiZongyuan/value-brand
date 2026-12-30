@@ -14,8 +14,11 @@ import cirrus from './garden/cirrus.webp'
 export const skies = { clear: '', clouds, cirrus, stars: '' }
 export const views = { meadow: '', alpine, lake, forest }
 export const flowers = { cosmos, flax, chamomile, tulips, pink, hydrangea, none: '' }
+export const weatherEffects = ['fair', 'mist', 'rain', 'snow'] as const
+export type GardenWeather = typeof weatherEffects[number]
 export type GardenLayers = {
   sky: keyof typeof skies
+  weather: GardenWeather
   view: keyof typeof views
   left: keyof typeof flowers
   right: keyof typeof flowers
@@ -23,12 +26,26 @@ export type GardenLayers = {
 export type Scene = GardenLayers & { daily: boolean; speak: boolean }
 
 export const gardens = {
-  meadow: { sky: 'clear', view: 'meadow', left: 'cosmos', right: 'flax' },
-  fresh: { sky: 'clouds', view: 'lake', left: 'chamomile', right: 'flax' },
-  calm: { sky: 'cirrus', view: 'alpine', left: 'cosmos', right: 'hydrangea' },
-  bright: { sky: 'clouds', view: 'forest', left: 'tulips', right: 'chamomile' },
-  dreamy: { sky: 'stars', view: 'lake', left: 'pink', right: 'hydrangea' },
+  meadow: { sky: 'clear', weather: 'fair', view: 'meadow', left: 'cosmos', right: 'flax' },
+  fresh: { sky: 'clouds', weather: 'fair', view: 'lake', left: 'chamomile', right: 'flax' },
+  calm: { sky: 'cirrus', weather: 'fair', view: 'alpine', left: 'cosmos', right: 'hydrangea' },
+  bright: { sky: 'clouds', weather: 'fair', view: 'forest', left: 'tulips', right: 'chamomile' },
+  dreamy: { sky: 'stars', weather: 'fair', view: 'lake', left: 'pink', right: 'hydrangea' },
 } as const satisfies Record<string, GardenLayers>
+
+export function sceneForWeather(code: number): { layers: GardenLayers; label: string } {
+  if (code === 45 || code === 48) {
+    return { layers: { ...gardens.fresh, weather: 'mist', view: 'forest' }, label: t('雾天', 'Fog') }
+  }
+  if ((code >= 71 && code <= 77) || code === 85 || code === 86) {
+    return { layers: { ...gardens.calm, weather: 'snow', sky: 'clouds' }, label: t('雪天', 'Snow') }
+  }
+  if (code >= 51) {
+    return { layers: { ...gardens.bright, weather: 'rain', right: 'hydrangea' }, label: t('雨天', 'Rain') }
+  }
+  if (code > 1) return { layers: gardens.fresh, label: t('多云', 'Cloudy') }
+  return { layers: { ...gardens.bright, sky: 'cirrus' }, label: t('晴天', 'Clear') }
+}
 
 export function layerNames() {
   return {
@@ -46,6 +63,7 @@ export function readScene(key: string): Scene {
     if (!value || !Object.hasOwn(skies, value.sky) || !Object.hasOwn(views, value.view) ||
       !Object.hasOwn(flowers, value.left) || !Object.hasOwn(flowers, value.right)) return initial
     return { sky: value.sky, view: value.view, left: value.left, right: value.right,
+      weather: weatherEffects.includes(value.weather) ? value.weather : 'fair',
       daily: value.daily === true, speak: value.speak === true }
   } catch {
     return initial
@@ -60,5 +78,9 @@ export function shuffleScene(seed = Math.random() * 0x100000000): GardenLayers {
     return choices[Math.floor(state / 0x100000000 * choices.length)]
   }
   const left = pick(flowers, 'none')
-  return { sky: pick(skies), view: pick(views), left, right: pick(flowers, left) }
+  const sky = pick(skies)
+  const view = pick(views)
+  const right = pick(flowers, left)
+  const weather = sky === 'stars' ? 'fair' : weatherEffects[state % weatherEffects.length]
+  return { sky, view, left, right, weather }
 }

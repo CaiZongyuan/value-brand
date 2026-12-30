@@ -154,10 +154,11 @@ function useGardenMotion(enabled: boolean) {
   return { moving: enabled && focused && awake, visible: enabled && focused, landscape }
 }
 
-function useGardenLight(controls: GardenControls, reduced: boolean, covered: boolean) {
+function useGardenLight(controls: GardenControls, reduced: boolean, covered: boolean, picking: boolean) {
   const [cycle, setCycle] = useState<Light>('morning')
   const still = controls.still || reduced
-  const { moving, visible, landscape } = useGardenMotion(!still && !controls.hidden && !covered && !controls.obscured)
+  const { moving: awake, visible, landscape } = useGardenMotion(!still && !controls.hidden && !covered && !controls.obscured)
+  const moving = awake && !picking
   const mode = controls.choice === 'cycle' && still ? 'auto' : controls.choice
   const phase = mode === 'cycle' ? cycle : controls.light
   useEffect(() => {
@@ -165,7 +166,7 @@ function useGardenLight(controls: GardenControls, reduced: boolean, covered: boo
     const timer = setInterval(() => setCycle(current => phases[(phases.indexOf(current) + 1) % phases.length]), 5400)
     return () => clearInterval(timer)
   }, [mode, moving])
-  return { phase, mode, moving, still, visible, now: controls.now, landscape }
+  return { phase, mode, moving, still, visible: visible && !picking, previewMotion: awake, now: controls.now, landscape }
 }
 
 function useGardenGreeting(active: boolean, speak: boolean) {
@@ -231,7 +232,7 @@ export function Garden({ controls, view, room, header, latest, typing, covered, 
   const key = 'vb-garden:' + (controls.storageKey ?? view.user.id)
   const [scene, setScene] = useState(() => readScene(key))
   const [picking, setPicking] = useState(false)
-  const { phase: light, mode, moving, still, visible, now, landscape } = useGardenLight(controls, reduced, covered || picking)
+  const { phase: light, mode, moving, still, visible, previewMotion, now, landscape } = useGardenLight(controls, reduced, covered, picking)
   const day = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000
   const layers = scene.daily ? shuffleScene(Math.imul(day, 2654435761)) : scene
   const phase = layers.sky === 'stars' && mode === 'auto' ? 'night' : light
@@ -306,6 +307,6 @@ export function Garden({ controls, view, room, header, latest, typing, covered, 
       </div>
     </div>
     {picking && createPortal(<GardenPicker scene={{ ...scene, ...layers }} light={light} save={save} pet={pet?.image}
-      close={() => setPicking(false)} />, document.body)}
+      moving={previewMotion} close={() => setPicking(false)} />, document.body)}
   </>
 }

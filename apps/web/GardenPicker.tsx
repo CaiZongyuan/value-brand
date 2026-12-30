@@ -1,11 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import { Radio, RadioGroup } from '@ui-sdk/react/radio'
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
+import CloudFog from 'kubai-icons-react/line/icons/cloud-fog'
+import CloudRain from 'kubai-icons-react/line/icons/cloud-rain'
+import CloudSnow from 'kubai-icons-react/line/icons/cloud-snow'
+import Sun from 'kubai-icons-react/line/icons/sun'
 import { Button, Input, Modal } from '../../packages/ui/controls'
 import { Check, RefreshCw } from '../../packages/ui/icons'
 import { getLocale, t } from '../../packages/ui/i18n'
-import { flowers, gardens, layerNames, shuffleScene, skies, views, type GardenLayers, type Scene } from './gardenScenes'
+import { flowers, gardens, layerNames, sceneForWeather, shuffleScene, skies, views, weatherEffects,
+  type GardenLayers, type GardenWeather, type Scene } from './gardenScenes'
 import './garden-picker.css'
+import './garden-weather.css'
+
+const weatherIcons = { fair: Sun, mist: CloudFog, rain: CloudRain, snow: CloudSnow }
 
 export function Scenery({ layers }: { layers: GardenLayers }) {
   const { sky, view, left, right } = layers
@@ -15,6 +23,7 @@ export function Scenery({ layers }: { layers: GardenLayers }) {
     {views[view] && <img alt="" className="garden-horizon" data-view={view} src={views[view]} />}
     {flowers[left] && <img alt="" className="garden-cosmos" data-flower={left} src={flowers[left]} />}
     {flowers[right] && <img alt="" className="garden-flax" data-flower={right} src={flowers[right]} />}
+    {layers.weather !== 'fair' && <div className="garden-atmosphere" data-weather={layers.weather} />}
   </>
 }
 
@@ -69,11 +78,9 @@ function Weather({ apply }: { apply(layers: GardenLayers): void }) {
     try {
       const result = await weatherAt(city.trim(), AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]))
       if (controller.signal.aborted) return
-      const code = result.code
-      const snow = (code >= 71 && code <= 77) || code === 85 || code === 86
-      const label = snow ? t('雪天', 'Snow') : code >= 51 ? t('雨天', 'Rain') : code > 1 ? t('多云', 'Cloudy') : t('晴天', 'Clear')
-      setMessage(result.city + ' · ' + label)
-      apply(snow ? gardens.calm : code >= 51 ? { ...gardens.bright, right: 'hydrangea' } : code > 1 ? gardens.fresh : { ...gardens.bright, sky: 'cirrus' })
+      const match = sceneForWeather(result.code)
+      setMessage(result.city + ' · ' + match.label)
+      apply(match.layers)
     } catch {
       if (!controller.signal.aborted) setMessage(t('未能查询天气，请检查城市名和网络。', 'Check the city name and network.'))
     } finally {
@@ -90,8 +97,8 @@ function Weather({ apply }: { apply(layers: GardenLayers): void }) {
   </div>
 }
 
-export function GardenPicker({ scene, light, close, save, pet }: {
-  scene: Scene; light: string; close(): void; save(scene: Scene): void; pet?: string
+export function GardenPicker({ scene, light, close, save, pet, moving }: {
+  scene: Scene; light: string; close(): void; save(scene: Scene): void; pet?: string; moving: boolean
 }) {
   const [draft, setDraft] = useState(scene)
   function apply(change: Partial<GardenLayers>) {
@@ -100,15 +107,26 @@ export function GardenPicker({ scene, light, close, save, pet }: {
   const moods = { meadow: t('原初', 'Classic'), fresh: t('清新', 'Fresh'), bright: t('元气', 'Bright'),
     calm: t('宁静', 'Calm'), dreamy: t('星夜', 'Dreamy') }
   const phase = draft.sky === 'stars' ? 'night' : light
+  const weather = { fair: t('晴好', 'Fair'), mist: t('薄雾', 'Mist'), rain: t('下雨', 'Rain'), snow: t('下雪', 'Snow') }
   return <Modal title={t('装扮花园', 'Style your garden')} onClose={close}>
     <div className="garden-picker">
-      <div className="garden-sample" data-light={phase} aria-hidden="true">
+      <div className="garden-sample" data-light={phase} data-moving={moving || undefined} aria-hidden="true">
         <div className="garden-layer" data-light={phase} />
         <Scenery layers={draft} />
         {pet && <img className="garden-sample-pet" src={pet} alt="" />}
       </div>
       <div className="garden-moods">
         {(Object.keys(moods) as (keyof typeof moods)[]).map(key => <Button key={key} variant="ghost" onClick={() => apply(gardens[key])}>{moods[key]}</Button>)}
+      </div>
+      <div>
+        <strong>{t('天气', 'Weather')}</strong>
+        <RadioGroup<GardenWeather> className="garden-options garden-conditions" aria-label={t('天气', 'Weather')}
+          value={draft.weather} onValueChange={weather => { if (weather) apply({ weather }) }}>
+          {weatherEffects.map(value => {
+            const Icon = weatherIcons[value]
+            return <Radio key={value} value={value}><Icon size={20} /><span>{weather[value]}</span></Radio>
+          })}
+        </RadioGroup>
       </div>
       <LayerChoices label={t('天空', 'Sky')} choices={skies} current={draft.sky} select={sky => apply({ sky })} />
       <LayerChoices label={t('远景', 'Landscape')} choices={views} current={draft.view} select={view => apply({ view })} />

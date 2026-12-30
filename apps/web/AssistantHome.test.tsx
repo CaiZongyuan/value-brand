@@ -12,6 +12,7 @@ import { host, alice } from '../../packages/personal/tests/host'
 import { setLocale } from '../../packages/ui/i18n'
 import { Chat } from './Chat'
 import { useGardenScene } from './Garden'
+import { readScene, sceneForWeather } from './gardenScenes'
 
 Object.assign(globalThis, { __UI_SDK_STRICT__: true })
 Element.prototype.checkVisibility = () => true
@@ -179,6 +180,45 @@ test('layers can be mixed and saved without accessing weather, or matched to a c
   expect(network).toHaveBeenCalledTimes(2)
   await user.click(screen.getByRole('button', { name: '应用' }))
   expect(header.querySelector('.garden-horizon')?.getAttribute('data-view')).toBe('alpine')
+  expect(header.querySelector('.garden-atmosphere')?.getAttribute('data-weather')).toBe('snow')
+})
+
+test('weather is independent of the landscape, previews before applying and preserves older scenes', async () => {
+  const key = 'vb-garden:' + alice.id
+  const previous = { sky: 'cirrus', view: 'lake', left: 'tulips', right: 'none', daily: false, speak: true }
+  localStorage.setItem(key, JSON.stringify(previous))
+  expect(readScene(key)).toEqual({ ...previous, weather: 'fair' })
+  const { user } = setup(true)
+  const open = await screen.findByRole('button', { name: '装扮花园' })
+  await user.click(open)
+  const weather = screen.getByRole('radiogroup', { name: '天气' })
+  await user.click(within(weather).getByRole('radio', { name: '下雨' }))
+  expect(document.querySelector('.garden-sample [data-weather="rain"]')).toBeTruthy()
+  expect(header.querySelector('.garden-atmosphere')).toBeNull()
+  expect(header.querySelector('.garden-landscape[data-moving]')).toBeNull()
+  await user.keyboard('{ArrowRight}')
+  expect(document.querySelector('.garden-sample [data-weather="snow"]')).toBeTruthy()
+  await user.keyboard('{Escape}')
+  expect(readScene(key).weather).toBe('fair')
+  await user.click(open)
+  await user.click(screen.getByRole('radio', { name: '下雨' }))
+  await user.click(screen.getByRole('button', { name: '应用' }))
+  expect(readScene(key)).toEqual({ ...previous, weather: 'rain' })
+  expect(header.querySelector('.garden-landscape[data-moving] [data-weather="rain"]')).toBeTruthy()
+  fireEvent.blur(window)
+  expect(header.querySelector('.garden-landscape[data-moving]')).toBeNull()
+  fireEvent.focus(window)
+  await user.click(open)
+  await user.click(screen.getByRole('radio', { name: '晴好' }))
+  await user.click(screen.getByRole('button', { name: '应用' }))
+  expect(header.querySelector('.garden-atmosphere')).toBeNull()
+})
+
+test('city weather distinguishes fog, drizzle, rain, snow showers and thunderstorms', () => {
+  for (const code of [0, 1, 2, 3]) expect(sceneForWeather(code).layers.weather).toBe('fair')
+  for (const code of [45, 48]) expect(sceneForWeather(code).layers.weather).toBe('mist')
+  for (const code of [51, 61, 66, 80, 82, 95, 99]) expect(sceneForWeather(code).layers.weather).toBe('rain')
+  for (const code of [71, 73, 75, 77, 85, 86]) expect(sceneForWeather(code).layers.weather).toBe('snow')
 })
 
 test('the garden cycles the light on the same flowers and pauses when the client is hidden', async () => {
