@@ -183,7 +183,9 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   const { entries, error, received, retry } = useMessages(view, path)
   const { feed, onScroll, latest, locate, holdPosition, paused, changed } = useFeed(entries, room, view)
   const draft = useChatDraft(api, draftKey)
-  const automatic = !!useVoicePreferences()?.automatic && personal
+  const voicePreferences = useVoicePreferences()
+  const automatic = !!voicePreferences?.automatic && personal
+  const speech = voicePreferences?.service
   const [readSource, setReadSource] = useState<string>()
   const readGeneration = useRef(0)
   const clearAutoRead = useCallback(() => {
@@ -287,6 +289,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     }
     clearAutoRead()
     const generation = readGeneration.current
+    if (read && speech?.onDevice) speech.prepare(voicePreferences?.speaker)
     latest()
     garden?.continueChat()
     const sent = await draft.send(path, personal ? target : undefined)

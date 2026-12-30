@@ -11,6 +11,7 @@ import { listen } from './localTranscription'
 import { SpeechService, stopReading, voiceForLanguage } from './localSpeech'
 import { Elapsed, useDictationGesture, VoiceWave } from './VoiceInput'
 import { VoiceCall } from './VoiceCall'
+import { useVoicePreferences } from './VoiceSettings'
 import { usePhoneInput, usePhoneLayout } from './PhoneInput'
 import './voice-chat.css'
 
@@ -26,7 +27,7 @@ export type VoiceOptions = {
 type Mode = 'dictate' | 'live'
 type Draft = ReturnType<typeof useChatDraft>
 type Selection = { before: string; after: string; original: string }
-const empty = { stable: '', provisional: '' }
+const empty = { stable: '', provisional: '', afterPause: false }
 
 function emptyDraft(state: Draft['state']) {
   return !state.text && !state.replyTo && !state.attachments.length && !state.mentions.length &&
@@ -36,6 +37,7 @@ function emptyDraft(state: Draft['state']) {
 export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, input: RefObject<HTMLTextAreaElement | null>, toast: (text: string) => void) {
   const lang = useLocale() === 'en' ? 'en-US' : 'zh-CN'
   const service = useContext(SpeechService)
+  const speaker = useVoicePreferences()?.speaker
   const [mode, setMode] = useState<Mode>()
   const [phase, setPhase] = useState<'preparing' | 'listening' | 'finishing' | 'ended' | 'muted'>('preparing')
   const [result, setResult] = useState(empty)
@@ -136,6 +138,7 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
     if (!mode) {
       voice.begin()
       stopReading()
+      if (choice === 'live' && service?.onDevice) service.prepare(speaker)
     }
     const controller = new AbortController()
     capture.current = controller
@@ -148,18 +151,19 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
     try {
       const end = await listen(lang, {
         signal,
+        live: choice === 'live',
         level(value) { if (!signal.aborted) energy.current = value },
-        update(stable, provisional) {
+        update(stable, provisional, afterPause = false) {
           if (signal.aborted) return
-          setResult(previous => previous.stable === stable && previous.provisional === provisional
-            ? previous : { stable, provisional })
+          setResult(previous => previous.stable === stable && previous.provisional === provisional && previous.afterPause === afterPause
+            ? previous : { stable, provisional, afterPause })
         },
         finish(text) {
           if (signal.aborted) return
           if (choice === 'live') return fail(t('麦克风已断开，请重新开始。', 'Microphone disconnected. Start again.'))
           if (!text.trim()) return fail(t('没有听清，请再试一次。', 'No speech detected. Try again.'))
           if (requested) return insert(text)
-          setResult({ stable: text, provisional: '' })
+          setResult({ ...empty, stable: text })
           setPhase('ended')
         },
         fail() { if (!signal.aborted) fail(captureError) },
@@ -215,7 +219,7 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
   })
   useEffect(() => {
     if (!live || phase !== 'listening' || sending || result.provisional.trim() || !/[\p{L}\p{N}]/u.test(pending)) return
-    const timer = setTimeout(() => void submit(result), 550)
+    const timer = setTimeout(() => void submit(result), result.afterPause ? 80 : 550)
     return () => clearTimeout(timer)
   }, [live, phase, result, pending, sending])
 

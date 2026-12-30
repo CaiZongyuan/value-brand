@@ -3,7 +3,7 @@ import type { Listening } from './localTranscription'
 
 declare const __VB_TINY_ASR__: string[]
 
-type Transcript = { stable: string; provisional: string }
+type Transcript = { stable: string; provisional: string; events?: { type: string; p?: number }[] }
 type Recognizer = {
   push(samples: Float32Array): Promise<Transcript>
   finish(): Promise<Transcript>
@@ -21,8 +21,22 @@ async function open(lang: string, signal: AbortSignal) {
   const session = await sdk.openTinyAsr({ language: lang === 'zh-CN' ? 'zh-Hans' : 'en' })
   if (signal.aborted) session.close()
   signal.throwIfAborted()
-  signal.addEventListener('abort', () => session.close(), { once: true })
-  return session
+  const close = () => session.close()
+  signal.addEventListener('abort', close, { once: true })
+  return {
+    push: (samples: Float32Array) => session.push(samples),
+    async finish() {
+      try {
+        return await session.finish()
+      } finally {
+        signal.removeEventListener('abort', close)
+      }
+    },
+    close() {
+      signal.removeEventListener('abort', close)
+      session.close()
+    },
+  }
 }
 
 export async function transcribeFile(lang: string, blob: Blob, signal: AbortSignal) {
@@ -44,7 +58,7 @@ export async function transcribeFile(lang: string, blob: Blob, signal: AbortSign
   }
 }
 
-export async function listenTiny(lang: string, { signal, update, finish, fail, level }: Listening) {
+export async function listenTiny(lang: string, { signal, update, finish, fail, level, live }: Listening) {
   const context = new AudioContext()
   let stream: MediaStream | undefined
   let node: AudioWorkletNode | undefined
@@ -78,19 +92,24 @@ export async function listenTiny(lang: string, { signal, update, finish, fail, l
   node.onprocessorerror = fail
   node.port.onmessageerror = fail
   // Capture the beginning of a held utterance while the model opens. The SDK accepts one block at a time.
-  const model = open(lang, signal)
+  let model = open(lang, signal)
   void model.catch(fail)
   let queued = 0
+  let silence = 0
+  let heard = false
+  let unfinished = false
+  let prefix = ''
   let tail = Promise.resolve()
   node.port.onmessage = ({ data }: MessageEvent<Float32Array | null>) => {
     if (signal.aborted) return
     if (queued >= 30) return fail()
     queued++
-    if (data && level) {
+    let rms = 0
+    if (data && (level || live)) {
       let power = 0
       for (const sample of data) power += sample * sample
-      const rms = Math.sqrt(power / data.length)
-      level(Math.log1p(40 * Math.max(0, rms - 0.003)) / Math.log(41))
+      rms = Math.sqrt(power / data.length)
+      level?.(Math.log1p(40 * Math.max(0, rms - 0.003)) / Math.log(41))
     }
     if (!data) release()
     tail = tail.then(async () => {
@@ -99,10 +118,32 @@ export async function listenTiny(lang: string, { signal, update, finish, fail, l
       if (signal.aborted) return
       if (data) {
         const result = await session.push(data)
-        if (!signal.aborted) update(result.stable, result.provisional)
+        if (signal.aborted) return
+        if (live) {
+          if (rms > 0.012) heard = true
+          if (rms > 0.005) unfinished = false
+          silence = rms <= 0.005 ? silence + data.length : 0
+          for (const event of result.events ?? []) {
+            if (event.type === 'eou') unfinished = (event.p ?? 0) <= 0.5
+          }
+          // A short pause can precede the recognizer's default 1.6 s endpoint. Flush for a final
+          // transcript before sending, and keep microphone blocks queued for the following turn.
+          if (heard && !unfinished && queued === 1 && silence >= 9600 && result.provisional.trim()) {
+            const final = await session.finish()
+            if (signal.aborted) return
+            prefix += final.stable
+            model = open(lang, signal)
+            void model.catch(fail)
+            heard = false
+            update(prefix, '', true)
+            queued--
+            return
+          }
+        }
+        update(prefix + result.stable, result.provisional, live && silence >= 8000 && !result.provisional)
       } else {
         const result = await session.finish()
-        if (!signal.aborted) finish(result.stable)
+        if (!signal.aborted) finish(prefix + result.stable)
       }
       queued--
     }).catch(fail)

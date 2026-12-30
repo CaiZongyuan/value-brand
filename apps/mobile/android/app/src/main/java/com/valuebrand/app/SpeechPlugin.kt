@@ -41,7 +41,11 @@ class SpeechPlugin : Plugin() {
                 val scope = call.field("scope", 4096)
                 val key = MessageDigest.getInstance("SHA-256").digest(scope.toByteArray())
                 val dir = File(context.noBackupFilesDir, "voices/" + Base64.encodeToString(key, Base64.URL_SAFE or Base64.NO_WRAP))
-                val result = operation(dir, cancelled)
+                val result = try {
+                    operation(dir, cancelled)
+                } finally {
+                    call.setKeepAlive(false)
+                }
                 check(!cancelled.get() && session.generation == generation)
                 call.resolve(result)
             } catch (_: Exception) {
@@ -94,23 +98,36 @@ class SpeechPlugin : Plugin() {
     @PluginMethod
     fun remove(call: PluginCall) = run(call) { dir, _ ->
         val folder = File(dir, UUID.fromString(call.field("id", 36)).toString())
+        engine.releaseVoice()
         check(!folder.exists() || folder.deleteRecursively())
         JSObject()
     }
 
+    private fun voice(dir: File, speaker: String): DeviceVoice {
+        if (speaker == "katy" || speaker == "rick") return engine.preset(speaker)
+        val folder = File(dir, UUID.fromString(speaker).toString())
+        if (!folder.exists()) return engine.preset("katy")
+        val metadata = JSONObject(File(folder, "info.json").readText())
+        return DeviceVoice(File(folder, "voice.mtv"), metadata.getString("transcript"), metadata.getString("language"))
+    }
+
     @PluginMethod
-    fun synthesize(call: PluginCall) = run(call) { dir, cancelled ->
+    fun prepare(call: PluginCall) = run(call) { dir, _ ->
+        engine.prepare(voice(dir, call.field("speaker", 36)), call.language())
+        JSObject()
+    }
+
+    @PluginMethod(returnType = PluginMethod.RETURN_CALLBACK)
+    fun stream(call: PluginCall) = run(call) { dir, cancelled ->
         val text = call.field("text", 320)
-        val speaker = call.field("speaker", 36)
-        val voice = if (speaker == "katy" || speaker == "rick") engine.preset(speaker) else {
-            val folder = File(dir, UUID.fromString(speaker).toString())
-            if (!folder.exists()) engine.preset("katy") else {
-                val metadata = JSONObject(File(folder, "info.json").readText())
-                DeviceVoice(File(folder, "voice.mtv"), metadata.getString("transcript"), metadata.getString("language"))
-            }
+        val generation = session.generation
+        val voice = voice(dir, call.field("speaker", 36))
+        call.setKeepAlive(true)
+        engine.synthesize(voice, text, call.language(), cancelled) { pcm ->
+            if (session.generation != generation) cancelled.set(true)
+            else call.resolve(JSObject().put("pcm", Base64.encodeToString(pcm, Base64.NO_WRAP)))
         }
-        val wav = engine.synthesize(voice, text, call.language(), cancelled)
-        JSObject().put("wav", Base64.encodeToString(wav, Base64.NO_WRAP))
+        JSObject().put("done", true)
     }
 
     @PluginMethod

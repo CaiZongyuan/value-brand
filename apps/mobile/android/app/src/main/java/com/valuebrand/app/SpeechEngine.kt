@@ -1,6 +1,7 @@
 package com.valuebrand.app
 
 import android.content.Context
+import androidx.annotation.Keep
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -8,14 +9,32 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class DeviceVoice(val file: File, val transcript: String, val language: String)
 
+internal class SpeechSink(private val cancelled: AtomicBoolean, private val receive: (ByteArray) -> Unit) {
+    var delivered = 0
+        private set
+
+    @Keep
+    fun emit(pcm: ByteArray): Boolean {
+        if (cancelled.get()) return false
+        delivered += pcm.size
+        receive(pcm)
+        return !cancelled.get()
+    }
+}
+
 internal class SpeechEngine(private val context: Context) : AutoCloseable {
     private var model = 0L
+    private var speaker = 0L
+    private var prompt: Pair<DeviceVoice, String>? = null
     private val directory = File(context.noBackupFilesDir, "neutts-mini1-v1")
+    private val encoder = File(directory, "neutts-voice-encoder-q8_0.gguf")
 
     private external fun open(directory: ByteArray): Long
     private external fun close(handle: Long)
-    private external fun render(handle: Long, file: ByteArray, transcript: ByteArray, referenceLanguage: ByteArray,
-                                text: ByteArray, language: ByteArray, cancelled: AtomicBoolean): ShortArray?
+    private external fun openVoice(handle: Long, file: ByteArray, transcript: ByteArray, referenceLanguage: ByteArray,
+                                   language: ByteArray): Long
+    private external fun closeVoice(voice: Long)
+    private external fun render(handle: Long, voice: Long, text: ByteArray, language: ByteArray, sink: SpeechSink): Boolean
     private external fun encode(handle: Long, encoder: ByteArray, samples: FloatArray, transcript: ByteArray,
                                 language: ByteArray, output: ByteArray): Boolean
 
@@ -25,7 +44,9 @@ internal class SpeechEngine(private val context: Context) : AutoCloseable {
             context.assets.open(asset).use { input -> dest.outputStream().use { input.copyTo(it) } }
         } else {
             check(dest.mkdirs() || dest.isDirectory)
-            for (child in children) unpack("$asset/$child", File(dest, child))
+            for (child in children) {
+                if (child != encoder.name) unpack("$asset/$child", File(dest, child))
+            }
         }
     }
 
@@ -55,28 +76,48 @@ internal class SpeechEngine(private val context: Context) : AutoCloseable {
     fun create(voice: DeviceVoice, wav: ByteArray) {
         val samples = voiceSamples(wav)
         load()
-        val encoder = File(directory, "neutts-voice-encoder-q8_0.gguf")
+        if (!encoder.isFile) {
+            val staging = File.createTempFile("encoder", ".tmp", directory)
+            try {
+                unpack("speech/${encoder.name}", staging)
+                check(staging.renameTo(encoder))
+            } finally {
+                staging.delete()
+            }
+        }
         check(encode(model, encoder.path.toByteArray(), samples, voice.transcript.toByteArray(),
             voice.language.toByteArray(), voice.file.path.toByteArray()))
     }
 
-    fun synthesize(voice: DeviceVoice, text: String, language: String, cancelled: AtomicBoolean): ByteArray {
+    fun releaseVoice() {
+        if (speaker != 0L) closeVoice(speaker)
+        speaker = 0L
+        prompt = null
+    }
+
+    fun prepare(voice: DeviceVoice, language: String) {
+        val key = voice to language
+        if (prompt == key) return
         load()
-        val file = voice.file.path.toByteArray()
-        val transcript = voice.transcript.toByteArray()
-        val source = voice.language.toByteArray()
+        releaseVoice()
+        speaker = openVoice(model, voice.file.path.toByteArray(), voice.transcript.toByteArray(),
+            voice.language.toByteArray(), language.toByteArray())
+        check(speaker != 0L)
+        prompt = key
+    }
+
+    fun synthesize(voice: DeviceVoice, text: String, language: String, cancelled: AtomicBoolean, receive: (ByteArray) -> Unit) {
+        prepare(voice, language)
         val target = language.toByteArray()
-        val audio = mutableListOf<ShortArray>()
+        val sink = SpeechSink(cancelled, receive)
         fun speak(part: String) {
             check(!cancelled.get())
-            val samples = render(model, file, transcript, source, part.toByteArray(), target, cancelled)
+            val start = sink.delivered
+            val complete = render(model, speaker, part.toByteArray(), target, sink)
             check(!cancelled.get())
-            if (samples != null) {
-                audio.add(samples)
-                return
-            }
-            // NeuTTS caps one utterance at 30 seconds. Retry shorter clauses before delivering any audio.
-            check(part.length >= 16)
+            if (complete && sink.delivered > start) return
+            // Only retry rejected input. Replaying a partially delivered sentence would repeat words.
+            check(sink.delivered == start && part.length >= 16)
             val middle = part.length / 2
             val boundary = part.lastIndexOfAny(charArrayOf(' ', '，', '、', ','), middle)
             val split = when {
@@ -88,27 +129,16 @@ internal class SpeechEngine(private val context: Context) : AutoCloseable {
             speak(part.drop(split).trim())
         }
         speak(text)
-        return voiceWav(audio)
     }
 
     override fun close() {
+        releaseVoice()
         if (model != 0L) close(model)
         model = 0L
     }
 }
 
 private const val RATE = 24000
-
-internal fun voiceWav(chunks: List<ShortArray>): ByteArray {
-    val size = chunks.sumOf { it.size } * 2
-    val bytes = ByteBuffer.allocate(44 + size).order(ByteOrder.LITTLE_ENDIAN)
-    bytes.put("RIFF".toByteArray()).putInt(36 + size).put("WAVEfmt ".toByteArray()).putInt(16)
-    bytes.putShort(1).putShort(1).putInt(RATE).putInt(RATE * 2).putShort(2).putShort(16)
-    bytes.put("data".toByteArray()).putInt(size)
-    val samples = bytes.asShortBuffer()
-    for (chunk in chunks) samples.put(chunk)
-    return bytes.array()
-}
 
 internal fun voiceSamples(bytes: ByteArray): FloatArray {
     require(bytes.size in 44 + RATE * 2..44 + RATE * 2 * 20 && bytes.size % 2 == 0)

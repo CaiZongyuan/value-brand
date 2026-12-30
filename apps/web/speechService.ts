@@ -6,12 +6,17 @@ import { platform } from '../mobile/bridge'
 export type RequestAudio = ReturnType<typeof createClient>['request']
 export type VoiceSampleInput = VoiceProfile & { transcript: string; wav: Blob }
 export type VoiceService = {
-  onDevice: boolean
-  synthesize(input: SpeechInput, signal: AbortSignal): Promise<Blob>
   list(signal: AbortSignal): Promise<VoiceProfile[]>
   add(sample: VoiceSampleInput, signal: AbortSignal): Promise<VoiceProfile>
   remove(id: string): Promise<void>
-}
+} & ({
+  onDevice: false
+  synthesize(input: SpeechInput, signal: AbortSignal): Promise<Blob>
+} | {
+  onDevice: true
+  prepare(speaker?: string): void
+  stream(input: SpeechInput, signal: AbortSignal, receive: (pcm: Float32Array) => void): Promise<void>
+})
 
 export function voiceService(scope: string, request?: RequestAudio): VoiceService | undefined {
   if (platform === 'android') return androidSpeech(scope)

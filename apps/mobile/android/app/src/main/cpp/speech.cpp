@@ -12,15 +12,26 @@ std::string utf8(JNIEnv *env, jbyteArray bytes) {
     return value;
 }
 
-struct Cancellation {
+struct AudioSink {
     JNIEnv *env;
-    jobject flag;
-    jmethodID get;
+    jobject receiver;
+    jmethodID emit;
 };
 
-int keepSpeaking(const float *, size_t, void *user) {
-    auto *task = static_cast<Cancellation *>(user);
-    return !task->env->CallBooleanMethod(task->flag, task->get);
+int sendAudio(const float *samples, size_t count, void *user) {
+    auto *sink = static_cast<AudioSink *>(user);
+    auto *env = sink->env;
+    if (!count) return 1;
+    if (!samples || count > NEUTTS_SAMPLE_RATE * 30) return 0;
+    std::vector<jshort> pcm(count);
+    for (size_t i = 0; i < count; ++i) pcm[i] = static_cast<jshort>(std::clamp(samples[i], -1.f, 1.f) * 32767);
+    const auto size = static_cast<jsize>(count * sizeof(jshort));
+    auto bytes = env->NewByteArray(size);
+    if (!bytes) return 0;
+    env->SetByteArrayRegion(bytes, 0, size, reinterpret_cast<const jbyte *>(pcm.data()));
+    const auto keepGoing = env->CallBooleanMethod(sink->receiver, sink->emit, bytes);
+    env->DeleteLocalRef(bytes);
+    return !env->ExceptionCheck() && keepGoing;
 }
 } // namespace
 
@@ -53,10 +64,10 @@ Java_com_valuebrand_app_SpeechEngine_encode(JNIEnv *env, jobject, jlong handle, 
                                utf8(env, language).c_str(), utf8(env, output).c_str()) == NEUTTS_OK;
 }
 
-extern "C" JNIEXPORT jshortArray JNICALL
-Java_com_valuebrand_app_SpeechEngine_render(JNIEnv *env, jobject, jlong handle, jbyteArray file,
-                                           jbyteArray transcript, jbyteArray referenceLanguage,
-                                           jbyteArray text, jbyteArray language, jobject cancelled) {
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_valuebrand_app_SpeechEngine_openVoice(JNIEnv *env, jobject, jlong handle, jbyteArray file,
+                                              jbyteArray transcript, jbyteArray referenceLanguage,
+                                              jbyteArray language) {
     auto *model = reinterpret_cast<neutts_model *>(handle);
     auto prompt = utf8(env, transcript);
     auto source = utf8(env, referenceLanguage);
@@ -64,7 +75,7 @@ Java_com_valuebrand_app_SpeechEngine_render(JNIEnv *env, jobject, jlong handle, 
     // English reads the Mandarin prompt's tone numbers as extra words.
     if (source == "zh" && target == "en") {
         char *pinyin = nullptr;
-        if (neutts_normalise(model, prompt.c_str(), "zh", &pinyin) != NEUTTS_OK) return nullptr;
+        if (neutts_normalise(model, prompt.c_str(), "zh", &pinyin) != NEUTTS_OK) return 0;
         prompt = pinyin;
         neutts_string_free(pinyin);
         for (size_t i = prompt.size(); i > 1; --i) {
@@ -75,20 +86,25 @@ Java_com_valuebrand_app_SpeechEngine_render(JNIEnv *env, jobject, jlong handle, 
     }
     neutts_voice *rawVoice = nullptr;
     if (neutts_voice_open(model, utf8(env, file).c_str(), prompt.c_str(), source.c_str(), &rawVoice) != NEUTTS_OK)
-        return nullptr;
-    std::unique_ptr<neutts_voice, decltype(&neutts_voice_close)> voice(rawVoice, neutts_voice_close);
-    Cancellation task {env, cancelled, env->GetMethodID(env->GetObjectClass(cancelled), "get", "()Z")};
+        return 0;
+    return reinterpret_cast<jlong>(rawVoice);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_valuebrand_app_SpeechEngine_closeVoice(JNIEnv *, jobject, jlong voice) {
+    neutts_voice_close(reinterpret_cast<neutts_voice *>(voice));
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_valuebrand_app_SpeechEngine_render(JNIEnv *env, jobject, jlong handle, jlong voice,
+                                            jbyteArray text, jbyteArray language, jobject receiver) {
+    auto *model = reinterpret_cast<neutts_model *>(handle);
+    auto *speaker = reinterpret_cast<neutts_voice *>(voice);
+    AudioSink sink {env, receiver, env->GetMethodID(env->GetObjectClass(receiver), "emit", "([B)Z")};
+    if (!sink.emit) return false;
     neutts_audio *rawAudio = nullptr;
-    auto status = neutts_synthesize_stream(model, voice.get(), utf8(env, text).c_str(), target.c_str(), 0,
-                                          keepSpeaking, &task, &rawAudio);
+    auto status = neutts_synthesize_stream(model, speaker, utf8(env, text).c_str(), utf8(env, language).c_str(),
+                                          0, sendAudio, &sink, &rawAudio);
     std::unique_ptr<neutts_audio, decltype(&neutts_audio_free)> audio(rawAudio, neutts_audio_free);
-    if (status != NEUTTS_OK || !audio || neutts_audio_cut_short(audio.get())) return nullptr;
-    size_t count = 0;
-    const float *samples = neutts_audio_samples(audio.get(), &count);
-    if (!samples || !count || count > NEUTTS_SAMPLE_RATE * 30) return nullptr;
-    std::vector<jshort> pcm(count);
-    for (size_t i = 0; i < count; ++i) pcm[i] = static_cast<jshort>(std::clamp(samples[i], -1.f, 1.f) * 32767);
-    auto result = env->NewShortArray(count);
-    if (result) env->SetShortArrayRegion(result, 0, count, pcm.data());
-    return result;
+    return status == NEUTTS_OK && audio && !neutts_audio_cut_short(audio.get());
 }

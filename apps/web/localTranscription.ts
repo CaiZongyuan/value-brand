@@ -34,8 +34,9 @@ async function installedEngine(lang: string) {
 
 export type Listening = {
   signal: AbortSignal
+  live?: boolean
   level?(value: number): void
-  update(stable: string, provisional: string): void
+  update(stable: string, provisional: string, afterPause?: boolean): void
   finish(text: string): void
   fail(): void
 }

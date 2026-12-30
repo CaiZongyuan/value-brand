@@ -98,6 +98,9 @@ function VoicePicker({ prefs, close }: { prefs: Settings; close(): void }) {
       })
     return () => controller.abort()
   }, [service, adding])
+  useEffect(() => {
+    if (service?.onDevice && !adding) service.prepare(speaker)
+  }, [service, speaker, adding])
   useEffect(() => () => reader.current?.stop(), [service])
   function listen(id: string) {
     reader.current?.stop()
