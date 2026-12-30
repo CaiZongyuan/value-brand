@@ -58,6 +58,20 @@ node packages/files/test/live.ts
 
 The initial bundle sums scripts, module preloads and styles linked by `index.html`. Each file is compressed separately for comparison. Images and on-demand chunks are outside that sum. The installed app loads the workspace on sign-in. Reports, health, collaboration and the companion renderer have separate loading boundaries. Message-only notifications skip the profile, invitation and account reads. Electron uses one fresh profile per benchmark run. The email control check observes DOM visibility, and FCP uses the Chromium paint timeline. These are separate clocks and single samples.
 
+### Vivian garden presets
+
+Windows, i7-12700H (20 logical processors), Electron 45.7.0 at 1202 × 773 CSS pixels and scale 1. The desktop client used a temporary profile and a local development account with periodic sync. The window was hidden with background throttling disabled. The renderer reported a visible document and advancing video time. These measurements cover the Electron client. GPU utilization and battery consumption were not measured.
+
+Each build used two 7-second samples per state, with 3.3 seconds to settle after each change. Both used the morning scene. CPU is the sum of Electron process CPU time deltas divided by elapsed time and logical processor count. Private memory sums the Windows private bytes reported by those processes once per second and averages the samples.
+
+| State | CPU before | CPU at `1923756` | Private MiB before | Private MiB at `1923756` |
+| --- | ---: | ---: | ---: | ---: |
+| Garden playing | 3.92% | 0.68% | 555 | 553 |
+| Reduced motion | 0.06% | 0.04% | 553 | 608 |
+| Chat idle | 0.09% | 0.07% | 512 | 561 |
+
+The client retained the 30 fps video, removed continuous transforms on the light and flower layers, bounded the avatar entrance and replaced live backdrop blur on the home controls with translucent fills. No dropped frames were added during the four measured playback windows. Private memory varied across scene changes, with readings from 506 to 680 MiB on the new build. Separate fresh launches with one 12-second sample each averaged 500 MiB for the animated night scene, 330 MiB for reduced motion from startup, and 280 MiB for the classic welcome screen.
+
 ## Server and real provider
 
 The benchmark creates a fresh SQLite database, an isolated demo identity and a personal chat. It performs sequential in-process Hono requests with a growing history. The contacts tool is timed separately before the model. The provider receives a short prompt asking for `OK`. The Pi run uses the configured provider and incurs its normal usage charges. First visible text measures the first non-empty assistant update from the runtime. Completion includes model work and harness cleanup. Both exclude client polling and rendering.
