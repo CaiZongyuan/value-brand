@@ -205,9 +205,17 @@ export function createDeviceHost({ api, identity, registration, runner, change, 
       return wake()
     }
     // Browser tabs sharing a session share a device, so only one tab may claim work.
-    change({ status: 'other-tab' })
+    change({ status: 'other-tab', device })
+    // When another visible tab owns this login, submit to its registration without claiming its lease.
+    const peer = setTimeout(async () => {
+      if (signal.aborted || ownsDevice || !registration.localOnly) return
+      const rows = await api<DeviceInfo[]>('/api/devices', { signal }).catch(() => [])
+      const current = rows.find(row => row.localOnly && row.online)
+      if (current && !signal.aborted && !ownsDevice) change({ status: 'other-tab', device: current })
+    }, 500)
     void navigator.locks
       .request('vivian-device:' + identity, { signal }, async () => {
+        clearTimeout(peer)
         if (signal.aborted) return
         ownsDevice = true
         change({ status: 'connecting', device })

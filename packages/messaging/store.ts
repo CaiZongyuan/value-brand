@@ -57,6 +57,7 @@ export function fingerprint(value: unknown) {
 export class Store {
   readonly db: DatabaseSync
   readonly services: Services
+  readonly pendingTitles = new Map<string, string>()
 
   constructor(services: Services) {
     this.services = services

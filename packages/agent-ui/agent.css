@@ -158,6 +158,9 @@
 .vb-agent-panel .vb-segments [data-slot='radio'][data-checked] { color: var(--accent) }
 .vb-agent-panel .vb-segments { flex-wrap: wrap }
 .vb-agent-panel .vb-segments [data-slot='radio'] { flex-basis: max-content }
+.vb-agent-panel .vb-reasoning-options:has([data-slot='radio']:nth-child(5)) [data-slot='radio'] {
+  flex-basis: max(22%, 68px);
+}
 .vb-agent-panel [data-slot='meter-track'] {
   height: var(--s2);
   background: var(--wash);

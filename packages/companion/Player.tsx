@@ -31,9 +31,9 @@ function theme(): Theme {
   return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
 }
 
-type Props = { avatar: Avatar; state: Activity; size: number; visible: boolean; fallback: ReactNode }
+type Props = { avatar: Avatar; state: Activity; size: number; visible: boolean; fallback: ReactNode; call?: boolean }
 
-export default function Player({ avatar, state, size, visible, fallback }: Props) {
+export default function Player({ avatar, state, size, visible, fallback, call }: Props) {
   useLocale()
   const bot = useRef<AvatarHandle>(null)
   const [palette, setPalette] = useState(theme)
@@ -42,6 +42,7 @@ export default function Player({ avatar, state, size, visible, fallback }: Props
   const onPlushError = useCallback(() => setPlushFailed(true), [])
   const [resting, setResting] = useState(false)
   const [gesture, setGesture] = useState<{ action: Avatar['action'] }>()
+  const touch = useRef(0)
   const plush = avatar === bonbon
   const failed = status === 'error' || status === 'unavailable' || (plush && plushFailed)
   const ready = !failed && status === 'ready'
@@ -87,7 +88,8 @@ export default function Player({ avatar, state, size, visible, fallback }: Props
         aria-hidden={!ready}
         onClick={() => {
           setResting(false)
-          setGesture({ action: avatar.action })
+          const reactions = [avatar.action, 'wink', 'hop', 'tilt', 'laugh'] as const
+          setGesture({ action: call ? reactions[touch.current++ % reactions.length] : avatar.action })
         }}
       >
         <Bot

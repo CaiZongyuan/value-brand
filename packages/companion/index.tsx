@@ -117,19 +117,19 @@ export function CompanionSettings({ reduced, preview = true }: { reduced?: boole
 const expressions: Record<Activity, string> = {
   idle: plush, listening, thinking, working, waiting, speaking, error: concern, done: laugh,
 }
-type Placement = 'header' | 'hero'
+type Placement = 'header' | 'hero' | 'call'
 type Props = { state: Activity; fallback: ReactNode; size?: number | Placement; reduced?: boolean }
 
 export function Companion({ state, fallback, size = 44, reduced = false }: Props) {
   const preference = useContext(CompanionContext)
   if (!preference?.enabled) return fallback
-  if (typeof size === 'string' && preference.avatar === bonbon) {
+  if (typeof size === 'string' && size !== 'call' && preference.avatar === bonbon) {
     return <Bonbon state={state} placement={size} reduced={reduced} />
   }
   const side = typeof size === 'number' && Number.isFinite(size)
     ? Math.max(24, Math.min(96, Math.round(size)))
-    : size === 'hero' ? 144 : 44
-  return <VisiblePet avatar={preference.avatar} state={state} size={side} reduced={reduced} />
+    : size === 'header' ? 44 : 144
+  return <VisiblePet avatar={preference.avatar} state={state} size={side} reduced={reduced} call={size === 'call'} />
 }
 
 function Bonbon({ state, placement, reduced }: { state: Activity; placement: Placement; reduced: boolean }) {
@@ -174,7 +174,7 @@ function useCanvasSize(size: number, plush: boolean) {
   return Math.max(1, Math.min(size, Math.floor(pixels / Math.max(1, density))))
 }
 
-function VisiblePet({ avatar, state, size, reduced }: { avatar: Avatar; state: Activity; size: number; reduced: boolean }) {
+function VisiblePet({ avatar, state, size, reduced, call }: { avatar: Avatar; state: Activity; size: number; reduced: boolean; call: boolean }) {
   const target = useRef<HTMLSpanElement>(null)
   const side = useCanvasSize(size, avatar === bonbon)
   const [mode, setMode] = useState<'static' | 'active' | 'paused'>('static')
@@ -205,14 +205,15 @@ function VisiblePet({ avatar, state, size, reduced }: { avatar: Avatar; state: A
     }
   }, [reduced])
 
-  const portrait = <Portrait avatar={avatar} />
+  const portrait = call && avatar === bonbon
+    ? <Bonbon state={state} placement="call" reduced={reduced} /> : <Portrait avatar={avatar} />
   const style = { width: size, height: size, '--companion-side': side + 'px' } as CSSProperties
   return (
     <span className="companion" ref={target} style={style} data-activity={state}>
       {reduced || mode === 'static' ? portrait : (
         <PlayerBoundary fallback={portrait}>
           <Suspense fallback={portrait}>
-            <Player avatar={avatar} state={state} size={side} visible={mode === 'active'} fallback={portrait} />
+            <Player avatar={avatar} state={state} size={side} visible={mode === 'active'} fallback={portrait} call={call} />
           </Suspense>
         </PlayerBoundary>
       )}

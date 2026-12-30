@@ -21,6 +21,8 @@ import { chatError, excerpt } from './ChatMessage'
 import { byteLimit, exceedsLimits, fileDetails, fileLimit, fileTypes, imageFile, limits } from './attachmentFiles'
 import { ReviewAttachments } from './ReviewAttachments'
 import { VoiceRecorder } from './VoiceRecorder'
+import { useVoiceChat, type VoiceOptions } from './VoiceChat'
+import Mic from 'kubai-icons-react/line/icons/mic'
 import { greeting } from './Garden'
 
 type Props = {
@@ -41,6 +43,7 @@ type Props = {
   openHandoff: () => void
   onLastRun?: () => void
   conversationBar?: ReactNode
+  voice?: VoiceOptions
   stop: () => void
   send: () => Promise<void>
 }
@@ -71,8 +74,9 @@ function Prompts({ choose, hidden, compact }: { choose: (value: string) => void;
   )
 }
 
-function ComposerMenu({ attach, disabled, count, openGroup, openHandoff, onLastRun }: {
+function ComposerMenu({ attach, record, disabled, count, openGroup, openHandoff, onLastRun }: {
   attach: () => void
+  record: () => void
   disabled: boolean
   count: number
   openGroup: () => void
@@ -95,6 +99,10 @@ function ComposerMenu({ attach, disabled, count, openGroup, openHandoff, onLastR
         <MenuItem value="group" onSelect={openGroup}>
           <UserRoundPlus />{t('发起群聊', 'Start group chat')}
         </MenuItem>
+        <MenuItem value="record" onSelect={record} disabled={disabled}
+          data-agent-confirm={t('启用麦克风并开始录音', 'Use the microphone and start recording')}>
+          <Mic size={20} />{t('录制语音附件', 'Record audio attachment')}
+        </MenuItem>
         {openHandoff && (
           <MenuItem value="advisor" onSelect={openHandoff}>
             <HandHeart />{t('专属顾问', 'Advisor')}
@@ -113,7 +121,7 @@ function ComposerMenu({ attach, disabled, count, openGroup, openHandoff, onLastR
 
 export function ChatComposer({
   draft, view, room, names, input, replyTarget, working, controlling, welcome, garden, hideCompanion, personal,
-  loaded, openGroup, openHandoff, onLastRun, conversationBar, stop, send,
+  loaded, openGroup, openHandoff, onLastRun, conversationBar, voice, stop, send,
 }: Props) {
   const { state, edit, upload, dismissUpload } = draft
   const { text, mentions, attachments, replyTo, pending, uploading, uploadError, clientMessageId, sendError } = state
@@ -121,9 +129,12 @@ export function ChatComposer({
   const context = useRef<HTMLDivElement>(null)
   const [menu] = useState(() => createTriggerMenuController())
   const [review, setReview] = useState<File[]>()
+  const speech = useVoiceChat(voice, draft, input, view.toast)
   const [picker] = useState(createFileInputController)
   const display = useConversationDisplay()
   const group = room.kind === 'group'
+  const phone = personal && voice ? speech.phone : undefined
+  const holdField = phone && !text && !pending && !clientMessageId && !review && !uploading && !uploadError
   const invalidMention = mentions.some(id => !names.has(id))
   const missingReply = !!replyTo && !replyTarget
   const hasContent = !!text.trim() || !!attachments.length
@@ -131,7 +142,7 @@ export function ChatComposer({
   const busy = !!pending || !!uploading || !!uploadError || !!review
   const full = attachments.length >= fileLimit
   const invalidFiles = exceedsLimits(attachments)
-  const canSend = hasContent && !busy && !invalidMention && !missingReply && !invalidFiles
+  const canSend = !speech.mode && hasContent && !busy && !invalidMention && !missingReply && !invalidFiles
   const retry = !!clientMessageId && !pending
   useLayoutEffect(() => {
     if (context.current) context.current.scrollTop = context.current.scrollHeight
@@ -141,15 +152,19 @@ export function ChatComposer({
   const label = t('输入消息', 'Message')
   const field = (
     <Textarea
+      {...(holdField ? phone.gestures : {})}
       ref={input}
+      autoFocus={room.kind === 'topic' && !room.preview && !speech.mode}
       autoResize
-      rows={welcome ? 2 : 1}
+      rows={welcome && !phone ? 2 : 1}
       aria-label={label}
-      readOnly={pending}
-      value={text}
-      placeholder={personal ? t('和 ', 'Ask ') + view.profile.assistant + t(' 聊聊…', ' anything…')
+      readOnly={pending || !!speech.mode}
+      value={phone?.action ? text : speech.text}
+      data-agent-hidden={speech.mode ? '' : undefined}
+      placeholder={phone?.action ? t('正在听', 'Listening') : phone ? t('发消息或按住说话', 'Message or hold to talk')
+        : personal ? t('和 ', 'Ask ') + view.profile.assistant + t(' 聊聊…', ' anything…')
         : group ? t('输入消息，@ 提及助手', 'Message or @ an assistant') : t('输入消息…', 'Write a message…')}
-      onValueChange={value => edit({ text: value })}
+      onValueChange={value => { if (!speech.mode) edit({ text: value }) }}
       onCompositionStart={() => { composing.current = true }}
       onCompositionEnd={() => { composing.current = false }}
     />
@@ -170,7 +185,7 @@ export function ChatComposer({
   }
   const addLabel = t('添加附件', 'Attach files')
   const count = (n: number) => n.toLocaleString(getLocale())
-  const suggestions = (garden || welcome) && <Prompts compact={garden}
+  const suggestions = !speech.mode && (garden || welcome) && <Prompts compact={garden}
     hidden={!!text || !!attachments.length || !!uploading || !!uploadError} choose={text => change({ text })} />
   return (
     <>
@@ -183,6 +198,8 @@ export function ChatComposer({
       {garden && suggestions}
       <form
         className="vb-compose"
+        data-phone={!!phone || undefined}
+        data-holding={phone?.action}
         onInput={event => {
           const box = input.current
           if (group && box === event.target && !composing.current && box.value[box.selectionStart - 1] === '@') {
@@ -204,10 +221,12 @@ export function ChatComposer({
           if (!event.repeat) event.currentTarget.requestSubmit()
         }}
       >
-        {personal && (
+        {speech.feedback}
+        {personal && (!speech.mode || phone?.action) && (
           <div className="vb-compose-tools">
             <AgentBar />
             {conversationBar}
+            {phone && display && <Destination room={room.id} />}
           </div>
         )}
         <FileInput
@@ -215,7 +234,7 @@ export function ChatComposer({
           aria-label={addLabel}
           multiple
           value={[]}
-          disabled={busy}
+          disabled={busy || (!!speech.mode && !phone?.action)}
           accept={fileTypes}
           maxFiles={Math.max(0, fileLimit - attachments.length)}
           minSize={1}
@@ -235,6 +254,8 @@ export function ChatComposer({
             {!personal && conversationBar}
             {personal && <ExecutionNote room={room.id} retry={!!clientMessageId} target={state.execution} />}
             <div className="vb-compose-context" ref={context}>
+              {phone?.voiceMode && text && !pending && <Button variant="plain" className="vb-phone-draft"
+                aria-label={t('编辑草稿', 'Edit draft')} onClick={phone.keyboard}>{text}</Button>}
               {replyTo && (
                 <div className="vb-reply" data-missing={missingReply && loaded}>
                   <Reply size={16} />
@@ -306,20 +327,27 @@ export function ChatComposer({
                   </TriggerMenuList>
                 </TriggerMenuContent>
               </TriggerMenu>
-            ) : field}
-            <div className="vb-composer-actions">
+            ) : speech.mode !== 'live' && (!phone || !!speech.controls) && field}
+            {speech.controls || <div className="vb-composer-actions">
+              {phone && <>
+                {phone.switcher}
+                {phone.voiceMode ? phone.hold : field}
+                {!display && <Destination room={room.id} />}
+              </>}
               {personal ? (
                 <>
-                  <ComposerMenu attach={() => picker.open()} disabled={busy || full} count={attachments.length}
-                    openGroup={openGroup} openHandoff={view.community ? openHandoff : undefined} onLastRun={onLastRun} />
-                  <Destination room={room.id} />
+                  <VoiceRecorder disabled={busy || full} review={setReview} toast={view.toast}>
+                    {record => <ComposerMenu attach={() => picker.open()} record={record} disabled={busy || full} count={attachments.length}
+                      openGroup={openGroup} openHandoff={view.community ? openHandoff : undefined} onLastRun={onLastRun} />}
+                  </VoiceRecorder>
+                  {!phone && <Destination room={room.id} />}
                 </>
               ) : (
                 <FileInputTrigger aria-label={addLabel} disabled={full} title={addLabel + ' · ' + limits()} data-ui-button="ghost" data-ui-icon="">
                   {uploading ? <LoaderCircle className="vb-spin" /> : <Paperclip />}
                 </FileInputTrigger>
               )}
-              <VoiceRecorder disabled={busy || full} review={setReview} toast={view.toast} />
+              {personal ? !phone && voice && !review && speech.dictate : <VoiceRecorder disabled={busy || full} review={setReview} toast={view.toast} />}
               {group && (
                 <IconButton aria-label={t('提及成员', 'Mention someone')} disabled={pending}
                   onMouseDown={event => event.preventDefault()} onClick={() => { void chooseMember() }}>
@@ -331,7 +359,7 @@ export function ChatComposer({
                   onClick={stop} aria-label={t('停止生成', 'Stop generating')}>
                   <Square size={16} fill="currentColor" />
                 </IconButton>
-              ) : (
+              ) : voice && !review && speech.call ? speech.call : (
                 <IconButton className="vb-submit" variant="primary" data-ui-round="" type="submit" disabled={!canSend}
                   onMouseDown={event => event.preventDefault()}
                   data-agent-confirm={t('将消息发送到当前对话', 'Send this message to the current conversation')}
@@ -339,7 +367,7 @@ export function ChatComposer({
                   {pending ? <LoaderCircle className="vb-spin" /> : retry ? <RefreshCcw /> : <ArrowUp />}
                 </IconButton>
               )}
-            </div>
+            </div>}
           </FileInputDropzone>
         </FileInput>
       </form>

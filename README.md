@@ -47,10 +47,22 @@ The setup script preserves existing settings in `.env`. A fresh installation use
 - **Standalone server** — Set `MODEL_PROVIDER` to `openai` or `anthropic`, then supply `MODEL_ID`, `MODEL_BASE_URL` and `MODEL_API_KEY` in `.env` and start `pnpm dev`. Image and PDF understanding requires a compatible public HTTPS model endpoint.
 - **Tools** — Web searches and page reads require public DNS resolution. For a read-only MCP connection, configure `MCP_URL`, `MCP_TOOLS` and optionally `MCP_TOKEN` on the server.
 
+### Dictation and voice conversations
+
+On phones, tap to type or hold the empty field to speak. Release to send, slide up to cancel or right to edit. With a draft or attachments, releasing only updates the draft. On desktop and non-touch web, hold the microphone or **Alt + S** to dictate and release to finish. Tap the shortcut to start and tap again to finish. The waveform in an empty composer opens the voice call screen with your companion, captions, mute and hang-up controls. Audio attachments are in the plus menu.
+
+New replies to personal assistant messages sent in this window play aloud by default. Use the speaker in the chat header to toggle automatic playback. Open **Profile → Voice and playback** to choose Katy or Rick for reading and live calls. Select **Add voice** to record or upload up to 8 MiB of audio. Review the first 20 seconds and transcript, name the voice, then select **Save and use**. Custom voices are private to your account.
+
+For optional NeuTTS Mini 1 playback, run a compatible service on the server host at `http://127.0.0.1:7860/api/tts` with `NEUTTS_MIXED_SPEECH=1` and set `VALUE_BRAND_NEUTTS=1` before starting Vivian. Provide `katy.wav`, `rick.wav` and their shared `transcript.txt` in the private `voices` subdirectory of the instance data directory or set `VALUE_BRAND_VOICE_DIR`. The server supplies the reference, transcript, language and text as multipart form data and receives WAV audio.
+
+For the local Python host with mixed-language support, run `python scripts/serve-neutts.py /path/to/neutts-mini-1/app.py` from this project using that host's Python environment. It prepares Katy and Rick once at startup. Restart both services after replacing a preset. Custom voices stay request-scoped.
+
+Use HTTPS or loopback with microphone access and a local synthesis voice for the interface language. The default client uses installed on-device browser recognition packs. To use TinyASR, prepare the WebAssembly build and Chinese or English assets, then set `VALUE_BRAND_SPEECH_RUNTIME` to the checkout root before running `pnpm build` or `pnpm web`. This includes the staged SDK and models in the client. Review the engine and model terms before distribution. [Web SDK setup](https://github.com/CaiZongyuan/speech-runtime/blob/7e5a5a0a9c91573349088c24c956029508fe37d6/docs/WEB.md#opt-in-tinyasr-recognition)
+
 ## Choose where to run a task
 
-1. Sign in on the devices you want to use. On the receiving device, open **Profile → Device and privacy**. Name it and turn on **Run on this device**.
-2. In a personal chat or topic, open **Run on** in the header. Choose the server, this device or another online device on your account. The choice applies to new messages in that conversation for the current app session.
+1. **New topic** opens a blank chat immediately. The assistant names it in its first response. Personal chats and topics default to the current client on supported devices.
+2. To receive tasks from another device, enable **Accept tasks from my other devices** under **Profile → Device and privacy**. In the composer, open **Run on** to choose the server, this device or another online device. The choice applies to new messages in that conversation for the current app session.
 3. Ask for the local time, a private note or an available slot. For example, send “Which times are busy on my phone tomorrow?” A desktop can also read an approved text file. Review the data on the receiving device and confirm what to send.
 
 The device runs the Pi loop. Model calls still require network access to the server, which enforces access, metering and message delivery. Web and Android use a Worker and temporary IndexedDB storage. Electron uses a short-lived utility process with SQLite. Device notes live separately in local storage. **Allow server handoff** lets the server continue eligible steps after the receiving app leaves the foreground. Unconfirmed private data requires the original device. Group chat, operations and scheduled work run on the server. [Execution plan and limits](docs/m3-plan.md)

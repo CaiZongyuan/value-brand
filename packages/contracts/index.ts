@@ -1,4 +1,13 @@
 export type Role = 'user' | 'admin'
+export const speechVoices = ['katy', 'rick'] as const
+export type VoiceProfile = { id: string; name: string }
+export type SpeechInput = { text: string; speaker?: string }
+export const voiceSampleRate = 24000
+export const voiceSampleSeconds = 20
+
+export function speechLanguage(text: string): 'zh' | 'en' {
+  return /\p{Script=Han}/u.test(text) ? 'zh' : 'en'
+}
 export type User = { id: string; name: string; email: string; role: Role }
 export type Participant = { id: string; kind: 'human' | 'agent'; name: string; ownerId?: string }
 export type RoomKind = 'main' | 'topic' | 'direct' | 'group' | 'ops'

@@ -10,6 +10,7 @@ const allowLoopback = !app.isPackaged || app.commandLine.hasSwitch('local-server
 const web = app.isPackaged ? path.join(__dirname, 'web')
   : path.resolve(process.env.VALUE_BRAND_WEB_DIST || path.join(__dirname, '../web/dist'))
 const product = app.isPackaged ? require('./package.json').product : require(path.join(web, 'product.json'))
+const hasSpeech = existsSync(path.join(web, 'speech-runtime/browser.mjs'))
 const notices = new Map()
 let mainWindow
 
@@ -37,7 +38,8 @@ async function loadAsset(request) {
   const dev = allowLoopback ? ' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*' : ''
   const headers = new Headers(response.headers)
   headers.set('Content-Security-Policy', [
-    "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob: https:", "media-src 'self' blob:",
+    "default-src 'self'", hasSpeech ? "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:" : "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob: https:", "media-src 'self' blob:",
     "connect-src 'self' blob: https: wss:" + dev, "object-src 'none'", "frame-src 'none'", "base-uri 'none'", "form-action 'none'",
   ].join('; '))
   return new Response(response.body, { status: response.status, headers })

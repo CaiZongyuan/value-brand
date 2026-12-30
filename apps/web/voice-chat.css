@@ -1,0 +1,38 @@
+.vb-chat .vb-composer-actions .vb-dictate { margin-inline-start: auto }
+.vb-chat .vb-dictate + .vb-submit { margin-inline-start: var(--s1) }
+.vb-chat .vb-composer-actions:has(.vb-dictate) .vb-destination {
+  max-width: calc(100% - 3 * (var(--hit) + var(--s2)) - var(--s1));
+}
+.vb-voice-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  min-height: var(--hit);
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+.vb-voice-row > button { flex: none }
+.vb-voice-row > [data-ui-button='primary'] { color: var(--on-accent); background: var(--accent) }
+.vb-voice-wave {
+  --voice-center: #3488ac;
+  width: 100%;
+  min-width: 0;
+  height: var(--s8);
+  max-width: 420px;
+  color: var(--accent);
+}
+:root[data-theme='dark'] .vb-voice-wave { --voice-center: #91e2ff }
+.vb-voice-row .vb-voice-wave { flex: 1; margin-inline: auto }
+.vb-voice-elapsed { font-size: var(--text-sm); font-variant-numeric: tabular-nums; color: var(--muted) }
+[data-reduced] .vb-voice-wave { display: none }
+@media (prefers-reduced-motion: reduce) { .vb-voice-wave { display: none } }
+.vb-chat .vb-read-aloud {
+  min-height: var(--hit);
+  padding-inline: var(--s2);
+  gap: var(--s1);
+  color: var(--accent);
+}
+@container conversation (max-width: 360px) {
+  .vb-composer-actions:has(.vb-dictate) .vb-destination svg:last-child { display: none }
+}

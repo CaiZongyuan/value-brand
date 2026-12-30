@@ -11,7 +11,6 @@ import {
   Menu,
   MessagesSquare,
   Notebook,
-  LoaderCircle,
   PanelLeft,
   Plus,
   Search,
@@ -40,12 +39,14 @@ import {
   type Session,
 } from '../../packages/client-runtime'
 import PersonalView from '../../packages/personal/view'
+import { useRequestId } from '../../packages/directory/shared'
 import { CompanionProvider } from '../../packages/companion'
 import { AgentControlsProvider } from '../../packages/agent-ui'
 import { MemberInvitations } from './MemberInvitations'
 import { AttachmentCacheSettings } from './AttachmentCacheSettings'
 import { clientProduct } from '../../products/client'
 import { AssistantSettings } from './AssistantSettings'
+import { AutoReadButton, VoicePreferences } from './VoiceSettings'
 import { DeviceProvider } from '../../packages/device-client'
 import { draftKey } from './ChatDraft'
 import { writeCalendar, onNotification, showNotification } from '../mobile/bridge'
@@ -64,7 +65,7 @@ const ModelAccounts = lazy(async () => ({
 }))
 
 type Page = 'chat' | 'messages' | 'services' | 'me' | 'admin' | 'tasks' | 'followups'
-type Panel = 'new' | 'search' | 'members' | 'create' | 'leave' | null
+type Panel = 'search' | 'members' | 'create' | 'leave' | null
 function pageNames() {
   return {
     messages: t('消息', 'Messages'),
@@ -127,6 +128,7 @@ export function Workspace({
   const [roomError, setRoomError] = useState('')
   const error = roomError || accountError
   const [creating, setCreating] = useState(false)
+  const { requestId, resetRequest } = useRequestId()
   const expire = useRef<(() => void) | null>(signOut)
   useLayoutEffect(() => {
     expire.current = signOut
@@ -288,18 +290,16 @@ export function Workspace({
     setPanel(kind)
   }
   async function createTopic() {
-    if (!draft.trim() || creating) return
+    if (creating) return
     setCreating(true)
-    setPanelError('')
     try {
-      const r = await api<Conversation>(
-        '/api/conversations',
-        jsonPost({ kind: 'topic', title: draft.trim() }),
-      )
-      setRooms((old) => [r, ...old.filter((o) => o.id !== r.id)])
-      openRoom(r.id)
-    } catch (e) {
-      setPanelError(errorMessage(e))
+      const room = await api<Conversation>('/api/conversations',
+        jsonPost({ kind: 'topic', clientRequestId: requestId('topic') }))
+      resetRequest()
+      setRooms(old => [room, ...old.filter(other => other.id !== room.id)])
+      openRoom(room.id)
+    } catch (error) {
+      toast(errorMessage(error))
     } finally {
       setCreating(false)
     }
@@ -330,7 +330,7 @@ export function Workspace({
         )
       : []
   function dismiss() {
-    if (!creating && !leaving) {
+    if (!leaving) {
       setPanel(null)
     }
   }
@@ -373,7 +373,7 @@ export function Workspace({
       <button
         type="button"
         className="vb-nav-btn vb-new"
-        onClick={() => openPanel('new')}
+        disabled={creating} onClick={() => void createTopic()}
         aria-label={label.new}
         title={label.new}
       >
@@ -430,7 +430,7 @@ export function Workspace({
           </button>
         ))}
         {ready && !topics.length && (
-          <button className="vb-blank-link" onClick={() => openPanel('new')}>
+          <button className="vb-blank-link" disabled={creating} onClick={() => void createTopic()}>
             <Plus size={16} />
             {t('开启第一个话题', 'Start your first topic')}
           </button>
@@ -452,6 +452,7 @@ export function Workspace({
   )
   const clientKey = JSON.stringify([session.server, info.id, user.id])
   return (
+    <VoicePreferences key={clientKey} storageKey={'vb-voice:' + clientKey} service={info.capabilities?.neuTts ? client.request : undefined}>
     <CompanionProvider storageKey={'vb-companion:' + clientKey}>
       <AgentControlsProvider view={view} storageKey={'vb-controls:' + clientKey}>
         <DeviceProvider key={clientKey} storageKey={clientKey} view={view} signal={deviceSignal}>
@@ -541,11 +542,12 @@ export function Workspace({
                     </Button>
                   </>
                 )}
+                {privateChat && <AutoReadButton />}
                 {privateChat && (
                   <IconButton
                     title={label.new}
                     aria-label={t('创建独立话题', 'Create a topic')}
-                    onClick={() => openPanel('new')}
+                    disabled={creating} onClick={() => void createTopic()}
                   >
                     <SquarePen />
                   </IconButton>
@@ -655,64 +657,47 @@ export function Workspace({
                 onClose={dismiss}
                 wide={panel === 'members' || panel === 'create'}
                 initialFocus={
-                  (panel === 'search' || panel === 'new') && window.matchMedia('(pointer: fine)').matches
+                  panel === 'search' && window.matchMedia('(pointer: fine)').matches
                     ? '#topic-query'
                     : 'auto'
                 }
               >
-                {(panel === 'new' || panel === 'search') && (
+                {panel === 'search' && (
                   <form
                     className="vb-topic-form"
                     onSubmit={(event) => {
                       event.preventDefault()
-                      if (panel === 'new') void createTopic()
-                      else if (matches.length) openRoom(matches[0].id)
+                      if (matches.length) openRoom(matches[0].id)
                     }}
                   >
                     <Input
-                      aria-label={
-                        panel === 'new'
-                          ? t('话题名称', 'Topic title')
-                          : t('搜索名称或近期内容', 'Search titles or recent messages')
-                      }
-                      name={panel}
-                      type={panel === 'search' ? 'search' : 'text'}
+                      aria-label={t('搜索名称或近期内容', 'Search titles or recent messages')}
+                      name="search"
+                      type="search"
                       autoComplete="off"
                       id="topic-query"
                       maxLength={72}
-                      disabled={creating}
                       className="vb-field"
                       value={draft}
                       onValueChange={setDraft}
-                      placeholder={
-                        panel === 'new'
-                          ? t('例如：周末去看展…', 'e.g. Weekend exhibitions…')
-                          : t('搜索名称或近期内容…', 'Search titles or recent messages…')
-                      }
+                      placeholder={t('搜索名称或近期内容…', 'Search titles or recent messages…')}
                     />
-                    {panel === 'new' ? (
-                      <Button variant="primary" disabled={creating || !draft.trim()} type="submit">
-                        {creating && <LoaderCircle className="vb-spin" />}
-                        {creating ? t('正在创建…', 'Creating…') : t('创建话题', 'Create topic')}
-                      </Button>
-                    ) : (
-                      <div className="vb-results">
-                        {matches.length === 0 && (
-                          <p className="vb-muted" role="status">
-                            {t('未找到对话，试试其他关键词。', 'No chats found. Try another search.')}
-                          </p>
-                        )}
-                        {matches.map((r) => (
-                          <button type="button" key={r.id} onClick={() => openRoom(r.id)}>
-                            {r.kind === 'group' ? <UsersRound /> : <Notebook />}
-                            <span>
-                              {roomTitle(r)}
-                              {r.preview && <small>{r.preview}</small>}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                    <div className="vb-results">
+                      {matches.length === 0 && (
+                        <p className="vb-muted" role="status">
+                          {t('未找到对话，试试其他关键词。', 'No chats found. Try another search.')}
+                        </p>
+                      )}
+                      {matches.map((r) => (
+                        <button type="button" key={r.id} onClick={() => openRoom(r.id)}>
+                          {r.kind === 'group' ? <UsersRound /> : <Notebook />}
+                          <span>
+                            {roomTitle(r)}
+                            {r.preview && <small>{r.preview}</small>}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
                   </form>
                 )}
                 {(panel === 'members' || panel === 'create') && (
@@ -770,5 +755,6 @@ export function Workspace({
         </DeviceProvider>
       </AgentControlsProvider>
     </CompanionProvider>
+    </VoicePreferences>
   )
 }

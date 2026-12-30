@@ -19,6 +19,7 @@ const Activity = lazy(() => import('../../packages/agent-ui/activity'))
 
 type Props = {
   message: Message
+  autoRead?: boolean
   quote?: Message
   userId: string
   group: boolean
@@ -127,7 +128,7 @@ function Timestamp({ at }: { at: number }) {
   return <time dateTime={date.toISOString()}>{time}</time>
 }
 
-export function ChatMessage({ message, quote, userId, names, group, client, attachmentScope, toast, onReply, control, controlling, inspect, display, activity, openContext }: Props) {
+export function ChatMessage({ message, autoRead, quote, userId, names, group, client, attachmentScope, toast, onReply, control, controlling, inspect, display, activity, openContext }: Props) {
   const [copied, setCopied] = useState(false)
   const mine = message.sender.id === userId
   const agent = message.sender.kind === 'agent'
@@ -229,7 +230,7 @@ export function ChatMessage({ message, quote, userId, names, group, client, atta
               </IconButton>
             )}
             {agent && message.status === 'sent' && !!message.text.trim() && (
-              <ReadAloud key={JSON.stringify([attachmentScope, message.conversationId, message.id, message.version])}
+              <ReadAloud key={JSON.stringify([attachmentScope, message.conversationId, message.id])} automatic={autoRead}
                 answer={answer} text={message.text} seq={message.seq} toast={toast} />
             )}
             <IconButton aria-label={t('引用回复', 'Reply')} disabled={!onReply} onClick={() => onReply?.(message.id)}>

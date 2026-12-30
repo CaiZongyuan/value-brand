@@ -23,11 +23,11 @@ export function releaseMatrix(selection = 'windows,linux,android') {
 }
 
 export function releaseVersion(version) {
-  const parts = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.(0|[1-9]\d*))?$/.exec(version)
-  if (!parts || typeof version !== 'string') throw new Error('Use X.Y.Z or X.Y.Z-beta.N in the root package.json')
+  const parts = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta(?:\.(0|[1-9]\d*))?)?$/.exec(version)
+  if (!parts || typeof version !== 'string') throw new Error('Use X.Y.Z, X.Y.Z-beta or X.Y.Z-beta.N in the root package.json')
   const [major, minor, patch] = parts.slice(1, 4).map(Number)
-  const stable = parts[4] === undefined
-  const build = stable ? 999 : Number(parts[4])
+  const stable = !version.includes('-beta')
+  const build = stable ? 999 : Number(parts[4] ?? 0)
   const versionCode = ((major * 100 + minor) * 100 + patch) * 1000 + build
   if (minor > 99 || patch > 99 || (!stable && build > 998) || versionCode < 1 || versionCode > 2_100_000_000) {
     throw new Error('Android requires minor and patch <= 99, beta <= 998 and versionCode in 1..2100000000')
@@ -55,9 +55,9 @@ export function requireSigning(names, env = process.env) {
 }
 
 if (import.meta.main) {
-  if (process.argv[2] === 'ci') {
+  if (process.argv[2] === 'ci' || process.argv[2] === 'server-ci') {
     const { tag, channel, prefix, test } = releaseContext()
-    const include = releaseMatrix(process.env.CLIENT_PLATFORMS)
+    const include = process.argv[2] === 'server-ci' ? [] : releaseMatrix(process.env.CLIENT_PLATFORMS)
     if (!test) {
       if (include.some(row => row.target === 'android')) requireSigning(['ANDROID_CERT_SHA256'])
       if (include.some(row => ['win32-x64', 'linux-x64'].includes(row.target))) requireSigning(['DESKTOP_UPDATE_PUBLIC_KEY'])

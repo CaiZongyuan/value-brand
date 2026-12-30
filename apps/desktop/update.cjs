@@ -1,7 +1,7 @@
 const { existsSync, readFileSync, renameSync, writeFileSync } = require('node:fs')
 const path = require('node:path')
 
-const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.(0|[1-9]\d*))?$/
+const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta(?:\.(0|[1-9]\d*))?)?$/
 const checkInterval = 6 * 60 * 60 * 1000
 
 function supported(app, current) {
@@ -92,7 +92,7 @@ function prepareMacInstall(native) {
 function installUpdates(trusted, { repository, assetPrefix, updatePublicKey, authenticode }, notify) {
   const { app, ipcMain } = require('electron')
   const current = app.getVersion()
-  const beta = current.includes('-beta.')
+  const beta = current.includes('-beta')
   const preference = path.join(app.getPath('userData'), 'auto-download')
   let state = { phase: repository && supported(app, current) ? 'idle' : 'unsupported' }
   let autoDownload = false

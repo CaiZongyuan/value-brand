@@ -66,6 +66,10 @@ test('native packaging rejects stale web versions and mixed products', t => {
 
 test('Android version codes increase across beta, stable, patch, minor and major releases', () => {
   assert.equal(releaseVersion('0.3.0-beta.1').versionCode, 300001)
+  assert.deepEqual(releaseVersion('0.5.0-beta'), {
+    version: '0.5.0-beta', tag: 'v0.5.0-beta', versionCode: 500000, channel: 'beta',
+  })
+  assert(releaseVersion('0.5.0-beta.1').versionCode > releaseVersion('0.5.0-beta').versionCode)
   const versions = ['0.3.0-beta.1', '0.3.0-beta.998', '0.3.0', '0.3.1-beta.0', '0.3.99', '0.4.0', '0.99.99', '1.0.0']
   const codes = versions.map(version => releaseVersion(version).versionCode)
   assert(codes.every((code, i) => i === 0 || code > codes[i - 1]))
@@ -149,7 +153,7 @@ test('desktop signing requires matching keys and rehearsals never receive a sign
   assert(!existsSync(join(rehearsal, 'verified/latest.yml.sig')))
 })
 
-for (const [version, channel] of [['1.2.3', 'latest'], ['1.2.4-beta.1', 'beta']]) {
+for (const [version, channel] of [['1.2.3', 'latest'], ['1.2.4-beta', 'beta'], ['1.2.4-beta.1', 'beta']]) {
   test('electron-updater resolves ' + channel + ' installers for both Mac architectures, Windows and Linux', async t => {
     const context = vivianContext(push(version), version)
     const workspace = await matrix(t, context)

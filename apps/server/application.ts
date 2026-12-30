@@ -18,6 +18,7 @@ import { openNewApi } from '../../packages/new-api/index.ts'
 import { mountNewApi } from '../../packages/new-api/panel.ts'
 import { createDeviceBroker } from '../../packages/devices/index.ts'
 import { mountConversationInsights } from './insight-routes.ts'
+import { loadVoices, mountSpeech } from './speech.ts'
 import { product, webIdentity } from '../../products/config.ts'
 
 export async function createApplication(dir: string, startWorkers = true) {
@@ -29,6 +30,14 @@ export async function createApplication(dir: string, startWorkers = true) {
   db.prepare('INSERT INTO instance SELECT ? WHERE NOT EXISTS (SELECT 1 FROM instance)').run(randomUUID())
   const id = db.prepare('SELECT id FROM instance').get()!.id
   const app = new Hono<AppEnv>()
+  let voices: ReturnType<typeof loadVoices> | undefined
+  if (process.env.VALUE_BRAND_NEUTTS === '1') {
+    try {
+      voices = loadVoices(process.env.VALUE_BRAND_VOICE_DIR || join(dir, 'voices'))
+    } catch {
+      console.warn('NeuTTS unavailable. Check the two voice references and transcript in the private voice directory.')
+    }
+  }
   const community = process.env.MODULES ? process.env.MODULES !== 'empty' : product.modules.includes('community')
   const allowed = new Set([
     'app://localhost',
@@ -77,7 +86,7 @@ export async function createApplication(dir: string, startWorkers = true) {
       version: 1,
       serverVersion: webIdentity.version,
       protocolVersion: 1,
-      capabilities: { polls: community, memberInvitations: true, media: true },
+      capabilities: { polls: community, memberInvitations: true, media: true, ...(voices && { neuTts: true }) },
       community,
       development: process.env.NODE_ENV === 'development',
       realtime: process.env.REALTIME_URL || null,
@@ -93,6 +102,7 @@ export async function createApplication(dir: string, startWorkers = true) {
     await next()
   })
   mountRealtime(app, base)
+  if (voices) mountSpeech(app, voices, db)
   const services = { ...base } as Services
   const personal = createPersonal(app, services)
   services.personal = personal

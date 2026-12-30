@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import Mic from 'kubai-icons-react/line/icons/mic'
 import { Button, IconButton, Modal } from '../../packages/ui/controls'
@@ -12,7 +12,13 @@ declare global {
 
 const formats = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4', 'audio/webm']
 type Recording = { stream?: MediaStream; recorder?: MediaRecorder; timer?: ReturnType<typeof setInterval> }
-type Props = { disabled: boolean; review: (files: File[]) => void; toast: (message: string) => void }
+type Props = {
+  disabled: boolean
+  maxSeconds?: number
+  review: (files: File[]) => void
+  toast: (message: string) => void
+  children?: (start: () => void) => ReactNode
+}
 
 function release(session: Recording) {
   clearInterval(session.timer)
@@ -22,7 +28,7 @@ function release(session: Recording) {
   session.stream = undefined
 }
 
-export function VoiceRecorder({ disabled, review, toast }: Props) {
+export function VoiceRecorder({ disabled, review, toast, children, maxSeconds }: Props) {
   const active = useRef<Recording>(null)
   const [phase, setPhase] = useState<'idle' | 'permission' | 'recording' | 'finishing'>('idle')
   const [seconds, setSeconds] = useState(0)
@@ -91,7 +97,12 @@ export function VoiceRecorder({ disabled, review, toast }: Props) {
       }
       recorder.start(1000)
       setSeconds(0)
-      session.timer = setInterval(() => setSeconds(value => value + 1), 1000)
+      const started = performance.now()
+      session.timer = setInterval(() => {
+        const elapsed = Math.floor((performance.now() - started) / 1000)
+        setSeconds(elapsed)
+        if (maxSeconds && elapsed >= maxSeconds) finish()
+      }, 1000)
       setPhase('recording')
     } catch {
       if (session !== active.current) return
@@ -107,10 +118,10 @@ export function VoiceRecorder({ disabled, review, toast }: Props) {
   }
   return (
     <>
-      <IconButton aria-label={label} disabled={disabled} onClick={() => void start()}
+      {children ? children(() => void start()) : <IconButton aria-label={label} disabled={disabled} onClick={() => void start()}
         data-agent-confirm={t('启用麦克风并开始录音', 'Use the microphone and start recording')}>
         <Mic size={20} strokeWidth={1.75} />
-      </IconButton>
+      </IconButton>}
       {phase !== 'idle' && createPortal(<Modal title={label} onClose={cancel}>
         <div className="vb-review-files">
           <p role="status">{phase === 'permission' ? t('等待麦克风权限…', 'Waiting for microphone access…')

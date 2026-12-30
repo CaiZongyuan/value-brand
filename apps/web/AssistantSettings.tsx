@@ -8,6 +8,7 @@ import { ChevronRight, HandHeart } from '../../packages/ui/icons'
 import { t } from '../../packages/ui/i18n'
 import { platform } from '../mobile/bridge'
 import { useChatDraft } from './ChatDraft'
+import { VoiceSettings } from './VoiceSettings'
 
 const HealthPanel = lazy(async () => ({ default: (await import('../../packages/health')).HealthPanel }))
 const UpdateSettings = lazy(async () => ({
@@ -50,6 +51,7 @@ export function AssistantSettings(props: { view: ViewProps; mainKey: string; mai
   return (
     <section className="vb-assistant-settings" aria-label={t('助手与设备', 'Assistant and device')}>
       <CompanionSettings reduced={display?.motion === false} />
+      <VoiceSettings />
       <DeviceSettings />
       {(platform === 'android' || platform === 'ios') && <PhoneHealth {...props} />}
       <AgentControlsSettings />

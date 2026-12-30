@@ -1,0 +1,270 @@
+import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
+import Mic from 'kubai-icons-react/line/icons/mic'
+import Wave from 'kubai-icons-react/line/icons/audio-lines'
+import type { Message } from '../../packages/contracts'
+import { IconButton } from '../../packages/ui/controls'
+import { Check, X } from '../../packages/ui/icons'
+import { t, useLocale } from '../../packages/ui/i18n'
+import type { useChatDraft } from './ChatDraft'
+import { listen } from './localTranscription'
+import { SpeechService, stopReading, voiceForLanguage } from './localSpeech'
+import { Elapsed, useDictationGesture, VoiceWave } from './VoiceInput'
+import { VoiceCall } from './VoiceCall'
+import { usePhoneInput, usePhoneLayout } from './PhoneInput'
+import './voice-chat.css'
+
+export type VoiceOptions = {
+  messages: Message[]
+  assistant: string
+  reduced: boolean
+  begin(): void
+  send(readReply?: boolean): Promise<Message | undefined>
+  stop(message: Message): Promise<void>
+}
+
+type Mode = 'dictate' | 'live'
+type Draft = ReturnType<typeof useChatDraft>
+type Selection = { before: string; after: string; original: string }
+const empty = { stable: '', provisional: '' }
+
+function emptyDraft(state: Draft['state']) {
+  return !state.text && !state.replyTo && !state.attachments.length && !state.mentions.length &&
+    !state.pending && !state.uploading && !state.uploadError && !state.clientMessageId
+}
+
+export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, input: RefObject<HTMLTextAreaElement | null>, toast: (text: string) => void) {
+  const lang = useLocale() === 'en' ? 'en-US' : 'zh-CN'
+  const service = useContext(SpeechService)
+  const [mode, setMode] = useState<Mode>()
+  const [phase, setPhase] = useState<'preparing' | 'listening' | 'finishing' | 'ended' | 'muted'>('preparing')
+  const [result, setResult] = useState(empty)
+  const [submitted, setSubmitted] = useState('')
+  const [sending, setSending] = useState(false)
+  const [source, setSource] = useState<string>()
+  const session = useRef(0)
+  const capture = useRef<AbortController>(null)
+  const flush = useRef<() => void>(null)
+  const selection = useRef<Selection>(null)
+  const energy = useRef(0)
+  const finishOnReady = useRef(false)
+  const sendOnFinish = useRef(false)
+  const compact = usePhoneLayout()
+  const enabled = !!voice
+  const live = mode === 'live'
+  const muted = phase === 'muted'
+  const reply = source ? voice?.messages.find(row => row.replyTo === source && row.sender.kind === 'agent' && row.runId) : undefined
+  const pending = result.stable.slice(submitted.length).trim()
+  const preview = [pending, result.provisional.trim()].join(lang === 'en-US' ? ' ' : '').trim()
+
+  const release = useCallback(() => {
+    capture.current?.abort()
+    capture.current = null
+    flush.current = null
+    energy.current = 0
+    finishOnReady.current = false
+    sendOnFinish.current = false
+    setResult(empty)
+    setSubmitted('')
+  }, [])
+  const close = useCallback(() => {
+    session.current++
+    release()
+    setMode(undefined)
+    setSource(undefined)
+    setSending(false)
+  }, [release])
+  useLayoutEffect(() => {
+    if (!mode) return
+    if (!enabled) return close()
+    function escape(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !event.defaultPrevented) close()
+    }
+    document.addEventListener('keydown', escape)
+    document.addEventListener('visibilitychange', close)
+    window.addEventListener('pagehide', close)
+    window.addEventListener('offline', close)
+    return () => {
+      capture.current?.abort()
+      document.removeEventListener('keydown', escape)
+      document.removeEventListener('visibilitychange', close)
+      window.removeEventListener('pagehide', close)
+      window.removeEventListener('offline', close)
+    }
+  }, [mode, enabled, close])
+  useLayoutEffect(() => { close() }, [lang, close])
+
+  function fail(message: string) {
+    close()
+    toast(message)
+  }
+  const captureError = t('请检查麦克风权限和本机语音模型后重试。', 'Check microphone permissions and the local recognition model, then try again.')
+  const voiceError = t('请安装本机朗读语音或启用 NeuTTS。', 'Install a local voice or enable NeuTTS.')
+  function insert(text: string) {
+    const range = selection.current
+    if (!range || draft.snapshot().text !== range.original) return fail(t('草稿已变更，请重新听写。', 'Draft changed. Dictate again.'))
+    const prefix = range.before + text.trim()
+    const send = sendOnFinish.current && emptyDraft(draft.snapshot())
+    draft.edit({ text: prefix + range.after })
+    close()
+    if (send) {
+      void voice?.send(true)
+      return
+    }
+    requestAnimationFrame(() => {
+      input.current?.focus()
+      input.current?.setSelectionRange(prefix.length, prefix.length)
+    })
+  }
+  async function start(choice: Mode) {
+    if (capture.current || !voice || document.hidden) return
+    if (choice === 'live') {
+      if (!service && !voiceForLanguage(lang)) return toast(voiceError)
+      if (!mode && !emptyDraft(draft.snapshot())) return
+    } else {
+      const original = draft.snapshot().text
+      const box = input.current
+      const start = box?.selectionStart ?? original.length
+      const end = box?.selectionEnd ?? start
+      let before = original.slice(0, start)
+      let after = original.slice(end)
+      if (lang === 'en-US' && /[\p{L}\p{N}]$/u.test(before)) before += ' '
+      if (lang === 'en-US' && /^[\p{L}\p{N}]/u.test(after)) after = ' ' + after
+      selection.current = { before, after, original }
+    }
+    if (!mode) {
+      voice.begin()
+      stopReading()
+    }
+    const controller = new AbortController()
+    capture.current = controller
+    const { signal } = controller
+    setMode(choice)
+    setPhase('preparing')
+    let requested = false
+    const timeout = setTimeout(() => fail(captureError), 60000)
+    signal.addEventListener('abort', () => clearTimeout(timeout), { once: true })
+    try {
+      const end = await listen(lang, {
+        signal,
+        level(value) { if (!signal.aborted) energy.current = value },
+        update(stable, provisional) {
+          if (signal.aborted) return
+          setResult(previous => previous.stable === stable && previous.provisional === provisional
+            ? previous : { stable, provisional })
+        },
+        finish(text) {
+          if (signal.aborted) return
+          if (choice === 'live') return fail(t('麦克风已断开，请重新开始。', 'Microphone disconnected. Start again.'))
+          if (!text.trim()) return fail(t('没有听清，请再试一次。', 'No speech detected. Try again.'))
+          if (requested) return insert(text)
+          setResult({ stable: text, provisional: '' })
+          setPhase('ended')
+        },
+        fail() { if (!signal.aborted) fail(captureError) },
+      })
+      clearTimeout(timeout)
+      if (signal.aborted) return
+      if (!end) return fail(t('请安装离线语音包或启用 TinyASR。', 'Install an on-device recognition pack or enable TinyASR.'))
+      flush.current = () => {
+        requested = true
+        end()
+      }
+      if (finishOnReady.current) flush.current()
+      else setPhase(current => current === 'preparing' ? 'listening' : current)
+    } catch {
+      if (!signal.aborted) fail(captureError)
+    }
+  }
+  function writeDraft(send = false) {
+    if (!capture.current) return
+    sendOnFinish.current = send
+    if (phase === 'preparing') {
+      finishOnReady.current = true
+      setPhase('finishing')
+      return
+    }
+    if (phase === 'ended') return insert(result.stable)
+    if (!flush.current || phase !== 'listening') return
+    setPhase('finishing')
+    try {
+      flush.current()
+    } catch {
+      fail(captureError)
+    }
+  }
+
+  const submit = useEffectEvent(async (candidate: typeof result) => {
+    const signal = capture.current?.signal
+    if (!voice || !signal || signal.aborted || candidate !== result || sending) return
+    const turn = session.current
+    setSending(true)
+    setSubmitted(result.stable)
+    setSource(undefined)
+    if (reply?.status === 'streaming') await voice.stop(reply)
+    if (turn !== session.current) return
+    if (signal.aborted) return setSending(false)
+    if (!emptyDraft(draft.snapshot())) return fail(t('请先处理现有草稿。', 'Review the current draft first.'))
+    draft.edit({ text: pending })
+    const sent = await voice.send()
+    if (turn !== session.current) return
+    if (!sent) return close()
+    setSource(sent.id)
+    setSending(false)
+  })
+  useEffect(() => {
+    if (!live || phase !== 'listening' || sending || result.provisional.trim() || !/[\p{L}\p{N}]/u.test(pending)) return
+    const timer = setTimeout(() => void submit(result), 550)
+    return () => clearTimeout(timer)
+  }, [live, phase, result, pending, sending])
+
+  const status = phase === 'preparing' ? t('正在准备麦克风…', 'Preparing microphone…')
+    : phase === 'finishing' ? t('正在整理文字…', 'Finishing transcript…')
+    : phase === 'ended' ? t('听写已结束', 'Dictation ended') : t('正在听', 'Listening')
+  const range = selection.current
+  const text = mode === 'dictate' && range && preview ? range.before + preview + range.after : draft.state.text
+  const disabled = !!(draft.state.pending || draft.state.uploading || draft.state.uploadError || draft.state.clientMessageId)
+  const gesture = useDictationGesture(input, !compact && enabled && !live && !disabled, mode === 'dictate',
+    () => void start('dictate'), () => writeDraft(), close)
+  const phone = usePhoneInput({
+    input, enabled: compact && enabled && !disabled && !live,
+    canSend: emptyDraft(draft.state), start: () => void start('dictate'), finish: writeDraft, cancel: close,
+  })
+  useLayoutEffect(() => { if (!mode) phone.reset() }, [mode, phone.reset])
+  const recording = compact && phone.action && mode === 'dictate'
+  const controls = live && voice ? <VoiceCall assistant={voice.assistant} reduced={voice.reduced} energy={energy}
+    preview={preview} sent={source ? voice.messages.find(row => row.id === source)?.text : undefined}
+    reply={reply} muted={muted} preparing={phase === 'preparing'} sending={sending} close={close}
+    failed={() => fail(voiceError)} toggleMute={() => {
+      if (muted) void start('live')
+      else {
+        release()
+        setPhase('muted')
+      }
+    }} /> : mode === 'dictate' && !recording && <div className="vb-voice-row" data-reduced={voice?.reduced || undefined}>
+      <IconButton data-ui-round="" aria-label={t('取消听写', 'Cancel dictation')} onClick={close}><X /></IconButton>
+      <span role="status" className={phase === 'listening' ? 'vb-chat-sr' : undefined}>{status}</span>
+      {phase === 'listening' && <>
+        <VoiceWave energy={energy} reduced={!!voice?.reduced} />
+        <Elapsed />
+      </>}
+      <IconButton variant="primary" data-ui-round="" disabled={phase === 'preparing' || phase === 'finishing'}
+        aria-label={t('完成听写', 'Finish dictation')} onClick={() => writeDraft()}><Check /></IconButton>
+    </div>
+  const dictate = <IconButton aria-label={t('开始听写', 'Start dictation')} className="vb-dictate" data-ui-round=""
+    {...gesture} onClick={() => void start('dictate')} onMouseDown={event => event.preventDefault()}
+    disabled={disabled} data-agent-confirm={t('打开麦克风听写', 'Use the microphone for dictation')}>
+    <Mic size={20} strokeWidth={1.75} />
+  </IconButton>
+  const hint = t('开始实时对话，停顿后自动发送并朗读回复', 'Start voice conversation, send after pauses and read replies aloud')
+  const call = <IconButton variant="primary" className="vb-submit vb-call" data-ui-round=""
+    aria-label={t('开始实时对话', 'Start voice conversation')} title={hint} aria-description={hint} data-agent-confirm={hint}
+    onClick={() => void start('live')}><Wave size={20} strokeWidth={2} /></IconButton>
+  const feedback = recording && createPortal(<div className="vb-phone-feedback" data-action={phone.action} data-reduced={voice?.reduced || undefined}>
+    {preview && <p data-agent-hidden dir="auto">{preview}</p>}
+    <VoiceWave energy={energy} reduced={!!voice?.reduced} />
+    <strong role="status">{phase === 'preparing' ? status : phone.prompt}</strong>
+    <small>{phone.hint}</small>
+  </div>, document.body)
+  return { mode, text, controls, dictate, call: emptyDraft(draft.state) && call, phone: compact ? phone : undefined, feedback }
+}

@@ -11,7 +11,9 @@ if (!existsSync(join(import.meta.dirname, '../../node_modules/@capacitor/ios/Pac
 
 // Apply the native network policy before Vite loads any modules, including for manually entered origins.
 const policy = [
-  "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
+  "default-src 'self'", existsSync(join(web, 'speech-runtime/browser.mjs'))
+    ? "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:" : "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https:", "connect-src 'self' blob: https: wss:",
   "object-src 'none'", "frame-src 'none'", "base-uri 'none'", "form-action 'none'",
 ].join('; ')

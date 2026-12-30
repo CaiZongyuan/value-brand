@@ -21,7 +21,7 @@ class UpdatesTest {
         val name = "${BuildConfig.ASSET_PREFIX}-Android-$tag.apk"
         val url = "https://github.com/${BuildConfig.UPDATE_REPOSITORY}/releases/download/$tag/$name"
         val assets = listOf(UpdateAsset(name, url, 3), UpdateAsset("$name.sha256", "$url.sha256", 120))
-        return GitHubRelease(tag, false, tag.contains("-beta."), "Changes for $tag", assets)
+        return GitHubRelease(tag, false, tag.contains("-beta"), "Changes for $tag", assets)
     }
 
     @Test fun readsOnlyTheCompiledRepositoryAndAssetPrefix() {
@@ -33,6 +33,13 @@ class UpdatesTest {
     }
 
     @Test fun mapsStrictReleaseVersionsToAndroidCodes() {
+        val first = UpdateVersion.parse("0.5.0-beta")!!
+        assertEquals(500000L, first.code)
+        assertTrue(first.beta)
+        assertNull(selectUpdate(stable, listOf(published("v0.5.0-beta"))).release)
+        assertEquals(first.name, selectUpdate(beta, listOf(published("v0.5.0-beta"))).release?.version?.name)
+        assertTrue(first.accepts(UpdateVersion.parse("0.5.0-beta.1")!!))
+        assertTrue(first.accepts(UpdateVersion.parse("0.5.0")!!))
         assertEquals(300001L, beta.code)
         assertEquals(300999L, UpdateVersion.parse("0.3.0")!!.code)
         assertEquals(11209998L, UpdateVersion.parse("1.12.9-beta.998")!!.code)

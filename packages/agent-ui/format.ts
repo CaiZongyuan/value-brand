@@ -3,7 +3,8 @@ import { getLocale, t } from '../ui/i18n'
 
 export function intensity(level: Reasoning) {
   return {
-    off: t('关闭', 'Off'), low: t('低', 'Low'), medium: t('中', 'Medium'), high: t('高', 'High'),
+    off: t('不思考', 'Off'), minimal: t('极低', 'Minimal'), low: t('低', 'Low'), medium: t('中', 'Medium'),
+    high: t('高', 'High'), xhigh: t('极高', 'Extra high'), max: t('最高', 'Max'),
   }[level]
 }
 

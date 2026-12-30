@@ -82,6 +82,18 @@ function holdStep() {
   return { call, started, complete: () => finishStep({ kind: 'turn', turn: { text: '迟到', calls: [] } }) }
 }
 
+it('keeps automatic client registration private until the owner enables delegation', async () => {
+  const { request, deviceId, messages, input, claim } = await setup()
+  const other = client(await server.login())
+  await request('devices/register', { ...registration, localOnly: true })
+  expect(await other('devices')).toEqual([])
+  await other(messages, input, 403)
+  await request(messages, input)
+  expect(await claim()).toMatchObject({ deviceId })
+  await request('devices/register', registration)
+  expect(await other('devices')).toMatchObject([{ id: deviceId }])
+})
+
 it('binds registration and every RPC to one login, while another login can send to the same device', async () => {
   const { request, device, deviceId, messages, input, claim, login } = await setup()
   const phone = client(await server.login())

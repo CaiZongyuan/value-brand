@@ -17,7 +17,7 @@ MODEL_ID=fast
 MODEL_CATALOG=[{"id":"fast","label":"Fast","contextWindow":32768,"levels":["off"]},{"id":"reason","label":"Reason","contextWindow":131072,"maxTokens":8192,"levels":["off","low","medium","high"],"thinkingLevelMap":{"off":"none"}}]
 ```
 
-`MODEL_ID` 可省略，默认取首项。填写时必须出现在目录里。`levels` 只填写接口确实支持的级别。可以使用 Pi 格式的 `reasoning: true` 和 `thinkingLevelMap` 声明能力，值为 `null` 的级别会被排除。每个条目可用 `api` 单独指定上述三种协议之一。支持自适应思考的 Anthropic 模型可设置 `compat.forceAdaptiveThinking`。修改目录后重启 Server。
+`MODEL_ID` 可省略，默认取首项。填写时必须出现在目录里。`levels` 支持 `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`，只填写接口确实支持的级别。也可以使用 Pi 格式的 `reasoning: true` 和 `thinkingLevelMap` 声明能力。扩展档位须在列表或映射中显式声明。值为 `null` 的档位会被排除。通过本机 Pi 导入的 GLM-5.3-Flash 另有独立的 `thinking.type=disabled` 开关，因此未限定 `levels` 时可单独关闭思考。每个条目可用 `api` 单独指定上述三种协议之一。支持自适应思考的 Anthropic 模型可设置 `compat.forceAdaptiveThinking`。修改目录后重启 Server。
 
 网关模式下，`NEW_API_MIN_QUOTA` 设置每次调用前所需的最低网关余额，默认 1。目录条目可设置更高的 `minQuota`。两者均为正整数，按较大值生效。部署者依据实际渠道的定价、倍率和请求上限设置门槛。服务端按付款主体串行准入，取得名额后再查询余额。余额低于门槛时报告 `quota_exhausted`，余额未知时报告 `gateway_unavailable`，两种情况都释放本次 Token 预留。门槛只用于调用前检查，实际费用由网关结算，单次费用超过余额时仍可能透支。
 

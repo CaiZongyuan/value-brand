@@ -1,102 +1,74 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
+import { useContext, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import Volume from 'kubai-icons-react/line/icons/volume-2'
-import { IconButton } from '../../packages/ui/controls'
+import Pause from 'kubai-icons-react/line/icons/pause'
+import Play from 'kubai-icons-react/line/icons/play'
+import { Button, IconButton } from '../../packages/ui/controls'
 import { Square } from '../../packages/ui/icons'
 import { getLocale, t } from '../../packages/ui/i18n'
+import { createReader, localVoice, SpeechService, subscribeVoices } from './localSpeech'
+import { useVoicePreferences } from './VoiceSettings'
 
 type Props = {
+  automatic?: boolean
   answer: RefObject<HTMLDivElement | null>
   text: string
   seq: number
   toast: (message: string) => void
 }
 
-function localVoice(text: string) {
-  const synth = window.speechSynthesis
-  if (!synth?.speak || !synth.cancel || typeof window.SpeechSynthesisUtterance !== 'function') return
-  const language = /\p{Script=Han}/u.test(text) ? 'zh-CN' : 'en-US'
-  try {
-    const voices = synth.getVoices().filter(voice => voice.localService)
-    return voices.find(voice => voice.lang === language) ??
-      voices.find(voice => voice.lang.split(/[-_]/)[0].toLowerCase() === language.slice(0, 2))
-  } catch {
-    return undefined
-  }
-}
-
-function subscribe(update: () => void) {
-  const synth = window.speechSynthesis
-  synth?.addEventListener?.('voiceschanged', update)
-  return () => synth?.removeEventListener?.('voiceschanged', update)
-}
-
-// The speech queue belongs to the window. Only its current owner may cancel it.
-let stopReading: (() => void) | undefined
-
-export function ReadAloud({ answer, text, seq, toast }: Props) {
-  const available = useSyncExternalStore(subscribe, () => !!localVoice(text), () => false)
+export function ReadAloud({ answer, text, seq, toast, automatic }: Props) {
+  const service = useContext(SpeechService)
+  const speaker = useVoicePreferences()?.speaker
+  const available = useSyncExternalStore(subscribeVoices, () => !!service || !!localVoice(text), () => false)
   const [reading, setReading] = useState(false)
-  const cancel = useRef<() => void>(null)
-  useEffect(() => () => cancel.current?.(), [text, available])
-  if (!available) return null
+  const [paused, setPaused] = useState(false)
+  const reader = useRef<ReturnType<typeof createReader>>(null)
+  const attempted = useRef(false)
+  const autoPlaying = useRef(false)
+  useEffect(() => () => reader.current?.stop(), [text, available, service])
+  const startAutomatic = useEffectEvent(() => {
+    if (attempted.current || document.hidden || !automatic || !available) return
+    autoPlaying.current = true
+    toggle()
+  })
+  useEffect(() => {
+    if (!automatic && autoPlaying.current) reader.current?.stop()
+    if (!automatic || !available) return
+    const timer = setTimeout(startAutomatic, 0)
+    return () => clearTimeout(timer)
+  }, [automatic, available])
 
   function toggle() {
-    if (cancel.current) return cancel.current()
+    attempted.current = true
+    if (reader.current) return reader.current.stop()
     const body = answer.current
     const spoken = (body?.innerText ?? body?.textContent)?.trim()
-    const voice = spoken && localVoice(spoken)
-    const failure = t('本机朗读失败，请重试', 'Could not read aloud on this device. Try again.')
-    if (!voice) return toast(failure)
-    stopReading?.()
-    const synth = window.speechSynthesis
-    const chunks = spoken.match(/[\s\S]{1,160}(?:[。！？.!?\s]|$)|[\s\S]{1,160}/gu) ?? []
-    let index = 0
-    function finish() {
-      stopReading = undefined
-      cancel.current = null
-      setReading(false)
-      document.removeEventListener('visibilitychange', stop)
-      window.removeEventListener('pagehide', stop)
-      window.removeEventListener('offline', stop)
-    }
-    function stop() {
-      if (stopReading !== stop) return
-      finish()
-      synth.cancel()
-    }
-    function fail() {
-      if (stopReading !== stop) return
-      finish()
-      toast(failure)
-    }
-    const next = () => {
-      if (stopReading !== stop) return
-      if (index === chunks.length) return finish()
-      try {
-        const utterance = new SpeechSynthesisUtterance(chunks[index++])
-        utterance.voice = voice
-        utterance.lang = voice.lang
-        utterance.onend = next
-        utterance.onerror = fail
-        synth.speak(utterance)
-      } catch {
-        fail()
-      }
-    }
-    cancel.current = stop
-    stopReading = stop
-    setReading(true)
-    document.addEventListener('visibilitychange', stop)
-    window.addEventListener('pagehide', stop)
-    window.addEventListener('offline', stop)
-    next()
+    if (!available) return toast(t('请安装匹配语言的朗读语音或启用 NeuTTS。', 'Install a matching local voice or enable NeuTTS.'))
+    if (!spoken) return
+    const output = createReader(setReading, failed => {
+      reader.current = null
+      autoPlaying.current = false
+      setPaused(false)
+      if (failed) toast(t('朗读失败，请重试', 'Could not read aloud. Try again.'))
+    }, { service, speaker })
+    reader.current = output
+    output.update(spoken, true)
   }
 
   const label = reading ? t('停止朗读', 'Stop reading') : t('朗读回复', 'Read aloud')
-  return (
-    <IconButton aria-label={label + ' · ' + seq.toLocaleString(getLocale())} title={label} onClick={toggle}
-      data-agent-confirm={reading ? undefined : t('在本机朗读这条回复', 'Read this reply aloud on this device')}>
+  const pause = paused ? t('继续朗读', 'Resume reading') : t('暂停朗读', 'Pause reading')
+  const suffix = ' · ' + seq.toLocaleString(getLocale())
+  return <>
+    {reading && <IconButton aria-label={pause + suffix} title={pause} onClick={() => {
+      reader.current?.pause(!paused)
+      setPaused(!paused)
+    }}>{paused ? <Play size={16} /> : <Pause size={16} />}</IconButton>}
+    <Button variant="ghost" className="vb-read-aloud" data-ui-round="" aria-label={label + suffix}
+      title={service ? label + ' · NeuTTS' : label} onClick={toggle}
+      data-agent-confirm={reading ? undefined : service ? t('使用实例的 NeuTTS 朗读回复', 'Read this reply with the instance’s NeuTTS')
+        : t('在本机朗读这条回复', 'Read this reply aloud on this device')}>
       {reading ? <Square size={16} /> : <Volume size={16} strokeWidth={1.75} />}
-    </IconButton>
-  )
+      {reading ? t('停止', 'Stop') : t('朗读', 'Read aloud')}
+    </Button>
+  </>
 }

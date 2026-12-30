@@ -8,11 +8,11 @@ internal class UpdateVersion private constructor(val name: String, val code: Lon
     fun accepts(next: UpdateVersion) = (beta || !next.beta) && next.code > code
 
     companion object {
-        private val pattern = Regex("""(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)(?:-beta\.(0|[1-9][0-9]{0,2}))?""")
+        private val pattern = Regex("""(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)(?:-beta(?:\.(0|[1-9][0-9]{0,2}))?)?""")
 
         fun parse(name: String): UpdateVersion? {
             val (major, minor, patch, beta) = pattern.matchEntire(name)?.destructured ?: return null
-            val build = beta.toIntOrNull()
+            val build = if (name.endsWith("-beta")) 0 else beta.toIntOrNull()
             if (build == 999) return null // Reserved for the stable release of this version.
             val base = (major.toLong() * 100 + minor.toLong()) * 100 + patch.toLong()
             val code = base * 1000 + (build ?: 999)

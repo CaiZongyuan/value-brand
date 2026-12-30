@@ -92,7 +92,7 @@ function ModelOptions({ settings, saving, save }: {
           {!!model?.levels.length && (
             <fieldset>
               <legend>{levelLabel}</legend>
-              <RadioGroup<Reasoning> className="vb-segments" aria-label={levelLabel} disabled={saving}
+              <RadioGroup<Reasoning> className="vb-segments vb-reasoning-options" aria-label={levelLabel} disabled={saving}
                 value={valid ? choice.reasoning : null}
                 onValueChange={reasoning => {
                   if (reasoning && model.levels.includes(reasoning)) choose({ model: model.id, reasoning })

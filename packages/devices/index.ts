@@ -9,6 +9,7 @@ import { createRegistry } from './registry.ts'
 
 const id = z.string().min(1).max(256).refine(value => !!value.trim() && !value.includes('\0'))
 const registration = z.strictObject({
+  localOnly: z.boolean().optional(),
   name: z.string().trim().min(1).max(64).refine(name => !name.includes('\0')),
   platform: z.enum(['web', 'android', 'ios', 'desktop']),
   tools: z.array(z.enum(localToolNames)).max(localToolNames.length).transform(tools => [...new Set(tools)]),
@@ -52,8 +53,7 @@ export function createDeviceBroker(app: App, services: Services): DeviceBroker {
     return c.json(registry.register(c.get('user').id, session(c), data))
   })
   app.get('/api/devices', c => {
-    session(c)
-    return c.json(registry.list(c.get('user').id))
+    return c.json(registry.list(c.get('user').id, session(c)))
   })
   app.post('/api/devices/:deviceId/claim', limit, async c => {
     await body(c, empty)

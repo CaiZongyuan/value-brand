@@ -446,7 +446,7 @@ async function api(mode: 'direct' | 'new-api' = 'direct', openGateway?: OpenGate
   vi.stubEnv('MODEL_API_KEY', 'direct-secret')
   vi.stubEnv('MODEL_CATALOG', JSON.stringify([
     { id: 'fast', levels: ['off'] },
-    { id: 'reason', label: '智能', contextWindow: 65536, levels: ['off', 'low', 'high'], thinkingLevelMap: { high: 'high' } },
+    { id: 'reason', label: '智能', contextWindow: 65536, levels: ['off', 'minimal', 'low', 'high', 'xhigh', 'max'], thinkingLevelMap: { high: 'high' } },
   ]))
   const app = new Hono<AppEnv>()
   const { services } = fixture
@@ -484,6 +484,20 @@ async function api(mode: 'direct' | 'new-api' = 'direct', openGateway?: OpenGate
     ask: (run: Run, abort = signal) => fixture.agent.respond(run, fixture.onText, abort),
   }
 }
+
+it('sends extended efforts on the provider request and reads them back from run history', async () => {
+  const host = await api()
+  await host.configure(policy)
+  for (const level of ['minimal', 'xhigh', 'max', 'off']) {
+    const choice = { model: 'reason', reasoning: level }
+    await host.send(member, settingsPath, choice)
+    const input = personal('effort-' + level)
+    request.mockResolvedValueOnce(metered())
+    await host.ask(input)
+    expect(payload(request.mock.calls.length - 1)).toMatchObject({ reasoning_effort: level === 'off' ? 'none' : level })
+    expect(await host.insight(input.id)).toMatchObject(choice)
+  }
+})
 
 it('shows recorded instructions, visible provider text and tool I/O only on the owner content endpoint', async () => {
   const host = await api()

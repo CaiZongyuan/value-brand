@@ -8,6 +8,8 @@ import type { Message } from '../../packages/contracts'
 import { setLocale } from '../../packages/ui/i18n'
 import { ChatMessage } from './ChatMessage'
 import { MessageAttachment } from './MessageAttachment'
+import { createReader, SpeechService } from './localSpeech'
+import { VoicePreferences, VoiceSettings } from './VoiceSettings'
 
 Object.assign(globalThis, { __UI_SDK_STRICT__: true })
 HTMLElement.prototype.showPopover = () => {}
@@ -271,7 +273,8 @@ test('朗读限完整助手回复和匹配的本机语音，动态加载后只�
   }
   synth.getVoices.mockReturnValue([remote, { ...voice, lang: 'en-US' }])
   page.rerender(view(reply))
-  expect(screen.queryByLabelText(/朗读/)).toBeNull()
+  await user.click(button('朗读回复 · 1'))
+  expect(synth.speak).not.toHaveBeenCalled()
   synth.getVoices.mockReturnValue([remote, voice])
   act(() => { synth.dispatchEvent(new Event('voiceschanged')) })
   const label = '朗读回复 · 1'
@@ -284,6 +287,233 @@ test('朗读限完整助手回复和匹配的本机语音，动态加载后只�
   await user.click(button(label))
   page.rerender(view(reply, 'bob'))
   expect(synth.cancel).toHaveBeenCalledTimes(2)
+})
+
+test('没有系统音色也能用 NeuTTS 朗读可见正文，暂停、继续、取消和释放迟到的音频', async () => {
+  const { view, synth } = reader()
+  synth.getVoices.mockReturnValue([])
+  const playAudio = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  const response = () => new Response(new Uint8Array(100), { headers: { 'Content-Type': 'audio/wav' } })
+  const request = vi.fn(async (_path: string, _init?: RequestInit) => response())
+  const user = userEvent.setup()
+  render(<SpeechService value={request}>{view(reply)}</SpeechService>)
+  await user.click(button('朗读回复 · 1'))
+  await waitFor(() => expect(playAudio).toHaveBeenCalledOnce())
+  expect(request.mock.calls[0][0]).toBe('/api/speech')
+  expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toEqual({ text: '明天看展览' })
+  await user.click(button('暂停朗读 · 1'))
+  expect(pause).toHaveBeenCalledOnce()
+  await user.click(button('继续朗读 · 1'))
+  expect(playAudio).toHaveBeenCalledTimes(2)
+  await user.click(button('停止朗读 · 1'))
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:1')
+  let deliver!: (value: Response) => void
+  request.mockReturnValueOnce(new Promise(resolve => { deliver = resolve }))
+  await user.click(button('朗读回复 · 1'))
+  await user.click(button('停止朗读 · 1'))
+  expect(request.mock.calls[1][1]?.signal?.aborted).toBe(true)
+  await act(async () => deliver(response()))
+  expect(playAudio).toHaveBeenCalledTimes(2)
+  expect(URL.createObjectURL).toHaveBeenCalledOnce()
+  expect(synth.speak).not.toHaveBeenCalled()
+})
+
+test('第一句播放时只预合成下一句，暂停保持顺序，停止丢弃预取音频', async () => {
+  const played: HTMLAudioElement[] = []
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (this: HTMLAudioElement) {
+    played.push(this)
+  })
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  const requested: string[] = []
+  const service = vi.fn(async (_path: string, init?: RequestInit) => {
+    requested.push(JSON.parse(String(init?.body)).text)
+    return new Response(new Uint8Array(100), { headers: { 'Content-Type': 'audio/wav' } })
+  })
+  const done = vi.fn()
+  const reader = createReader(() => {}, done, { service, speaker: 'katy' })
+  try {
+    reader.update('我在听。接下来', false)
+    await waitFor(() => expect(played).toHaveLength(1))
+    expect(requested).toEqual(['我在听。'])
+    reader.update('我在听。接下来呢？第三句。第四句。', true)
+    await waitFor(() => expect(requested).toEqual(['我在听。', '接下来呢？']))
+    expect(played).toHaveLength(1)
+    reader.pause(true)
+    fireEvent.ended(played[0])
+    expect(played).toHaveLength(1)
+    reader.pause(false)
+    await waitFor(() => expect(played).toHaveLength(2))
+    await waitFor(() => expect(requested).toHaveLength(3))
+    expect(requested[2]).toBe('第三句。')
+    reader.stop()
+    fireEvent.ended(played[1])
+    expect(service.mock.calls[2][1]?.signal?.aborted).toBe(true)
+    expect(played).toHaveLength(2)
+    expect(done).toHaveBeenCalledExactlyOnceWith(false)
+  } finally {
+    reader.stop()
+  }
+})
+
+test('已预取的后一句被修订时丢弃旧音频，重播队列只采用最新正文', async () => {
+  const played: HTMLAudioElement[] = []
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (this: HTMLAudioElement) {
+    played.push(this)
+  })
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  const service = vi.fn(async (_path: string, init?: RequestInit) => {
+    const { text } = JSON.parse(String(init?.body))
+    return new Response(new Uint8Array(text === '旧时间。' ? 100 : 200), { headers: { 'Content-Type': 'audio/wav' } })
+  })
+  const done = vi.fn()
+  const reader = createReader(() => {}, done, { service, speaker: 'rick' })
+  try {
+    reader.update('明天见。旧时间。', false)
+    await waitFor(() => expect(service).toHaveBeenCalledTimes(2))
+    reader.update('明天见。新时间。', true)
+    fireEvent.ended(played[0])
+    await waitFor(() => expect(played).toHaveLength(2))
+    expect(service).toHaveBeenCalledTimes(3)
+    expect(vi.mocked(URL.createObjectURL).mock.calls.map(([blob]) => (blob as Blob).size)).toEqual([200, 200])
+    fireEvent.ended(played[1])
+    expect(done).toHaveBeenCalledExactlyOnceWith(false)
+  } finally {
+    reader.stop()
+  }
+})
+
+test('设置只列出 Katy 和 Rick，两种语言使用同一音色，按账号保存选择', async () => {
+  const user = userEvent.setup()
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  const speakers: string[] = []
+  const request = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.endsWith('/voices')) return Response.json([])
+    speakers.push(JSON.parse(String(init?.body)).speaker)
+    return new Response(new Uint8Array(200), { headers: { 'Content-Type': 'audio/wav' } })
+  })
+  const ui = (name: string) => <VoicePreferences key={name} storageKey={name} service={request}>
+    <VoiceSettings />
+  </VoicePreferences>
+  const page = render(ui('alice'))
+  await user.click(button('音色与朗读'))
+  const toggle = () => screen.getByRole('switch', { name: '自动朗读新回复' })
+  expect(toggle().getAttribute('aria-checked')).toBe('true')
+  toggle().focus()
+  await user.keyboard(' ')
+  expect(screen.getAllByRole('radio')).toHaveLength(2)
+  await user.click(screen.getByRole('radio', { name: 'Rick' }))
+  expect(agent.snapshot().some(entry => entry.label === '试听 Rick')).toBe(true)
+  await user.click(button('试听 Rick'))
+  await waitFor(() => expect(play).toHaveBeenCalledOnce())
+  await user.click(button('试听 Katy'))
+  await waitFor(() => expect(play).toHaveBeenCalledTimes(2))
+  expect(speakers).toEqual(['rick', 'katy'])
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:1')
+  await user.keyboard('{Escape}')
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:2')
+  expect(JSON.parse(localStorage.getItem('alice')!)).toEqual({ automatic: false, speaker: 'rick' })
+  page.rerender(ui('bob'))
+  await user.click(button('音色与朗读'))
+  expect(toggle().getAttribute('aria-checked')).toBe('true')
+  expect(screen.getByRole('radio', { name: 'Katy' }).getAttribute('aria-checked')).toBe('true')
+  page.rerender(ui('alice'))
+  await user.click(button('音色与朗读'))
+  expect(toggle().getAttribute('aria-checked')).toBe('false')
+  expect(screen.getByRole('radio', { name: 'Rick' }).getAttribute('aria-checked')).toBe('true')
+})
+
+test('音频文件新增音色，保存前可试听和修改，删除后回到 Katy', async () => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const profiles: { id: string; name: string }[] = []
+  const request = vi.fn(async (path: string, init?: RequestInit) => {
+    if (init?.method === 'POST') {
+      const form = init.body as FormData
+      expect(form.get('transcript')).toBe('今天天气不错')
+      expect(form.get('reference')).toMatchObject({ type: 'audio/wav', size: 48044 })
+      const profile = { id: String(form.get('id')), name: String(form.get('name')) }
+      profiles.push(profile)
+      return Response.json(profile)
+    }
+    if (init?.method === 'DELETE') {
+      expect(path).toBe('/api/speech/voices/' + profiles[0].id)
+      profiles.pop()
+      return new Response(null, { status: 204 })
+    }
+    return Response.json(profiles)
+  })
+  vi.stubGlobal('OfflineAudioContext', class {
+    async decodeAudioData() {
+      return { length: 24000, numberOfChannels: 1, getChannelData: () => new Float32Array(24000).fill(.5) }
+    }
+  })
+  render(<VoicePreferences storageKey="mine" service={request}><VoiceSettings /></VoicePreferences>)
+  await user.click(button('音色与朗读'))
+  await user.click(button('新增音色'))
+  expect(button('录制样本')).toBeTruthy()
+  const file = new File(['test'], 'voice.mp3', { type: 'audio/mpeg' })
+  Object.defineProperty(file, 'arrayBuffer', { value: async () => new ArrayBuffer(4) })
+  const picker = document.querySelector<HTMLInputElement>('input[type=file]')!
+  const show = vi.spyOn(picker, 'click')
+  await user.click(button('选择音频文件'))
+  expect(show).toHaveBeenCalledOnce()
+  await user.upload(picker, file)
+  expect(await screen.findByLabelText('播放原音')).toBeTruthy()
+  await user.type(screen.getByLabelText('音色名称'), '新声音')
+  await user.type(screen.getByLabelText('录音原文'), '今天天气不错')
+  expect(profiles).toHaveLength(0)
+  await user.click(button('保存并使用'))
+  const choice = await screen.findByRole('radio', { name: '新声音' })
+  expect(choice.getAttribute('aria-checked')).toBe('true')
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:1')
+  await user.click(button('删除音色 新声音'))
+  await user.click(button('确认删除'))
+  expect(profiles).toHaveLength(0)
+  expect(screen.getByRole('radio', { name: 'Katy' }).getAttribute('aria-checked')).toBe('true')
+})
+
+test('新增音色可以直接录制，停止后释放麦克风，取消时不上传', async () => {
+  const user = userEvent.setup()
+  const stop = vi.fn()
+  const getUserMedia = vi.fn(async () => ({ getTracks: () => [{ stop }] }))
+  Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia }, configurable: true })
+  vi.stubGlobal('MediaRecorder', class {
+    static isTypeSupported(type: string) { return type.includes('webm') }
+    state = 'inactive'
+    ondataavailable?: (event: { data: Blob }) => void
+    onstop?: () => void
+    start() { this.state = 'recording' }
+    stop() {
+      this.state = 'inactive'
+      queueMicrotask(() => {
+        this.ondataavailable?.({ data: new Blob(['sample']) })
+        this.onstop?.()
+      })
+    }
+  })
+  vi.stubGlobal('File', class extends File { async arrayBuffer() { return new ArrayBuffer(16) } })
+  vi.stubGlobal('OfflineAudioContext', class {
+    async decodeAudioData() {
+      return { length: 24000, numberOfChannels: 1, getChannelData: () => new Float32Array(24000).fill(.5) }
+    }
+  })
+  const request = vi.fn(async (_path: string, _init?: RequestInit) => Response.json([]))
+  try {
+    render(<VoicePreferences storageKey="mine" service={request}><VoiceSettings /></VoicePreferences>)
+    await user.click(button('音色与朗读'))
+    await user.click(button('新增音色'))
+    expect(getUserMedia).not.toHaveBeenCalled()
+    await user.click(button('录制样本'))
+    await user.click(await screen.findByRole('button', { name: '结束录音' }))
+    expect(await screen.findByLabelText('播放原音')).toBeTruthy()
+    expect(stop).toHaveBeenCalledOnce()
+    await user.click(button('取消'))
+    expect(request.mock.calls.every(([, init]) => !init?.method)).toBe(true)
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:1')
+  } finally {
+    Reflect.deleteProperty(navigator, 'mediaDevices')
+  }
 })
 
 test('更换朗读目标、隐藏页面和退出时停止，过期回调不能打断新朗读', async () => {

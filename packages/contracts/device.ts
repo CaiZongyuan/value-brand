@@ -1,7 +1,7 @@
 export const localToolNames = ['device_time', 'device_notes', 'health_today', 'calendar_busy', 'folder_list', 'folder_read'] as const
 export type LocalToolName = typeof localToolNames[number]
 export type DevicePlatform = 'web' | 'android' | 'ios' | 'desktop'
-export type DeviceRegistration = { name: string; platform: DevicePlatform; tools: LocalToolName[] }
+export type DeviceRegistration = { name: string; platform: DevicePlatform; tools: LocalToolName[]; localOnly?: boolean }
 export type DeviceInfo = DeviceRegistration & { id: string; online: boolean; lastSeen: number }
 export type ExecutionTarget = { deviceId: string; allowHandoff: boolean }
 export type DeviceToolSpec = { name: string; description: string; parameters: Record<string, unknown> }

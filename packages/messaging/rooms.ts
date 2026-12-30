@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import type { Conversation, Participant, RoomKind } from '../contracts/index.ts'
+import type { Conversation, Message, Participant, RoomKind } from '../contracts/index.ts'
 import { UserError } from '../contracts/server.ts'
 import type { Store } from './store.ts'
+
+export function topicHint(first?: Message) {
+  const text = first?.text.trim().replace(/\s+/g, ' ') || first?.attachments?.[0]?.name || '新话题'
+  return Array.from(text).slice(0, 24).join('')
+}
 
 type Invite = { memberIds: string[]; delegateId?: string; clientRequestId?: string }
 type Create = Partial<Invite> & { kind: RoomKind; title?: string; peerId?: string; firstMessage?: string }
@@ -39,7 +44,10 @@ export function createRooms(store: Store, audienceChanged: (roomId: string) => v
     const unread = db.prepare(`SELECT ${unreadCount} AS count FROM chat_members m
       WHERE m.roomId=? AND m.participantId=? AND m.endSeq IS NULL`).get(id, userId)
     const peer = roster.find(member => member.id !== userId)
-    const title = room.kind === 'main' || room.kind === 'direct' ? peer!.name : room.title
+    let title = room.kind === 'main' || room.kind === 'direct' ? peer!.name : room.title
+    if (room.kind === 'topic' && !title) {
+      title = store.pendingTitles.get(id) ?? topicHint(room.lastSeq ? store.list(id, seat.startSeq, 2, 1)[0] : undefined)
+    }
     return {
       id, kind: room.kind, title, ownerId: room.ownerId, members: roster, updatedAt: room.updatedAt,
       unread: Number(unread?.count), preview: (last?.text || last?.attachments?.[0]?.name || '').slice(0, 120),
@@ -136,7 +144,7 @@ export function createRooms(store: Store, audienceChanged: (roomId: string) => v
         if (existing) return String(existing.id)
       }
       const roomId = randomUUID()
-      const title = kind === 'ops' ? '运营助手' : body.title || (kind === 'group' ? '新群聊' : '新话题')
+      const title = kind === 'ops' ? '运营助手' : body.title?.trim() || (kind === 'topic' ? '' : kind === 'group' ? '新群聊' : '新话题')
       db.prepare('INSERT INTO chat_rooms(id,kind,title,ownerId,uniqueKey,updatedAt) VALUES (?,?,?,?,?,?)')
         .run(roomId, kind, title, userId, key, Date.now())
       join(roomId, store.participant(userId))

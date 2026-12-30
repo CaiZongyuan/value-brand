@@ -72,7 +72,7 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
     return store.message(roomId, String(previous.id), from)
   }
 
-  function send(user: User, roomId: string, data: z.output<typeof draft>) {
+  function send(user: User, roomId: string, data: z.output<typeof draft>, sessionId?: string) {
     if (!data.text.trim() && !data.attachments.length) throw new UserError('请输入消息或添加附件')
     return store.write(() => {
       const { room, members, seat, sharedFrom, user: current } = store.access(roomId, user.id)
@@ -85,7 +85,7 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
           throw new UserError('只能在本人的主对话或话题中选择设备', 403)
         }
         if (!services.devices) throw new UserError('设备执行暂不可用，请选择服务端', 503)
-        requireOnlineDevice(db, current.id, data.execution.deviceId)
+        requireOnlineDevice(db, current.id, data.execution.deviceId, sessionId)
       }
       const targets = new Set(data.mentions)
       if (data.replyTo) {
@@ -135,7 +135,7 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
   })
   app.post('/api/conversations/:id/messages', async c => {
     const data = await body(c.req.raw, draft)
-    return c.json(send(c.get('user'), c.req.param('id'), data))
+    return c.json(send(c.get('user'), c.req.param('id'), data, c.get('authSession')?.id))
   })
   app.get('/api/conversations/:id/context', c => c.json(store.context(c.req.param('id'), c.get('user').id)))
   app.post('/api/conversations/:id/context', async c => {
@@ -174,7 +174,7 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
   app.post('/api/runs/:id/stop', c => c.json(runs.control(c.get('user').id, c.req.param('id'), 'stop')))
   app.post('/api/runs/:id/retry', async c => {
     const { clientRequestId } = await body(c.req.raw, command)
-    return c.json(runs.control(c.get('user').id, c.req.param('id'), 'retry', clientRequestId))
+    return c.json(runs.control(c.get('user').id, c.req.param('id'), 'retry', clientRequestId, c.get('authSession')?.id))
   })
   app.get('/api/invitations', c => c.json(store.write(() => rooms.invitations(c.get('user').id, c.req.query('all') === '1'))))
   app.post('/api/invitations/:id', async c => {

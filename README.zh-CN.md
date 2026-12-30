@@ -43,10 +43,35 @@ pnpm dev
 
 `MODULES=community` 加载示例社群。使用 `MODULES=empty` 和独立的 `DATA_DIR` 可验证空白模板。网页读取和检索要求 DNS 解析到可信的公网地址。只读 MCP 可通过 `MCP_URL`、`MCP_TOOLS` 和可选的 `MCP_TOKEN` 配置。
 
+### 听写与实时对话
+
+手机上轻点输入框打字，长按空输入框说话，或点麦克风切换到「按住说话」。松开发送文字，上滑取消，右滑转文字；已有草稿或附件时松开只写入草稿。桌面端和普通 Web 可点麦克风听写，或按住 **Alt + S** 说话，松开完成。空输入框右端的波形键打开宠物通话页，可开关字幕、静音、打断或挂断。录音附件在加号菜单里。
+
+私人助手默认自动朗读本窗口新发消息的回复。点对话顶部的扬声器切换开关。「我的 → 偏好 → 音色与朗读」提供 Katy 女声和 Rick 男声，普通朗读和通话共用选择。点「新增音色」可以直接录制或选择音频文件，试听后核对原文，输入名称并点「保存并使用」。推荐 5–8 秒单人语音，文件上限 8 MiB，最多取前 20 秒。自建音色仅本账号可用。[交互调研](docs/voice-research.md)
+
+请在 HTTPS 或本机回环地址使用，并允许麦克风访问。下面的 PowerShell 示例使用本机已有的两个项目。先准备好 Speech Runtime 的 WebAssembly 和中英文模型，确认 NeuTTS Mini 1 兼容服务在 `127.0.0.1:7860/api/tts` 支持 multipart 参考录音、原文和合成文字，并返回 WAV。预置音色放在实例数据目录下的 `voices`，包含 `katy.wav`、`rick.wav` 和两段同文录音的 `transcript.txt`。也可用 `VALUE_BRAND_VOICE_DIR` 指定私有目录。新部署需单独提供这些文件。[Speech Runtime Web SDK](https://github.com/CaiZongyuan/speech-runtime/blob/7e5a5a0a9c91573349088c24c956029508fe37d6/docs/WEB.md#opt-in-tinyasr-recognition)
+
+先在项目根目录启动语音服务。启动时会将 Katy 和 Rick 编码一次，后续请求按录音和原文精确匹配。更换预置录音后重启语音服务和 Vivian。自建音色按请求处理。
+
+~~~powershell
+& 'D:\Projects\medias\neutts-mini-1\.venv\Scripts\python.exe' scripts/serve-neutts.py 'D:\Projects\medias\neutts-mini-1\app.py'
+~~~
+
+然后在项目根目录另开一个终端。
+
+~~~powershell
+$env:VALUE_BRAND_SPEECH_RUNTIME = 'D:\Projects\medias\speech-runtime'
+pnpm build
+$env:VALUE_BRAND_NEUTTS = '1'
+pnpm dev
+~~~
+
+`VALUE_BRAND_SPEECH_RUNTIME` 也适用于 `pnpm web`。启用后，构建产物包含已准备的识别模型和 Web SDK，首次识别时按语言加载。启用 NeuTTS 后，私人助手调用当前实例合成回复正文。已配置 Pi 的开发机可以用 `pnpm dev:pi` 启动服务。公开分发前请核对 SDK 和模型的授权条款。[模型与许可](https://github.com/dkaraush/tinyasr/tree/8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0#license)
+
 ## 选择执行位置
 
-1. 在接收任务的设备上登录，进入「我的 → 本机与隐私」，命名设备并开启「允许本机执行」。
-2. 打开主对话或独立话题，点顶部「执行位置」，选择服务器、本机或同账号在线设备。选择在本次应用会话内对该对话的新消息生效。
+1. 点击「新建话题」即可输入消息。助手在首次回答时自动取名。主对话和独立话题默认在支持本机运行的客户端执行，可在输入区切换到服务器。
+2. 要使用另一台设备，先在目标设备进入「我的 → 偏好 → 本机与隐私」，开启「接收我的其他设备委派」。在发起端点「执行位置」选择目标。选择在本次应用会话内对该对话的新消息生效。
 3. 试问「这台手机明天哪些时段有安排？」或在手机选择在线电脑，要求汇总授权目录里的文本。目标设备先确认读取，预览后再决定发送哪些内容。
 
 Web、安卓使用 Worker 与临时 IndexedDB，桌面使用独立的 Electron Utility Process 与 SQLite。设备执行 Pi 循环，模型调用、计量和正式消息仍需连接 Server。开启「允许服务器接续」后，切到后台时可接续普通步骤，本机私有资料仍需原设备确认。群聊、运营和定时任务由 Server 执行。[执行计划与边界](docs/m3-plan.md)

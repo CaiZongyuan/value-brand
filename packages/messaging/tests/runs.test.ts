@@ -14,6 +14,40 @@ afterEach(() => {
   f.db.close()
 })
 
+it('names untitled topics once without publishing title fragments or overwriting a supplied title', async () => {
+  f.hold()
+  const create = { kind: 'topic', clientRequestId: 'new-topic' }
+  const room = await f.create(create)
+  expect((await f.create(create)).id).toBe(room.id)
+  expect(room.title).toBe('新话题')
+  const question = { text: '帮我规划京都周末行程', clientMessageId: 'one' }
+  f.chat.send(f.alice, room.id, question)
+  f.chat.send(f.alice, room.id, question)
+  const title = async () => (await f.rooms()).find(row => row.id === room.id)?.title
+  expect(await title()).toBe(question.text)
+  expect(f.calls).toHaveLength(1)
+  expect(f.calls[0].nameTopic).toBe(true)
+  f.controls[0].partial('<topic-t')
+  expect((await f.messages(room.id))[1].text).toBe('')
+  f.controls[0].partial('<topic-title>京都周末游</topic-title>\n第一天')
+  expect(await title()).toBe('京都周末游')
+  expect((await f.messages(room.id))[1].text).toBe('第一天')
+  f.controls[0].finish('<topic-title>京都周末游</topic-title>\n第一天去岚山。')
+  await f.messages(room.id)
+  expect(await title()).toBe('京都周末游')
+  f.chat.send(f.alice, room.id, { text: '第二天呢', clientMessageId: 'two' })
+  await f.messages(room.id)
+  expect(f.calls[1].nameTopic).toBeUndefined()
+  expect(f.calls[1].history.at(-1)?.text).toBe('第一天去岚山。')
+  f.controls[1].finish('逛书店。')
+  const custom = await f.create({ kind: 'topic', title: '新话题' })
+  f.chat.send(f.alice, custom.id, question)
+  await f.messages(custom.id)
+  expect(f.calls[2].nameTopic).toBeUndefined()
+  f.controls[2].finish('用户自定标题')
+  expect((await f.rooms()).find(row => row.id === custom.id)?.title).toBe('新话题')
+})
+
 it('isolates main, topics and admin rooms and rechecks role during generation', async () => {
   const { chat, create, alice, admin, users, request, rooms, messages, calls, services, hold, controls } = f
   const main = chat.main(alice)

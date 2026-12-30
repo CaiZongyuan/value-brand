@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { Message, Participant } from '../contracts/index.ts'
+import { topicReply } from '../contracts/reply.ts'
+import { topicHint } from './rooms.ts'
+import { requireOnlineDevice } from '../devices/registry.ts'
 import { UserError, type Chat, type Run } from '../contracts/server.ts'
 import { defaultContext, type Room, type Store } from './store.ts'
 
@@ -133,7 +136,7 @@ export function createRuns(store: Store) {
     queueMicrotask(pump)
   }
 
-  function control(userId: string, id: string, action: 'stop' | 'retry', clientRequestId?: string) {
+  function control(userId: string, id: string, action: 'stop' | 'retry', clientRequestId?: string, sessionId?: string) {
     return store.write(() => {
       const work = job(id)
       if (work.requesterId !== userId) throw new UserError('只能管理本人发起的任务', 403)
@@ -148,6 +151,7 @@ export function createRuns(store: Store) {
       const result = store.command(userId, 'retry', { clientRequestId: clientRequestId ?? id, id }, () => {
         if (reply.status === 'streaming') throw new UserError('请先停止本次回复', 409)
         const source = store.message(room.id, work.sourceId, sharedFrom)
+        if (source.execution) requireOnlineDevice(db, userId, source.execution.deviceId, sessionId)
         if (!members.some(m => m.participantId === work.agentId)) throw new UserError('助手已退出会话', 403)
         return enqueue(room, source, store.available(work.agentId), { retryOf: id }).replyId
       })
@@ -270,6 +274,7 @@ export function createRuns(store: Store) {
       .run(claim, JSON.stringify(messages.map(m => m.id)), work.id)
     return {
       id: work.id, conversationId: work.roomId, requester: { ...access.user },
+      ...(room.kind === 'topic' && !room.title && source.seq === 1 && { nameTopic: true }),
       source: chain ? taskInput(source, chain, work, sharedFrom) : source,
       ...(source.execution && { execution: source.execution }),
       ...(contextPolicy && { contextPolicy }),
@@ -291,6 +296,20 @@ export function createRuns(store: Store) {
         return
       }
       const reply = store.message(work.roomId, work.replyId, 1)
+      if (run.nameTopic && status !== 'failed') {
+        const output = topicReply(text, status === 'streaming')
+        text = output.body
+        if (status === 'streaming' && output.title && output.title !== store.pendingTitles.get(work.roomId)) {
+          store.pendingTitles.set(work.roomId, output.title)
+          if (reply.text.startsWith(text)) store.notifyRoom(work.roomId)
+        }
+        if (status === 'sent') {
+          if (!text.trim()) throw new UserError('助手未返回正文，请重新生成。', 502)
+          const title = output.title ?? store.pendingTitles.get(work.roomId) ?? topicHint(run.source)
+          db.prepare("UPDATE chat_rooms SET title=? WHERE id=? AND ownerId=? AND kind='topic' AND title=''")
+            .run(title, run.conversationId, run.requester.id)
+        }
+      }
       if (status === 'streaming' && reply.text.startsWith(text)) return
       if (status === 'failed' && reply.text) text = reply.text + '\n\n' + text
       if (status !== 'streaming') db.prepare('UPDATE chat_runs SET status=? WHERE id=?').run(status, work.id)
@@ -307,6 +326,7 @@ export function createRuns(store: Store) {
     } catch (error) {
       publish(run, 'failed', failure(error))
     } finally {
+      if (run.nameTopic) store.pendingTitles.delete(run.conversationId)
       active.delete(run.id)
       queueMicrotask(pump)
     }

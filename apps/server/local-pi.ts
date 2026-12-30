@@ -32,6 +32,13 @@ export function useLocalPi(home = join(homedir(), '.pi', 'agent'), env: NodeJS.P
   const catalog = models.map((model: Record<string, unknown>) => ({
     ...model, api: model.api ?? provider.api, compat: model.compat ?? provider.compat,
   })).filter((model: { api: string }) => ['openai-completions', 'openai-responses', 'anthropic-messages'].includes(model.api))
+  // GLM's separate thinking.type switch works even when the Pi effort map has no off value.
+  for (const model of catalog) {
+    if (model.api === 'openai-completions' && /(?:^|\/)glm-5\.3-flash$/i.test(model.id) &&
+        model.thinkingLevelMap?.off === null && !model.levels) {
+      model.thinkingLevelMap = { ...model.thinkingLevelMap, off: 'none' }
+    }
+  }
   const config = {
     MODEL_PROVIDER: provider.api === 'anthropic-messages' ? 'anthropic' : 'openai',
     MODEL_ID: settings.defaultModel,

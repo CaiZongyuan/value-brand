@@ -4,7 +4,7 @@
 
 ## A1 运行拓扑
 
-M3 在同账号的终端中增加可选的 Pi 执行器。Web 与 Capacitor 采用 Worker 和 IndexedDB，Electron 采用 Utility Process 与 SQLite。私聊可以指定执行设备。通过 [设备协议](../packages/contracts/device.ts) 与现有 Hono 实例逐轮交互，Server 负责授权、调用模型、计量和投递，设备驱动工具循环。设备凭证留在宿主，独立执行进程只收到当次工作和获准的调用结果。下图为默认服务端路径。
+M3 在同账号的终端中增加 Pi 执行器。Web 与 Capacitor 采用 Worker 和 IndexedDB，Electron 采用 Utility Process 与 SQLite。支持本机运行的客户端默认将私人对话交给当前设备。通过 [设备协议](../packages/contracts/device.ts) 与现有 Hono 实例逐轮交互，Server 负责授权、调用模型、计量和投递，设备驱动工具循环。设备凭证留在宿主，独立执行进程只收到当次工作和获准的调用结果。下图为服务端执行路径。
 
 模型服务支持开发模拟、显式直连与可选 New API 网关。网关独立运行，管理令牌和调用密钥仅存在于服务端。[决策记录](adr/0012-model-access.md)
 
@@ -76,6 +76,18 @@ flowchart TB
 - 客户端将会话材料交给 Web 安全 Cookie 或原生安全存储适配器。草稿和缓存以实例、账号、会话区分。账号切换使旧请求失效，迟到的异步结果只能被匹配的登录会话接收。
 - Android 在键盘可见时由一个适配器处理窗口缩放与安全区，测试中文输入法、返回手势、附图、长列表滚动和弱网恢复。设备推送携带最少唤醒信息，恢复后通过业务接口取消息。
 
+### 本机语音
+
+Web、Electron 和 Capacitor 共用语音会话。构建时可指定 Speech Runtime，Vite 仅发布 Web SDK、WASM 和已准备的 TinyASR 语言资源。客户端按语言从同源载入，SDK 验证模型与识别 Worker。AudioWorklet 采集单声道音频并转换为 16 kHz，按 100 ms 分块顺序交给 Worker，积压超过三秒时结束采集。未打包对应语言时仅接受浏览器确认已安装、支持 `processLocally` 的识别器。[资源装配](../apps/web/speechAssets.ts) · [采集](../apps/web/tinyAsr.ts)
+
+实时对话复用 A4 的消息提交、去重、执行位置与补拉。稳定文字后等待 550 ms，临时结果会推迟提交。按回执消息 ID 与助手的 `replyTo` 关联本轮。临时插话暂停当前音频，撤回后恢复，确认新句后停止上一轮。静音只释放采集，退出时同时取消播报和待发送计时器。[话轮控制](../apps/web/VoiceChat.tsx) · [调研记录](voice-research.md)
+
+实例设置 `VALUE_BRAND_NEUTTS=1` 且成功加载私有目录的 Katy、Rick 样本和原文后声明 `capabilities.neuTts`。私人助手分句提交可见正文和音色 ID。Hono 从预置目录或当前账号的 `speech_voices` 取得参考音频与原文，按原文判定参考语言，通过 multipart 请求交给宿主回环地址的常驻 NeuTTS Mini 1 服务。自建样本在客户端转成 24 kHz 单声道 PCM16 WAV，服务端复核格式、时长和归属。客户端取消时中止请求、停止播放并回收音频 URL。[合成接口](../apps/server/speech.ts) · [新增音色](../apps/web/VoiceSample.tsx) · [播放队列](../apps/web/localSpeech.ts)
+
+桌面和普通 Web 使用窗口内的 Alt + S 和指针手势，长按阈值为 320 ms。Android、iOS 与窄屏触控 Web 使用指针捕获，按住 280 ms 开始听写，松手时按位移选择发送、取消或编辑。仅空草稿可在识别完成后自动走原有发送路径。输入框的声波按 100 ms PCM 块的均方根能量平滑变化，浏览器内置识别器使用语音起止事件。通话页以播放器的发声事件驱动宠物，字幕开关独立于合成。自动朗读只匹配本窗口发送回执及对应回复，页面隐藏和切换会话时注销待播目标。[手机输入](../apps/web/PhoneInput.tsx) · [听写](../apps/web/VoiceInput.tsx) · [通话](../apps/web/VoiceCall.tsx) · [偏好](../apps/web/VoiceSettings.tsx)
+
+本机 [NeuTTS 启动入口](../scripts/serve-neutts.py) 预载两款预置音色及英文发音配置，仅在参考录音字节与原文都匹配时复用。自建音色由原服务按请求加载和释放。Web 端播放时最多提前准备下一句。轮到播放时再次比对当前正文，跳过已修订的片段。暂停保持队列，停止释放正在播放和已预取的音频。
+
 ## A3 数据与权限
 
 操作身份来自服务端登录态。按当前实例和主体记录策略版本、修改操作及用量。个人、社群和运营分账。原始 Token 计数独立于网关 Quota。切换开发模式仅改变本地呈现。
@@ -101,6 +113,8 @@ Hono 从已验证会话解析账号、实例和角色。所有业务模块接收
 
 设备注册绑定实例内账号和登录会话，设备 ID 用作路由。领取、续约、工具回填和交接均复核持有设备与有效运行。设备执行只对私聊生效，旧客户端省略目标即可。客户端软件包更新由发行源和系统安装器负责，业务实例没有分发客户端可执行文件的权限。
 
+自动注册设置 `localOnly=true`，仅当前登录会话可选。旧版显式注册沿用原有同账号委派权限。明确选择服务器与尚未选择分别记录，注册期间保留待发送内容。未命名话题以空标题入库，首次发言在标题位置临时显示简短摘录，首轮 Agent 输出携带的标题在消息投递前分离，正式标题和回复在同一事务落库。[设备注册](../packages/devices/registry.ts) · [话题处理](../packages/messaging/runs.ts)
+
 [开发账号、部署和联调记录](connection-and-auth.md)列出具体配置。首期只维护一套业务写入路径与一种实时提示方式。
 
 | 接口 | 契约 |
@@ -108,6 +122,9 @@ Hono 从已验证会话解析账号、实例和角色。所有业务模块接收
 | `GET /api/health`、`GET /api/server-info` | 检查就绪状态与公开配置。明确提示不可达、实例变化和协议版本不兼容 |
 | `/api/auth/*`、`GET /api/me` | Better Auth 处理登录与撤销。返回当前身份、角色和可见模块 |
 | `GET /api/realtime/token` | 校验登录后签发短期连接 JWT。`sub` 取本实例的用户 ID，响应禁止缓存 |
+| `POST /api/speech` | 启用 NeuTTS 后，提交单段 `{text, speaker?}`，最多 320 个 UTF-16 码元。音色为 katy、rick 或本账号的自建音色 ID。每账号同时合成一段，返回禁止缓存的 WAV |
+| `GET / POST /api/speech/voices` | 列出本账号的自建音色 ID 和名称。创建用 multipart 提交 id、name、transcript、reference，同 ID 同内容重试返回原记录 |
+| `DELETE /api/speech/voices/:id` | 按账号与音色 ID 删除自建音色、录音与原文，返回 204 |
 | `POST /api/conversations/:id/messages` | 接收 `clientMessageId`、消息内容、附件引用、回复目标和结构化提及。成功返回服务端消息 ID、顺序号和版本 |
 | `GET /api/sync?after=…` | 返回按当前身份过滤的变更页、下一游标和更多页标记。游标失效时先取可见快照，再继续增量 |
 | `GET /api/conversations/:id/messages` | 按成员可见区间分页，解析合法的引用与附件。移除成员后只返回必要的清理信息 |
@@ -238,6 +255,7 @@ OpenAI 兼容的 Completions 和 Anthropic Messages 使用 Pi 提供的可见思
 
 | 设计问题 | 参考实现与本项目采用的做法 | 源码 |
 | --- | --- | --- |
+| 实时语音 | 参考 LiveKit Agents 的话轮结束等待与插话控制、ElevenLabs UI 的会话和麦克风生命周期。Speech Runtime 提供本机流式识别，当前 Agent 负责回复 | [LiveKit](https://github.com/livekit/agents/blob/08db4e9e727f1ff6246d89a4c50ae1e7a9984543/livekit-agents/livekit/agents/voice/audio_recognition.py#L1734) · [ElevenLabs](https://github.com/elevenlabs/ui/blob/ab51fc716103525ec3746b4ec70cd868aae3a34c/apps/www/registry/elevenlabs-ui/ui/conversation-bar.tsx#L51) · [Speech Runtime](https://github.com/CaiZongyuan/speech-runtime/blob/7e5a5a0a9c91573349088c24c956029508fe37d6/bindings/web/tinyasr.mjs) |
 | 对话过程 | 参考 Pi Pocket 的展示偏好和步骤折叠，按账号分别保存摘要和工具的展开状态。参考 dsh-claude-style 的过渡效果，允许用户关闭动效 | [展示选项](https://github.com/TannerMidd/pi-pocket/blob/c4cfd0a0ac1e99ab531b00540cbf80e0a9d1dcf9/web/sheets/appearance.js) · [步骤](https://github.com/TannerMidd/pi-pocket/blob/c4cfd0a0ac1e99ab531b00540cbf80e0a9d1dcf9/web/transcript-activity.js) · [动效](https://github.com/Nwflower/dsh-claude-style/blob/adaddcb7a15ea4e74107cd831833365b735d4cfa/packages/client/src/features/chat-fold/fold-motion.css) |
 | 上下文 | 参考 dsh-context 的时间线、增量与结构视图和 nanoMuse 的用量入口。A8 在模型请求处直接采集计量和分类，面板按需读取 | [dsh-context](https://github.com/bowenliang123/dsh-context/blob/fef17a07475c6841c81690399b40186981f7c3d7/README.md) · [用量](https://github.com/nano-muse/nanoMuse/blob/81b6227008c29f8626936d4fb58df2207ff70c4e/android/src/android/app/src/main/java/io/github/nanomuse/chat/ContextUsageMeter.kt) |
 | 个人跟进 | 参考 nanoMuse 的目标跟进，在客户端按用户时区整理任务、确认项和异常结果，复用原有操作入口 | [GoalFollowUps](https://github.com/nano-muse/nanoMuse/blob/81b6227008c29f8626936d4fb58df2207ff70c4e/android/src/android/app/src/main/java/io/github/nanomuse/goals/GoalFollowUps.kt) |

@@ -1,0 +1,107 @@
+.vb-chat .vb-compose[data-phone] {
+  --inset: var(--s1);
+  --radius: var(--s7);
+}
+.vb-chat .vb-compose[data-phone] .vb-compose-box { gap: var(--s1) }
+.vb-phone-draft {
+  padding: var(--s2) var(--s3);
+  width: 100%;
+  text-align: start;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--fg);
+}
+.vb-chat .vb-compose[data-phone] .vb-composer-actions {
+  flex-wrap: nowrap;
+  gap: 0;
+  color: var(--fg);
+  min-height: var(--s11);
+}
+.vb-compose[data-phone] .vb-compose-tools:not(:empty) {
+  margin-inline: var(--s3);
+  padding-block: 0;
+  min-height: var(--s9);
+}
+.vb-compose[data-phone] .vb-compose-tools .vb-destination {
+  font-size: var(--text-xs);
+  min-height: var(--s9);
+  max-width: 40%;
+  padding-inline: var(--s1);
+  gap: var(--s1);
+  margin-inline-start: auto;
+}
+.vb-chat[data-garden] .vb-compose[data-phone] .vb-destination { margin-inline-end: 0 }
+.vb-compose[data-phone] .vb-destination svg { width: 15px; height: 15px; flex: none }
+.vb-chat .vb-compose[data-phone] .vb-composer-actions > :is(button, [data-slot='menu-trigger']) {
+  flex: none;
+  min-width: var(--s11);
+  min-height: var(--s11);
+  border-radius: var(--r-pill);
+}
+.vb-chat .vb-compose[data-phone] .vb-composer-actions .vb-compose-plus { background: transparent }
+.vb-chat .vb-compose[data-phone] .vb-composer-actions .vb-destination {
+  max-width: min(22%, 100px);
+  padding-inline: var(--s2);
+  gap: var(--s1);
+  font-size: var(--text-xs);
+  background: transparent;
+}
+.vb-compose[data-phone] .vb-composer-actions .vb-destination svg:first-child { display: none }
+.vb-chat[data-garden] .vb-compose[data-phone] .vb-compose-tools:not(:empty) {
+  background: transparent;
+  color: var(--garden-ink);
+  padding-inline: var(--s1);
+}
+.vb-chat .vb-compose[data-phone] textarea,
+.vb-chat .vb-compose[data-phone] .vb-composer-actions .vb-hold-speak {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--s11);
+  padding: 10px var(--s1);
+  line-height: 24px;
+  font-size: var(--text-base);
+}
+.vb-compose[data-phone] textarea:placeholder-shown,
+.vb-hold-speak {
+  touch-action: none;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+.vb-hold-speak {
+  font-weight: 600;
+  text-align: center;
+  color: var(--fg);
+  background: var(--wash);
+}
+.vb-compose[data-holding] .vb-composer-actions > :not(.vb-hold-speak) { opacity: .7 }
+.vb-phone-feedback {
+  position: fixed;
+  z-index: 20;
+  inset-inline: var(--gutter);
+  bottom: calc(env(safe-area-inset-bottom) + min(30dvh, 176px));
+  width: min(440px, 100% - 2 * var(--gutter));
+  padding: var(--s4) var(--s5);
+  margin-inline: auto;
+  background: var(--panel);
+  color: var(--fg);
+  line-height: 1.5;
+  box-shadow: var(--shadow-lg), inset 0 0 0 1px var(--line);
+  border-radius: var(--r-xl);
+  display: grid;
+  justify-items: center;
+  gap: var(--s1);
+  pointer-events: none;
+}
+.vb-phone-feedback p { max-height: 20dvh; overflow: hidden; overflow-wrap: anywhere; margin-bottom: var(--s2) }
+.vb-phone-feedback small { color: var(--muted) }
+.vb-phone-feedback[data-action='cancel'] :is(strong, .vb-voice-wave) { color: var(--danger) }
+.vb-phone-feedback[data-action='cancel'] { box-shadow: var(--shadow-lg), inset 0 0 0 2px var(--danger) }
+.vb-phone-feedback[data-action='cancel'] .vb-voice-wave { --voice-center: var(--danger) }
+@container conversation (max-width: 380px) {
+  .vb-chat .vb-compose[data-phone] textarea::placeholder { font-size: var(--text-sm) }
+  .vb-compose[data-phone] .vb-destination svg:last-child { display: none }
+  .vb-chat .vb-compose[data-phone] .vb-composer-actions .vb-destination { max-width: 56px; padding-inline: var(--s1) }
+}
+@container conversation (max-height: 460px) {
+  .vb-chat .vb-compose[data-phone]:focus-within .vb-compose-tools { display: none }
+}

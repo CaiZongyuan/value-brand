@@ -1,4 +1,5 @@
-export type Reasoning = 'off' | 'low' | 'medium' | 'high'
+export const reasoningLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+export type Reasoning = (typeof reasoningLevels)[number]
 export type ModelOption = { id: string; label: string; contextWindow: number; levels: Reasoning[] }
 export type GatewayMode = 'mock' | 'direct' | 'new-api'
 export type AgentPreferences = { model: string; reasoning: Reasoning }

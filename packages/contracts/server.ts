@@ -13,6 +13,7 @@ export interface Base {
   users: () => User[]
 }
 export interface Run {
+  nameTopic?: boolean
   contextPolicy?: import('./agent.ts').ContextPolicy
   historyExcluded?: number
   personalSources?: Pick<import('./agent.ts').PromptSources, 'memoryCount' | 'skillCount' | 'goalCount'>

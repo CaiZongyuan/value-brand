@@ -1,0 +1,124 @@
+.vb-voice-call[data-slot='dialog-content'] {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100dvh;
+  max-height: none;
+  display: grid;
+  grid-template: auto minmax(180px, 1fr) minmax(60px, 21dvh) auto / minmax(0, 1fr);
+  justify-items: center;
+  padding: calc(var(--s4) + env(safe-area-inset-top)) var(--gutter) calc(var(--s6) + env(safe-area-inset-bottom));
+  border-radius: 0;
+  isolation: isolate;
+  background: radial-gradient(ellipse at 50% 42%, var(--wash), transparent 65%), var(--bg);
+}
+[data-preset='garden'] .vb-voice-call[data-slot='dialog-content'] { background: var(--daylight) }
+[data-preset='garden'] .vb-voice-call::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--flowers) center 58% / cover;
+  opacity: .55;
+  mask-image: linear-gradient(to bottom, transparent, #000 28%, #000 48%, transparent 83%);
+}
+.vb-voice-call header, .vb-voice-call footer {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+}
+.vb-voice-call header { width: min(100%, 920px); min-width: 0 }
+.vb-voice-call [data-slot='dialog-title'] {
+  font-size: var(--text-base);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vb-voice-call header button { margin-inline-start: auto; flex: none }
+.vb-voice-call header [aria-pressed='true'] { color: var(--accent); background: var(--panel) }
+.vb-call-stage {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto var(--s9);
+  align-items: center;
+  justify-items: center;
+  width: min(100%, 440px);
+  min-height: 0;
+  gap: var(--s2);
+}
+.vb-call-pet {
+  position: relative;
+  display: grid;
+  place-items: center;
+  isolation: isolate;
+  font-size: 80px;
+  width: min(62vw, 34dvh, 300px);
+  aspect-ratio: 1;
+  max-height: 100%;
+  color: var(--accent);
+}
+.vb-call-pet::before {
+  content: '';
+  position: absolute;
+  inset: -22%;
+  z-index: -1;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, var(--panel), color-mix(in srgb, var(--panel) 70%, transparent) 48%, transparent);
+}
+.vb-call-pet .companion-pet img { filter: drop-shadow(0 12px 14px #44261620) }
+.vb-call-pet > .companion { scale: 1.5; scale: clamp(.65, calc(min(62vw, 34dvh, 300px) / 144px), 2) }
+.vb-call-pet .companion-pet canvas { width: 100% !important; height: 100% !important }
+.vb-call-state { border-radius: var(--r-pill); background: var(--paper, var(--panel)); padding: var(--s1) var(--s4); font-weight: 500 }
+.vb-voice-call .vb-voice-wave { width: min(220px, 70%) }
+.vb-call-captions {
+  grid-row: 3;
+  align-self: center;
+  width: min(100%, 640px);
+  max-height: 100%;
+  padding: var(--s3) var(--s4);
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  text-align: center;
+  line-height: 1.55;
+  font-size: clamp(16px, 2.4vw, 21px);
+  user-select: text;
+}
+.vb-call-captions > p { font-size: var(--text-base); color: var(--muted) }
+.vb-call-captions > * + * { margin-block-start: var(--s2) }
+.vb-call-captions pre { white-space: pre-wrap }
+.vb-voice-call footer {
+  grid-row: 4;
+  padding: var(--s2);
+  background: color-mix(in srgb, var(--panel) 76%, transparent);
+  box-shadow: var(--shadow), inset 0 1px 0 #ffffff30;
+  border-radius: var(--r-pill);
+  corner-shape: round;
+}
+.vb-voice-call footer button { width: 56px; height: 56px; color: var(--fg); background: var(--wash) }
+.vb-voice-call footer [data-muted] { color: var(--on-accent); background: var(--accent) }
+.vb-voice-call footer [data-ui-button='danger'] { color: var(--on-accent); background: var(--danger) }
+@media (prefers-reduced-motion: no-preference) {
+  .vb-voice-call:not([data-reduced]) .vb-call-stage[data-activity='listening'] .vb-call-pet { animation: vb-pet-listen 4s ease-in-out infinite }
+  .vb-voice-call:not([data-reduced]) .vb-call-stage[data-activity='thinking'] .vb-call-pet { animation: vb-pet-ponder 2.6s ease-in-out infinite }
+  .vb-voice-call:not([data-reduced]) .vb-call-stage[data-activity='working'] .vb-call-pet { animation: vb-pet-ponder 1.35s ease-in-out infinite }
+  .vb-voice-call:not([data-reduced]) .vb-call-stage[data-activity='speaking'] .vb-call-pet { animation: vb-pet-talk .78s ease-in-out infinite }
+  .vb-voice-call:not([data-reduced]) .vb-call-stage[data-activity='done'] .vb-call-pet,
+  .vb-voice-call:not([data-reduced]) .vb-call-pet [data-greeting] { animation: vb-pet-hop .65s var(--ease) }
+  @keyframes vb-pet-listen { 50% { transform: translateY(-3%) rotate(-3deg) scale(1.03) } }
+  @keyframes vb-pet-ponder { 45% { transform: rotate(7deg) translate(2%, -2%) } 75% { transform: rotate(-2deg) } }
+  @keyframes vb-pet-talk { 45% { transform: translateY(-2.5%) scale(.99, 1.035) rotate(2deg) } }
+  @keyframes vb-pet-hop { 25% { transform: scale(1.06, .92) } 60% { transform: translateY(-10%) rotate(-8deg) } }
+}
+@media (max-height: 490px) {
+  .vb-voice-call[data-slot='dialog-content'] {
+    padding-block: var(--s2);
+    grid-template: auto minmax(0, 1fr) auto / 46% 54%;
+  }
+  .vb-voice-call header, .vb-voice-call footer { grid-column: 1 / -1 }
+  .vb-voice-call .vb-call-stage { grid-template-rows: minmax(0, 1fr) auto; gap: 0 }
+  .vb-voice-call .vb-voice-wave { display: none }
+  .vb-voice-call .vb-call-captions { grid-area: 2 / 2 }
+  .vb-voice-call footer { grid-row: 3 }
+  .vb-voice-call footer button { height: var(--s11); width: var(--s11) }
+}

@@ -13,6 +13,8 @@ import { identity } from '../../packages/directory/shared'
 import { Bloom } from './ui'
 import { draftKey, useChatDraft } from './ChatDraft'
 import { ChatComposer } from './ChatComposer'
+import { SpeechService } from './localSpeech'
+import { useVoicePreferences } from './VoiceSettings'
 import { ChatMessage, chatError } from './ChatMessage'
 import { useDestination } from '../../packages/device-client'
 import { AssistantHome, type AssistantSlot } from './AssistantHome'
@@ -165,18 +167,42 @@ function useFeed(entries: Message[] | undefined, room: Conversation, view: ViewP
 
 export function Chat(props: Props) {
   const key = draftKey(props.server, props.instanceId, props.view.user.id, props.room.id)
-  return <RoomChat key={key} {...props} draftKey={key} />
+  const personal = props.room.kind === 'main' || props.room.kind === 'topic'
+  const settings = useVoicePreferences()
+  return <SpeechService value={personal ? settings?.service : undefined}>
+    <RoomChat key={key} {...props} draftKey={key} />
+  </SpeechService>
 }
 
 function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey, assistant, source, onLocated }: Props & { draftKey: string }) {
   const { api, user, refresh, toast } = view
   const attachmentScope = JSON.stringify([server, instanceId, user.id])
   const personal = room.kind === 'main' || room.kind === 'topic'
-  const { target, wake } = useDestination(room.id)
+  const { target, pending: awaitingDevice, wake } = useDestination(room.id)
   const path = '/api/conversations/' + encodeURIComponent(room.id) + '/messages'
   const { entries, error, received, retry } = useMessages(view, path)
   const { feed, onScroll, latest, locate, holdPosition, paused, changed } = useFeed(entries, room, view)
   const draft = useChatDraft(api, draftKey)
+  const automatic = !!useVoicePreferences()?.automatic && personal
+  const [readSource, setReadSource] = useState<string>()
+  const readGeneration = useRef(0)
+  const clearAutoRead = useCallback(() => {
+    readGeneration.current++
+    setReadSource(undefined)
+  }, [])
+  useLayoutEffect(() => {
+    if (!automatic) return clearAutoRead()
+    document.addEventListener('visibilitychange', clearAutoRead)
+    window.addEventListener('offline', clearAutoRead)
+    window.addEventListener('pagehide', clearAutoRead)
+    return () => {
+      readGeneration.current++
+      document.removeEventListener('visibilitychange', clearAutoRead)
+      window.removeEventListener('offline', clearAutoRead)
+      window.removeEventListener('pagehide', clearAutoRead)
+    }
+  }, [automatic, clearAutoRead])
+  const readReply = readSource && entries?.find(row => row.replyTo === readSource && row.runId && row.sender.kind === 'agent')
   const [handoff, setHandoff] = useState(false)
   const [homeOpen, setHomeOpen] = useState(false)
   const [controlling, setControlling] = useState<string>()
@@ -253,6 +279,27 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     draft.edit({ replyTo: id })
     input.current?.focus()
   }, [draft.edit])
+  async function deliver(read = false) {
+    if (personal && awaitingDevice && !draft.snapshot().clientMessageId) {
+      wake?.()
+      toast(t('本机正在连接，请稍后重试或切换执行位置。', 'Connecting this device. Try again or change the execution target.'))
+      return
+    }
+    clearAutoRead()
+    const generation = readGeneration.current
+    latest()
+    garden?.continueChat()
+    const sent = await draft.send(path, personal ? target : undefined)
+    if (sent && personal) wake?.()
+    if (sent) {
+      received(sent)
+      if (read && readGeneration.current === generation && !document.hidden) {
+        setReadSource(sent.id)
+        retry()
+      }
+    }
+    return sent
+  }
   const history = useMemo(() => garden ? undefined : entries?.map(message => (
     <Fragment key={message.id}>
       {message.seq === firstLoaded && <Button variant="ghost" onClick={() => loadMore().catch(reason => toast(chatError(reason)))}>
@@ -260,6 +307,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
       </Button>}
       <ChatMessage
         message={message}
+        autoRead={readReply === message}
         quote={messages.get(message.replyTo ?? '')}
         names={names}
         userId={user.id}
@@ -278,7 +326,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
       />
     </Fragment>
   )), [garden, entries, messages, names, user.id, room.kind, client, attachmentScope, toast, draft.state.pending, reply, control, controlling, locale,
-    insights, display, byRun, firstLoaded, loadMore])
+    insights, display, byRun, firstLoaded, loadMore, readReply])
 
   return (
     <div className={'vb-chat' + (welcome ? ' vb-empty' : '')} ref={chat} data-garden={!!garden || undefined} data-reduced={display?.motion === false || undefined}>
@@ -334,6 +382,19 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
           </Button>
         )}
         <ChatComposer {...{ draft, view, room, welcome, personal, names, input, openGroup, working }}
+          voice={personal && entries && !error ? {
+            messages: entries,
+            assistant: view.profile.assistant,
+            begin: clearAutoRead,
+            reduced: display?.motion === false,
+            stop: message => control(message, 'stop'),
+            send: async readReply => {
+              const read = !!readReply && automatic
+              const sent = await deliver(read)
+              if (sent && !read) retry()
+              return sent
+            },
+          } : undefined}
           garden={!!garden}
           hideCompanion={homeOpen}
           conversationBar={display && <ConversationBar latest={activity.runs[0]} error={activity.error}
@@ -351,11 +412,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
               setContext({})
               return
             }
-            latest()
-            if (garden) garden.continueChat()
-            const sent = await draft.send(path, personal ? target : undefined)
-            if (sent && personal) wake?.()
-            if (sent) received(sent)
+            await deliver(automatic)
           }}
         />
       </div>

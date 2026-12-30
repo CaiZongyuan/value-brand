@@ -77,9 +77,10 @@ type Context = {
   storageKey: string
   state: HostState
   enabled: boolean
+  acceptRemote: boolean
   name: string
-  update: (enabled: boolean, name: string) => void
-  choices: Map<string, Choice>
+  update: (enabled: boolean, name: string, acceptRemote?: boolean) => void
+  choices: Map<string, Choice | null>
   choose: (room: string, choice?: Choice) => void
   wake: () => void
 }
@@ -97,10 +98,16 @@ export function DeviceProvider({
   children: ReactNode
 }) {
   const key = 'vb-device:' + storageKey
-  const [enabled, setEnabled] = useState(() => localStorage.getItem(key) === 'on')
+  const [enabled, setEnabled] = useState(() => {
+    const saved = localStorage.getItem(key)
+    if (saved !== null) return saved !== 'off'
+    return platform === 'desktop' || !!(navigator.locks && globalThis.indexedDB && globalThis.Worker && crypto.subtle)
+  })
+  const [acceptRemote, setAcceptRemote] = useState(() => localStorage.getItem(key) === 'on')
   const [name, setName] = useState(() => localStorage.getItem(key + ':name') || platformName(platform))
   const [state, change] = useState<HostState>({ status: 'offline' })
-  const [choices, setChoices] = useState(new Map<string, Choice>())
+  // Missing means the client default. A null entry explicitly selects the server.
+  const [choices, setChoices] = useState(new Map<string, Choice | null>())
   const host = useRef<ReturnType<typeof createDeviceHost> | undefined>(undefined)
   const { api, toast } = view
   useEffect(() => {
@@ -111,7 +118,7 @@ export function DeviceProvider({
     const instance = createDeviceHost({
       api,
       identity: storageKey,
-      registration: registration(name),
+      registration: { ...registration(name), ...(!acceptRemote && { localOnly: true }) },
       runner,
       change,
       failed: (error) =>
@@ -122,29 +129,29 @@ export function DeviceProvider({
       host.current = undefined
       instance.close()
     }
-  }, [api, toast, enabled, name, storageKey])
+  }, [api, toast, enabled, acceptRemote, name, storageKey])
   useEffect(() => {
     if (signal) host.current?.wake()
   }, [signal])
-  function update(next: boolean, value: string) {
+  function update(next: boolean, value: string, remote = acceptRemote) {
     const clean = value.trim() || platformName(platform)
-    localStorage.setItem(key, next ? 'on' : 'off')
+    localStorage.setItem(key, next ? remote ? 'on' : 'local' : 'off')
     localStorage.setItem(key + ':name', clean)
     if (!next) {
       setChoices(
         (current) =>
-          new Map([...current].filter(([, choice]) => choice.target.deviceId !== state.device?.id)),
+          new Map([...current].filter(([, choice]) => !choice || choice.target.deviceId !== state.device?.id)),
       )
       if (platform === 'desktop') void adapters.forgetFolder?.().catch(() => {})
     }
     setEnabled(next)
+    setAcceptRemote(next && remote)
     setName(clean)
   }
   function choose(room: string, choice?: Choice) {
     setChoices((previous) => {
       const next = new Map(previous)
-      if (choice) next.set(room, choice)
-      else next.delete(room)
+      next.set(room, choice ?? null)
       return next
     })
   }
@@ -156,6 +163,7 @@ export function DeviceProvider({
         storageKey,
         state,
         enabled,
+        acceptRemote,
         name,
         update,
         choices,
@@ -185,10 +193,18 @@ export function DeviceProvider({
   )
 }
 
+function destination(device: Context, room: string) {
+  const choice = device.choices.get(room)
+  if (choice !== undefined) return choice
+  if (!device.enabled || !device.state.device) return null
+  return { target: { deviceId: device.state.device.id, allowHandoff: false }, label: device.name }
+}
+
 export function useDestination(room: string) {
-  const context = useContext(DeviceContext)
-  const choice = context?.choices.get(room)
-  return { target: choice?.target, label: choice?.label, wake: context?.wake }
+  const device = useContext(DeviceContext)
+  const choice = device && destination(device, room)
+  const pending = device?.enabled && !device.choices.has(room) && !choice
+  return { target: choice?.target, pending, wake: device?.wake }
 }
 
 export function ExecutionNote({
@@ -202,7 +218,11 @@ export function ExecutionNote({
 }) {
   const device = useContext(DeviceContext)
   if (!device) return null
-  const choice = device.choices.get(room)
+  const choice = destination(device, room)
+  if (!retry && device.enabled && !device.choices.has(room)) {
+    if (device.state.status === 'online') return null
+    if (!device.state.job) return <div className="vb-execution-note" role="status">{statusLabel(device.state.status)}</div>
+  }
   const route = retry ? target : choice?.target
   if (!route) return null
   const local = route.deviceId === device.state.device?.id
@@ -296,6 +316,11 @@ export function DeviceSettings() {
         <Modal title={label} onClose={() => setOpen(false)}>
           <div className="vb-device-panel">
             <ToggleHost device={device} />
+            {device.enabled && <label className="vb-device-toggle">
+              <span>{t('接收我的其他设备委派', 'Accept tasks from my other devices')}</span>
+              <Switch checked={device.acceptRemote} disabled={!!device.state.job}
+                onCheckedChange={checked => device.update(true, device.name, checked)}><SwitchThumb /></Switch>
+            </label>}
             <label>
               {t('设备名', 'Device name')}
               <Input
@@ -332,8 +357,9 @@ export function DeviceSettings() {
 }
 
 function Picker({ device, room, close }: { device: Context; room: string; close: () => void }) {
-  const previous = device.choices.get(room)
-  const [selected, select] = useState(previous?.target.deviceId || '')
+  const previous = destination(device, room)
+  const [selection, select] = useState<string>()
+  const selected = selection ?? previous?.target.deviceId ?? ''
   const [handoff, allow] = useState(previous?.target.allowHandoff ?? false)
   const [rows, setRows] = useState<DeviceInfo[]>()
   const [refresh, reload] = useState(0)
@@ -442,9 +468,10 @@ export function Destination({ room }: { room: string }) {
   const device = useContext(DeviceContext)
   const [open, setOpen] = useState(false)
   if (!device) return null
-  const choice = device.choices.get(room)
-  const label = choice && choice.target.deviceId === device.state.device?.id
-    ? device.name
+  const choice = destination(device, room)
+  const local = device.enabled && (!device.choices.has(room) || !!choice && choice.target.deviceId === device.state.device?.id)
+  const label = local
+    ? t('本机', 'This device')
     : choice?.label ?? t('服务器', 'Server')
   return (
     <>
@@ -457,10 +484,10 @@ export function Destination({ room }: { room: string }) {
         aria-expanded={open}
         title={label}
         data-ui-round=""
-        data-local={!!choice || undefined}
+        data-local={local || !!choice || undefined}
         onClick={() => setOpen(true)}
       >
-        {choice ? <Monitor size={18} /> : <Server size={18} />}
+        {local || choice ? <Monitor size={18} /> : <Server size={18} />}
         <span>{label}</span>
         <ChevronDown size={16} trigger="none" />
       </Button>

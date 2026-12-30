@@ -18,8 +18,8 @@ class ReleaseFeed extends GitHubProvider {
     let selected
     for (const release of releases) {
       const tag = release.tag_name
-      if (release.draft || !/^v\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(tag) || !semver.valid(tag)) continue
-      const beta = tag.includes('-beta.')
+      if (release.draft || !/^v\d+\.\d+\.\d+(?:-beta(?:\.\d+)?)?$/.test(tag) || !semver.valid(tag)) continue
+      const beta = tag.includes('-beta')
       if (release.prerelease !== beta || (beta && !this.updater.allowPrerelease)) continue
       const name = this.getCustomChannelName(beta ? 'beta' : 'latest') + '.yml'
       if (!release.assets?.some(asset => asset.name === name)) continue

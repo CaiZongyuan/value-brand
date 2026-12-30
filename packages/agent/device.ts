@@ -1,6 +1,7 @@
 import { contentText, type Message, type ToolCall } from '@earendil-works/pi-ai'
 import { z } from 'zod'
 import type { DeviceSession } from '../contracts/device-server.ts'
+import { topicReply } from '../contracts/reply.ts'
 import type { DeviceOutcome, DeviceStep, DeviceStepResult, DeviceTurn } from '../contracts/device.ts'
 import { type Run, type Services, UserError } from '../contracts/server.ts'
 import { calendarClaim, digest, interruptible, maxTurns, preparePrompt } from './context.ts'
@@ -228,7 +229,7 @@ export async function dispatchDevice(services: Services, run: Run, execution: Ex
     publish(result)
     check()
     if (!journal.observed) {
-      services.personal.observe(run, result)
+      services.personal.observe(run, run.nameTopic ? topicReply(result).body : result)
       journal.mark('observed')
     }
     return result

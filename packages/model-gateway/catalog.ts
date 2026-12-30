@@ -1,9 +1,8 @@
 import { z } from 'zod'
-import type { GatewayMode, ModelOption, Reasoning } from '../contracts/agent.ts'
+import { reasoningLevels, type GatewayMode, type ModelOption } from '../contracts/agent.ts'
 import { UserError } from '../contracts/server.ts'
 
-const levels = ['off', 'low', 'medium', 'high'] as const
-export const reasoning = z.enum(levels)
+export const reasoning = z.enum(reasoningLevels)
 const mapping = z.string().max(64).nullable().optional()
 const entry = z.object({
   id: z.string().min(1).max(256).regex(/^[^\s?#\\]+$/).refine(id => !id.includes('://')),
@@ -14,7 +13,9 @@ const entry = z.object({
   minQuota: z.int().positive().optional(),
   levels: z.array(reasoning).nonempty().optional(),
   reasoning: z.boolean().optional(),
-  thinkingLevelMap: z.object({ off: mapping, low: mapping, medium: mapping, high: mapping }).optional(),
+  thinkingLevelMap: z.object({
+    off: mapping, minimal: mapping, low: mapping, medium: mapping, high: mapping, xhigh: mapping, max: mapping,
+  }).optional(),
   api: z.enum(['openai-completions', 'openai-responses', 'anthropic-messages']).optional(),
   baseUrl: z.string().optional(),
   compat: z.object({
@@ -95,14 +96,22 @@ export function loadCatalog(env: NodeJS.ProcessEnv = process.env): Catalog {
     const anthropic = api === 'anthropic-messages'
     const url = item.baseUrl || env.MODEL_BASE_URL?.trim() || (anthropic ? 'https://api.anthropic.com' : 'https://api.openai.com/v1')
     const baseUrl = mode === 'direct' ? endpoint(anthropic, url) : undefined
-    const supported: Reasoning[] = levels.filter(level => {
+    const supported = reasoningLevels.filter(level => {
       if (item.levels && !item.levels.includes(level)) return false
       if (item.thinkingLevelMap?.[level] === null) return false
       if (level === 'off') return true
       if (item.reasoning === false || (!item.reasoning && !item.levels)) return false
+      if (!item.levels && (level === 'minimal' || level === 'xhigh' || level === 'max') && !item.thinkingLevelMap?.[level]) return false
       return !(api === 'openai-completions' && item.compat?.supportsReasoningEffort === false)
     })
     if (!supported.length) continue
+    // Pi otherwise clamps an explicitly enabled extended level to the closest mapped effort.
+    for (const level of ['xhigh', 'max'] as const) {
+      if (supported.includes(level)) {
+        item.thinkingLevelMap ??= {}
+        item.thinkingLevelMap[level] ??= level
+      }
+    }
     const label = item.label || item.name || item.id
     const model: CatalogModel = {
       id: item.id, label: label.includes('://') || label === apiKey ? item.id : label,

@@ -106,7 +106,7 @@ bootstrap() {
 resolve_release() {
   local channel=$1 tag=${argument:-$1} digest image version old_version
   [[ $channel == stable || $channel == beta ]] || die 'Choose stable or beta.'
-  local semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta\.(0|[1-9][0-9]*))?$'
+  local semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta(\.(0|[1-9][0-9]*))?)?$'
   [[ -z $argument || $argument =~ $semver ]] || die "$usage"
   echo "Resolving $registry:$tag ($channel)"
   if [[ ${VIVIAN_PRELOADED:-0} == 1 ]]; then
@@ -121,7 +121,7 @@ resolve_release() {
   [[ $version == 'linux/amd64 '* ]] || die 'Expected a Linux amd64 image.'
   version=${version#* }
   [[ $version =~ $semver && ( -z $argument || $version == "$argument" ) ]] || die 'Tag and image version differ.'
-  if [[ $version == *-beta.* ]]; then
+  if [[ $version == *-beta || $version == *-beta.* ]]; then
     [[ $channel == beta ]] || die 'Stable cannot install beta versions.'
   else
     [[ $channel == stable ]] || die 'Expected a beta image.'
@@ -257,7 +257,7 @@ fi
 case $action in
   install)
     channel=stable
-    if [[ $argument == *-beta.* ]]; then channel=beta; fi
+    if [[ $argument == *-beta || $argument == *-beta.* ]]; then channel=beta; fi
     resolve_release "${VIVIAN_CHANNEL:-$channel}" ;;
   update)
     [[ -d $current ]] || die 'Install this instance first.'

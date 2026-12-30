@@ -3,6 +3,36 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { useLocalPi } from '../../apps/server/local-pi.ts'
 import { loadCatalog, publicModel } from './catalog.ts'
+import { reasoningLevels } from '../contracts/agent.ts'
+
+it('keeps every configured thinking effort and forwards extended levels without clamping', () => {
+  const { models } = loadCatalog({ MODEL_CATALOG: JSON.stringify([
+    { id: 'full', levels: reasoningLevels },
+    { id: 'mapped', reasoning: true, thinkingLevelMap: { off: null, minimal: 'minimal', xhigh: 'extra', max: null } },
+    { id: 'limited', levels: ['low', 'high'], thinkingLevelMap: { max: 'max', xhigh: 'xhigh' } },
+  ]) })
+  expect(models[0].levels).toEqual(reasoningLevels)
+  expect(models[0].thinkingLevelMap).toMatchObject({ xhigh: 'xhigh', max: 'max' })
+  expect(models[1].levels).toEqual(['minimal', 'low', 'medium', 'high', 'xhigh'])
+  expect(models[1].thinkingLevelMap?.xhigh).toBe('extra')
+  expect(models[2].levels).toEqual(['low', 'high'])
+})
+
+it('imports GLM Flash’s native thinking switch independently of reasoning_effort', () => {
+  using directory = mkdtempDisposableSync(join(import.meta.dirname, '.pi-'))
+  const id = 'zhipu/glm-5.3-flash'
+  writeFileSync(join(directory.path, 'settings.json'), JSON.stringify({ defaultProvider: 'local', defaultModel: id }))
+  const thinkingLevelMap = { off: null, minimal: null, medium: null, high: 'high', low: 'low', xhigh: null, max: 'max' }
+  writeFileSync(join(directory.path, 'models.json'), JSON.stringify({ providers: {
+    local: { api: 'openai-completions', baseUrl: 'https://example.test/v1', apiKey: 'fixture',
+      models: [{ id, reasoning: true, thinkingLevelMap }, { id: 'other', reasoning: true, thinkingLevelMap }] },
+  } }))
+  const env: NodeJS.ProcessEnv = {}
+  useLocalPi(directory.path, env)
+  const { models } = loadCatalog(env)
+  expect(models[0].levels).toEqual(['off', 'low', 'high', 'max'])
+  expect(models[1].levels).toEqual(['low', 'high', 'max'])
+})
 
 it('imports just the active Pi provider and honors per-model APIs and unavailable thinking levels', () => {
   using directory = mkdtempDisposableSync(join(import.meta.dirname, '.pi-'))

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { ModelRound, RunInsights, ToolInsight } from '../contracts/agent.ts'
+import { reasoningLevels, type ModelRound, type RunInsights, type ToolInsight } from '../contracts/agent.ts'
 import { publicDomain, safeSummary } from './measurements.ts'
 
 export type Round = ModelRound & {
@@ -40,7 +40,7 @@ const sources = z.object({
 })
 const run = z.object({
   runId: z.string(), runtime: z.enum(['server', 'device', 'handoff']).optional(), model: z.string(),
-  reasoning: z.enum(['off', 'low', 'medium', 'high']), status: z.enum(['running', 'succeeded', 'failed', 'stopped']),
+  reasoning: z.enum(reasoningLevels), status: z.enum(['running', 'succeeded', 'failed', 'stopped']),
   contextWindow: count, context, inputTokens: count.nullable(), outputTokens: count.nullable(), totalTokens: count.nullable(),
   durationMs: count, firstTokenMs: count.nullable(), tools: z.array(tool), rounds: z.array(round).optional(),
   sources: sources.optional(),

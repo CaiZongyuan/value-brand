@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { BACKGROUND_CONTEXT as background, withAbortSignal } from '@earendil-works/chord/context'
 import { contentText } from '@earendil-works/pi-ai'
-import { replyBody } from '../contracts/reply.ts'
+import { replyBody, topicReply } from '../contracts/reply.ts'
 import { type Conversation, Harness, LiveDoc } from '@earendil-works/pi-durable'
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node'
 import { type Respond, type Run, type Services, UserError } from '../contracts/server.ts'
@@ -200,7 +200,7 @@ export function createAgent(services: Services, app?: import('../contracts/serve
         publish(answer)
         check()
         if (personalRun(run) && !state.observed) {
-          services.personal.observe(run, answer)
+          services.personal.observe(run, run.nameTopic ? topicReply(answer).body : answer)
           await root.commit(async tx => {
             const completed = await tx.doc(RunDoc, root.id)
             completed.observed = true

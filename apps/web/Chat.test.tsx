@@ -13,6 +13,7 @@ import type { Conversation, Draft, ViewProps } from '../../packages/contracts'
 import type { AgentPreferences, AgentSettings, ConversationRun, RunInsights } from '../../packages/contracts/agent'
 import { setLocale } from '../../packages/ui/i18n'
 import { Chat } from './Chat'
+import { AutoReadButton, VoicePreferences } from './VoiceSettings'
 
 Object.assign(globalThis, { __UI_SDK_STRICT__: true })
 HTMLElement.prototype.showPopover = () => {}
@@ -55,7 +56,7 @@ afterEach(() => {
   touch = false
 })
 
-function open(room: Conversation) {
+function open(room: Conversation, voiceSettings = false) {
   const drafts: Draft[] = []
   const receipt = vi.fn(async () => {})
   const files = vi.fn(async (file: File) => ({ id: 'owned', name: file.name, size: file.size, mime: file.type }))
@@ -85,7 +86,10 @@ function open(room: Conversation) {
       <AgentControlsProvider view={current} storageKey={storageKey}>
         <DeviceProvider key={storageKey} view={current} storageKey={storageKey} signal={0}>
           <CompanionProvider storageKey={storageKey + ':companion'}>
-            {me ? <AgentControlsSettings /> : <Chat {...props} view={current} room={next} instanceId={instanceId} />}
+            {me ? <AgentControlsSettings /> : voiceSettings ? <VoicePreferences key={storageKey} storageKey={storageKey + ':voice'}>
+              <AutoReadButton />
+              <Chat {...props} view={current} room={next} instanceId={instanceId} />
+            </VoicePreferences> : <Chat {...props} view={current} room={next} instanceId={instanceId} />}
           </CompanionProvider>
         </DeviceProvider>
       </AgentControlsProvider>
@@ -114,7 +118,7 @@ test('欢迎页提供具名控件，语言切换保留草稿，代理发送须�
   const controls = agent.snapshot().filter(item => !item.offPage && !['more', 'closed'].includes(item.component))
   for (const entry of controls) expect(entry.label, entry.component).toBeTruthy()
   expect(controls.map(entry => entry.label)).toEqual(expect.arrayContaining([
-    '输入消息', '添加到对话', '添加附件', '执行位置', '发送', '周末去哪看展？', '规划京都三日游', '每周推荐新展',
+    '输入消息', '添加到对话', '添加附件', '执行位置', '开始听写', '开始实时对话', '周末去哪看展？', '规划京都三日游', '每周推荐新展',
   ]))
   expect((await agent.act({ steps: [{ ref: '输入消息', action: 'setValue', args: ['京都'] }] })).ok).toBe(true)
   setLocale('en')
@@ -129,6 +133,37 @@ test('欢迎页提供具名控件，语言切换保留草稿，代理发送须�
   expect((await press()).ok).toBe(true)
   await screen.findByText('Delivered')
   expect(drafts[0].text).toBe('京都')
+})
+
+test('侧栏、空列表和顶部新建话题直接进入输入框，首条消息后刷新标题', async () => {
+  const runtime = await import('../../packages/client-runtime')
+  vi.spyOn(runtime, 'follow').mockReturnValue(() => {})
+  const { Workspace } = await import('./Workspace')
+  localStorage.setItem('vb-preset', 'classic')
+  const created: { kind: string; clientRequestId: string }[] = []
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname
+    if (path === '/api/me') return Response.json(f.alice)
+    if (path === '/api/profile') return Response.json(f.services.personal.profile(f.alice))
+    if (path.startsWith('/api/personal/')) return Response.json([])
+    if (path === '/api/conversations' && init.method === 'POST') created.push(JSON.parse(String(init.body)))
+    return f.app.request(path, init)
+  })
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  render(<Workspace session={{ server: 'http://localhost', serverId: 'demo', user: f.alice, token: 'test' }}
+    info={{ id: 'demo', version: 1, name: 'Test', community: false, development: true, realtime: null, model: null }}
+    signOut={vi.fn()} onPersonal={vi.fn()} />)
+  await user.click(await screen.findByRole('button', { name: '开启第一个话题' }))
+  await waitFor(() => expect(document.activeElement).toBe(field()))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await user.type(field(), '周末徒步{Enter}')
+  await screen.findByRole('button', { name: '周末徒步' })
+  await user.click(button('新建话题'))
+  await waitFor(() => expect(field().value).toBe(''))
+  await user.click(button('创建独立话题'))
+  await waitFor(() => expect(created).toHaveLength(3))
+  expect(new Set(created.map(item => item.clientRequestId)).size).toBe(3)
+  for (const item of created) expect(item).toEqual({ kind: 'topic', clientRequestId: expect.any(String) })
 })
 
 test('按本地时段问候，空态宠物随输入响应，发送后输入区只保留操作', async () => {
@@ -190,11 +225,51 @@ test('代理可从加号菜单联系顾问，关闭社群后只保留通用操�
   touch = true
   show()
   await user.pointer({ target: button('添加到对话'), keys: '[TouchA]' })
-  expect(screen.getAllByRole('menuitem')).toHaveLength(2)
+  expect(screen.getAllByRole('menuitem')).toHaveLength(3)
   expect(screen.queryByText('专属顾问')).toBeNull()
   const start = await select('发起群聊')
   expect(start.ok, start.error?.message).toBe(true)
   expect(openGroup).toHaveBeenCalledOnce()
+})
+
+test('可用的客户端自动注册，手动切换到服务器仅影响当前对话', async () => {
+  const locks = { request: (_key: string, _options: unknown, run: () => Promise<void>) => run() }
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: locks })
+  vi.stubGlobal('Worker', class {})
+  vi.stubGlobal('indexedDB', {})
+  const device = { id: 'my-client', name: '浏览器', platform: 'web', online: true, tools: [], lastSeen: Date.now() }
+  const registered = vi.fn()
+  f.app.post('/api/devices/register', async c => {
+    registered(await c.req.json())
+    return c.json(device)
+  })
+  f.app.post('/api/devices/my-client/claim', c => c.json({ job: null }))
+  f.app.post('/api/devices/my-client/offline', c => c.json({ ok: true }))
+  f.app.get('/api/devices', c => c.json([device]))
+  try {
+    const main = await f.create({ kind: 'main' })
+    const topic = await f.create({ kind: 'topic' })
+    const { user, show, drafts } = open(main)
+    await waitFor(() => expect(registered).toHaveBeenCalledWith(expect.objectContaining({ localOnly: true })))
+    expect(button('执行位置').textContent).toBe('本机')
+    await user.click(button('执行位置'))
+    await user.click(await screen.findByRole('radio', { name: '服务器' }))
+    await user.click(button('应用到后续消息'))
+    expect(button('执行位置').textContent).toBe('服务器')
+    await user.type(field(), '服务端执行{Enter}')
+    await waitFor(() => expect(drafts).toHaveLength(1))
+    expect(drafts[0].execution).toBeUndefined()
+    show(topic)
+    expect(button('执行位置').textContent).toBe('本机')
+    await user.type(field(), '客户端执行{Enter}')
+    await screen.findByRole('button', { name: '重试发送' })
+    const saved = localStorage.getItem(['vb', 'local', 'instance', 'alice', topic.id, 'draft'].join(':'))
+    expect(JSON.parse(saved!).execution).toEqual({ deviceId: device.id, allowHandoff: false })
+    show(main)
+    expect(button('执行位置').textContent).toBe('服务器')
+  } finally {
+    Reflect.deleteProperty(navigator, 'locks')
+  }
 })
 
 test('对话选择的设备名始终可见，切换话题各自独立，真人和群聊保留直接附件入口', async () => {
@@ -421,8 +496,9 @@ test('单件 8 MiB、每条六件，限流后只重试失败项和未上传的�
   expect(files.mock.calls.map(([file]) => file.name)).toEqual(['0.txt', '1.txt', '1.txt', '2.txt', '3.txt', '4.txt', '5.txt'])
   await user.click(button('添加到对话'))
   expect(screen.getByRole('menuitem', { name: '添加附件' }).getAttribute('aria-disabled')).toBe('true')
+  expect(screen.getByRole('menuitem', { name: '录制语音附件' }).getAttribute('aria-disabled')).toBe('true')
   await user.keyboard('{Escape}')
-  expect(button('录制语音')).toHaveProperty('disabled', true)
+  expect(button('开始听写')).toHaveProperty('disabled', false)
   await user.click(button('移除附件 1.txt'))
   await user.click(button('添加到对话'))
   expect(screen.getByRole('menuitem', { name: '添加附件' }).getAttribute('aria-disabled')).not.toBe('true')
@@ -491,20 +567,22 @@ test('麦克风只在用户要求时启动，拒绝可重试，取消释放音�
     }
   })
   const { user, files, view, container } = open(await f.create({ kind: 'main' }))
-  await screen.findByRole('button', { name: 'Record voice' })
-  const record = () => agent.act({ steps: [{ ref: 'Record voice', action: 'press' }] })
+  await screen.findByRole('button', { name: 'Start dictation' })
+  const record = () => agent.act({ steps: [{ ref: 'Add to conversation', action: 'press', args: ['Record audio attachment'] }] })
   expect((await record()).ok).toBe(false)
   expect(getUserMedia).not.toHaveBeenCalled()
   approved = true
   expect((await record()).ok).toBe(true)
   expect(view.toast).toHaveBeenCalledWith(expect.stringContaining('microphone'))
-  await user.click(button('Record voice'))
+  await user.click(button('Add to conversation'))
+  await user.click(await screen.findByRole('menuitem', { name: 'Record audio attachment' }))
   await screen.findByText('Recording')
   expect(getUserMedia).toHaveBeenCalledWith({ audio: true })
   await user.click(button('Cancel recording'))
   expect(stop).toHaveBeenCalledOnce()
   expect(files).not.toHaveBeenCalled()
-  await user.click(button('Record voice'))
+  await user.click(button('Add to conversation'))
+  await user.click(await screen.findByRole('menuitem', { name: 'Record audio attachment' }))
   await user.click(await screen.findByRole('button', { name: 'Finish recording' }))
   await screen.findByText('Review attachments')
   expect(container.querySelector('audio')?.getAttribute('src')).toBe('blob:voice')
@@ -514,6 +592,329 @@ test('麦克风只在用户要求时启动，拒绝可重试，取消释放音�
   expect(files.mock.calls[0][0]).toMatchObject({ size: 5, type: 'audio/webm' })
   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:voice')
   Reflect.deleteProperty(navigator, 'mediaDevices')
+})
+
+function speechDevice() {
+  const speak = vi.fn<(utterance: SpeechSynthesisUtterance) => void>()
+  const cancel = vi.fn()
+  vi.stubGlobal('speechSynthesis', Object.assign(new EventTarget(), {
+    speak, cancel, pause: vi.fn(), resume: vi.fn(), getVoices: () => [{ localService: true, lang: 'zh-CN' }],
+  }))
+  vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} })
+  const sessions: Recognition[] = []
+  class Recognition {
+    static available = vi.fn(async () => 'available')
+    get processLocally() { return true }
+    set processLocally(value: boolean) { expect(value).toBe(true) }
+    onresult?: (event: { results: { isFinal: boolean; 0: { transcript: string } }[] }) => void
+    onend?: () => void
+    start() { sessions.push(this) }
+    stop() { this.onend?.() }
+    abort = vi.fn()
+  }
+  vi.stubGlobal('SpeechRecognition', Recognition)
+  function hear(...parts: string[]) {
+    act(() => sessions.at(-1)!.onresult?.({
+      results: parts.map(part => ({ isFinal: !part.startsWith('~'), 0: { transcript: part.replace(/^~/, '') } })),
+    }))
+  }
+  return { sessions, hear, speak, cancel, available: Recognition.available }
+}
+
+test('麦克风直接听写，临时修订替换选区，确认前保留草稿，可取消和编辑', async () => {
+  const { sessions, hear } = speechDevice()
+  const { user, drafts } = open(await f.create({ kind: 'main' }))
+  await screen.findByRole('button', { name: '开始听写' })
+  await user.type(field(), '原稿明天见')
+  field().setSelectionRange(2, 4)
+  expect(screen.queryByRole('button', { name: '开始实时对话' })).toBeNull()
+  expect(agent.snapshot().some(item => item.label === '开始听写')).toBe(true)
+  expect((await agent.act({ steps: [{ ref: '开始听写', action: 'press' }] })).ok).toBe(false)
+  expect(sessions).toHaveLength(0)
+  button('开始听写').focus()
+  await user.keyboard('{Enter}')
+  await screen.findByText('正在听')
+  hear('~临时')
+  expect(field().value).toBe('原稿临时见')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  hear('最终', '~未确定')
+  await user.click(button('完成听写'))
+  expect(field().value).toBe('原稿最终见')
+  await user.type(field(), '。')
+  await user.click(button('开始听写'))
+  hear('放弃')
+  await user.keyboard('{Escape}')
+  expect(sessions[1].abort).toHaveBeenCalledOnce()
+  expect(field().value).toBe('原稿最终见。')
+  expect(drafts).toHaveLength(0)
+})
+
+test('快捷键短按切换听写，长按松开确认，忽略重复键和输入法，失焦取消', async () => {
+  const { sessions, hear } = speechDevice()
+  const { drafts } = open(await f.create({ kind: 'main' }))
+  expect((await screen.findByRole('button', { name: '开始听写' })).getAttribute('aria-keyshortcuts')).toBe('Alt+S')
+  const key = { key: 's', code: 'KeyS', altKey: true }
+  const now = vi.spyOn(performance, 'now').mockReturnValue(1000)
+  fireEvent.keyDown(window, { ...key, isComposing: true })
+  expect(sessions).toHaveLength(0)
+  fireEvent.keyDown(window, key)
+  fireEvent.keyUp(window, key)
+  await screen.findByText('正在听')
+  hear('方便吗')
+  fireEvent.keyDown(window, key)
+  fireEvent.keyUp(window, key)
+  expect(field().value).toBe('方便吗')
+  field().setSelectionRange(0, 0)
+  fireEvent.keyDown(window, key)
+  fireEvent.keyDown(window, { ...key, repeat: true })
+  await screen.findByText('正在听')
+  hear('明天')
+  now.mockReturnValue(1800)
+  fireEvent.keyUp(window, key)
+  expect(field().value).toBe('明天方便吗')
+  fireEvent.keyDown(window, key)
+  await screen.findByText('正在听')
+  hear('取消这句')
+  fireEvent.blur(window)
+  expect(sessions[2].abort).toHaveBeenCalledOnce()
+  expect(field().value).toBe('明天方便吗')
+  expect(drafts).toHaveLength(0)
+})
+
+test('长按麦克风松开后直接结束听写，单击可继续听写', async () => {
+  const { hear } = speechDevice()
+  const { user } = open(await f.create({ kind: 'main' }))
+  const mic = await screen.findByRole('button', { name: '开始听写' })
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+  await user.pointer({ target: mic, keys: '[MouseLeft>]' })
+  await screen.findByText('正在听')
+  hear('按住说话')
+  clock.mockReturnValue(900)
+  await user.pointer({ target: document.body, keys: '[/MouseLeft]' })
+  expect(button('开始听写')).toBeTruthy()
+  expect(field().value).toBe('按住说话')
+  await user.click(button('开始听写'))
+  await screen.findByText('正在听')
+  await user.click(button('取消听写'))
+  expect(field().value).toBe('按住说话')
+})
+
+test('自动朗读只接管当前窗口新请求的回复，停止、换房和开关均不重播', async () => {
+  const { speak, cancel } = speechDevice()
+  const main = await f.create({ kind: 'main' })
+  const topic = await f.create({ kind: 'topic', title: '别的话题' })
+  f.chat.send(f.alice, main.id, { text: '历史文字', clientMessageId: 'past' })
+  await f.messages(main.id)
+  const { user, show } = open(main, true)
+  await screen.findByText('回复 历史文字')
+  expect(speak).not.toHaveBeenCalled()
+  await user.type(field(), '现在朗读{Enter}')
+  await waitFor(() => expect(speak).toHaveBeenCalledOnce())
+  expect(speak.mock.calls[0][0].text).toBe('回复 现在朗读')
+  await user.click(button('关闭自动朗读'))
+  expect(cancel).toHaveBeenCalledOnce()
+  await user.type(field(), '保持安静{Enter}')
+  show()
+  await screen.findByText('回复 保持安静')
+  await user.click(button('开启自动朗读'))
+  f.chat.send(f.alice, main.id, { text: '其他设备', clientMessageId: 'elsewhere' })
+  await f.messages(main.id)
+  show()
+  await screen.findByText('回复 其他设备')
+  show(topic)
+  show(main)
+  await screen.findByText('回复 现在朗读')
+  expect(speak).toHaveBeenCalledOnce()
+})
+
+test('手机按住说话支持上滑取消、右滑转文字、松开发送和中断清理', async () => {
+  touch = true
+  const { sessions, hear } = speechDevice()
+  const { user, drafts } = open(await f.create({ kind: 'main' }))
+  await user.click(await screen.findByRole('button', { name: '切换语音输入' }))
+  const press = async () => {
+    const target = button('按住说话')
+    fireEvent.pointerDown(target, { pointerId: 2, pointerType: 'touch', isPrimary: true, button: 0, clientX: 100, clientY: 500 })
+    await screen.findByText('松开发送')
+    return target
+  }
+  let held = await press()
+  hear('撤回这句')
+  fireEvent.pointerMove(held, { pointerId: 2, clientX: 104, clientY: 420 })
+  expect(screen.getByText('松开取消')).toBeTruthy()
+  fireEvent.pointerUp(held, { pointerId: 2, clientX: 104, clientY: 420 })
+  expect(sessions[0].abort).toHaveBeenCalledOnce()
+  held = await press()
+  hear('保留文字')
+  fireEvent.pointerUp(held, { pointerId: 2, clientX: 188, clientY: 501 })
+  expect(field().value).toBe('保留文字')
+  expect(drafts).toHaveLength(0)
+  await user.clear(field())
+  await user.click(button('切换语音输入'))
+  held = await press()
+  hear('被打断')
+  fireEvent.pointerCancel(held, { pointerId: 2 })
+  expect(sessions[2].abort).toHaveBeenCalledOnce()
+  held = await press()
+  hear('发出这句', '~临时修订')
+  fireEvent.pointerUp(held, { pointerId: 2, clientX: 102, clientY: 495 })
+  await waitFor(() => expect(drafts.map(draft => draft.text)).toEqual(['发出这句']))
+})
+
+test('手机轻点空输入框启用键盘，长按已有草稿只追加可编辑听写', async () => {
+  touch = true
+  const { sessions, hear } = speechDevice()
+  const { user, drafts } = open(await f.create({ kind: 'main' }))
+  await screen.findByRole('button', { name: '切换语音输入' })
+  await user.pointer({ target: field(), keys: '[TouchA]' })
+  expect(document.activeElement).toBe(field())
+  expect(sessions).toHaveLength(0)
+  await user.type(field(), '保留草稿')
+  await user.click(button('切换语音输入'))
+  const held = button('按住说话')
+  fireEvent.pointerDown(held, { pointerId: 2, pointerType: 'touch', isPrimary: true, button: 0, clientX: 100, clientY: 500 })
+  await screen.findByText('松开转文字')
+  hear('还有一句')
+  fireEvent.pointerUp(held, { pointerId: 2, clientX: 100, clientY: 500 })
+  expect(field().value).toBe('保留草稿还有一句')
+  expect(drafts).toHaveLength(0)
+})
+
+test('本机引擎自行结束后仍由用户确认写入，英文草稿保留词间空格', async () => {
+  setLocale('en')
+  const { sessions, hear } = speechDevice()
+  const { user, drafts } = open(await f.create({ kind: 'main' }))
+  await screen.findByRole('button', { name: 'Start dictation' })
+  const input = screen.getByLabelText<HTMLTextAreaElement>('Message')
+  await user.type(input, 'Visit')
+  await user.click(button('Start dictation'))
+  hear('the', 'garden', '~later')
+  act(() => sessions[0].onend?.())
+  expect(input.value).toBe('Visit the garden')
+  expect(screen.getByText('Dictation ended')).toBeTruthy()
+  await user.click(button('Finish dictation'))
+  expect(input.value).toBe('Visit the garden')
+  expect(drafts).toHaveLength(0)
+})
+
+test('实时对话按稳定话轮发送，增量朗读当前正文，开口打断并忽略旧回调', async () => {
+  f.hold()
+  const room = await f.create({ kind: 'topic', title: '旅行' })
+  const { sessions, hear, speak, cancel } = speechDevice()
+  const { user, drafts, show } = open(room)
+  await screen.findByRole('button', { name: '开始实时对话' })
+  expect((await agent.act({ steps: [{ ref: '开始实时对话', action: 'press' }] })).ok).toBe(false)
+  await user.click(button('开始实时对话'))
+  await screen.findByText('正在听')
+  expect(sessions[0]).toMatchObject({ continuous: true, interimResults: true, lang: 'zh-CN' })
+  hear('~明年')
+  hear('明天', '~几点')
+  expect(drafts).toHaveLength(0)
+  hear('明天', '几点')
+  await waitFor(() => expect(f.controls).toHaveLength(1), { timeout: 2500 })
+  f.controls[0].partial('**上午**九点。还有')
+  show()
+  await waitFor(() => expect(speak).toHaveBeenCalledOnce(), { timeout: 2000 })
+  const first = speak.mock.calls[0][0]
+  expect(first.text).toBe('上午九点。')
+  hear('明天', '几点', '~换')
+  expect(window.speechSynthesis.pause).toHaveBeenCalledOnce()
+  hear('明天', '几点')
+  expect(window.speechSynthesis.resume).toHaveBeenCalledOnce()
+  expect(cancel).not.toHaveBeenCalled()
+  hear('明天', '几点', '换一天')
+  await waitFor(() => expect(f.controls).toHaveLength(2), { timeout: 2500 })
+  expect(f.controls[0].signal.aborted).toBe(true)
+  expect(drafts.map(draft => draft.text)).toEqual(['明天几点', '换一天'])
+  f.controls[1].finish('后天有空。')
+  await f.messages(room.id)
+  f.chat.send(f.alice, room.id, { text: '另一个设备', clientMessageId: 'other' })
+  await f.messages(room.id)
+  f.controls[2].finish('另一个设备的回复。')
+  show()
+  await waitFor(() => expect(speak).toHaveBeenCalledTimes(2), { timeout: 2000 })
+  expect(speak.mock.calls[1][0].text).toBe('后天有空。')
+  act(() => first.onend?.(new Event('end') as SpeechSynthesisEvent))
+  expect(speak).toHaveBeenCalledTimes(2)
+  await user.click(button('停止播报'))
+  expect(cancel).toHaveBeenCalledTimes(2)
+  await user.click(button('结束对话'))
+  expect(sessions[0].abort).toHaveBeenCalledOnce()
+  expect(field().value).toBe('')
+})
+
+test('通话静音释放采集并撤销未发话轮，助手播报继续，解除静音后只接受新会话的结果', async () => {
+  const { sessions, hear, speak, cancel } = speechDevice()
+  const { user, drafts } = open(await f.create({ kind: 'main' }))
+  await user.click(await screen.findByRole('button', { name: '开始实时对话' }))
+  const call = screen.getByRole('dialog', { name: 'Vivian · 实时对话' })
+  expect(call.querySelector('.companion')?.getAttribute('data-activity')).toBe('listening')
+  hear('第一句')
+  await waitFor(() => expect(speak).toHaveBeenCalledOnce(), { timeout: 2500 })
+  act(() => speak.mock.calls[0][0].onstart?.(new Event('start') as SpeechSynthesisEvent))
+  expect(call.querySelector('.companion')?.getAttribute('data-activity')).toBe('speaking')
+  await user.click(button('通话字幕'))
+  expect(call.querySelector('.vb-call-captions')?.hasAttribute('hidden')).toBe(true)
+  expect(speak).toHaveBeenCalledOnce()
+  const late = sessions[0].onresult
+  await user.click(button('麦克风静音'))
+  expect(cancel).not.toHaveBeenCalled()
+  expect(sessions[0].abort).toHaveBeenCalledOnce()
+  act(() => late?.({ results: [{ isFinal: true, 0: { transcript: '旧识别' } }] }))
+  await user.click(button('取消静音'))
+  hear('取消这句')
+  await user.click(button('麦克风静音'))
+  await user.click(button('取消静音'))
+  hear('第二句')
+  await waitFor(() => expect(drafts).toHaveLength(2), { timeout: 2500 })
+  expect(drafts.map(row => row.text)).toEqual(['第一句', '第二句'])
+  await user.click(button('结束对话'))
+  expect(sessions[2].abort).toHaveBeenCalledOnce()
+})
+
+test('实时发送丢失回执后保留同一条待重试消息', async () => {
+  const { hear, sessions } = speechDevice()
+  const { user, receipt, drafts } = open(await f.create({ kind: 'main' }))
+  receipt.mockRejectedValueOnce(new Error('lost'))
+  await user.click(await screen.findByRole('button', { name: '开始实时对话' }))
+  hear('重试这句')
+  await screen.findByRole('button', { name: '重试发送' }, { timeout: 2500 })
+  expect(sessions[0].abort).toHaveBeenCalledOnce()
+  expect(field().value).toBe('重试这句')
+  await user.click(button('重试发送'))
+  await waitFor(() => expect(drafts).toHaveLength(2))
+  expect(drafts[1]).toEqual(drafts[0])
+  expect(f.calls).toHaveLength(1)
+})
+
+test('离线、切换话题和后台使识别失效，群聊没有自动发送入口', async () => {
+  const { sessions, hear } = speechDevice()
+  const room = await f.create({ kind: 'main' })
+  const other = await group()
+  const { user, show, drafts } = open(room)
+  for (const leave of ['offline', 'visibilitychange', 'switch']) {
+    await user.click(await screen.findByRole('button', { name: '开始实时对话' }))
+    hear('撤销')
+    const session = sessions.at(-1)!
+    const late = session.onresult
+    if (leave === 'switch') show(other)
+    else act(() => { (leave === 'offline' ? window : document).dispatchEvent(new Event(leave)) })
+    expect(session.abort).toHaveBeenCalledOnce()
+    act(() => late?.({ results: [{ isFinal: true, 0: { transcript: '迟到' } }] }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  }
+  await screen.findByRole('button', { name: '提及成员' })
+  expect(screen.queryByRole('button', { name: '开始实时对话' })).toBeNull()
+  expect(drafts).toHaveLength(0)
+})
+
+test('设备缺少离线识别时提示安装，不请求麦克风', async () => {
+  const { sessions, available } = speechDevice()
+  available.mockResolvedValue('downloadable')
+  const { user, view } = open(await f.create({ kind: 'main' }))
+  await user.click(await screen.findByRole('button', { name: '开始听写' }))
+  await waitFor(() => expect(view.toast).toHaveBeenCalledWith(expect.stringContaining('离线语音包')))
+  expect(sessions).toHaveLength(0)
 })
 
 test('上滑暂停跟随和已读，新增消息仅在回到最新后确认', async () => {
@@ -600,6 +1001,28 @@ function agentRoutes() {
   return { settings, get, save, inspect, report, thinkingRun }
 }
 
+test('思考强度按模型展示全部已授权档位，支持最高和不思考', async () => {
+  const { settings, save } = agentRoutes()
+  settings.models[0].levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+  localStorage.setItem('local:instance:alice:agent-controls', 'on')
+  const { user } = open(await f.create({ kind: 'main' }))
+  await user.click(await screen.findByRole('button', { name: '模型与用量' }))
+  await screen.findByText('保存选择')
+  for (const name of ['不思考', '极低', '低', '中', '高', '极高', '最高']) {
+    expect(screen.getByRole('radio', { name })).toBeTruthy()
+  }
+  const choose = (name: string) => agent.act({ steps: [{ ref: '思考强度', action: 'setValue', args: [name] }] })
+  expect((await choose('最高')).ok).toBe(true)
+  await user.click(button('保存选择'))
+  await screen.findByText('Swift · 最高')
+  await user.click(button('模型与用量'))
+  await screen.findByText('保存选择')
+  expect((await choose('不思考')).ok).toBe(true)
+  await user.click(button('保存选择'))
+  await screen.findByText('Swift · 不思考')
+  expect(save.mock.calls).toEqual([[{ model: 'simple', reasoning: 'max' }], [{ model: 'simple', reasoning: 'off' }]])
+})
+
 test('普通账号连按七次版本解锁，切换身份与实例隔离，键盘关闭后保留解锁状态', async () => {
   const { get } = agentRoutes()
   const room = await f.create({ kind: 'main' })
@@ -611,7 +1034,7 @@ test('普通账号连按七次版本解锁，切换身份与实例隔离，键�
   expect(screen.queryByRole('switch')).toBeNull()
   expect(get).not.toHaveBeenCalled()
   await user.click(version)
-  await screen.findByText('Swift · 关闭')
+  await screen.findByText('Swift · 不思考')
   const toggle = () => screen.getByRole('switch', { name: '高级控制' })
   expect(toggle().getAttribute('aria-checked')).toBe('true')
   show(room, 'other', true)
@@ -639,7 +1062,7 @@ test('管理员可直接启用，代理只能选择分配的模型和匹配强�
   show(room, 'instance', true)
   const toggle = await agent.act({ steps: [{ ref: '高级控制', action: 'toggle' }] })
   expect(toggle.ok, toggle.error?.message).toBe(true)
-  await screen.findByText('Swift · 关闭')
+  await screen.findByText('Swift · 不思考')
   show()
   await screen.findByText('周末去哪看展？')
   await user.type(field(), '草稿')
@@ -662,7 +1085,7 @@ test('管理员可直接启用，代理只能选择分配的模型和匹配强�
     { ref: '思考强度', action: 'setValue', args: ['高'] },
   ] })
   expect(change.ok, change.error?.message).toBe(true)
-  expect(screen.queryByRole('radio', { name: '关闭' })).toBeNull()
+  expect(screen.queryByRole('radio', { name: '不思考' })).toBeNull()
   const press = () => agent.act({ steps: [{ ref: '保存选择', action: 'press' }] })
   expect((await press()).ok).toBe(false)
   expect(save).not.toHaveBeenCalled()

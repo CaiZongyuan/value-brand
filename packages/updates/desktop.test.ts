@@ -19,7 +19,7 @@ const installer = (version: string) => file('Vivian-Windows-x64-v' + version + '
 const { privateKey, publicKey } = generateKeyPairSync('ed25519')
 const updatePublicKey = publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
 function entry(tag: string, name: string) {
-  return { tag_name: tag, prerelease: tag.includes('-beta.'), assets: [{ name }, { name: name + '.sig' }] }
+  return { tag_name: tag, prerelease: tag.includes('-beta'), assets: [{ name }, { name: name + '.sig' }] }
 }
 const flush = () => vi.advanceTimersByTimeAsync(0)
 type Invoke = (event: object, action: unknown, enabled?: unknown) => UpdateStatus
@@ -52,7 +52,7 @@ function desktop({
   } }
   const request = vi.fn()
   function release(version: string, files: { url: string; sha512?: string }[] = [installer(version)], tag = 'v' + version) {
-    const channel = version.includes('-beta.') ? 'beta' : 'latest'
+    const channel = version.includes('-beta') ? 'beta' : 'latest'
     const suffix = platform === 'darwin' ? '-mac' : platform === 'linux' ? '-linux' : ''
     const metadata = JSON.stringify({ version, files, releaseNotes: '<p>Fixes &amp; improvements</p>' })
     request.mockImplementation(async ({ path }) => {
@@ -335,6 +335,18 @@ test('a valid project signature cannot replace a configured Windows publisher', 
   await flush()
   expect(update()).toMatchObject({ phase: 'error', message: 'verification' })
   expect(updater.downloadUpdate).not.toHaveBeenCalled()
+})
+
+test('signed Windows installs follow an unnumbered beta and the following numbered beta', async () => {
+  const product = { ...vivian, updatePublicKey, authenticode: false }
+  for (const [current, next] of [['0.4.0-beta.2', '0.5.0-beta'], ['0.5.0-beta', '0.5.0-beta.1']]) {
+    const { update, release, request } = desktop({ product, current })
+    release(next)
+    update('check')
+    await flush()
+    expect(update().phase).toBe('available')
+    expect(request.mock.calls.at(-1)?.[0].path).toContain('/v' + next + '/beta.yml.sig')
+  }
 })
 
 test('AppImage beta uses beta-linux, rejects downgrades and accepts promotion to stable', async () => {

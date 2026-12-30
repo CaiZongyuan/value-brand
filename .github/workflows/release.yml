@@ -56,7 +56,61 @@ jobs:
       - run: pnpm exec hono batch tests/device-smoke.jsonl --compact
         env:
           MODEL_GATEWAY: mock
+      - name: Check out the speech SDK
+        if: env.VALUE_BRAND_PRODUCT == 'vivian'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: CaiZongyuan/speech-runtime
+          ref: 7e5a5a0a9c91573349088c24c956029508fe37d6
+          path: .cache/speech-runtime
+          persist-credentials: false
+      - name: Check out the pinned TinyASR worker and language packs
+        if: env.VALUE_BRAND_PRODUCT == 'vivian'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: dkaraush/tinyasr
+          ref: 8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0
+          path: .cache/tinyasr
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /LICENSE
+            /LICENSE-EXCEPTION.md
+            /README.md
+            /Cargo.toml
+            /src/
+            /include/
+            /web/
+            /models/zh.tzf.gz
+            /models/en-ru-uk.tzf.gz
+            /models/silero_vad.onnx.gz
+      - name: Prepare offline recognition for Vivian
+        if: env.VALUE_BRAND_PRODUCT == 'vivian'
+        run: |
+          rustup toolchain install 1.98.0 --profile minimal --target wasm32-unknown-unknown
+          runtime="$GITHUB_WORKSPACE/.cache/speech-runtime"
+          cargo +1.98.0 build --locked --release --target wasm32-unknown-unknown -p speech-wasm --manifest-path "$runtime/Cargo.toml"
+          mkdir -p "$runtime/bindings/web/build"
+          cp "$runtime/target/wasm32-unknown-unknown/release/speech_wasm.wasm" "$runtime/bindings/web/build/"
+          gzip -dk .cache/tinyasr/models/*.gz
+          for lang in zh-Hans en; do
+            node "$runtime/bindings/web/setup-tinyasr.mjs" .cache/tinyasr .cache/tinyasr/models "$lang"
+            node "$runtime/bindings/web/tinyasr-smoke.mjs" "$lang"
+          done
+          echo "VALUE_BRAND_SPEECH_RUNTIME=$runtime" >> "$GITHUB_ENV"
       - run: pnpm build
+      - name: Include speech licenses and source
+        if: env.VALUE_BRAND_PRODUCT == 'vivian'
+        run: |
+          dest=apps/web/dist/speech-runtime
+          test -s "$dest/build/tinyasr/zh.tzf"
+          test -s "$dest/build/tinyasr/en-ru-uk.tzf"
+          cp .cache/speech-runtime/LICENSE "$dest/Speech-Runtime-LICENSE.txt"
+          cp .cache/tinyasr/LICENSE "$dest/TinyASR-LICENSE.txt"
+          cp .cache/tinyasr/LICENSE-EXCEPTION.md "$dest/"
+          cp .cache/tinyasr/README.md "$dest/TinyASR-README.md"
+          git -C .cache/tinyasr archive --format=tar.gz HEAD Cargo.toml src include web > "$dest/tinyasr-source.tar.gz"
+          curl --fail --location --retry 3 https://raw.githubusercontent.com/snakers4/silero-vad/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/LICENSE -o "$dest/Silero-VAD-LICENSE.txt"
       - if: env.CLIENT_PLATFORMS != 'android'
         run: node apps/desktop/build-runtime.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
