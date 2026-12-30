@@ -15,6 +15,20 @@ const loadWorkspace = () => import('./Workspace')
 const Workspace = lazy(async () => ({ default: (await loadWorkspace()).Workspace }))
 const UpdateNotice = lazy(async () => ({ default: (await import('../../packages/updates')).UpdateNotice }))
 
+const developmentServers = new Set(['http://127.0.0.1:4310', 'http://localhost:4310', 'http://10.0.2.2:4310'])
+
+function isLegacyDevelopmentServer(server: string) {
+  // A successful login with the current preset can still explicitly select a local server.
+  return platform !== 'web' && defaultServerUrl.startsWith('https://') &&
+    developmentServers.has(server) && localStorage.getItem('vb-server-preset') !== defaultServerUrl
+}
+
+function initialServer() {
+  const saved = localStorage.getItem('vb-server')
+  if (saved && !isLegacyDevelopmentServer(saved)) return saved
+  return defaultServerUrl || (platform === 'web' ? window.location.origin : '')
+}
+
 async function persist(value: Session | null) {
   if (platform === 'web') {
     if (value) sessionStorage.setItem('vb-session', JSON.stringify({ ...value, token: '' }))
@@ -26,19 +40,16 @@ function App() {
   const [restoring, setRestoring] = useState(true)
   const [personal, setPersonal] = useState(false)
   const [data, setData] = useState<{ session: Session; info: ServerInfo }>()
-  const [origin, setOrigin] = useState(
-    localStorage.getItem('vb-server') ||
-      defaultServerUrl ||
-      (platform === 'web' ? window.location.origin : ''),
-  )
+  const [origin, setOrigin] = useState(initialServer)
   useEffect(() => {
     async function restore() {
       try {
         const raw = platform === 'web' ? sessionStorage.getItem('vb-session') : await readSession()
         if (!raw) return
         const s: Session = JSON.parse(raw)
-        void loadWorkspace().catch(() => {})
         const target = serverUrl(s.server)
+        if (isLegacyDevelopmentServer(target)) return
+        void loadWorkspace().catch(() => {})
         const signal = AbortSignal.timeout(6500)
         const info = await createClient(target).api<ServerInfo>('/api/server-info', { signal })
         if (info.id !== s.serverId || info.version !== 1) {
@@ -102,6 +113,7 @@ function App() {
       onLogin={async (session, info) => {
         await persist(session)
         localStorage.setItem('vb-server', session.server)
+        if (platform !== 'web') localStorage.setItem('vb-server-preset', defaultServerUrl)
         setOrigin(session.server)
         setData({
           session: {
