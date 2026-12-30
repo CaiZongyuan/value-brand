@@ -50,6 +50,60 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+test('presets switch by keyboard without clearing input and restore independently of theme and locale', async () => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }))
+  const user = userEvent.setup()
+  const root = document.documentElement
+  localStorage.setItem('vb-theme', 'dark')
+  localStorage.setItem('vb-preset', 'unknown')
+  const page = render(<Preview />)
+  expect(root.dataset.preset).toBe('garden')
+  await user.type(screen.getByLabelText('草稿'), '未发送的内容')
+  await user.click(screen.getByRole('button', { name: '外观与语言' }))
+  const active = await screen.findByRole('radio', { name: '时光花园', checked: true })
+  active.focus()
+  await user.keyboard('{ArrowRight}')
+  expect(screen.getByRole('radio', { name: '经典', checked: true })).toBe(document.activeElement)
+  expect(root.dataset.preset).toBe('classic')
+  expect(localStorage.getItem('vb-preset')).toBe('classic')
+  expect(root.dataset.theme).toBe('dark')
+  await user.click(screen.getByRole('radio', { name: 'English' }))
+  expect(screen.getByRole('radio', { name: 'Classic', checked: true })).toBeTruthy()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(screen.getByLabelText('Draft')).toHaveProperty('value', '未发送的内容')
+  page.unmount()
+  render(<Preview />)
+  const result = await agent.act({ steps: [{ ref: 'Appearance and language', action: 'press' }] })
+  expect(result.ok).toBe(true)
+  expect(await screen.findByRole('radio', { name: 'Classic', checked: true })).toBeTruthy()
+  await user.click(screen.getByRole('radio', { name: 'Daylight Garden' }))
+  expect(root.dataset.preset).toBe('garden')
+  expect(root.dataset.theme).toBe('dark')
+})
+
+test('a failed preset save keeps the current selection and can be retried', async () => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }))
+  const user = userEvent.setup()
+  render(<Preview />)
+  await user.click(screen.getByRole('button', { name: '外观与语言' }))
+  const classic = await screen.findByRole('radio', { name: '经典' })
+  const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+    throw new DOMException('Storage full', 'QuotaExceededError')
+  })
+  try {
+    await user.click(classic)
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(document.documentElement.dataset.preset).toBe('garden')
+    expect(screen.getByRole('radio', { name: '时光花园', checked: true })).toBeTruthy()
+    await user.click(classic)
+    expect(document.documentElement.dataset.preset).toBe('classic')
+    expect(screen.queryByRole('alert')).toBeNull()
+  } finally {
+    write.mockRestore()
+  }
+})
+
 test('the language and appearance controls preserve a draft and follow system changes only in system mode', async () => {
   const media = Object.assign(new EventTarget(), { matches: false })
   vi.stubGlobal('matchMedia', (query: string) =>

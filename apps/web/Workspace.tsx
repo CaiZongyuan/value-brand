@@ -52,7 +52,7 @@ import { writeCalendar, onNotification, showNotification } from '../mobile/bridg
 import { Preferences } from './Preferences'
 import { Bloom, errorMessage } from './ui'
 import { Chat } from './Chat'
-import type { GardenChoice } from './Garden'
+import { useGardenScene } from './Garden'
 
 const Directory = lazy(() => import('../../packages/directory/view'))
 const Collaborate = lazy(async () => ({
@@ -105,7 +105,6 @@ export function Workspace({
     autoMemory: true,
   })
   const [roomId, setRoomId] = useState('')
-  const [gardenChoice, setGardenChoice] = useState<GardenChoice>('auto')
   const [source, setSource] = useState<{ roomId: string; messageId: string }>()
   const [assistantHeader, setAssistantHeader] = useState<HTMLDivElement | null>(null)
   const [page, setPage] = useState<Page>(() =>
@@ -114,6 +113,7 @@ export function Workspace({
   const [panel, setPanel] = useState<Panel>(null)
   const [draft, setDraft] = useState('')
   const [openDrawer, drawer] = useState(false)
+  const garden = useGardenScene(openDrawer || panel !== null)
   const [compact, toggleCompact] = useState(() => localStorage.getItem('vb-compact') === 'yes')
   const [panelError, setPanelError] = useState('')
   const [leaving, setLeaving] = useState(false)
@@ -601,8 +601,8 @@ export function Workspace({
                         instanceId={info.id}
                         assistant={privateChat && assistantHeader ? {
                           header: assistantHeader, rooms, revision, connection: status, connectionLabel: statusText[status],
-                          garden: current.kind === 'main' && !roomId ? {
-                            choice: gardenChoice, select: setGardenChoice, continueChat: () => setRoomId(current.id),
+                          garden: garden && current.kind === 'main' && !roomId ? {
+                            ...garden, continueChat: () => setRoomId(current.id),
                           } : undefined,
                         } : undefined}
                         source={source?.roomId === current.id ? source : undefined}

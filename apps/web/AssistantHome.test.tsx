@@ -11,7 +11,7 @@ import { Store } from '../../packages/personal/store'
 import { host, alice } from '../../packages/personal/tests/host'
 import { setLocale } from '../../packages/ui/i18n'
 import { Chat } from './Chat'
-import type { GardenChoice } from './Garden'
+import { useGardenScene } from './Garden'
 
 Object.assign(globalThis, { __UI_SDK_STRICT__: true })
 Element.prototype.checkVisibility = () => true
@@ -74,11 +74,11 @@ function setup(startInGarden = false) {
   const opened = vi.fn()
   function Scene({ room, jump }: { room: Conversation; jump: boolean }) {
     const [landing, showGarden] = useState(startInGarden)
-    const [choice, select] = useState<GardenChoice>('auto')
+    const garden = useGardenScene()
     return <CompanionProvider storageKey="profile-pet">
       <Chat view={view} server="local" instanceId="one" room={room} client={client} openGroup={vi.fn()}
         assistant={{ header, rooms: [main, direct], revision: view.revision, connection: 'online', connectionLabel: '已连接',
-          garden: landing ? { choice, select, continueChat: () => showGarden(false) } : undefined }}
+          garden: landing && garden ? { ...garden, continueChat: () => showGarden(false) } : undefined }}
         source={jump ? source : undefined} onLocated={opened} />
     </CompanionProvider>
   }
@@ -133,6 +133,27 @@ test('source navigation bypasses the garden and its buttons stay out of direct c
   expect(screen.queryByRole('button', { name: '花园光线' })).toBeNull()
   show(direct)
   expect(header.childElementCount).toBe(0)
+})
+
+test('classic opens the main history without any garden media', async () => {
+  localStorage.setItem('vb-preset', 'classic')
+  setup(true)
+  expect(await screen.findByText(main.preview)).toBeTruthy()
+  expect(header.querySelector('.garden-landscape')).toBeNull()
+  expect(document.documentElement.dataset.light).toBeUndefined()
+})
+
+test('the selected light follows the user into chat while the film stays on the landing page', async () => {
+  const { user } = setup(true)
+  const resume = await screen.findByRole('button', { name: '继续主对话' })
+  await user.click(screen.getByRole('button', { name: '花园光线' }))
+  await user.click(await screen.findByText('暮色'))
+  expect(document.documentElement.dataset.scene).toBe('dusk')
+  await user.click(resume)
+  expect(await screen.findByText(main.preview)).toBeTruthy()
+  expect(document.documentElement.dataset.light).toBe('dusk')
+  expect(document.documentElement.dataset.scene).toBeUndefined()
+  expect(header.querySelector('video')).toBeNull()
 })
 
 test('the garden cycles a single video and pauses when the client is hidden', async () => {

@@ -8,7 +8,7 @@ import { Button } from '../../packages/ui/controls'
 import { Check, ChevronDown, ChevronRight, Clock3, Moon, RefreshCw, Sun, Sunrise, Sunset } from '../../packages/ui/icons'
 import { getLocale, t } from '../../packages/ui/i18n'
 import { Bloom } from './ui'
-import { syncBars } from './Preferences'
+import { syncBars, usePreset } from './Preferences'
 import morning from './garden/morning.mp4'
 import morningPoster from './garden/morning.webp'
 import golden from './garden/golden.mp4'
@@ -27,10 +27,8 @@ const lights = {
 }
 type Light = keyof typeof lights
 const phases = Object.keys(lights) as Light[]
-export type GardenChoice = Light | 'auto' | 'cycle'
-export type GardenControls = {
-  choice: GardenChoice
-  select: (choice: GardenChoice) => void
+type GardenChoice = Light | 'auto' | 'cycle'
+export type GardenControls = NonNullable<ReturnType<typeof useGardenScene>> & {
   continueChat: () => void
 }
 
@@ -59,21 +57,22 @@ function environment() {
   }
 }
 
-function useGardenLight(choice: GardenChoice, reduced: boolean, covered: boolean) {
+export function useGardenScene(obscured = false) {
+  const preset = usePreset()
+  const [choice, select] = useState<GardenChoice>('auto')
   const [env, update] = useState(environment)
-  const [cycle, setCycle] = useState<Light>('morning')
-  const still = env.still || reduced
-  const moving = !still && !env.hidden && !covered
-  const mode = choice === 'cycle' && still ? 'auto' : choice
   const automatic = daylight(env.now.getHours(), env.dark)
-  const phase = mode === 'auto' ? automatic : mode === 'cycle' ? cycle : mode
+  const light = choice === 'auto' || choice === 'cycle' ? automatic : choice
   useEffect(() => {
+    if (preset === 'classic') return
     const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
     let timer: number
     function sync() {
       clearTimeout(timer)
       update(environment())
-      if (!document.hidden) timer = window.setTimeout(sync, 60_000 - Date.now() % 60_000)
+      const next = new Date()
+      next.setMinutes(60, 0, 0)
+      if (!document.hidden) timer = window.setTimeout(sync, next.getTime() - Date.now())
     }
     const theme = new MutationObserver(sync)
     theme.observe(document.documentElement, { attributeFilter: ['data-theme'] })
@@ -88,13 +87,29 @@ function useGardenLight(choice: GardenChoice, reduced: boolean, covered: boolean
       window.removeEventListener('pageshow', sync)
       motion.removeEventListener('change', sync)
     }
-  }, [])
+  }, [preset])
+  useLayoutEffect(() => {
+    if (preset === 'classic') return
+    const root = document.documentElement
+    root.dataset.light = light
+    if (!root.dataset.scene) syncBars()
+    return () => { delete root.dataset.light }
+  }, [preset, light])
+  return preset === 'garden' ? { ...env, choice, select, light, obscured } : undefined
+}
+
+function useGardenLight(controls: GardenControls, reduced: boolean, covered: boolean) {
+  const [cycle, setCycle] = useState<Light>('morning')
+  const still = controls.still || reduced
+  const moving = !still && !controls.hidden && !covered && !controls.obscured
+  const mode = controls.choice === 'cycle' && still ? 'auto' : controls.choice
+  const phase = mode === 'cycle' ? cycle : controls.light
   useEffect(() => {
     if (mode !== 'cycle' || !moving) return
     const timer = setInterval(() => setCycle(current => phases[(phases.indexOf(current) + 1) % phases.length]), 5400)
     return () => clearInterval(timer)
   }, [mode, moving])
-  return { phase, mode, moving, still, now: env.now }
+  return { phase, mode, moving, still, now: controls.now }
 }
 
 function Landscape({ phase, moving }: { phase: Light; moving: boolean }) {
@@ -132,11 +147,13 @@ type Props = {
 }
 
 export function Garden({ controls, view, room, header, latest, typing, covered, reduced, notice, follow }: Props) {
-  const { phase, mode, moving, still, now } = useGardenLight(controls.choice, reduced, covered)
+  const { phase, mode, moving, still, now } = useGardenLight(controls, reduced, covered)
   const { Icon, hour, top, bottom } = lights[phase]
   useLayoutEffect(() => {
+    document.documentElement.dataset.scene = phase
     if (covered) syncBars()
     else syncBars(top, phase === 'night', bottom)
+    return () => { delete document.documentElement.dataset.scene }
   }, [phase, top, bottom, covered])
   useLayoutEffect(() => () => syncBars(), [])
   const label = t('花园光线', 'Garden light')
@@ -180,7 +197,7 @@ export function Garden({ controls, view, room, header, latest, typing, covered, 
         </div>
       </div>
       <div className="garden-companion">
-        <Companion size="hero" state={typing ? 'listening' : 'idle'} reduced={still || covered} fallback={<Bloom />} />
+        <Companion size="hero" state={typing ? 'listening' : 'idle'} reduced={!moving} fallback={<Bloom />} />
       </div>
     </div>
   </>

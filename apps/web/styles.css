@@ -4,6 +4,7 @@
 @import '../../packages/ui/controls.css';
 @import './login.css';
 @import './chat.css';
+@import './presets.css';
 @source "./*.tsx";
 @source "../../modules/community";
 @source "../../packages/directory";
@@ -336,7 +337,7 @@ body, #root { margin: 0; height: 100dvh; overflow: hidden }
   .vb-toast { bottom: calc(80px + env(safe-area-inset-bottom)) }
 }
 @media (max-width: 480px) {
-  .vb-settings fieldset:first-child .vb-segments [data-slot='radio'] { flex-direction: column; gap: var(--s1) }
+  .vb-themes [data-slot='radio'] { flex-direction: column; gap: var(--s1) }
   .vb-topbar .vb-preferences span { display: none }
   .vb-topbar .vb-preferences { width: var(--hit) }
 }

@@ -7,7 +7,6 @@
   --garden-glass: #fefffa9c;
   --garden-paper: #fbfefbce;
   --garden-edge: #ffffffa1;
-  --garden-accent: #8b4624;
   --garden-on-ink: #f8fbf9;
   --garden-width: 720px;
   --garden-gutter: clamp(12px, 4.3vw, 24px);
@@ -36,7 +35,6 @@
   --garden-glass: #29273fd1;
   --garden-paper: #242336db;
   --garden-edge: #faf5ff40;
-  --garden-accent: #ffca9b;
   --garden-on-ink: #232435;
 }
 .vb-stage:has(.garden-landscape) { background: transparent }
@@ -114,10 +112,9 @@
     mask-image: radial-gradient(ellipse at 50% 50%, #000 30%, transparent 70%);
   }
 }
-.garden-landscape::after { content: ''; transition: background-color .6s, backdrop-filter .6s }
+.garden-landscape::after { content: ''; transition: background-color .6s }
 .vb-stage:has(.vb-compose textarea:focus) .garden-landscape::after {
   background-color: var(--garden-orb);
-  backdrop-filter: blur(6px);
 }
 .vb-stage:has(.garden-landscape) .vb-topbar {
   gap: var(--s2);
@@ -128,7 +125,6 @@
   background: var(--garden-glass);
   border: 1px solid var(--garden-edge);
   box-shadow: inset 0 1px 1px #fff2, 0 4px 16px #18312d17;
-  backdrop-filter: blur(18px) saturate(135%);
   transition: color 70ms linear .19s, background-color .65s, border-color .68s, box-shadow var(--normal), transform var(--fast) var(--ease);
 }
 .vb-stage:has(.garden-landscape) :is(.vb-topbar > [data-ui-icon], .assistant-bell) {
@@ -281,22 +277,16 @@
   .vb-app:has(.garden-landscape) .vb-bottom {
     color: var(--garden-text);
     margin: 0 calc(var(--garden-gutter) + var(--s1)) calc(env(safe-area-inset-bottom) + var(--s4));
-    border-radius: 40px;
-    padding: var(--s1);
-    gap: var(--s1);
-    corner-shape: round;
+    background: var(--garden-glass);
+    border-color: var(--garden-edge);
   }
   .vb-app:has(.garden-landscape) .vb-bottom .vb-nav-btn {
     color: inherit;
-    border-radius: 32px;
-    corner-shape: round;
-    padding-block: 6px;
   }
-  .vb-app:has(.garden-landscape) .vb-bottom .vb-nav-btn::before { display: none }
   .vb-app:has(.garden-landscape) .vb-bottom .vb-nav-btn[aria-current] {
     background: var(--garden-paper);
     box-shadow: inset 0 0 0 1px var(--garden-edge);
-    color: var(--garden-accent);
+    color: var(--accent);
   }
 }
 @media (min-width: 801px) {
@@ -325,16 +315,12 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .garden-layer[data-fade] { animation: garden-light 1.6s cubic-bezier(.45,0,.32,1) }
-  .garden-landscape[data-moving] .garden-layer::before { animation: garden-ray 9s ease-in-out infinite alternate }
-  .garden-landscape[data-moving] .garden-flowers { animation: garden-wind 8s ease-in-out infinite alternate }
-  .garden-hero[data-moving] .garden-companion > .companion { animation: garden-hover 4.4s ease-in-out infinite }
+  .garden-hero[data-moving] .garden-companion > .companion { animation: garden-hover 3s ease-in-out }
   .garden-hero[data-moving] h1 { animation: garden-welcome .4s var(--ease) }
   .vb-stage:has(.garden-landscape[data-moving]) :is(.assistant-identity,.garden-date,.garden-hero,.garden-links button,.vb-topbar > [data-ui-icon],.assistant-bell) {
     transition: color 85ms linear .6s, background-color .7s, border-color .7s;
   }
   @keyframes garden-light { from { opacity: 0 } }
-  @keyframes garden-ray { from { transform: translate(-4%,1%) } to { transform: translate(6%,-3%) } }
-  @keyframes garden-wind { from { transform: translate(-1.4%,-1%) rotate(-.35deg) } to { transform: translate(1.35%,1%) rotate(.3deg) } }
-  @keyframes garden-hover { 0%,100% { transform: translateY(5px) rotate(3deg) } 50% { transform: translateY(-8px) rotate(-4deg) } }
+  @keyframes garden-hover { 50% { transform: translateY(-8px) rotate(-4deg) } }
   @keyframes garden-welcome { from { opacity: 0; translate: 16px 0; filter: blur(4px) } }
 }
