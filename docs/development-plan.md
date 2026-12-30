@@ -37,6 +37,7 @@ M2 以 06ebaa1 为产品基线。先固定模型与网关接口，再并行推�
 
 | 阶段 | 进度 | 集成提交与证据 |
 | --- | --- | --- |
+| 端侧语音、花园、客户端同步与会员方案 | 本地集成通过 | `aad2f50`。启用临时 Centrifugo 容器后 739 项测试通过，跳过需 RustFS 可执行文件的 1 项可选测试。五组 Hono 共 138 步、Android JVM 28 项、发布脚本 11 项、类型检查、Web 构建、Android lint 和 ARM64 体验包通过。Android 16 模拟器实测切换花景、对话展示、GLM 档位、注册方式、新用户注册、本人申请和管理员批准 30 天。隔离网关验证首次开通与补额恢复。[语音与同步测量](performance.md#android-streaming-speech) · [会员流程](../tests/membership.jsonl)。生产 IP、真机延迟和 iOS 待验。 |
 | 免费签名与按平台发版 | 本地演练通过 | `d5733f3`。在 `1ec27fe` 上隔离复验本次变更。10 项发行测试、609 项 Vitest、25 项 Android 测试、107 步 Hono、类型检查和 actionlint 通过，跳过 1 项可选 RustFS 测试。临时密钥验证 Windows NSIS、桌面 Worker、Linux 容器 AppImage、Android Release APK 与更新清单签名。两次本地密钥配置预演通过。模拟发布验证了草稿断点续传、拒绝错误摘要和保护已发布文件。生产密钥配置、GitHub 实际发布与跨版本安装待验。[操作说明](release.md) |
 | Vivian 花景交互与自动静置 | 本地集成通过 | `74a31ab`。类型检查、生产构建、604 项 Vitest 和 25 项 Android 单元测试通过。跳过需 `RUSTFS_BIN` 的可选测试。Hono CLI 核心流程 107 步、首页和资源 16 步通过。Windows Electron 核对四时段、绒糖互动、静置、唤醒、面板暂停、聊天、减少动效与 320–1440 px 布局。Android 16 隔离模拟器验证循环换景、触摸、输入和开发回显。真机功耗与 iOS 待验。[内存与 CPU 记录](performance.md#interactive-garden) |
 | Vivian 界面预设与首页性能 | 本地集成通过 | `1923756`。类型检查、生产构建、602 项 Vitest 和 25 项 Android 单元测试通过。跳过需 `RUSTFS_BIN` 的可选测试。Hono CLI 四组核心流程 107 步，页面与资源 14 步通过。Windows Electron 核对两套预设、四种光线、缩起侧栏、助手面板、聊天、消息、服务、任务、管理与中英文窄屏。Android 16 隔离模拟器用开发回显验证跨预设重启、草稿恢复、发送和深浅色切换。真机和 iOS 待验。[桌面实测](performance.md#vivian-garden-presets) |

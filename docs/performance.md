@@ -122,3 +122,18 @@ In the in-memory Hono messaging fixture, 100 prior messages of 160 ASCII charact
 Each login keeps up to five recent histories in memory, with a limit of 1,000 rows and 262,144 text characters per cached room. Reopening requires an authorized overlap. A missing or changed anchor triggers a fresh snapshot. The server currently revises only streaming rows. Editing older finalized messages would require invalidating the prefix. Conversation, read, device and poll changes can share a cursor page while updating distinct views. [Android data synchronization](https://developer.android.com/topic/architecture/data-layer/offline-first#synchronization)
 
 Versioned static assets use the existing immutable HTTP cache. Identity, access tokens and service configuration stay online. Simultaneous preview and download of the same attachment used one GET and one independently authorized HEAD in the IndexedDB fixture. Cached files use the server ETag and size when available. [Attachment tests](../apps/web/AttachmentCache.test.tsx) · [Apple URLCache](https://developer.apple.com/documentation/foundation/urlcache)
+
+## Android streaming speech
+
+An Android 16 x86-64 emulator ran the ARM64 builds with a separate app ID and the Internet permission removed. Both runs used the same Chinese recording as the Web Audio microphone source, the shipped TinyASR worker, Katy and a scripted reply. The first clause arrived after 250 ms and the complete sentence after 1,450 ms. First playback is the player's start signal. Hardware output latency, provider response time and a human listener's assessment require separate measurements.
+
+| Interval in milliseconds | v0.5.0-beta.1 | Streaming build |
+| --- | ---: | ---: |
+| First use after install to playback | 4,292 | 3,065 |
+| Repeating the same sentence to playback | 2,153 | 821 |
+| Recording end to submitted text | 2,797 | 2,089 |
+| Submission to first reply clause | 254 | 251 |
+| First reply clause to playback | 3,533 | 1,347 |
+| Recording end to reply playback | 6,584 | 3,687 |
+
+These single-run timings include the initial short PCM buffer. They exercise the actual capture, turn controller and player. Re-run controller regressions with [speech tests](../apps/web/deviceSpeech.test.tsx) and [call tests](../apps/web/Chat.test.tsx).
