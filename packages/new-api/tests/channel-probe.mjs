@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Hono } from 'hono'
 import { createAccounts } from '../../model-gateway/accounts.ts'
+import { meter } from '../../model-gateway/meter.ts'
 import { mountNewApi } from '../panel.ts'
 import { createChannelManager } from '../channels.ts'
 import { openNewApi } from '../index.ts'
@@ -42,13 +43,19 @@ services:
         const { readFileSync } = require('node:fs')
         const tls = { key: readFileSync('/certs/key.pem'), cert: readFileSync('/certs/cert.pem') }
         require('node:https').createServer(tls, async (req, res) => {
+          if (req.method === 'GET' && req.url === '/v1/models') {
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ data: [{ id: 'gpt-4o-mini' }, { id: 'glm-5.3-flash' }, { id: 'text-embedding-3-large' }] }))
+            return
+          }
           let body = ''
           for await (const part of req) body += part
-          const { model } = JSON.parse(body)
+          const { model, thinking, reasoning_effort } = JSON.parse(body)
           const anthropic = req.headers.host === 'anthropic.example.org' && req.url === '/v1/messages'
           const openai = req.headers.host === 'openai.example.org' && req.url === '/v1/chat/completions'
           const key = anthropic ? req.headers['x-api-key'] : req.headers.authorization?.slice(7)
-          const marker = ['fake-first', 'fake-second', 'fake-third'].includes(key) ? key.slice(5) : 'unexpected'
+          const marker = thinking ? JSON.stringify({ thinking, reasoning_effort }) :
+            ['fake-first', 'fake-second', 'fake-third'].includes(key) ? key.slice(5) : 'unexpected'
           res.writeHead(anthropic || openai ? 200 : 400, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify(anthropic ? {
             id:'msg_1', type:'message', role:'assistant', model, content:[{type:'text',text:marker}],
@@ -175,6 +182,7 @@ try {
   assert.ok(listed.some(channel => channel.enabled && channel.models.includes('gpt-4o')))
   console.log('second model listed immediately, warm pricing:', await priced('gpt-4o'))
   process.env.NEW_API_CHANNEL_TOKEN = token
+  process.env.NEW_API_PRICING_TOKEN = await pat('prices', ['option:read', 'option:write'])
   const app = new Hono()
   const owner = { id: 'host', role: 'admin', email: 'host@example.test', name: 'Host' }
   const services = { db, community: true, users: () => [owner], notify() {} }
@@ -185,6 +193,37 @@ try {
   const view = await (await app.request(panelPath)).json()
   assert.deepEqual(view.models, ['gpt-4o', model])
   assert.ok(!JSON.stringify(view).includes('fake-first') && !JSON.stringify(view).includes(token))
+  assert.ok(view.canPrice)
+  async function post(path, data) {
+    const res = await app.request(panelPath + path, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data),
+    })
+    assert.equal(res.status, 200, path)
+    return res.json()
+  }
+  const expected = { models: ['glm-5.3-flash', 'gpt-4o-mini'] }
+  assert.deepEqual(await post('/upstream-models', { id: first.id, revision: first.revision }), expected)
+  assert.deepEqual(await post('/upstream-models', { provider: create.provider, baseUrl: create.baseUrl, apiKey: create.apiKey }), expected)
+  const previous = (await (await app.request(panelPath + '/price?model=' + model)).json()).priceUsd
+  await post('/price', { model, previous, priceUsd: 0.003 })
+  assert.equal(modelAccounts.catalog().models.find(item => item.id === model).cost.requestUsd, 0.003)
+  const usage = meter(db, modelAccounts, 'probe', { ...subject, role: 'admin' })
+  const attempt = usage.reserve(model, 'first', 1000, 32, 1)
+  const before = await accounts.balance(subject)
+  const relayResponse = await fetch(origin + '/v1/chat/completions', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
+    body: JSON.stringify({ model, messages: [{ role: 'user', content: 'hello' }], thinking: { type: 'enabled' }, reasoning_effort: 'high' }),
+  })
+  assert.equal(relayResponse.status, 200)
+  const reply = await relayResponse.json()
+  assert.deepEqual(JSON.parse(reply.choices[0].message.content), { thinking: { type: 'enabled' }, reasoning_effort: 'high' })
+  usage.settle(attempt.id, { input: reply.usage.prompt_tokens, output: reply.usage.completion_tokens,
+    totalTokens: reply.usage.total_tokens, cacheRead: 0, cacheWrite: 0 })
+  assert.equal(usage.totals().costMicros, 3000)
+  const unit = await accounts.quotaPerUnit()
+  assert.equal(before - await accounts.balance(subject), usage.totals().costMicros * unit / 1_000_000)
+  await post('/price', { model, previous: 0.003, priceUsd: previous })
+  console.log('Upstream discovery, fixed pricing, model forwarding and the charge in gateway units verified')
   async function changeStatus(enabled) {
     const { editable, ...channel } = (await manager.list()).find(item => item.name === 'Second')
     assert.ok(editable)

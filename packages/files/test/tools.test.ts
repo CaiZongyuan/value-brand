@@ -491,7 +491,7 @@ it('honors assignment and revocation and holds the input window for unreported v
   const old = mediaRun(pdf)
   setPolicy({ monthlyTokens: 0 })
   await expect(f.use('read_attachment', old)({ id: pdf.id })).rejects.toThrow('无权')
-  await expect(f.use('read_attachment', mediaRun(pdf))({ id: pdf.id })).rejects.toThrow('Token 不足')
+  await expect(f.use('read_attachment', mediaRun(pdf))({ id: pdf.id })).rejects.toThrow('额度不足')
   expect(request).not.toHaveBeenCalled()
   setPolicy({})
   let posted: string | undefined
@@ -503,7 +503,7 @@ it('honors assignment and revocation and holds the input window for unreported v
   expect(JSON.parse(posted!)).toMatchObject({ model: 'assigned', max_tokens: 104 })
   expect(f.db.prepare('SELECT state,reserved,totalTokens FROM agent_model_calls').get())
     .toEqual({ state: 'unknown', reserved: 4200, totalTokens: null })
-  await expect(f.use('read_attachment', mediaRun(pdf))({ id: pdf.id })).rejects.toThrow('Token 不足')
+  await expect(f.use('read_attachment', mediaRun(pdf))({ id: pdf.id })).rejects.toThrow('额度不足')
   expect(request).toHaveBeenCalledOnce()
 })
 

@@ -1,9 +1,11 @@
+import { ZAI_MODELS } from '@earendil-works/pi-ai/providers/zai.models'
 import { z } from 'zod'
 import { reasoningLevels, type GatewayMode, type ModelOption } from '../contracts/agent.ts'
 import { UserError } from '../contracts/server.ts'
 
 export const reasoning = z.enum(reasoningLevels)
 const mapping = z.string().max(64).nullable().optional()
+const price = z.number().nonnegative()
 const entry = z.object({
   id: z.string().min(1).max(256).regex(/^[^\s?#\\]+$/).refine(id => !id.includes('://')),
   label: z.string().min(1).max(256).optional(),
@@ -11,6 +13,8 @@ const entry = z.object({
   contextWindow: z.int().positive().optional(),
   maxTokens: z.int().positive().optional(),
   minQuota: z.int().positive().optional(),
+  cost: z.object({ input: price, output: price, cacheRead: price.optional(), cacheWrite: price.optional(),
+    requestUsd: price.optional(), quotaPerUnit: z.int().positive().optional() }).optional(),
   levels: z.array(reasoning).nonempty().optional(),
   reasoning: z.boolean().optional(),
   thinkingLevelMap: z.object({
@@ -25,7 +29,7 @@ const entry = z.object({
   }).optional(),
 })
 
-export type CatalogModel = ModelOption & Pick<z.infer<typeof entry>, 'thinkingLevelMap' | 'baseUrl' | 'compat'> & {
+export type CatalogModel = ModelOption & Pick<z.infer<typeof entry>, 'thinkingLevelMap' | 'baseUrl' | 'compat' | 'cost'> & {
   api: NonNullable<z.infer<typeof entry>['api']>
   maxTokens: number
   minQuota?: number
@@ -93,6 +97,16 @@ export function loadCatalog(env: NodeJS.ProcessEnv = process.env): Catalog {
     if (ids.has(item.id) || (apiKey && item.id === apiKey)) throw invalid
     ids.add(item.id)
     const api = item.api ?? (provider === 'anthropic' ? 'anthropic-messages' : 'openai-completions')
+    const name = item.id.slice(item.id.lastIndexOf('/') + 1).toLowerCase()
+    const glm = api === 'openai-completions' && Object.hasOwn(ZAI_MODELS, name)
+      ? ZAI_MODELS[name as keyof typeof ZAI_MODELS] : undefined
+    if (glm && !item.levels && item.reasoning !== false && item.compat?.supportsReasoningEffort !== false) {
+      // Flash has a native thinking.type switch separate from the effort map.
+      item.reasoning = true
+      const explicit = item.thinkingLevelMap
+      item.thinkingLevelMap = { ...glm.thinkingLevelMap, ...explicit }
+      if (name === 'glm-5.3-flash' && explicit?.off === undefined) item.thinkingLevelMap.off = 'none'
+    }
     const anthropic = api === 'anthropic-messages'
     const url = item.baseUrl || env.MODEL_BASE_URL?.trim() || (anthropic ? 'https://api.anthropic.com' : 'https://api.openai.com/v1')
     const baseUrl = mode === 'direct' ? endpoint(anthropic, url) : undefined
@@ -118,7 +132,7 @@ export function loadCatalog(env: NodeJS.ProcessEnv = process.env): Catalog {
       api, baseUrl, levels: supported, contextWindow: item.contextWindow ?? 32768,
       ...(mode === 'new-api' && { minQuota: Math.max(floor, item.minQuota ?? 1) }),
       maxTokens: item.maxTokens ?? (supported.some(level => level !== 'off') ? 32768 : 2048),
-      thinkingLevelMap: item.thinkingLevelMap, compat: item.compat,
+      thinkingLevelMap: item.thinkingLevelMap, compat: item.compat, cost: item.cost,
     }
     if (item.id === defaultId) models.unshift(model)
     else models.push(model)

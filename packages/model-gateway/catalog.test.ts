@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { useLocalPi } from '../../apps/server/local-pi.ts'
 import { loadCatalog, publicModel } from './catalog.ts'
+import { discoverModels, gatewayCatalog } from './discovery.ts'
 import { reasoningLevels } from '../contracts/agent.ts'
 
 it('keeps every configured thinking effort and forwards extended levels without clamping', () => {
@@ -16,6 +17,33 @@ it('keeps every configured thinking effort and forwards extended levels without 
   expect(models[1].levels).toEqual(['minimal', 'low', 'medium', 'high', 'xhigh'])
   expect(models[1].thinkingLevelMap?.xhigh).toBe('extra')
   expect(models[2].levels).toEqual(['low', 'high'])
+})
+
+it('uses the installed GLM catalog only for matching chat completions and respects explicit restrictions', () => {
+  const id = 'zhipu/glm-5.3-flash'
+  expect(loadCatalog({ MODEL_ID: id }).models[0].levels).toEqual(['off', 'low', 'high', 'max'])
+  const { models } = loadCatalog({ MODEL_CATALOG: JSON.stringify([
+    { id: 'other/GLM-5.4' }, { id: 'glm-5.3' }, { id, levels: ['off'] }, { id: 'glm-5.3-flash-preview' },
+    { id: 'custom/glm-5.3-flash', reasoning: false }, { id: 'alt/glm-5.4', api: 'anthropic-messages' },
+    { id: 'test/glm-5.3-flash', compat: { supportsReasoningEffort: false } }, { id: 'glm-4' },
+  ]) })
+  for (const model of models.slice(0, 2)) expect(model.levels).toEqual(['low', 'high', 'max'])
+  for (const model of models.slice(2)) expect(model.levels).toEqual(['off'])
+})
+
+it('normalizes New API rates for the default group without publishing prices or inventing rates', () => {
+  const base = { enable_groups: ['default'], supported_endpoint_types: ['openai'] }
+  const pricing = { success: true, group_ratio: { default: 2 }, data: [
+    { ...base, model_name: 'glm-5.3-flash', quota_type: 0, model_ratio: 0.5, completion_ratio: 4, cache_ratio: 0.5 },
+    { ...base, model_name: 'fixed', quota_type: 1, model_price: 0.01 }, { ...base, model_name: 'unknown' },
+  ] }
+  const models = discoverModels(pricing, undefined, 500000)
+  const { catalog } = gatewayCatalog(models, 'glm-5.3-flash', {})
+  expect(catalog.models[0]).toMatchObject({ levels: ['off', 'low', 'high', 'max'], cost: { input: 2, output: 8, cacheRead: 1 } })
+  expect(publicModel(catalog.models[0])).not.toHaveProperty('cost')
+  expect(catalog.models[1].cost?.requestUsd).toBe(0.02)
+  expect(catalog.models[2].cost).toBeUndefined()
+  expect(discoverModels(pricing).every(model => !model.cost)).toBe(true)
 })
 
 it('imports GLM Flash’s native thinking switch independently of reasoning_effort', () => {

@@ -1,41 +1,78 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Usage } from '@earendil-works/pi-ai'
-import type { RunInsights } from '../contracts/agent.ts'
+import type { ModelCost, RunInsights } from '../contracts/agent.ts'
 import type { GatewaySubject } from '../contracts/gateway.ts'
 import type { User } from '../contracts/index.ts'
 import { type Accounts, ModelError, period } from './accounts.ts'
 
 function insufficient() {
-  return new ModelError('quota_exhausted', '本月剩余 Token 不足，请缩小请求或联系管理员补充额度。', 429)
+  return new ModelError('quota_exhausted', '本月剩余额度不足，请缩小请求或联系管理员补充额度。', 429)
 }
 
 type Counts = Pick<RunInsights, 'inputTokens' | 'outputTokens' | 'totalTokens'>
-export type RawUsage = Pick<Usage, 'input' | 'output' | 'cacheRead' | 'cacheWrite' | 'totalTokens'>
+export type RawUsage = Pick<Usage, 'input' | 'output' | 'cacheRead' | 'cacheWrite' | 'totalTokens'> & { cost?: Usage['cost'] }
+
+// USD per million tokens is also microdollars per token. Reserve for the most expensive input class.
+function inputPrice(cost: ModelCost) {
+  return Math.max(cost.input, cost.cacheRead ?? 0, cost.cacheWrite ?? 0)
+}
+
+function billedMicros(amount: number, unit?: number) {
+  if (!unit || amount === 0) return Math.ceil(amount)
+  // New API rounds each request to whole weighted units, with a minimum charge of one unit.
+  const quota = Math.max(1, Math.round(amount * unit / 1_000_000))
+  return Math.ceil(quota * 1_000_000 / unit)
+}
+
+function charge(pricing: string | null, usage: RawUsage) {
+  if (usage.cost?.totalFromProvider) {
+    const actual = Math.ceil(usage.cost.total * 1_000_000)
+    if (Number.isSafeInteger(actual) && actual >= 0) return actual
+  }
+  if (!pricing) return null
+  const cost: ModelCost = JSON.parse(pricing)
+  const amount = (cost.requestUsd ?? 0) * 1_000_000 + cost.input * usage.input + cost.output * usage.output +
+    (cost.cacheRead ?? cost.input) * usage.cacheRead + (cost.cacheWrite ?? cost.input) * usage.cacheWrite
+  return billedMicros(amount, cost.quotaPerUnit)
+}
 
 export function meter(db: DatabaseSync, accounts: Accounts, runId: string, subject: GatewaySubject & { role?: User['role'] }) {
   function reserve(model: string, turn: string, inputBound: number, outputLimit: number, minOutput: number) {
     const month = period()
     db.exec('BEGIN IMMEDIATE')
     try {
-      const { monthlyTokens, version } = accounts.check(subject, model)
+      const { monthlyTokens, monthlyBudgetMicros, version } = accounts.check(subject, model)
       const gateway = accounts.catalog().mode === 'new-api'
+      const cost = accounts.catalog().models.find(item => item.id === model)?.cost
       // A crash after the provider call but before Pi committed its reply must not trigger a second charge.
       const previous = db.prepare(`SELECT state FROM agent_model_calls WHERE runId=? AND turn=?
         AND state<>'rejected' ORDER BY id DESC LIMIT 1`).get(runId, turn)
-      if (previous && (previous.state === 'settled' || gateway || monthlyTokens !== null)) {
+      if (previous && (previous.state === 'settled' || gateway || monthlyTokens !== null || monthlyBudgetMicros != null)) {
         throw new ModelError('settlement_unknown', '上次模型调用结果待核对，请联系管理员。', 409)
       }
       if (gateway && db.prepare("SELECT 1 FROM agent_model_calls WHERE subject=? AND state='reserved'").get(subject.id)) {
         throw new ModelError('rate_limited', '此账号已有模型请求在执行，请稍后重试。', 429)
       }
       let maxTokens = outputLimit
-      if (monthlyTokens !== null) {
-        const { used, held } = accounts.totals(subject.id, month)
-        maxTokens = Math.min(maxTokens, monthlyTokens - used - held - inputBound)
+      const base = cost ? (cost.requestUsd ?? 0) * 1_000_000 + inputBound * inputPrice(cost) : 0
+      let remaining = Number.MAX_SAFE_INTEGER
+      if (monthlyTokens !== null || monthlyBudgetMicros != null) {
+        const { usedTokens, reservedTokens, usedMicros, reservedMicros } = accounts.totals(subject.id, month)
+        if (monthlyTokens !== null) maxTokens = Math.min(maxTokens, monthlyTokens - usedTokens - reservedTokens - inputBound)
+        if (monthlyBudgetMicros != null) {
+          remaining = monthlyBudgetMicros - usedMicros - reservedMicros
+          if (remaining <= 0 || remaining < billedMicros(base, cost?.quotaPerUnit)) throw insufficient()
+          if (!cost) throw new ModelError('account_not_ready', '该模型缺少计价信息，请联系管理员。', 503)
+          if (cost.quotaPerUnit) remaining = Math.floor(remaining * cost.quotaPerUnit / 1_000_000) * 1_000_000 / cost.quotaPerUnit
+          if (cost.output) maxTokens = Math.min(maxTokens, Math.floor((remaining - base) / cost.output))
+        }
       }
       if (maxTokens < minOutput) throw insufficient()
-      const result = db.prepare(`INSERT INTO agent_model_calls(runId,subject,period,version,startedAt,turn,state,reserved)
-        VALUES (?,?,?,?,?,?,'reserved',?)`).run(runId, subject.id, month, version, Date.now(), turn, inputBound + maxTokens)
+      const hold = billedMicros(base + maxTokens * (cost?.output ?? 0), cost?.quotaPerUnit)
+      if (!Number.isSafeInteger(hold) || hold > Math.ceil(remaining)) throw insufficient()
+      const result = db.prepare(`INSERT INTO agent_model_calls(runId,subject,period,version,startedAt,turn,state,reserved,reservedMicros,pricing)
+        VALUES (?,?,?,?,?,?,'reserved',?,?,?)`).run(runId, subject.id, month, version, Date.now(), turn,
+          inputBound + maxTokens, hold, cost ? JSON.stringify(cost) : null)
       db.exec('COMMIT')
       return { id: result.lastInsertRowid, maxTokens }
     } catch (error) {
@@ -45,7 +82,17 @@ export function meter(db: DatabaseSync, accounts: Accounts, runId: string, subje
   }
 
   function reject(id: number | bigint) {
-    db.prepare("UPDATE agent_model_calls SET state='rejected',reserved=0 WHERE id=? AND state='reserved'").run(id)
+    db.prepare("UPDATE agent_model_calls SET state='rejected',reserved=0,reservedMicros=0 WHERE id=? AND state='reserved'").run(id)
+  }
+
+  function record(id: number | bigint, usage: RawUsage, state: 'reserved' | 'unknown') {
+    const row = db.prepare('SELECT pricing FROM agent_model_calls WHERE id=? AND runId=? AND state=?').get(id, runId, state)
+    if (!row) return
+    const input = usage.input + usage.cacheRead + usage.cacheWrite
+    const micros = charge(row.pricing as string | null, usage)
+    db.prepare(`UPDATE agent_model_calls SET state='settled',reserved=0,reservedMicros=0,costMicros=?,
+      inputTokens=?,outputTokens=?,totalTokens=? WHERE id=? AND state=?`)
+      .run(micros, input, usage.output, usage.totalTokens || input + usage.output, id, state)
   }
 
   function settle(id: number | bigint, usage?: RawUsage, httpStatus?: number) {
@@ -53,9 +100,8 @@ export function meter(db: DatabaseSync, accounts: Accounts, runId: string, subje
     const input = usage ? usage.input + usage.cacheRead + usage.cacheWrite : 0
     const output = usage?.output ?? 0
     const total = usage?.totalTokens || input + output
-    if ([input, output, total].every(n => Number.isSafeInteger(n) && n >= 0) && total > 0) {
-      db.prepare(`UPDATE agent_model_calls SET state='settled',reserved=0,inputTokens=?,outputTokens=?,totalTokens=?
-        WHERE id=? AND state='reserved'`).run(input, output, total, id)
+    if (usage && [usage.input, usage.cacheRead, usage.cacheWrite, input, output, total].every(n => Number.isSafeInteger(n) && n >= 0) && total > 0) {
+      record(id, usage, 'reserved')
     } else if (httpStatus && [400, 401, 403, 404, 422, 429].includes(httpStatus)) {
       reject(id)
     } else {
@@ -65,10 +111,11 @@ export function meter(db: DatabaseSync, accounts: Accounts, runId: string, subje
 
   function totals(piOnly = false) {
     return db.prepare(`SELECT sum(inputTokens) AS inputTokens,sum(outputTokens) AS outputTokens,
+      CASE WHEN count(*) FILTER(WHERE state<>'rejected')=count(costMicros) THEN sum(costMicros) END AS costMicros,
       sum(totalTokens) AS totalTokens,count(*) FILTER(WHERE state IN ('unknown','reserved')) AS unknown,
       count(*) FILTER(WHERE turn LIKE 'attachment:%') AS attachments
       FROM agent_model_calls WHERE runId=? AND (?=0 OR turn NOT LIKE 'attachment:%')`)
-      .get(runId, Number(piOnly)) as Counts & { unknown: number; attachments: number }
+      .get(runId, Number(piOnly)) as Counts & { unknown: number; attachments: number; costMicros: number | null }
   }
 
   // Pi stores an independent cumulative meter per run. Attribute a difference only if it has one possible
@@ -81,8 +128,9 @@ export function meter(db: DatabaseSync, accounts: Accounts, runId: string, subje
     const output = measured.outputTokens - (known.outputTokens ?? 0)
     const total = measured.totalTokens - (known.totalTokens ?? 0)
     if (input <= 0 || output < 0 || input + output !== total) return
-    db.prepare(`UPDATE agent_model_calls SET state='settled',reserved=0,inputTokens=?,outputTokens=?,totalTokens=?
-      WHERE runId=? AND state='unknown' AND turn NOT LIKE 'attachment:%'`).run(input, output, total, runId)
+    const row = db.prepare(`SELECT id FROM agent_model_calls WHERE runId=? AND state='unknown'
+      AND turn NOT LIKE 'attachment:%'`).get(runId)
+    if (row) record(Number(row.id), { input, output, cacheRead: 0, cacheWrite: 0, totalTokens: total }, 'unknown')
   }
 
   return { reserve, settle, reject, totals, reconcile }

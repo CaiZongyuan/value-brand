@@ -3,7 +3,22 @@ export type Reasoning = (typeof reasoningLevels)[number]
 export type ModelOption = { id: string; label: string; contextWindow: number; levels: Reasoning[] }
 export type GatewayMode = 'mock' | 'direct' | 'new-api'
 export type AgentPreferences = { model: string; reasoning: Reasoning }
-export type AgentSettings = AgentPreferences & {
+export type ModelCost = {
+  input: number
+  output: number
+  cacheRead?: number
+  cacheWrite?: number
+  requestUsd?: number
+  quotaPerUnit?: number
+}
+export type MonthlyUsage = {
+  monthlyBudgetMicros?: number | null
+  usedMicros?: number
+  reservedMicros?: number
+  unpricedCalls?: number
+  reservedTokens?: number
+}
+export type AgentSettings = AgentPreferences & MonthlyUsage & {
   models: ModelOption[]
   mode: GatewayMode
   enabled: boolean
@@ -108,7 +123,7 @@ export type ActivityPreferences = {
 // GET /api/conversations/:id/insights?limit=24&before=<exclusive replySeq>&thinking=1 → ConversationInsights (newest first)
 // GET /api/conversations/:id/context → ContextPolicy, POST ContextChange → ContextPolicy (personal main/topic only)
 
-export type ModelAccount = {
+export type ModelAccount = MonthlyUsage & {
   id: string
   name: string
   kind: 'user' | 'community' | 'operations'
@@ -120,11 +135,17 @@ export type ModelAccount = {
   remainingQuota: number | null
   version: number
 }
-export type AccountPolicy = Pick<ModelAccount, 'enabled' | 'allowedModels' | 'monthlyTokens' | 'version'> & {
+export type AccountPolicy = Pick<ModelAccount, 'enabled' | 'allowedModels' | 'monthlyTokens' | 'monthlyBudgetMicros' | 'version'> & {
   operationId: string
   quotaDelta?: number
 }
-export type AccountReport = { mode: GatewayMode; period: string; models: ModelOption[]; accounts: ModelAccount[] }
+export type AccountReport = {
+  mode: GatewayMode
+  period: string
+  models: (ModelOption & { cost?: ModelCost })[]
+  accounts: ModelAccount[]
+  quotaPerUnit?: number | null
+}
 
 // GET /api/agent/settings, POST AgentPreferences → AgentSettings
 // GET /api/agent/runs/:runId?content=1 → RunInsights (requester only, omit content for metadata only)

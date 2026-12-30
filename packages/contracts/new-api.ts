@@ -1,3 +1,5 @@
+import type { ModelCost } from './agent.ts'
+
 export type ChannelProvider = 'openai' | 'anthropic'
 export type NewApiChannel = {
   id: number
@@ -24,6 +26,7 @@ export type NewApiStatus = {
   consoleUrl: string | null
   channels: NewApiChannel[]
   canManage: boolean
+  canPrice?: boolean
   autoSync: boolean
   intervalSeconds: number
   lastSyncAt: number | null
@@ -31,8 +34,11 @@ export type NewApiStatus = {
   models: string[]
   defaultModel: string | null
 }
-export type GatewayModel = { id: string; api: 'openai-completions' | 'anthropic-messages' | 'openai-responses' }
+export type GatewayModel = { id: string; api: 'openai-completions' | 'anthropic-messages' | 'openai-responses'; cost?: ModelCost }
+export type PriceChange = { model: string; previous: number | null; priceUsd: number | null }
+export type UpstreamQuery = { provider: ChannelProvider; baseUrl: string; apiKey: string } | { id: number; revision: string }
 export interface ChannelManager {
   list(): Promise<NewApiChannel[]>
+  upstreamModels?(input: UpstreamQuery, authorize: () => void): Promise<string[]>
   save(input: ChannelEdit, authorize: () => void): Promise<void>
 }

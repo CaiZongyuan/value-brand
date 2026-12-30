@@ -62,7 +62,8 @@ test('请求统计仅按本人已转交工单汇总，首响仅计首次发送�
 test('运行趋势按北京时间切分，去重并区分空区间、已知零、未上报和部分计量', async () => {
   const record = (time: string, runId: string, totalTokens: number | null) => {
     vi.setSystemTime(new Date(time + '+08:00'))
-    env.module.recordUsage!({ runId, status: 'succeeded', model: 'test-v1', inputTokens: totalTokens, outputTokens: 0, totalTokens, cost: null })
+    env.module.recordUsage!({ runId, status: 'succeeded', model: 'test-v1', inputTokens: totalTokens, outputTokens: 0, totalTokens,
+      cost: totalTokens === null ? null : totalTokens * 0.001 })
   }
   record('2026-12-25T23:59:59', 'outside', 99)
   record('2026-12-26T00:00:00', 'first-private-id', 0)
@@ -75,7 +76,9 @@ test('运行趋势按北京时间切分，去重并区分空区间、已知零�
   expect(report.periods[0]).toMatchObject({ start: Date.parse('2026-12-26T00:00+08:00'), runs: 1, tokens: 0, metered: 1 })
   expect(report.periods[1]).toMatchObject({ runs: 1, tokens: null, metered: 0 })
   expect(report.periods[2]).toMatchObject({ runs: 0, tokens: null, metered: 0 })
-  expect(report.periods.at(-1)).toMatchObject({ end: Date.now(), runs: 2, tokens: 40, metered: 1 })
+  expect(report.periods.at(-1)).toMatchObject({ end: Date.now(), runs: 2, tokens: 40, metered: 1, priced: 1, cost: 0.04 })
+  expect(report.periods[0]).toMatchObject({ priced: 1, cost: 0 })
+  expect(report.periods[1]).toMatchObject({ priced: 0, cost: null })
   expect(report.models).toMatchObject([{ model: 'test-v1', succeeded: 4, metered: 2, totalTokens: 40, cost: null }])
   expect(JSON.stringify(report)).not.toContain('first-private-id')
   const month: UsageTrends = await (await env.request('lin', '/admin/usage/trends?days=30')).json()

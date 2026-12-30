@@ -1,46 +1,55 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Meter, MeterIndicator, MeterTrack } from '@ui-sdk/react/meter'
+import { Meter, MeterValue } from '@ui-sdk/react/meter'
 import { Radio, RadioGroup, RadioIndicator } from '@ui-sdk/react/radio'
 import { jsonPost, type ViewProps } from '../contracts'
 import type { AgentPreferences, AgentSettings, Reasoning } from '../contracts/agent'
 import { Button, Input, Modal } from '../ui/controls'
 import { Check, ChevronDown, LoaderCircle, Settings2 } from '../ui/icons'
 import { getLocale, t } from '../ui/i18n'
-import { count, intensity } from './format'
+import { intensity } from './format'
+import './model-control.css'
 
 const path = '/api/agent/settings'
 
+function monthlyShare(settings: AgentSettings) {
+  const { monthlyBudgetMicros, monthlyTokens } = settings
+  const shares: number[] = []
+  if (monthlyBudgetMicros === 0 || monthlyTokens === 0) return 0
+  if (monthlyBudgetMicros != null) shares.push((settings.usedMicros ?? 0) / monthlyBudgetMicros)
+  if (monthlyTokens != null) shares.push(settings.usedTokens / monthlyTokens)
+  if (!shares.length) return null
+  const used = Math.max(...shares)
+  if (used > 0 && used < 0.01) return used * 100
+  return Math.min(100, Math.floor(used * 100))
+}
+
 function Usage({ settings }: { settings: AgentSettings }) {
-  const { usedTokens, monthlyTokens, remainingQuota, period, mode } = settings
+  const { remainingQuota, period, mode } = settings
   const date = /^[0-9]{4}-(0[1-9]|1[012])$/.test(period)
     ? new Date(period + '-01T00:00:00').toLocaleDateString(getLocale(), { year: 'numeric', month: 'long' })
     : period
-  const exhausted = monthlyTokens !== null && usedTokens >= monthlyTokens
-  const usage = count(usedTokens) + ' / ' + (monthlyTokens === null ? t('不限', 'Unlimited') : count(monthlyTokens))
-  const label = t('个人 Token 用量', 'Personal token usage')
+  const percent = monthlyShare(settings)
+  const zero = settings.monthlyBudgetMicros === 0 || settings.monthlyTokens === 0
+  const label = zero ? t('本月可用', 'Available this month') : t('本月已用', 'Used this month')
+  const reading = percent && percent < 1 ? '<1%' : (percent ?? 0).toLocaleString(getLocale()) + '%'
+  const held = (settings.monthlyBudgetMicros != null && !!settings.reservedMicros) ||
+    (settings.monthlyTokens != null && !!settings.reservedTokens)
+  const exhausted = percent === 100 || zero
   return (
-    <section className="vb-agent-usage">
-      <div className="vb-agent-pair"><h3>{label}</h3><span>{date}</span></div>
-      <div className="vb-agent-pair">
-        <strong>{usage}</strong>
-        {mode === 'mock' && <span>{t('模拟模式', 'Simulation')}</span>}
+    <section className="vb-monthly-usage" data-exhausted={exhausted || undefined}>
+      {percent !== null && <Meter className="vb-usage-ring" data-ui-round="" value={percent} aria-label={label} getValueLabel={() => reading}>
+        <MeterValue>{() => reading}</MeterValue>
+      </Meter>}
+      <div>
+        <h3>{percent === null ? t('本月不限额', 'No monthly limit') : label}</h3>
+        <span>{date}</span>
+        {mode === 'mock' && <span> · {t('模拟模式', 'Simulation')}</span>}
+        {exhausted && <p className="vb-error">{t('本月额度已用尽', 'Monthly limit reached')}</p>}
+        {held && <p>{t('另有用量待结算', 'Some usage is pending')}</p>}
+        {mode === 'new-api' && remainingQuota === null && <p>{t('网关余额暂不可用', 'Gateway balance unavailable')}</p>}
+        {remainingQuota !== null && remainingQuota <= 0 && <p className="vb-error">{t('网关额度已用尽', 'Gateway quota exhausted')}</p>}
       </div>
-      {monthlyTokens !== null && monthlyTokens > 0 && (
-        <Meter aria-label={label} value={usedTokens} max={monthlyTokens} getValueLabel={() => usage}>
-          <MeterTrack><MeterIndicator /></MeterTrack>
-        </Meter>
-      )}
-      {(mode === 'new-api' || remainingQuota !== null) && (
-        <div className="vb-agent-pair">
-          <span>{t('网关剩余额度', 'Gateway balance')}</span>
-          <strong>{count(remainingQuota)}{remainingQuota !== null && ' Quota'}</strong>
-        </div>
-      )}
-      {exhausted && <p className="vb-error">{t('本月 Token 额度已用尽', 'Monthly token limit reached')}</p>}
-      {remainingQuota !== null && remainingQuota <= 0 && (
-        <p className="vb-error">{t('网关额度已用尽', 'Gateway quota exhausted')}</p>
-      )}
     </section>
   )
 }
@@ -83,7 +92,7 @@ function ModelOptions({ settings, saving, save }: {
               {matching.map(option => (
                 <Radio key={option.id} value={option.id} disabled={!option.levels.length}>
                   <span>{option.label}</span>
-                  <small>{t(' 上下文 ', ' Context ') + count(option.contextWindow)}</small>
+                  <small>{option.label !== option.id && option.id}</small>
                   <RadioIndicator><Check size={16} /></RadioIndicator>
                 </Radio>
               ))}
@@ -101,7 +110,7 @@ function ModelOptions({ settings, saving, save }: {
               </RadioGroup>
             </fieldset>
           )}
-          <div className="vb-agent-pair">
+          <div className="vb-agent-pair vb-model-apply">
             <span>{t('从下次调用生效', 'Applies to the next run')}</span>
             <Button variant="primary" disabled={!valid || !changed} onClick={() => save(choice)}
               pendingAnnouncement={t('正在保存', 'Saving')} data-agent-confirm={t('保存模型和思考强度', 'Save model and reasoning effort')}>

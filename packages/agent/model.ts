@@ -25,7 +25,7 @@ function configuredProvider(input: string, run: Insight): Provider {
     throw new UserError('尚未配置模型服务密钥，请联系管理员。', 503)
   }
   const thinking = choice.levels.some(level => level !== 'off')
-  const glm = api === 'openai-completions' && /glm[-_.0-9]/i.test(id)
+  const glm = api === 'openai-completions' && /(?:^|\/)glm[-_.0-9]/i.test(id)
   const useTemplate = api === 'openai-completions' && !glm && !thinking && (disableThinking === '1' || disableThinking === 'true' ||
     (!disableThinking && (/qwen/i.test(id) || ['localhost', '127.0.0.1', '[::1]'].includes(host))))
   const model: Model<typeof api> = {
