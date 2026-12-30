@@ -3,10 +3,10 @@ import type { ConversationRun } from '../../contracts/agent'
 import { Button } from '../../ui/controls'
 import { Check, ChevronRight, Clock3, Sparkles } from '../../ui/icons'
 import { getLocale, t } from '../../ui/i18n'
-import { count, duration } from '../format'
+import { count, duration, estimate, signed, windowPercent } from '../format'
 import { runStatus } from '../RunReport'
 import { toolLabel } from '../tools'
-import { Growth, estimate } from './Requests'
+import { Composition, Growth } from './Requests'
 
 export type Filter = { by: 'model' | 'tool'; name: string }
 
@@ -71,22 +71,23 @@ export function stamp(run: ConversationRun) {
   return new Date(run.createdAt).toLocaleString(getLocale(), { dateStyle: 'medium', timeStyle: 'medium' })
 }
 
-function ConversationTrend({ runs, selected, select }: {
+function ConversationTrend({ runs, selected, select, previous }: {
   runs: ConversationRun[]
   selected?: string
   select: (id: string) => void
+  previous: Map<string, ConversationRun | undefined>
 }) {
   const [pinned, pin] = useState<number>()
   const points = runs.toReversed().map(run => ({ index: run.replySeq, context: run.context, run }))
   const current = points.find(point => pinned == null ? point.run.runId === selected : point.index === pinned) ?? points.at(-1)
   if (!current || points.length < 2) return null
   const { run } = current
-  return <div className="vb-ctx-stack">
+  return <div className="vb-ctx-stack vb-ctx-trend">
     <Growth history rounds={points} current={current} pin={pin} />
+    <Composition context={run.context} contextWindow={run.contextWindow} previous={previous.get(run.runId)?.context} />
     <Button variant="plain" className="vb-ctx-row" onClick={() => select(run.runId)}>
       <span className="vb-agent-pair"><strong>{t('查看回复 ', 'Inspect reply ')}#{run.replySeq}</strong><ChevronRight size={16} /></span>
-      <span className="vb-agent-pair"><span>{run.model}</span><span>≈ {count(estimate(run.context))} Token</span></span>
-      <span className="vb-agent-pair"><span>{t('历史 Token ', 'History tokens ')}{count(run.context.history)}</span><span>{t('工具 Token ', 'Tool tokens ')}{count(run.context.tools)}</span></span>
+      <span className="vb-agent-pair"><span>{run.model}</span><time>{stamp(run)}</time></span>
     </Button>
   </div>
 }
@@ -98,6 +99,7 @@ export function History({ runs, selected, filter, clear, select }: {
   clear: () => void
   select: (id: string) => void
 }) {
+  const previous = new Map(runs.map((run, index) => [run.runId, runs.at(index + 1)]))
   const matching = runs.filter(run => {
     if (!filter) return true
     if (filter.by === 'model') return run.model === filter.name
@@ -107,19 +109,30 @@ export function History({ runs, selected, filter, clear, select }: {
     {filter && <div className="vb-agent-pair">
       <strong>{displayName(filter)}</strong><Button onClick={clear}>{t('清除筛选', 'Clear filter')}</Button>
     </div>}
-    <ConversationTrend runs={matching} selected={selected} select={select} />
+    <ConversationTrend runs={matching} selected={selected} select={select} previous={previous} />
     {!matching.length && <p className="vb-muted">{t('暂无调用记录', 'No runs yet')}</p>}
-    {matching.map(run => <Button key={run.runId} variant="plain" className="vb-ctx-row"
-      aria-current={run.runId === selected ? 'true' : undefined} onClick={() => select(run.runId)}>
-      <span className="vb-agent-pair">
-        <strong>#{run.replySeq} · {run.model}</strong>
-        {run.runId === selected ? <Check size={16} /> : <ChevronRight size={16} />}
-      </span>
-      <span className="vb-agent-pair"><time>{stamp(run)}</time><span>{runStatus(run.status)}</span></span>
-      <span className="vb-agent-pair">
-        <span>{t('实际 Token ', 'Provider tokens ') + count(run.totalTokens)}</span><span>{duration(run.durationMs)}</span>
-      </span>
-    </Button>)}
+    {matching.map(run => {
+      const earlier = previous.get(run.runId)
+      const used = estimate(run.context)
+      const percent = windowPercent(used, run.contextWindow)
+      const tools = Array.from(new Set(run.tools.map(step => toolLabel(step.name))))
+      return <Button key={run.runId} variant="plain" className="vb-ctx-row"
+        aria-current={run.runId === selected ? 'true' : undefined} onClick={() => select(run.runId)}>
+        <span className="vb-agent-pair">
+          <strong>#{run.replySeq} · {run.model}</strong>
+          {run.runId === selected ? <Check size={16} /> : <ChevronRight size={16} />}
+        </span>
+        <span className="vb-agent-pair"><time>{stamp(run)}</time><span>{runStatus(run.status)}</span></span>
+        <span className="vb-agent-pair">
+          <strong>{t('上下文 ≈ ', 'Context ≈ ')}{count(used)}{t(' Token', ' tokens')}{percent && ' · ' + percent}</strong>
+          {earlier && <span>{t('较上次回复 ', 'vs previous reply ') + signed(used - estimate(earlier.context))}</span>}
+        </span>
+        {!!tools.length && <span className="vb-agent-pair">{tools.join(t('、', ', '))}</span>}
+        <span className="vb-agent-pair">
+          <span>{t('实际 Token ', 'Provider tokens ') + count(run.totalTokens)}</span><span>{duration(run.durationMs)}</span>
+        </span>
+      </Button>
+    })}
   </div>
 }
 

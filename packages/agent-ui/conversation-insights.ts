@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Api, Message } from '../contracts'
 import type { ConversationInsights, ConversationRun } from '../contracts/agent'
 import { HttpError } from '../client-runtime'
+import { estimate } from './format'
 
 const empty: ConversationInsights = { runs: [], more: false }
 
@@ -130,7 +131,6 @@ export function useConversationInsights(
 }
 
 export function windowUsage(record: ConversationRun) {
-  const { instructions, history, input, tools } = record.context
-  const used = instructions + history + input + tools
+  const used = estimate(record.context)
   return { used, fraction: record.contextWindow > 0 ? used / record.contextWindow : null }
 }

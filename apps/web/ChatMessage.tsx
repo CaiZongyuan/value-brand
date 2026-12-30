@@ -198,8 +198,9 @@ export function ChatMessage({ message, autoRead, quote, userId, names, group, cl
             download={download} onError={reason => toast(chatError(reason))} />
         ))}
         {agent && display && inspect ? (
-          <Suspense>
-            <Activity message={message} run={activity} preferences={display} openContext={openContext} />
+          <Suspense fallback={liveProcess && <span role="status">{streamingStatus(message)}</span>}>
+            <Activity message={message} run={activity} preferences={display} openContext={openContext}
+              api={!group && quote?.sender.id === userId ? client.api : undefined} />
           </Suspense>
         ) : display?.tools !== 'hidden' && !!message.toolSteps?.length && <ToolProgress steps={message.toolSteps} />}
         {agent && !queued && <Answer ref={answer} text={message.status === 'failed' ? localizeError(message.text) : message.text}

@@ -253,3 +253,39 @@ test('handles delayed tool metrics and terminal snapshots without restarting sta
   expect(screen.getByText('1 次失败')).toBeTruthy()
   expect(screen.queryByText('进行中')).toBeNull()
 })
+
+test('折叠时概览摘要和工具结果，按需查询同轮同名工具，撤回权限后隐藏明细', async () => {
+  const api = vi.fn().mockResolvedValue({ ...run, rounds: [
+    { ...round, response: [
+      { kind: 'toolCall', name: 'web_search', tokens: 10, body: '{"query":"搜索周六"}' },
+      { kind: 'toolCall', name: 'web_search', tokens: 10, body: '搜索周日' },
+    ] },
+    { ...round, index: 2, items: [
+      { kind: 'toolResult', name: 'web_search', tokens: 8, body: '旧一轮返回' },
+      { kind: 'toolCall', name: 'web_search', tokens: 10, body: '搜索周日' },
+      { kind: 'toolResult', name: 'web_search', tokens: 7, body: '周六有雨', truncated: true },
+      { kind: 'toolResult', name: 'web_search', tokens: 5, body: '隐藏返回', withheld: true },
+      { kind: 'toolResult', name: 'other', tokens: 2, body: '另一个工具' },
+    ] },
+  ] })
+  const folded = { ...preferences, thinking: 'folded', tools: 'folded' } as const
+  const page = render(<Activity api={api} message={message} run={run} preferences={folded} />)
+  expect(screen.getByText('核对了出发日期。')).toBeTruthy()
+  expect(screen.getByText('3 条结果')).toBeTruthy()
+  expect(screen.getByText('搜索网页')).toBeTruthy()
+  expect((await agent.act({ steps: [{ ref: '工具调用 · 消息 4', action: 'setOpen', args: [true] }] })).ok).toBe(true)
+  expect(api).not.toHaveBeenCalled()
+  const choices = agent.snapshot().filter(entry => !entry.offPage && entry.label?.startsWith('本轮同名工具的参数与结果'))
+  expect(choices).toHaveLength(1)
+  const result = await agent.act({ steps: [{ ref: choices[0].ref, action: 'setOpen', args: [true] }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  await screen.findByText('周六有雨')
+  expect(api.mock.calls).toEqual([['/api/agent/runs/a?content=1']])
+  expect(screen.getByText(/搜索周六/).textContent).toBe('{\n  "query": "搜索周六"\n}')
+  expect(screen.getByText('搜索周日')).toBeTruthy()
+  expect(screen.getByText('内容受保护')).toBeTruthy()
+  expect(screen.getByText('已截断')).toBeTruthy()
+  expect(page.container.textContent).not.toMatch(/隐藏返回|旧一轮返回|另一个工具/)
+  page.rerender(<Activity message={message} run={run} preferences={folded} />)
+  expect(page.container.textContent).not.toMatch(/周六有雨|搜索周日|参数与结果/)
+})

@@ -81,7 +81,7 @@ export function usePreferences() {
   }, [])
 }
 
-export function Preferences({ login = false }: { login?: boolean }) {
+export function Preferences({ login = false, profile = false }: { login?: boolean; profile?: boolean }) {
   const [open, setOpen] = useState(false)
   const [saveFailed, setSaveFailed] = useState(false)
   const [theme, setTheme] = useState(savedTheme)
@@ -89,17 +89,20 @@ export function Preferences({ login = false }: { login?: boolean }) {
   const preset = usePreset()
   const presetLabel = t('界面预设', 'Interface preset')
   const label = t('外观与语言', 'Appearance and language')
+  const presetName = preset === 'garden' ? t('时光花园', 'Daylight Garden') : t('经典', 'Classic')
   return (
     <>
       <Button
         className="vb-preferences"
         variant="ghost"
         aria-label={label}
+        aria-haspopup="dialog"
         title={label}
         onClick={() => setOpen(true)}
       >
         <Languages />
         {login ? t('外观 · 中文 / EN', 'Style · EN / 中文') : <span>{label}</span>}
+        {profile && <small>{presetName} · {locale === 'zh-CN' ? '简中' : 'EN'}</small>}
       </Button>
       {open && (
         <Modal title={label} onClose={() => { setOpen(false); setSaveFailed(false) }}>

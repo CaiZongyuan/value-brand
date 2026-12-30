@@ -5,58 +5,56 @@ import type { ContextUsage, ModelRound, RunInsights } from '../../contracts/agen
 import { Button } from '../../ui/controls'
 import { Workflow } from '../../ui/icons'
 import { getLocale, t } from '../../ui/i18n'
-import { count, duration } from '../format'
+import { count, duration, estimate, signed, windowPercent } from '../format'
 import { toolLabel } from '../tools'
 import { Sources, Structure } from './Structure'
 import './context.css'
 
 const parts = ['instructions', 'history', 'input', 'tools'] as const
 
-export function estimate(context: ContextUsage) {
-  return parts.reduce((sum, key) => sum + context[key], 0)
-}
-
 function Bands({ context }: { context: ContextUsage }) {
   return parts.map(key => <span key={key} data-part={key} style={{ flexGrow: context[key] }} />)
 }
 
-type WindowProps = Pick<RunInsights, 'context' | 'contextWindow'> & { index?: number }
+type WindowProps = Pick<RunInsights, 'context' | 'contextWindow'> & {
+  index?: number
+  previous?: ContextUsage
+}
 
-export function Composition({ context, contextWindow, index }: WindowProps) {
+export function Composition({ context, contextWindow, index, previous }: WindowProps) {
   const labels = {
     instructions: t('指令', 'Instructions'), history: t('历史消息', 'History'),
     input: t('本次输入', 'Current input'), tools: t('工具', 'Tools'),
   }
   const used = estimate(context)
   const label = t('上下文组成（估算）', 'Context breakdown (estimated)')
-  const percent = contextWindow > 0
-    ? (used / contextWindow).toLocaleString(getLocale(), { style: 'percent', maximumFractionDigits: 1 })
-    : null
+  const percent = windowPercent(used, contextWindow)
+  const comparison = index && index > 1 ? t('较上一轮 ', 'vs previous request ') : t('较上次回复 ', 'vs previous reply ')
   const ratio = count(used) + (contextWindow > 0 ? ' / ' + count(contextWindow) : '') + t(' Token', ' tokens')
   const remaining = contextWindow - used
   return (
-    <section className="vb-run-context vb-ctx-window">
+    <section className="vb-run-context vb-ctx-window" data-full={contextWindow > 0 && used >= contextWindow * .85 || undefined}>
       <div className="vb-agent-pair">
-        <h3>{index && t('第 ' + index + ' 轮 · ', 'Request ' + index + ' · ')}{label}</h3>
-        <strong>{percent}</strong>
+        <h3>{label}</h3>
+        {percent && <strong>{percent}</strong>}
       </div>
+      {contextWindow > 0 ? <Meter aria-label={label} max={contextWindow} value={Math.min(contextWindow, used)} getValueLabel={() => ratio}>
+        <MeterTrack><MeterIndicator><Bands context={context} /></MeterIndicator></MeterTrack>
+      </Meter> : used > 0 && <div className="vb-context-share" aria-hidden="true"><Bands context={context} /></div>}
       <div className="vb-agent-pair">
         <p>{ratio}</p>
         {contextWindow <= 0 ? <span>{t('窗口大小未知', 'Window size unknown')}</span>
           : remaining < 0 ? <span className="vb-error">{t('超过窗口 ', 'Over by ') + count(-remaining)}</span>
           : <span>{t('剩余 ', 'Remaining ') + count(remaining)}</span>}
       </div>
-      {contextWindow > 0 && (
-        <Meter aria-label={label} max={contextWindow} value={Math.min(contextWindow, used)} getValueLabel={() => ratio}>
-          <MeterTrack><MeterIndicator /></MeterTrack>
-        </Meter>
-      )}
-      {used > 0 && <div className="vb-context-share" aria-hidden="true"><Bands context={context} /></div>}
-      <dl>{parts.map(key => (
-        <div key={key} data-part={key}>
-          <dt>{labels[key]}</dt><dd>{count(context[key])}</dd>
+      <dl>{parts.map(key => {
+        const delta = previous && context[key] - previous[key]
+        return <div key={key} data-part={key}>
+          <dt>{labels[key]}</dt>
+          <dd>{count(context[key])}{!!delta && <small> ({signed(delta)})</small>}</dd>
         </div>
-      ))}</dl>
+      })}</dl>
+      {previous && <p className="vb-ctx-delta">{comparison}{signed(used - estimate(previous))}{t(' Token', ' tokens')}</p>}
     </section>
   )
 }
@@ -176,7 +174,8 @@ export function Requests({ run, loading, pinned, pin }: { run: RunInsights; load
   const current = rounds.find(round => round.index === pinned) ?? rounds.at(-1)
   return (
     <div className="vb-ctx-stack vb-ctx-requests">
-      <Composition context={current?.context ?? run.context} contextWindow={run.contextWindow} index={current?.index} />
+      <Composition context={current?.context ?? run.context} contextWindow={run.contextWindow} index={current?.index}
+        previous={current && rounds.find(round => round.index === current.index - 1)?.context} />
       {current ? <>
         {rounds.length > 1 && <Growth rounds={rounds} current={current} pin={pin} />}
         {pinned != null && <Button variant="ghost" onClick={() => pin(undefined)}>{t('跟随最新一轮', 'Follow latest request')}</Button>}

@@ -1,11 +1,11 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
-import type { Message } from '../../contracts'
+import type { Api, Message } from '../../contracts'
 import type { ActivityPreferences, RunInsights, ToolInsight } from '../../contracts/agent'
 import { Button } from '../../ui/controls'
 import { ArrowUpRight, ChevronRight, Sparkles, Workflow } from '../../ui/icons'
-import { getLocale, t } from '../../ui/i18n'
-import { count } from '../format'
+import { t } from '../../ui/i18n'
+import { count, duration, estimate, windowPercent } from '../format'
 import { isQueued, streamingStatus } from '../tools'
 import { Process, readRound, ToolCalls, toolName } from './details'
 import './activity.css'
@@ -15,9 +15,10 @@ type Props = {
   run?: RunInsights
   preferences: ActivityPreferences
   openContext?: () => void
+  api?: Api
 }
 
-function Fold({ label, expanded, live, icon, title, placeholder, detail, preview, children }: {
+function Fold({ label, expanded, live, icon, title, placeholder, detail, preview, excerpt, children }: {
   label: string
   expanded: boolean
   live: boolean
@@ -26,6 +27,7 @@ function Fold({ label, expanded, live, icon, title, placeholder, detail, preview
   placeholder?: string
   detail?: ReactNode
   preview?: string
+  excerpt?: string
   children: ReactNode
 }) {
   const description = useId()
@@ -39,12 +41,13 @@ function Fold({ label, expanded, live, icon, title, placeholder, detail, preview
   }, [open, preview])
   if (placeholder) return <span>{placeholder}</span>
   return (
-    <Collapsible open={open} onOpenChange={next => { follow.current = true; setChoice(next) }}>
+    <Collapsible className="vb-activity-fold" open={open} onOpenChange={next => { follow.current = true; setChoice(next) }}>
       <CollapsibleTrigger aria-label={label} aria-describedby={description} data-live={live || undefined}>
         {live ? <span className="vb-activity-dots" aria-hidden="true"><span /></span> : icon}
         <span className="vb-activity-heading" id={description}>
           <span aria-live="polite"><span key={title} className="vb-activity-phase">{title}</span></span>
           {detail}
+          {!open && choice == null && excerpt && <bdi className="vb-activity-excerpt">{excerpt}</bdi>}
           {!open && choice == null && preview && (
             <span className="vb-activity-preview"><bdi>{preview.slice(-240)}</bdi></span>
           )}
@@ -95,12 +98,9 @@ function stage(message: Message, run: RunInsights | undefined, tools: ToolInsigh
 }
 
 function ContextLink({ run, label, open }: { run?: RunInsights; label: string; open: () => void }) {
-  const usage = run?.context
-  const used = usage && usage.input + usage.instructions + usage.history + usage.tools
-  const percent = used && run.contextWindow > 0
-    ? (used / run.contextWindow).toLocaleString(getLocale(), { style: 'percent', maximumFractionDigits: 1 })
-    : null
-  const text = t('上下文', 'Context') + (percent ? t(' 约 ', ' ≈ ') + percent : '')
+  const used = run && estimate(run.context)
+  const value = run && used != null && (windowPercent(used, run.contextWindow) ?? count(used) + t(' Token', ' tokens'))
+  const text = t('上下文', 'Context') + (value ? t(' 约 ', ' ≈ ') + value : '')
   return (
     <Button className="vb-activity-context" variant="plain" aria-label={text + label} aria-haspopup="dialog" onClick={() => open()}>
       {text}<ArrowUpRight size={14} aria-hidden="true" />
@@ -108,7 +108,7 @@ function ContextLink({ run, label, open }: { run?: RunInsights; label: string; o
   )
 }
 
-export default function Activity({ message, run, preferences, openContext }: Props) {
+export default function Activity({ message, run, preferences, openContext, api }: Props) {
   if (message.sender.kind !== 'agent') return null
   if (!message.runId && !message.toolSteps?.length && message.status === 'sent') return null
   if (run && run.runId !== message.runId) {
@@ -124,7 +124,10 @@ export default function Activity({ message, run, preferences, openContext }: Pro
   const live = phase !== 'done' && phase !== 'failed' && phase !== 'stopped'
   const rounds = thinking === 'hidden' ? [] : (run?.rounds ?? []).map(readRound).sort((a, b) => a.round.index - b.round.index)
   const last = rounds.at(-1)
-  const preview = live && last?.round.status === 'running' ? last.text : undefined
+  const preview = live && last?.round.status === 'running' ? last.text ?? last.summary : undefined
+  const hasText = rounds.some(item => item.text)
+  const summary = !live && !hasText ? rounds.findLast(item => item.summary)?.summary : undefined
+  const thinkingTime = rounds.reduce((ms, { round }) => ms + (round.thinkingMs ?? 0), 0)
   const title = {
     queued: streamingStatus(message),
     waiting: t('正在处理', 'Working'),
@@ -134,11 +137,14 @@ export default function Activity({ message, run, preferences, openContext }: Pro
     writing: t('正在回复', 'Writing'),
     stopped: t('已停止', 'Stopped'),
     failed: t('回复失败', 'Reply failed'),
-    done: rounds.some(item => item.text) ? t('思考内容', 'Thinking content')
-      : rounds.some(item => item.summary) ? t('思考摘要', 'Thinking summary') : t('处理过程', 'Process'),
+    done: hasText ? t('思考内容', 'Thinking content') : summary ? t('思考摘要', 'Thinking summary')
+      : thinkingTime ? t('思考用时', 'Reasoning time') : t('处理过程', 'Process'),
   }[phase]
   const active = live && steps.find(step => step.status === 'running')
   const failed = steps.filter(step => step.status === 'failed').length
+  const names = Array.from(new Set(steps.map(step => toolName(step.name))))
+  const counts = steps.flatMap(step => step.status === 'done' && step.resultCount != null ? [step.resultCount] : [])
+  const resultCount = counts.reduce((sum, value) => sum + value, 0)
   const suffix = t(' · 消息 ', ' · Message ') + count(message.seq)
   const empty = phase === 'done' ? t('暂无过程记录', 'No activity recorded') : title
   return (
@@ -148,8 +154,11 @@ export default function Activity({ message, run, preferences, openContext }: Pro
         <Fold key={'thinking:' + thinking} expanded={thinking === 'open'} live={live && !active}
           placeholder={!run && !steps.length && !live ? empty : undefined}
           label={t('思考内容与处理过程', 'Thinking content and process') + suffix}
-          icon={<Sparkles size={16} aria-hidden="true" />} title={title} preview={preview}
-          detail={rounds.length > 1 && <span>{count(rounds.length) + t(' 轮', ' rounds')}</span>}>
+          icon={<Sparkles size={16} aria-hidden="true" />} title={title} preview={preview} excerpt={summary}
+          detail={<>
+            {rounds.length > 1 && <span>{count(rounds.length) + t(' 轮', ' rounds')}</span>}
+            {thinkingTime > 0 && <span>{duration(thinkingTime)}</span>}
+          </>}>
           <Process run={run} rounds={rounds} suffix={suffix} tools={steps} live={live} stopped={phase === 'stopped'} />
         </Fold>
       )}
@@ -157,11 +166,13 @@ export default function Activity({ message, run, preferences, openContext }: Pro
         <Fold key={'tools:' + tools} expanded={tools === 'open'} live={!!active}
           label={t('工具调用', 'Tool calls') + suffix} icon={<Workflow size={16} aria-hidden="true" />}
           title={t('工具调用 ' + count(steps.length) + ' 次', count(steps.length) + (steps.length === 1 ? ' tool call' : ' tool calls'))}
+          excerpt={active ? undefined : names.join(t('、', ', '))}
           detail={<>
             {active && <span key={active.name} className="vb-activity-phase" aria-live="polite">{toolName(active.name)}</span>}
+            {!!counts.length && <span>{t(count(resultCount) + ' 条结果', count(resultCount) + (resultCount === 1 ? ' result' : ' results'))}</span>}
             {!!failed && <span data-result="failed">{count(failed) + t(' 次失败', ' failed')}</span>}
           </>}>
-          <ToolCalls tools={steps} live={live} stopped={phase === 'stopped'} />
+          <ToolCalls tools={steps} live={live} stopped={phase === 'stopped'} run={run} api={api} suffix={suffix} />
         </Fold>
       )}
       {inspect && <ContextLink run={run} label={suffix} open={inspect} />}

@@ -1,14 +1,16 @@
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useState, type ReactNode } from 'react'
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
 import { AgentControlsSettings, useConversationDisplay } from '../../packages/agent-ui'
 import { CompanionSettings } from '../../packages/companion'
 import { DeviceSettings } from '../../packages/device-client'
 import type { ViewProps } from '../../packages/contracts'
 import { Button, Modal } from '../../packages/ui/controls'
-import { ChevronRight, HandHeart } from '../../packages/ui/icons'
+import { ChevronRight, HandHeart, Sparkles } from '../../packages/ui/icons'
 import { t } from '../../packages/ui/i18n'
 import { platform } from '../mobile/bridge'
 import { useChatDraft } from './ChatDraft'
 import { VoiceSettings } from './VoiceSettings'
+import './assistant-settings.css'
 
 const HealthPanel = lazy(async () => ({ default: (await import('../../packages/health')).HealthPanel }))
 const UpdateSettings = lazy(async () => ({
@@ -46,20 +48,30 @@ function PhoneHealth({ view, mainKey, mainId }: { view: ViewProps; mainKey: stri
   )
 }
 
-export function AssistantSettings(props: { view: ViewProps; mainKey: string; mainId: string }) {
+export function AssistantSettings({ children, ...props }: { view: ViewProps; mainKey: string; mainId: string; children?: ReactNode }) {
   const display = useConversationDisplay()
   return (
-    <section className="vb-assistant-settings" aria-label={t('助手与设备', 'Assistant and device')}>
-      <CompanionSettings reduced={display?.motion === false} />
-      <VoiceSettings />
-      <DeviceSettings />
-      {(platform === 'android' || platform === 'ios') && <PhoneHealth {...props} />}
+    <section className="vb-preference-groups" aria-label={t('助手与设备', 'Assistant and device')}>
       <AgentControlsSettings />
-      {(platform === 'desktop' || platform === 'android') && (
-        <Suspense>
-          <UpdateSettings />
-        </Suspense>
-      )}
+      <div className="vb-assistant-settings">
+        <Collapsible className="vb-appearance-entry">
+          <CollapsibleTrigger className="vb-health-entry" data-ui-button="ghost">
+            <Sparkles />{t('助手形象', 'Assistant appearance')}<ChevronRight />
+          </CollapsibleTrigger>
+          <CollapsiblePanel><CompanionSettings reduced={display?.motion === false} /></CollapsiblePanel>
+        </Collapsible>
+        <VoiceSettings />
+      </div>
+      <div className="vb-assistant-settings">
+        <DeviceSettings />
+        {(platform === 'android' || platform === 'ios') && <PhoneHealth {...props} />}
+        {children}
+        {(platform === 'desktop' || platform === 'android') && (
+          <Suspense>
+            <UpdateSettings />
+          </Suspense>
+        )}
+      </div>
     </section>
   )
 }
