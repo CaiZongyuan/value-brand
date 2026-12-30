@@ -134,7 +134,7 @@
   opacity: .8;
   mask-image: linear-gradient(transparent, #000 19%, #000 68%, transparent);
 }
-.garden-horizon[data-view='alpine'] { object-position: 40% center; top: 32% }
+.garden-horizon[data-view='alpine'] { object-position: 56% center; top: 32% }
 .garden-horizon[data-view='forest'] { object-position: 75% center; top: 37% }
 .garden-horizon[data-view='lake'] { height: 50%; top: 29% }
 .garden-stars {
