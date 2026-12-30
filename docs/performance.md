@@ -72,6 +72,21 @@ Each build used two 7-second samples per state, with 3.3 seconds to settle after
 
 The client retained the 30 fps video, removed continuous transforms on the light and flower layers, bounded the avatar entrance and replaced live backdrop blur on the home controls with translucent fills. No dropped frames were added during the four measured playback windows. Private memory varied across scene changes, with readings from 506 to 680 MiB on the new build. Separate fresh launches with one 12-second sample each averaged 500 MiB for the animated night scene, 330 MiB for reduced motion from startup, and 280 MiB for the classic welcome screen.
 
+### Interactive garden
+
+The interactive garden in `74a31ab` shares two transparent 1024 × 1536 WebP flower layers and a defocused meadow across all four light settings. The default Bonbon uses poses rendered from the existing Bloub player for the home and chat header. Other pets and the profile preview still use the live player. After 20 seconds without input, the garden pauses at the current pose and stops the light cycle timer.
+
+The comparison used the same desktop setup and metric definitions as above. Two fresh profiles per version followed the sequence below with the default pet. Each stage settled for 1.9 seconds before sampling. The idle sample followed a further 12 seconds without input after the first sample. The wake step sent a focus event and pointer movement. The chat sample followed a local development echo. The final focus-ring and light transition polish followed the timing runs.
+
+| Stage | Sample | Video garden MiB | Interactive garden MiB | Video garden CPU | Interactive garden CPU |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Morning | 8 s | 596 | 322 | 0.58% | 0.56% |
+| Idle | 8 s | 489 | 244 | 0.57% | 0.04% |
+| Wake | 6 s | 477 | 236 | 0.58% | 0.47% |
+| Chat | 7 s | 559 | 404 | 0.57% | 0.12% |
+
+The interactive garden reported three running animations while active, zero while idle and three after waking. No video or canvas was mounted in the default home or chat header. Chat CPU varied considerably across the two video-garden runs (0.04% to 1.10%). Battery life and GPU utilization were unmeasured.
+
 ## Server and real provider
 
 The benchmark creates a fresh SQLite database, an isolated demo identity and a personal chat. It performs sequential in-process Hono requests with a growing history. The contacts tool is timed separately before the model. The provider receives a short prompt asking for `OK`. The Pi run uses the configured provider and incurs its normal usage charges. First visible text measures the first non-empty assistant update from the runtime. Completion includes model work and harness cleanup. Both exclude client polling and rendering.
