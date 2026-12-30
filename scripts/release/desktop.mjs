@@ -10,14 +10,18 @@ import manifest from '../../package.json' with { type: 'json' }
 import { iconPath, product, verifyWebBuild } from '../../products/config.ts'
 import { desktopTargets, output, yaml } from './artifacts.mjs'
 import { releaseContext, repository, requireSigning } from './version.mjs'
+import { desktopPublicKey } from './desktop-key.mjs'
 
 const apps = join(import.meta.dirname, '../../apps')
-const required = ['main.cjs', 'preload.cjs', 'device.cjs', 'device-preload.cjs', 'device-files.cjs', 'update.cjs', 'out/device-worker.cjs']
+const required = ['main.cjs', 'preload.cjs', 'device.cjs', 'device-preload.cjs', 'device-files.cjs', 'update.cjs', 'release-feed.cjs', 'out/device-worker.cjs']
 const updaterVersion = manifest.devDependencies['electron-updater']
 const context = releaseContext()
+const windows = process.platform === 'win32'
+const mac = process.platform === 'darwin'
+const authenticode = !context.test && windows && !!(process.env.WIN_CSC_LINK || process.env.WIN_CSC_KEY_PASSWORD)
 const installed = context.test ? {
   ...product, name: product.name + ' TEST', desktopId: product.desktopId + '.test', repository: '',
-} : product
+} : mac ? product : { ...product, updatePublicKey: desktopPublicKey(), authenticode }
 const executableName = context.prefix.toLowerCase()
 
 function stage(dir, desktop) {
@@ -48,13 +52,14 @@ function verifyApp(resources, dir) {
     const assert = require('node:assert/strict')
     assert.equal(require('./node_modules/electron-updater/package.json').version, process.argv[1])
     assert(require('./node_modules/electron-updater').AppUpdater)
+    assert(require('./release-feed.cjs').ReleaseFeed)
     for (const file of Object.keys(require.cache)) assert(file.startsWith(process.cwd() + require('node:path').sep), file)
   `, updaterVersion], { cwd: dir, stdio: 'inherit' })
   const config = yaml.load(readFileSync(join(resources, 'app-update.yml'), 'utf8'))
   assert.equal(config.provider, 'github')
   assert.equal(config.owner + '/' + config.repo, repository)
   assert.equal(config.channel, context.channel)
-  if (!context.test && process.platform === 'win32') assert(config.publisherName?.length, 'Missing Windows publisher')
+  if (authenticode) assert(config.publisherName?.length, 'Missing Windows publisher')
 }
 
 async function verifyBinary(binary, arch, test) {
@@ -84,9 +89,7 @@ async function buildDesktop(arch) {
   const key = process.platform + '-' + arch
   const target = desktopTargets(context)[key]
   if (!target) throw new Error('Unsupported release target ' + key)
-  const windows = process.platform === 'win32'
-  const mac = process.platform === 'darwin'
-  if (context.test) {
+  if (context.test || (windows && !authenticode)) {
     process.env.CSC_IDENTITY_AUTO_DISCOVERY = 'false'
     delete process.env.CSC_LINK
     delete process.env.WIN_CSC_LINK
@@ -121,7 +124,7 @@ async function buildDesktop(arch) {
       npmRebuild: false,
       allowMissingDependencies: false,
       publish: { provider: 'github', owner, repo, channel: context.channel },
-      forceCodeSigning: !context.test && (windows || mac),
+      forceCodeSigning: authenticode || (!context.test && mac),
       mac: context.test ? { identity: '-', hardenedRuntime: false, notarize: false } : { type: 'distribution', notarize: true },
       linux: { category: 'Utility', executableName },
       afterPack: async ({ appOutDir, packager }) => {

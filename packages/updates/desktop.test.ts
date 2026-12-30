@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdtempDisposableSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -16,6 +16,11 @@ const source = readFileSync(new URL('../../apps/desktop/update.cjs', import.meta
 const sha512 = Buffer.alloc(64).toString('base64')
 const file = (url: string) => ({ url, sha512 })
 const installer = (version: string) => file('Vivian-Windows-x64-v' + version + '.exe')
+const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+const updatePublicKey = publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
+function entry(tag: string, name: string) {
+  return { tag_name: tag, prerelease: tag.includes('-beta.'), assets: [{ name }, { name: name + '.sig' }] }
+}
 const flush = () => vi.advanceTimersByTimeAsync(0)
 type Invoke = (event: object, action: unknown, enabled?: unknown) => UpdateStatus
 
@@ -25,7 +30,9 @@ afterEach(() => { vi.useRealTimers() })
 function desktop({
   current = '1.0.0', platform = 'win32', arch = 'x64', env = {}, packaged = true,
   metadata = true, automatic = false, missingModule = false, publisher = 'Vivian', baseCachePath = 'cache',
-  product = { repository: vivian.repository, assetPrefix: vivian.assetPrefix },
+  product = { repository: vivian.repository, assetPrefix: vivian.assetPrefix } as {
+    repository: string; assetPrefix: string; updatePublicKey?: string; authenticode?: boolean
+  },
 } = {}) {
   const app = Object.assign(new EventEmitter(), {
     isPackaged: packaged, getPath: () => 'data', getVersion: () => current,
@@ -45,13 +52,13 @@ function desktop({
   } }
   const request = vi.fn()
   function release(version: string, files: { url: string; sha512?: string }[] = [installer(version)], tag = 'v' + version) {
+    const channel = version.includes('-beta.') ? 'beta' : 'latest'
+    const suffix = platform === 'darwin' ? '-mac' : platform === 'linux' ? '-linux' : ''
+    const metadata = JSON.stringify({ version, files, releaseNotes: '<p>Fixes &amp; improvements</p>' })
     request.mockImplementation(async ({ path }) => {
-      if (path.endsWith('.atom')) {
-        return '<feed><entry><link href="https://github.com/' + product.repository + '/releases/tag/' + tag + '"/></entry></feed>'
-      }
-      if (path.endsWith('/latest')) return JSON.stringify({ tag_name: tag })
-      if (!version.includes('-') && path.includes('/beta-')) throw new Error('404')
-      return JSON.stringify({ version, files, releaseNotes: '<p>Fixes &amp; improvements</p>' })
+      if (path.startsWith('/repos/')) return JSON.stringify([entry(tag, channel + suffix + '.yml')])
+      if (path.endsWith('.sig')) return sign(null, Buffer.from(metadata), privateKey).toString('base64')
+      return metadata
     })
   }
   release('1.1.0')
@@ -67,7 +74,7 @@ function desktop({
     _testOnlyOptions: { platform },
     stagingUserIdPromise: { value: 'test-user' },
     httpExecutor: { request },
-    configOnDisk: { value: { publisherName: publisher, updaterCacheDirName: 'updates' } },
+    configOnDisk: { value: { publisherName: publisher || undefined, updaterCacheDirName: 'updates' } },
   })
   vi.spyOn(updater, 'downloadUpdate').mockResolvedValue([])
   vi.spyOn(updater, 'quitAndInstall').mockImplementation(() => {})
@@ -82,6 +89,7 @@ function desktop({
       if (name === 'electron') return { app, ipcMain, autoUpdater: native }
       if (name === 'node:fs') return fs
       if (name === 'electron-updater') return load()
+      if (name === './release-feed.cjs') return require('../../apps/desktop/release-feed.cjs')
       return require(name)
     },
   })
@@ -112,13 +120,13 @@ test('scheduled checks notify the UI and only follow the built product source an
   expect(notify).toHaveBeenCalledTimes(1)
   expect(update()).toMatchObject({ phase: 'error', message: 'verification' })
   expect(request.mock.calls.map(([options]) => options.path)).toEqual([
-    '/Example/Maple/releases.atom', '/Example/Maple/releases/latest', '/Example/Maple/releases/download/v1.1.0/latest.yml',
+    '/repos/Example/Maple/releases?per_page=100', '/Example/Maple/releases/download/v1.1.0/latest.yml',
   ])
   const [[filter]] = webRequest.onBeforeRequest.mock.calls
   const done = vi.fn()
-  filter({ url: 'https://github.com/CaiZongyuan/value-brand/releases.atom' }, done)
+  filter({ url: 'https://api.github.com/repos/CaiZongyuan/value-brand/releases' }, done)
   expect(done).toHaveBeenLastCalledWith({ cancel: true })
-  filter({ url: 'https://github.com/Example/Maple/releases.atom' }, done)
+  filter({ url: 'https://api.github.com/repos/Example/Maple/releases?per_page=100' }, done)
   expect(done).toHaveBeenLastCalledWith({ cancel: false })
   release('1.1.0', [file('Maple-Windows-x64-v1.1.0.exe')])
   await vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1000)
@@ -147,8 +155,7 @@ test('checks the stable GitHub feed once, constrains redirects, reports progress
   update('download')
   await flush()
   expect(request.mock.calls.map(([options]) => options.hostname + options.path)).toEqual([
-    'github.com/CaiZongyuan/value-brand/releases.atom',
-    'github.com/CaiZongyuan/value-brand/releases/latest',
+    'api.github.com/repos/CaiZongyuan/value-brand/releases?per_page=100',
     'github.com/CaiZongyuan/value-brand/releases/download/v1.1.0/latest.yml',
   ])
   const [[filter]] = webRequest.onBeforeRequest.mock.calls
@@ -183,9 +190,12 @@ test('checks the stable GitHub feed once, constrains redirects, reports progress
   expect(update()).toMatchObject({ phase: 'error', message: 'install' })
 })
 
-test('the NSIS downloader checks bytes and publisher before offering to install', async () => {
+test.each([true, false])('the NSIS downloader checks the installer bytes with Authenticode=%s', async authenticode => {
   using cache = mkdtempDisposableSync(path.join(import.meta.dirname, 'cache-'))
-  const { update, updater, request, release } = desktop({ automatic: true, baseCachePath: cache.path })
+  const product = { ...vivian, updatePublicKey, authenticode }
+  const { update, updater, request, release } = desktop({
+    automatic: true, baseCachePath: cache.path, product, publisher: authenticode ? 'Vivian' : '',
+  })
   vi.mocked(updater.downloadUpdate).mockRestore()
   const bytes = Buffer.from('fixture')
   const executor = new ElectronHttpExecutor()
@@ -202,17 +212,20 @@ test('the NSIS downloader checks bytes and publisher before offering to install'
   expect(verify).not.toHaveBeenCalled()
   expect(createRequest.mock.calls[0][0].path).toBe('/CaiZongyuan/value-brand/releases/download/v1.1.0/Vivian-Windows-x64-v1.1.0.exe')
   release('1.1.0', [{ ...installer('1.1.0'), sha512: createHash('sha512').update(bytes).digest('base64') }])
-  update('check')
-  await vi.waitFor(() => expect(update().message).toBe('verification'))
-  expect(verify).toHaveBeenCalledWith(['Vivian'], expect.any(String))
+  if (authenticode) {
+    update('check')
+    await vi.waitFor(() => expect(update().message).toBe('verification'))
+    expect(verify).toHaveBeenCalledWith(['Vivian'], expect.any(String))
+  }
   update('check')
   await vi.waitFor(() => expect(update().phase).toBe('ready'))
+  expect(verify).toHaveBeenCalledTimes(authenticode ? 2 : 0)
   expect(updater.quitAndInstall).not.toHaveBeenCalled()
 })
 
 test('delayed checks, persisted automatic download, failures and retry share one updater', async () => {
   const { app, request, release, updater, load, update, preferences, fs } = desktop({ automatic: true })
-  request.mockResolvedValueOnce('<feed/>')
+  request.mockResolvedValueOnce('[]')
   await vi.advanceTimersByTimeAsync(30_000)
   expect(update()).toMatchObject({ phase: 'current', message: 'no-release' })
   request.mockRejectedValueOnce(new Error('offline'))
@@ -246,10 +259,14 @@ test('delayed checks, persisted automatic download, failures and retry share one
   expect(vi.getTimerCount()).toBe(0)
 })
 
-test('stable builds block beta, mismatched tags, foreign assets and missing hashes', async () => {
+test('stable builds skip beta and block mismatched tags, foreign assets and missing hashes', async () => {
   const { update, updater, release } = desktop({ automatic: true })
+  release('1.1.0-beta.1')
+  update('check')
+  await flush()
+  expect(update()).toMatchObject({ phase: 'current', message: 'no-release' })
   const releases: Parameters<typeof release>[] = [
-    ['1.1.0-beta.1'], ['1.1.0', undefined, 'v1.2.0'], ['1.1.0', [file('Vivian-Windows-arm64-v1.1.0.exe')]],
+    ['1.1.0', undefined, 'v1.2.0'], ['1.1.0', [file('Vivian-Windows-arm64-v1.1.0.exe')]],
     ['1.1.0', [installer('1.1.0'), file('https://example.org/setup.exe')]],
     ['1.1.0', [{ url: installer('1.1.0').url }]],
   ]
@@ -270,6 +287,56 @@ test('NSIS requires an installed publisher for signature checks', async () => {
   expect(updater.downloadUpdate).not.toHaveBeenCalled()
 })
 
+test.each(['win32', 'linux'])('%s verifies the signed platform manifest with the installed project key', async platform => {
+  const product = { ...vivian, updatePublicKey }
+  const { update, request, updater } = desktop({
+    platform, product, publisher: '', automatic: true, env: { APPIMAGE: path.resolve('Vivian.AppImage') },
+  })
+  const manifest = platform === 'win32' ? 'latest.yml' : 'latest-linux.yml'
+  const target = platform === 'win32' ? installer('1.10.0') : file('Vivian-Linux-x64-v1.10.0.AppImage')
+  const bytes = JSON.stringify({ version: '1.10.0', files: [target] })
+  const signature = sign(null, Buffer.from(bytes), privateKey).toString('base64')
+  const feed = [
+    entry('server-v4.0.0', manifest), entry('v3.0.0', 'Vivian-Android-v3.0.0.apk'),
+    entry('v2.1.0', platform === 'win32' ? 'latest-linux.yml' : 'latest.yml'),
+    { ...entry('v2.0.0', manifest), draft: true }, entry('v1.9.0', manifest), entry('v1.10.0', manifest),
+  ]
+  request.mockResolvedValueOnce(JSON.stringify(feed)).mockResolvedValueOnce(bytes).mockResolvedValueOnce(signature)
+  update('check')
+  await flush()
+  expect(request.mock.calls.slice(1).map(([options]) => options.path)).toEqual([
+    '/CaiZongyuan/value-brand/releases/download/v1.10.0/' + manifest,
+    '/CaiZongyuan/value-brand/releases/download/v1.10.0/' + manifest + '.sig',
+  ])
+  expect(updater.downloadUpdate).toHaveBeenCalledOnce()
+  expect(update()).toMatchObject({ phase: 'ready', version: '1.10.0' })
+})
+
+test('missing, modified and foreign signatures stop automatic downloads before installer access', async () => {
+  const { update, updater, request } = desktop({ product: { ...vivian, updatePublicKey }, publisher: '', automatic: true })
+  const item = entry('v1.1.0', 'latest.yml')
+  const raw = JSON.stringify({ version: '1.1.0', files: [installer('1.1.0')] })
+  const other = generateKeyPairSync('ed25519').privateKey
+  for (const [body, key] of [[raw + ' ', privateKey], [raw, other], [raw, null]] as const) {
+    const assets = key ? item.assets : [{ name: 'latest.yml' }]
+    request.mockResolvedValueOnce(JSON.stringify([{ ...item, assets }])).mockResolvedValueOnce(body)
+    if (key) request.mockResolvedValueOnce(sign(null, Buffer.from(raw), key).toString('base64'))
+    update('check')
+    await flush()
+    expect(update()).toMatchObject({ phase: 'error', message: 'verification' })
+  }
+  expect(updater.downloadUpdate).not.toHaveBeenCalled()
+})
+
+test('a valid project signature cannot replace a configured Windows publisher', async () => {
+  const product = { ...vivian, updatePublicKey, authenticode: true }
+  const { update, updater } = desktop({ product, publisher: '', automatic: true })
+  update('check')
+  await flush()
+  expect(update()).toMatchObject({ phase: 'error', message: 'verification' })
+  expect(updater.downloadUpdate).not.toHaveBeenCalled()
+})
+
 test('AppImage beta uses beta-linux, rejects downgrades and accepts promotion to stable', async () => {
   const { update, release, request } = desktop({ platform: 'linux', current: '1.1.0-beta.2', env: { APPIMAGE: path.resolve('Vivian.AppImage') } })
   for (const version of ['1.1.0-beta.1', '1.1.0-beta.3', '1.1.0']) {
@@ -278,7 +345,7 @@ test('AppImage beta uses beta-linux, rejects downgrades and accepts promotion to
     await flush()
     expect(update().phase).toBe(version === '1.1.0-beta.1' ? 'current' : 'available')
   }
-  expect(request.mock.calls[1][0].path).toContain('/v1.1.0-beta.1/beta-linux.yml')
+  expect(request.mock.calls[2][0].path).toContain('/v1.1.0-beta.3/beta-linux.yml')
   expect(request.mock.calls.at(-1)?.[0].path).toContain('/v1.1.0/latest-linux.yml')
 })
 

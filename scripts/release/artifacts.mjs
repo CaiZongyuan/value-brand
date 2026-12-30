@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createHash, sign } from 'node:crypto'
 import { copyFileSync, createReadStream, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
-import { releaseContext } from './version.mjs'
+import { releaseContext, releaseMatrix } from './version.mjs'
+import { desktopSigningKey } from './desktop-key.mjs'
 
 // Use the YAML parser shipped with this exact version of electron-updater.
 const require = createRequire(import.meta.url)
@@ -63,16 +64,20 @@ async function verifyDesktop(dir, target, version) {
   return info
 }
 
-export async function assemble(workspace, context) {
+export async function assemble(workspace, context, selection = process.env.CLIENT_PLATFORMS, env = process.env) {
   const parts = join(workspace, 'parts')
   const dest = join(workspace, 'verified')
   rmSync(dest, { recursive: true, force: true })
   const targets = desktopTargets(context)
-  const folders = [...Object.keys(targets), 'android'].map(target => 'client-' + target)
+  const selected = releaseMatrix(selection).map(row => row.target)
+  const folders = selected.map(target => 'client-' + target)
   assert.deepEqual(readdirSync(parts).sort(), folders.sort(), 'Incomplete build matrix')
+  const signingKey = !context.test && selected.some(name => ['win32-x64', 'linux-x64'].includes(name))
+    ? desktopSigningKey(env) : undefined
   const manifests = new Map()
   const assets = new Map()
   for (const [key, target] of Object.entries(targets)) {
+    if (!selected.includes(key)) continue
     const dir = join(parts, 'client-' + key)
     const info = await verifyDesktop(dir, target, context.version)
     for (const file of target.assets) assets.set(file, join(dir, file))
@@ -81,16 +86,24 @@ export async function assemble(workspace, context) {
     if (previous) previous.files.push(...info.files)
     else manifests.set(target.metadata, info)
   }
-  const android = join(parts, 'client-android')
-  const apk = apkName(context)
-  const sidecar = apk + '.sha256'
-  checkFiles(android, [apk, sidecar])
-  assert.equal(readFileSync(join(android, sidecar), 'utf8'), await checksum(android, apk), sidecar)
-  for (const file of [apk, sidecar]) assets.set(file, join(android, file))
+  if (selected.includes('android')) {
+    const android = join(parts, 'client-android')
+    const apk = apkName(context)
+    const sidecar = apk + '.sha256'
+    checkFiles(android, [apk, sidecar])
+    assert.equal(readFileSync(join(android, sidecar), 'utf8'), await checksum(android, apk), sidecar)
+    for (const file of [apk, sidecar]) assets.set(file, join(android, file))
+  }
 
   mkdirSync(dest)
   for (const [name, path] of assets) copyFileSync(path, join(dest, name))
-  for (const [name, info] of manifests) writeFileSync(join(dest, name), yaml.dump(info, { lineWidth: -1 }))
+  for (const [name, info] of manifests) {
+    const data = Buffer.from(yaml.dump(info, { lineWidth: -1 }))
+    writeFileSync(join(dest, name), data)
+    if (signingKey && name !== targets['darwin-x64'].metadata) {
+      writeFileSync(join(dest, name + '.sig'), sign(null, data, signingKey).toString('base64') + '\n')
+    }
+  }
   const sums = []
   for (const name of readdirSync(dest).sort()) sums.push(await checksum(dest, name))
   writeFileSync(join(dest, 'SHA256SUMS'), sums.join(''))

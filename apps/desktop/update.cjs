@@ -17,9 +17,10 @@ function supported(app, current) {
 function allowedSource(raw, repository) {
   const url = URL.parse(raw)
   if (url?.protocol !== 'https:' || url.port || url.username || url.password) return false
+  if (url.hostname === 'api.github.com') return url.pathname === '/repos/' + repository + '/releases'
   if (url.hostname === 'github.com') {
     const base = '/' + repository + '/releases'
-    return url.pathname === base + '.atom' || url.pathname.startsWith(base + '/')
+    return url.pathname.startsWith(base + '/download/')
   }
   return url.hostname === 'release-assets.githubusercontent.com' || url.hostname === 'objects.githubusercontent.com'
 }
@@ -88,7 +89,7 @@ function prepareMacInstall(native) {
   })
 }
 
-function installUpdates(trusted, { repository, assetPrefix }, notify) {
+function installUpdates(trusted, { repository, assetPrefix, updatePublicKey, authenticode }, notify) {
   const { app, ipcMain } = require('electron')
   const current = app.getVersion()
   const beta = current.includes('-beta.')
@@ -108,7 +109,8 @@ function installUpdates(trusted, { repository, assetPrefix }, notify) {
     // Setting channel implicitly allows downgrades in electron-updater.
     autoUpdater.allowDowngrade = false
     const [owner, repo] = repository.split('/')
-    autoUpdater.setFeedURL({ provider: 'github', owner, repo })
+    const { ReleaseFeed } = require('./release-feed.cjs')
+    autoUpdater.setFeedURL({ provider: 'custom', updateProvider: ReleaseFeed, owner, repo, updatePublicKey })
     autoUpdater.netSession.webRequest.onBeforeRequest(({ url }, done) => done({ cancel: !allowedSource(url, repository) }))
     autoUpdater.on('download-progress', ({ percent }) => {
       if (state.phase === 'downloading' && Number.isFinite(percent)) {
@@ -154,8 +156,8 @@ function installUpdates(trusted, { repository, assetPrefix }, notify) {
     if (state.phase !== 'available' && state.message !== 'download') return
     state = { phase: 'downloading', version: state.version, notes: state.notes }
     try {
-      // NSIS skips Authenticode verification if the installed build has no publisher.
-      if (process.platform === 'win32') {
+      // Native-signed and legacy Windows installs also require the pinned publisher.
+      if (process.platform === 'win32' && (authenticode || !updatePublicKey)) {
         const { publisherName } = await updater.configOnDisk.value
         if (![publisherName].flat().some(name => typeof name === 'string' && name.trim())) {
           state = { phase: 'error', message: 'verification' }
