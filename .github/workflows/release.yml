@@ -23,6 +23,51 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  android-speech:
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event.created) &&
+      (vars.VALUE_BRAND_PRODUCT || 'vivian') == 'vivian' &&
+      contains(inputs.platforms || vars.CLIENT_PLATFORMS || 'windows,linux,android', 'android')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      NEUTTS_REF: 508ae30ef672c0c523365d1671fbbd29851ada4d
+      NDK_VERSION: 28.2.13676358
+    steps:
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: engine
+        with:
+          key: android-neutts-${{ env.NEUTTS_REF }}-${{ env.NDK_VERSION }}-arm64-v1
+          path: engine/runtime/dist/android
+      - if: steps.engine.outputs.cache-hit != 'true'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: neuphonic/neutts
+          ref: ${{ env.NEUTTS_REF }}
+          path: engine
+          submodules: true
+          persist-credentials: false
+      - if: steps.engine.outputs.cache-hit != 'true'
+        env:
+          NEUTTS_TELEMETRY_DEFAULT: '-1'
+          NEUTTS_TELEMETRY_URL: ''
+        run: |
+          export ANDROID_NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          if [ ! -d "$ANDROID_NDK" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"; fi
+          bash engine/runtime/scripts/build_android.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-neutts
+          path: |
+            engine/runtime/dist/android/include/
+            engine/runtime/dist/android/libs/arm64-v8a/libneutts.so
+            engine/runtime/dist/android/neutts-data/
+            engine/runtime/dist/android/LICENSE
+            engine/runtime/dist/android/THIRD_PARTY_NOTICES.md
+            engine/runtime/dist/android/licenses/
+          if-no-files-found: error
+          retention-days: 2
+
   test:
     if: github.event_name == 'workflow_dispatch' || github.event.created
     runs-on: ubuntu-24.04
