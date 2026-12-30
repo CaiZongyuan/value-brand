@@ -1,6 +1,9 @@
 import { randomBytes } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { enroll, membershipPolicy } from '../../membership/store.ts'
+import { createAccounts } from '../../model-gateway/accounts.ts'
+import { meter } from '../../model-gateway/meter.ts'
 import { openNewApi } from '../index.ts'
 
 const subject = { kind: 'user' as const, id: 'alice' }
@@ -21,6 +24,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   db.close()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
 })
@@ -36,9 +40,10 @@ function remote(prefix = '') {
     const path = new URL(url).pathname.slice(prefix.length)
     const body = JSON.parse(String(options.body ?? '{}'))
     const auth = new Headers(options.headers).get('authorization')
-    const expected = path === '/api/user/login' ? null : path.startsWith('/api/token/') ? 'Bearer private-session' : 'Bearer admin-secret'
+    const expected = ['/api/user/login', '/api/status'].includes(path) ? null : path.startsWith('/api/token/') ? 'Bearer private-session' : 'Bearer admin-secret'
     if (auth !== expected || options.redirect !== 'error') throw new Error('unexpected authentication')
     switch (options.method + ' ' + path) {
+      case 'GET /api/status': return success({ quota_per_unit: 500000 })
       case 'GET /api/user/search': return success({ total: state.users })
       case 'POST /api/user/':
         state.users++
@@ -56,12 +61,15 @@ function remote(prefix = '') {
         state.tokens++
         token = { ...body, id: 77, user_id: user.id, status: 1 }
         break
+      case 'PUT /api/token/':
+        token = { ...token, ...body }
+        break
       case 'POST /api/token/77/key': return success({ key })
       case 'DELETE /api/token/77': token = undefined; break
       case 'POST /api/user/manage':
         if (state.fault === 'busy') return new Response('sensitive', { status: 429 })
         state.grants++
-        user.quota += body.value
+        user.quota += body.mode === 'subtract' ? -body.value : body.value
         break
       default: throw new Error('unexpected route')
     }
@@ -71,6 +79,130 @@ function remote(prefix = '') {
   vi.stubGlobal('fetch', network)
   return { state, network }
 }
+
+function membership() {
+  vi.stubEnv('MODEL_ID', 'm')
+  vi.stubEnv('MODEL_PROVIDER', 'openai')
+  vi.stubEnv('MODEL_CATALOG', JSON.stringify([
+    { id: 'm', cost: { input: 1, output: 2, cacheWrite: 4, quotaPerUnit: 500000 } },
+    { id: 'flat', cost: { input: 0, output: 0, requestUsd: 0.001, quotaPerUnit: 500000 } }, { id: 'missing' },
+  ]))
+  const member = { ...subject, role: 'user' as const, email: 'member@example.test', name: 'Member' }
+  const accounts = createAccounts({ db, users: () => [member], community: false, notify() {} }, undefined, openNewApi)
+  enroll(db, subject.id)
+  const policy = membershipPolicy(db, ['m', 'flat', 'missing'])
+  policy.plans[0].dailyTokens = 100
+  Object.assign(policy.plans[1], { dailyTokens: null, dailyBudgetMicros: 5000, allowedModels: ['m', 'flat'] })
+  db.prepare('INSERT OR REPLACE INTO membership_policy VALUES (1,?)').run(JSON.stringify(policy))
+  function upgrade() {
+    db.prepare("UPDATE membership_users SET level='vip',expiresAt=? WHERE userId=?").run(Date.now() + 1000, subject.id)
+  }
+  const usage = meter(db, accounts, 'daily', member)
+  async function attempt(turn: string, id = 'm') {
+    const model = accounts.catalog().models.find(item => item.id === id)!
+    const reserved = usage.reserve(id, turn, 10, 25, 1)
+    try {
+      await accounts.credentials(member, model, reserved.funding)
+      return reserved
+    } catch (error) {
+      usage.reject(reserved.id)
+      throw error
+    }
+  }
+  return { attempt, usage, upgrade, accounts }
+}
+
+it('funds just the remaining allowance once, respects manual balances and resynchronizes on upgrade and expiry', async () => {
+  const now = Date.parse('2026-12-30T15:00:00Z')
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+  const { state, network } = remote()
+  const { attempt, usage, upgrade } = membership()
+  expect(network).not.toHaveBeenCalled()
+  const first = attempt('first')
+  await expect(attempt('concurrent')).rejects.toMatchObject({ code: 'rate_limited' })
+  usage.settle((await first).id, { input: 10, output: 5, totalTokens: 15, cacheRead: 0, cacheWrite: 0 })
+  expect(state).toMatchObject({ users: 1, tokens: 1, grants: 1, user: { quota: 200 } })
+  state.user.quota -= 10
+  const reopened = membership()
+  reopened.usage.reject((await reopened.attempt('retry')).id)
+  expect(state.grants).toBe(1)
+  upgrade()
+  reopened.usage.reject((await reopened.attempt('vip', 'flat')).id)
+  expect(state.user.quota).toBe(2490)
+  expect(state.grants).toBe(2)
+  const gateway = openNewApi(db)
+  await gateway.configure(subject, { ...policy, allowedModels: ['m', 'flat'], quotaDelta: 100 })
+  clock.mockReturnValue(now + 1000)
+  await expect(attempt('expired', 'flat')).rejects.toMatchObject({ code: 'model_not_allowed' })
+  usage.reject((await attempt('free')).id)
+  expect(state.user.quota).toBe(2590)
+  await expect(gateway.credentials(subject, 'flat')).rejects.toMatchObject({ status: 403 })
+  clock.mockReturnValue(now + 3600_000)
+  state.user.quota = 180
+  usage.reject((await attempt('next-day')).id)
+  expect(state.user.quota).toBe(200)
+  expect(state).toMatchObject({ users: 1, tokens: 1, grants: 4 })
+})
+
+it.each(['/api/user/', '/api/token/', 'busy'])('retries an interrupted member setup at %s after restart', async fault => {
+  const { state } = remote()
+  state.fault = fault
+  const first = membership()
+  await expect(first.attempt('setup')).rejects.toThrow(/网关|开通/)
+  expect(first.accounts.dailyTotals(subject.id).reservedTokens).toBe(0)
+  state.fault = ''
+  const next = membership()
+  next.usage.reject((await next.attempt('setup')).id)
+  expect(state).toMatchObject({ users: 1, tokens: 1, grants: 1, user: { quota: 200 } })
+  expect(db.prepare('SELECT count(*) AS n FROM new_api_operations').get()?.n).toBe(1)
+})
+
+it('blocks an unconfirmed automatic credit even after upgrading, and still permits revocation', async () => {
+  const { state } = remote()
+  state.fault = '/api/user/manage'
+  const { attempt, upgrade } = membership()
+  await expect(attempt('first')).rejects.toThrow(/待核对/)
+  state.fault = ''
+  upgrade()
+  await expect(membership().attempt('later')).rejects.toThrow(/待核对/)
+  await openNewApi(db).configure(subject, { ...policy, operationId: 'stop', enabled: false, quotaDelta: 0 })
+  expect(state.grants).toBe(1)
+  expect(db.prepare('SELECT token_id FROM new_api_accounts').get()?.token_id).toBeNull()
+})
+
+it('denies unpriced models and a tier change during provisioning before issuing credit', async () => {
+  const { state, network } = remote()
+  const { accounts, attempt, upgrade, usage } = membership()
+  upgrade()
+  const managed = membershipPolicy(db, [])
+  managed.plans[1].allowedModels.push('missing')
+  db.prepare('UPDATE membership_policy SET policy=?').run(JSON.stringify(managed))
+  await expect(attempt('no-cost', 'missing')).rejects.toThrow(/价格|计价/)
+  expect(network).not.toHaveBeenCalled()
+  const hold = usage.reserve('m', 'vip', 10, 20, 1)
+  const pending = accounts.credentials(subject, accounts.catalog().models[0], hold.funding)
+  db.prepare('UPDATE membership_users SET expiresAt=0').run()
+  await expect(pending).rejects.toThrow(/变更/)
+  usage.reject(hold.id)
+  expect(state.grants).toBe(0)
+})
+
+it('fetches the quota unit before metering static prices and rejects unavailable gateway permissions', async () => {
+  const { state } = remote()
+  const { accounts, attempt, usage } = membership()
+  const model = accounts.catalog().models[0]
+  model.cost = { input: 0.15, output: 0.6 }
+  await accounts.preparePricing(subject, 'm')
+  expect(model.cost.quotaPerUnit).toBe(500000)
+  const allowed = await attempt('first')
+  expect(state.user.quota).toBe(30)
+  usage.settle(allowed.id, { input: 20, output: 10, totalTokens: 30, cacheRead: 0, cacheWrite: 0 })
+  expect(accounts.dailyTotals(subject.id).usedMicros).toBe(10)
+  state.fault = 'read'
+  await expect(attempt('next')).rejects.toThrow(/管理权限/)
+  expect(accounts.dailyTotals(subject.id).reservedMicros).toBe(0)
+  expect(state.grants).toBe(1)
+})
 
 it.each(['direct', 'mock', undefined])('keeps %s independent of gateway setup', async mode => {
   const { network } = remote()

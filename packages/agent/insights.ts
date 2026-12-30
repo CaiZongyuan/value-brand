@@ -4,7 +4,7 @@ import type { Message } from '../contracts/index.ts'
 import { type App, type Run, type Services, UserError } from '../contracts/server.ts'
 import { describeFile } from '../files/media.ts'
 import type { RunUsage } from './index.ts'
-import { type Accounts, billingSubject, denied, ModelError } from '../model-gateway/accounts.ts'
+import { type Accounts, billingSubject, denied, type MemberFunding, ModelError } from '../model-gateway/accounts.ts'
 import { meter } from '../model-gateway/meter.ts'
 import { digest, interruptible, personalRun } from './context.ts'
 import { measureContext, promptSources, responseSummary, type ToolMeasurements } from './measurements.ts'
@@ -78,8 +78,11 @@ export function createInsights(services: Pick<Services, 'db'> & { dir?: string }
       accounts.check(subject, model.id)
       return model
     }
-    function credentials() {
-      return accounts.credentials(subject, check())
+    function credentials(funding?: MemberFunding) {
+      return accounts.credentials(subject, check(), funding)
+    }
+    function preparePricing() {
+      return accounts.preparePricing(subject, progress.model)
     }
     function attempt(transcript: TranscriptContext, outputLimit: number) {
       const selected = check()
@@ -180,8 +183,8 @@ export function createInsights(services: Pick<Services, 'db'> & { dir?: string }
       return { providerEvent, stream }
     }
     const attachments = new Map<string, Promise<string>>()
-    function attachmentRoute(signal: AbortSignal) {
-      if (catalog.mode === 'new-api') return { mode: catalog.mode, credentials: () => interruptible(credentials(), signal) }
+    function attachmentRoute(signal: AbortSignal, funding: () => MemberFunding | undefined) {
+      if (catalog.mode === 'new-api') return { mode: catalog.mode, credentials: () => interruptible(credentials(funding()), signal) }
       if (catalog.mode === 'direct' && catalog.apiKey) return { mode: catalog.mode, apiKey: catalog.apiKey }
       throw new UserError('当前模型接入方式暂不支持图片或 PDF 识读，请提供文字版。', 403)
     }
@@ -191,14 +194,17 @@ export function createInsights(services: Pick<Services, 'db'> & { dir?: string }
         if (!personalRun(run)) throw denied()
         return check()
       }
+      if (catalog.mode === 'new-api') await preparePricing()
       const selected = authorize()
       let result = attachments.get(id)
       if (!result) {
-        const route = attachmentRoute(access.signal)
+        let funding: MemberFunding | undefined
+        const route = attachmentRoute(access.signal, () => funding)
         result = describeFile(mime, data, { signal: access.signal, check: authorize }, selected, route, () => {
           // Encoded size cannot bound page count or visual tokens. Hold the configured input window.
           const attempt = usage.reserve(selected.id, 'attachment:' + digest(id), selected.contextWindow,
             Math.min(selected.maxTokens, 2500), 1)
+          funding = attempt.funding
           return {
             maxTokens: attempt.maxTokens,
             reject: () => usage.reject(attempt.id),
@@ -271,7 +277,7 @@ export function createInsights(services: Pick<Services, 'db'> & { dir?: string }
       progress.runtime = 'handoff'
       save()
     }
-    return { check, attempt, credentials, beginRound, reject: usage.reject, readAttachment, tool, finish, handoff, reconcile,
+    return { check, attempt, preparePricing, credentials, beginRound, reject: usage.reject, readAttachment, tool, finish, handoff, reconcile,
       catalog, reasoning: progress.reasoning }
   }
 }

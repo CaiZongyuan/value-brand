@@ -2,14 +2,24 @@ import { z } from 'zod'
 import type { AgentSettings, AccountPolicy, AccountReport, ModelAccount } from '../contracts/agent.ts'
 import type { GatewaySubject, ModelGateway, OpenGateway } from '../contracts/gateway.ts'
 import type { User } from '../contracts/index.ts'
+import type { DailyUsage, Plan } from '../contracts/membership.ts'
 import { type App, type Run, type Services, UserError } from '../contracts/server.ts'
+import { activePlan, dayStart, initMembership } from '../membership/store.ts'
 import { endpoint, loadCatalog, publicModel, reasoning, type Catalog, type CatalogModel } from './catalog.ts'
 
 type Credentials = Awaited<ReturnType<ModelGateway['credentials']>>
+export type MemberFunding = {
+  day: number
+  targetMicros: number
+  spentMicros: number
+  unit: number
+  allowedModels: string[]
+  authorize(): void
+}
 declare module '../contracts/gateway.ts' {
   interface ModelGateway {
-    // One round trip. Return null only for a known shortfall, throw when the balance is unavailable.
-    prepareCall?(subject: GatewaySubject, model: string, minQuota: number): Promise<Credentials | null>
+    // Return null only for a known shortfall, throw when the balance is unavailable.
+    prepareCall?(subject: GatewaySubject, model: string, minQuota: number, funding?: MemberFunding): Promise<Credentials | null>
   }
 }
 
@@ -37,8 +47,8 @@ export function denied() {
   return new ModelError('model_not_allowed', '当前账号无权使用该模型或思考强度。', 403)
 }
 
-export function period() {
-  return new Date().toISOString().slice(0, 7)
+export function period(at = Date.now()) {
+  return new Date(at).toISOString().slice(0, 7)
 }
 
 export function billingSubject(run: Run, db: Services['db']): GatewaySubject {
@@ -62,6 +72,7 @@ function userSubject({ id, name, role }: User): Subject {
 
 export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify' | 'community'>, app?: App, openGateway?: OpenGateway) {
   const { db } = services
+  initMembership(db)
   db.exec(`
     CREATE TABLE IF NOT EXISTS agent_preferences(userId TEXT PRIMARY KEY, model TEXT NOT NULL, reasoning TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS agent_policies(subject TEXT PRIMARY KEY, policy TEXT NOT NULL);
@@ -76,6 +87,7 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
       inputTokens INTEGER, outputTokens INTEGER, totalTokens INTEGER
     );
     CREATE INDEX IF NOT EXISTS agent_by_month ON agent_model_calls(subject,period);
+    CREATE INDEX IF NOT EXISTS agent_by_start ON agent_model_calls(subject,startedAt);
     CREATE INDEX IF NOT EXISTS agent_by_run ON agent_model_calls(runId);
     CREATE INDEX IF NOT EXISTS agent_active_by_subject ON agent_model_calls(subject) WHERE state='reserved';
     UPDATE agent_model_calls SET state='unknown' WHERE state='reserved';
@@ -119,30 +131,51 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
     }
   }
 
-  function policy(subject: GatewaySubject & { role?: User['role'] }): Policy {
+  function policy(subject: GatewaySubject & { role?: User['role'] }, at = Date.now(), editing = false): Policy & { plan?: Plan } {
     const { models } = catalog()
+    const role = subject.kind === 'user'
+      ? subject.role ?? services.users().find(user => user.id === subject.id)?.role ?? 'user'
+      : undefined
     const row = db.prepare('SELECT policy FROM agent_policies WHERE subject=?').get(subject.id)
+    let current: Policy
     if (!row) {
-      const allowed = subject.role === 'admin' ? models : models.slice(0, 1)
-      return { enabled: true, allowedModels: allowed.map(m => m.id), monthlyTokens: null, monthlyBudgetMicros: null, version: 0 }
+      const allowed = role === 'admin' ? models : models.slice(0, 1)
+      current = { enabled: true, allowedModels: allowed.map(m => m.id), monthlyTokens: null, monthlyBudgetMicros: null, version: 0 }
+    } else {
+      current = JSON.parse(String(row.policy))
+      current.monthlyBudgetMicros ??= null
     }
-    const current: Policy = JSON.parse(String(row.policy))
-    current.monthlyBudgetMicros ??= null
+    // Keep the saved ceiling editable even while the current tier temporarily hides some models.
+    const plan = role === 'user' && !(editing && row) ? activePlan(db, subject.id, [...byId.keys()], at) : undefined
+    if (plan) {
+      // Explicit grants, including an empty list, remain an upper bound across tier changes.
+      const ceiling = row && new Set(current.allowedModels)
+      const allowedModels = plan.allowedModels.filter(id => byId.has(id) && (!ceiling || ceiling.has(id)))
+      return { ...current, allowedModels, plan }
+    }
     current.allowedModels = current.allowedModels.filter(id => byId.has(id))
     return current
   }
 
-  function check(subject: GatewaySubject & { role?: User['role'] }, model: string) {
-    const current = policy(subject)
+  function check(subject: GatewaySubject & { role?: User['role'] }, model: string, at = Date.now()) {
+    const current = policy(subject, at)
     if (!current.enabled || !current.allowedModels.includes(model)) throw denied()
     if (db.prepare('SELECT 1 FROM agent_policy_changes WHERE subject=? AND result IS NULL').get(subject.id)) {
       throw new ModelError('account_not_ready', '模型账号变更待核对，请联系管理员。', 503)
     }
+    if (current.plan) {
+      const { dailyTokens, dailyBudgetMicros } = current.plan
+      const limit = dailyTokens ?? dailyBudgetMicros
+      if (limit == null || (dailyTokens != null && dailyBudgetMicros != null) || !Number.isSafeInteger(limit) || limit < 0) {
+        throw new ModelError('account_not_ready', '会员每日额度配置有误，请联系管理员。', 503)
+      }
+      if (limit === 0) throw new ModelError('quota_exhausted', '当前会员等级的每日模型额度为零，请联系管理员。', 429)
+    }
     return current
   }
 
-  function selection(subject: GatewaySubject & { role?: User['role'] }) {
-    const current = policy(subject)
+  function selection(subject: GatewaySubject & { role?: User['role'] }, at = Date.now()) {
+    const current = policy(subject, at)
     const models = current.allowedModels.map(id => byId.get(id)!)
     const saved = subject.kind === 'user' ? db.prepare('SELECT model,reasoning FROM agent_preferences WHERE userId=?')
       .get(subject.id) : undefined
@@ -152,17 +185,38 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
     return { model, reasoning, models, current }
   }
 
-  function totals(id: string, month: string) {
+  function totals(id: string, window: string | number) {
+    const monthly = typeof window === 'string'
+    const filter = monthly ? 'period=?' : 'startedAt>=? AND startedAt<?'
+    const bounds = monthly ? [window] : [window, window + 86400_000]
     return db.prepare(`SELECT coalesce(sum(totalTokens),0) AS usedTokens, coalesce(sum(reserved),0) AS reservedTokens,
         coalesce(sum(costMicros),0) AS usedMicros, coalesce(sum(reservedMicros),0) AS reservedMicros,
-        count(*) FILTER (WHERE state='settled' AND costMicros IS NULL) AS unpricedCalls
-        FROM agent_model_calls WHERE subject=? AND period=?`).get(id, month) as {
+        count(*) FILTER (WHERE state='settled' AND costMicros IS NULL
+          OR (?=1 AND state IN ('reserved','unknown') AND pricing IS NULL)) AS unpricedCalls
+        FROM agent_model_calls WHERE subject=? AND ${filter}`).get(Number(!monthly), id, ...bounds) as {
       usedTokens: number; reservedTokens: number; usedMicros: number; reservedMicros: number; unpricedCalls: number
     }
   }
 
+  function dailyTotals(userId: string, at = Date.now()): DailyUsage {
+    const start = dayStart(at)
+    const { usedTokens, reservedTokens, usedMicros, reservedMicros } = totals(userId, start)
+    return { usedTokens, reservedTokens, usedMicros, reservedMicros, resetsAt: start + 86400_000 }
+  }
+
   async function quotaPerUnit() {
     return adapter?.quotaPerUnit?.().catch(() => null) ?? null
+  }
+
+  async function preparePricing(subject: GatewaySubject & { role?: User['role'] }, model: string) {
+    // Discovered rates include the gateway unit. Static catalogs may only specify USD prices.
+    const cost = byId.get(model)?.cost
+    if (catalog().mode !== 'new-api' || !cost || cost.quotaPerUnit || !check(subject, model).plan) return
+    const unit = await quotaPerUnit()
+    if (!unit || !Number.isSafeInteger(unit) || unit < 0) {
+      throw new ModelError('account_not_ready', '无法取得网关额度换算单位，请管理员同步 New API 定价。', 503)
+    }
+    cost.quotaPerUnit = unit
   }
 
   async function balance({ kind, id }: GatewaySubject) {
@@ -175,23 +229,35 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
     }
   }
 
-  async function credentials({ kind, id }: GatewaySubject, model: CatalogModel) {
+  async function credentials({ kind, id }: GatewaySubject, model: CatalogModel, funding?: MemberFunding) {
     if (!adapter) throw unavailable()
     const minimum = model.minQuota ?? 1
     let result: Credentials | null
     try {
       if (adapter.prepareCall) {
-        result = await adapter.prepareCall({ kind, id }, model.id, minimum)
+        result = funding ? await adapter.prepareCall({ kind, id }, model.id, minimum, funding)
+          : await adapter.prepareCall({ kind, id }, model.id, minimum)
       } else {
         const remaining = await balance({ kind, id })
         if (remaining === null) throw unavailable()
         result = remaining < minimum ? null : await adapter.credentials({ kind, id }, model.id)
       }
       if (result !== null) {
+        funding?.authorize()
         if (!result.apiKey.trim() || !result.baseUrl.trim()) throw unavailable()
         return { apiKey: result.apiKey, baseUrl: endpoint(model.api === 'anthropic-messages', result.baseUrl) }
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof ModelError) throw error
+      if (funding) {
+        if (error instanceof UserError && error.status === 409) {
+          throw new ModelError('account_not_ready', '会员网关配置回执待核对，请联系管理员。', 409)
+        }
+        if (error instanceof UserError && error.status === 429) {
+          throw new ModelError('rate_limited', '会员网关配置繁忙，请稍后重试。', 429)
+        }
+        throw new ModelError('gateway_unavailable', '会员模型开通失败，请管理员检查 New API 连接、账号管理权限与定价。', 503)
+      }
       throw unavailable()
     }
     throw new ModelError('quota_exhausted', '模型网关余额低于本次调用所需的最低额度，请联系管理员。', 429)
@@ -200,18 +266,23 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
   async function settings(user: User): Promise<AgentSettings> {
     const subject = userSubject(user)
     const remainingQuota = await balance(subject)
-    const { model, reasoning, models, current } = selection(subject)
-    const month = period()
+    const at = Date.now()
+    const { model, reasoning, models, current } = selection(subject, at)
+    const month = period(at)
+    const { plan } = current
+    const daily = plan && { dailyTokens: plan.dailyTokens, dailyBudgetMicros: plan.dailyBudgetMicros, ...dailyTotals(user.id, at) }
     return {
       mode: catalog().mode, model: model?.id ?? '', reasoning, models: models.map(publicModel),
-      enabled: current.enabled && !!model, monthlyTokens: current.monthlyTokens,
+      enabled: current.enabled && !!model && daily?.dailyTokens !== 0 && daily?.dailyBudgetMicros !== 0,
+      daily, monthlyTokens: current.monthlyTokens,
       monthlyBudgetMicros: current.monthlyBudgetMicros, ...totals(user.id, month), remainingQuota, period: month,
     }
   }
 
   async function account(subject: Subject, month: string): Promise<ModelAccount> {
     const remainingQuota = await balance(subject)
-    return { ...subject, ...policy(subject), ...totals(subject.id, month), remainingQuota }
+    const { plan, ...current } = policy(subject, Date.now(), true)
+    return { ...subject, ...current, ...totals(subject.id, month), remainingQuota }
   }
 
   const configuring = new Map<string, Promise<ModelAccount>>()
@@ -315,7 +386,7 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
     if (!subject) throw new UserError('模型账号不存在。', 404)
     return c.json(await configure(actor, subject, parsed.data))
   })
-  return { catalog, selection, check, totals, credentials, admin, replaceGatewayCatalog, quotaPerUnit }
+  return { catalog, selection, check, totals, dailyTotals, credentials, admin, replaceGatewayCatalog, quotaPerUnit, preparePricing }
 }
 
 export type Accounts = ReturnType<typeof createAccounts>

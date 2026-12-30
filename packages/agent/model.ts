@@ -68,6 +68,7 @@ export function createModel(input: string, run: Insight, authorize: () => void, 
       let status: number | undefined
       return lazyStream(model, async () => {
         try {
+          if (run.catalog.mode === 'new-api') await run.preparePricing()
           authorize()
           options?.signal?.throwIfAborted()
           const outputLimit = Math.min(model.maxTokens, run.reasoning === 'off' ? 2048 : 20480)
@@ -76,7 +77,7 @@ export function createModel(input: string, run: Insight, authorize: () => void, 
           let apiKey = options?.apiKey
           if (run.catalog.mode === 'new-api') {
             // Pi resolves provider auth before streamSimple. Reading quota there races the previous settlement.
-            const pending = run.credentials()
+            const pending = run.credentials(attempt.funding)
             const credentials = await (options?.signal ? interruptible(pending, options.signal) : pending)
             authorize()
             options?.signal?.throwIfAborted()

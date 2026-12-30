@@ -1,3 +1,5 @@
+import type { DailyUsage, Plan } from './membership.ts'
+
 export const reasoningLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 export type Reasoning = (typeof reasoningLevels)[number]
 export type ModelOption = { id: string; label: string; contextWindow: number; levels: Reasoning[] }
@@ -19,6 +21,7 @@ export type MonthlyUsage = {
   reservedTokens?: number
 }
 export type AgentSettings = AgentPreferences & MonthlyUsage & {
+  daily?: DailyUsage & Pick<Plan, 'dailyTokens' | 'dailyBudgetMicros'>
   models: ModelOption[]
   mode: GatewayMode
   enabled: boolean
