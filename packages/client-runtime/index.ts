@@ -11,7 +11,7 @@ export type ServerInfo = {
   development: boolean
   realtime: string | null
   model: string | null
-  capabilities?: { neuTts?: boolean; localOnly?: boolean }
+  capabilities?: { neuTts?: boolean; localOnly?: boolean; membership?: boolean }
 }
 export type Session = { server: string; serverId: string; user: User; token: string }
 export type Connection = 'online' | 'connecting' | 'offline' | 'sync'
