@@ -86,7 +86,7 @@ export async function createApplication(dir: string, startWorkers = true) {
       version: 1,
       serverVersion: webIdentity.version,
       protocolVersion: 1,
-      capabilities: { polls: community, memberInvitations: true, media: true, ...(voices && { neuTts: true }) },
+      capabilities: { polls: community, memberInvitations: true, media: true, localOnly: true, ...(voices && { neuTts: true }) },
       community,
       development: process.env.NODE_ENV === 'development',
       realtime: process.env.REALTIME_URL || null,

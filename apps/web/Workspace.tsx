@@ -455,7 +455,8 @@ export function Workspace({
     <VoicePreferences key={clientKey} storageKey={'vb-voice:' + clientKey} service={info.capabilities?.neuTts ? client.request : undefined}>
     <CompanionProvider storageKey={'vb-companion:' + clientKey}>
       <AgentControlsProvider view={view} storageKey={'vb-controls:' + clientKey}>
-        <DeviceProvider key={clientKey} storageKey={clientKey} view={view} signal={deviceSignal}>
+        <DeviceProvider key={clientKey} storageKey={clientKey} view={view} signal={deviceSignal}
+          supportsLocalOnly={info.capabilities?.localOnly === true}>
           <div className={'vb-app' + (compact ? ' compact' : '')}>
             <a
               href="#main"

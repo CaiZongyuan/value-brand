@@ -77,6 +77,7 @@ type Context = {
   storageKey: string
   state: HostState
   enabled: boolean
+  supportsLocalOnly: boolean
   acceptRemote: boolean
   name: string
   update: (enabled: boolean, name: string, acceptRemote?: boolean) => void
@@ -90,16 +91,20 @@ export function DeviceProvider({
   view,
   storageKey,
   signal,
+  supportsLocalOnly,
   children,
 }: {
   view: ViewProps
   storageKey: string
   signal: number
+  supportsLocalOnly: boolean
   children: ReactNode
 }) {
   const key = 'vb-device:' + storageKey
   const [enabled, setEnabled] = useState(() => {
     const saved = localStorage.getItem(key)
+    // Older instances accept only explicit registration, which also enables delegation.
+    if (!supportsLocalOnly) return saved === 'on'
     if (saved !== null) return saved !== 'off'
     return platform === 'desktop' || !!(navigator.locks && globalThis.indexedDB && globalThis.Worker && crypto.subtle)
   })
@@ -133,7 +138,7 @@ export function DeviceProvider({
   useEffect(() => {
     if (signal) host.current?.wake()
   }, [signal])
-  function update(next: boolean, value: string, remote = acceptRemote) {
+  function update(next: boolean, value: string, remote = !supportsLocalOnly || acceptRemote) {
     const clean = value.trim() || platformName(platform)
     localStorage.setItem(key, next ? remote ? 'on' : 'local' : 'off')
     localStorage.setItem(key + ':name', clean)
@@ -163,6 +168,7 @@ export function DeviceProvider({
         storageKey,
         state,
         enabled,
+        supportsLocalOnly,
         acceptRemote,
         name,
         update,
@@ -316,7 +322,7 @@ export function DeviceSettings() {
         <Modal title={label} onClose={() => setOpen(false)}>
           <div className="vb-device-panel">
             <ToggleHost device={device} />
-            {device.enabled && <label className="vb-device-toggle">
+            {device.enabled && device.supportsLocalOnly && <label className="vb-device-toggle">
               <span>{t('接收我的其他设备委派', 'Accept tasks from my other devices')}</span>
               <Switch checked={device.acceptRemote} disabled={!!device.state.job}
                 onCheckedChange={checked => device.update(true, device.name, checked)}><SwitchThumb /></Switch>

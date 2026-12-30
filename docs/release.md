@@ -93,6 +93,8 @@ gh run download RUN_ID --name Vivian-TEST-v0.4.0-beta.2 --dir deliverables/Vivia
 
 首个免费签名版本为 `v0.5.0-beta`，Android 版本码 500000。无序号的 `-beta` 占用该版本的第 0 个预发布位置。下一次同版本发布从 `-beta.1` 开始，随后可升级到更高序号或正式版。
 
+Vivian 的发布和演练工作流从固定提交构建 Speech Runtime 的 WASM，核对 TinyASR 中英文模型、识别 Worker 与 VAD 资源摘要，并携带对应许可证及 TinyASR 源码。安装包按登录实例公布的能力启用 NeuTTS 与本机专用执行。预置音色与用户录音由实例独立保管。[Speech Runtime](https://github.com/CaiZongyuan/speech-runtime/tree/7e5a5a0a9c91573349088c24c956029508fe37d6) · [TinyASR](https://github.com/dkaraush/tinyasr/tree/8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0)
+
 1. 更新根版本，运行 `node scripts/release/version.mjs` 查看对应标签、通道和 Android 版本码。提交后演练该提交。确认发布仓库允许工作流写入 Releases，客户端可匿名读取发行源。
 2. 在该提交上创建并推送同名版本标签。`0.3.0-beta.1` 对应 `v0.3.0-beta.1`，生成 GitHub 预发布与 `beta` 清单。`0.3.0` 对应 `v0.3.0`，生成最新正式发布与 `latest` 清单。手动选中标签依然只产出测试包。
 3. 标签工作流先检查来源与版本，执行发版测试、类型检查、Vitest、Hono 冒烟测试，构建 Web 和 Worker。构建矩阵检查应用包版本、架构、更新器依赖和平台签名，Windows 另从 ASAR 运行 SQLite Worker，Android 执行 JVM 测试。

@@ -56,7 +56,7 @@ afterEach(() => {
   touch = false
 })
 
-function open(room: Conversation, voiceSettings = false) {
+function open(room: Conversation, voiceSettings = false, supportsLocalOnly = true) {
   const drafts: Draft[] = []
   const receipt = vi.fn(async () => {})
   const files = vi.fn(async (file: File) => ({ id: 'owned', name: file.name, size: file.size, mime: file.type }))
@@ -84,7 +84,7 @@ function open(room: Conversation, voiceSettings = false) {
     const storageKey = [props.server, instanceId, view.user.id].join(':')
     return (
       <AgentControlsProvider view={current} storageKey={storageKey}>
-        <DeviceProvider key={storageKey} view={current} storageKey={storageKey} signal={0}>
+        <DeviceProvider key={storageKey} view={current} storageKey={storageKey} signal={0} supportsLocalOnly={supportsLocalOnly}>
           <CompanionProvider storageKey={storageKey + ':companion'}>
             {me ? <AgentControlsSettings /> : voiceSettings ? <VoicePreferences key={storageKey} storageKey={storageKey + ':voice'}>
               <AutoReadButton />
@@ -230,6 +230,16 @@ test('代理可从加号菜单联系顾问，关闭社群后只保留通用操�
   const start = await select('发起群聊')
   expect(start.ok, start.error?.message).toBe(true)
   expect(openGroup).toHaveBeenCalledOnce()
+})
+
+test('旧实例拒绝本机专用注册时保留正常发送，不能扩大委派权限', async () => {
+  const main = await f.create({ kind: 'main' })
+  localStorage.setItem('vb-device:local:instance:alice', 'local')
+  const { user, drafts } = open(main, false, false)
+  expect(button('执行位置').textContent).toBe('服务器')
+  await user.type(field(), '兼容消息{Enter}')
+  await waitFor(() => expect(drafts).toHaveLength(1))
+  expect(drafts[0].execution).toBeUndefined()
 })
 
 test('可用的客户端自动注册，手动切换到服务器仅影响当前对话', async () => {
