@@ -95,7 +95,9 @@ export function MembershipAdminPlans({ report, apply }: { report: MembershipAdmi
   if (!levels.every(level => items.some(item => item.level === level))) {
     return <p role="alert" className="vb-error">{t('套餐数据不完整，请刷新会员信息。', 'Plan data is incomplete. Refresh memberships.')}</p>
   }
-  const plans = items.map(item => toPlan(item, models))
+  const gateway = report.mode === 'new-api'
+  const eligible = gateway ? models.filter(model => model.priced) : models
+  const plans = items.map(item => toPlan(item, eligible))
   const missing = plans.filter(plan => !plan.allowedModels.length).map(plan => levelName(plan.level))
   const invalid = missing.length > 0 || plans.some(plan => !Number.isSafeInteger(plan.dailyTokens ?? plan.dailyBudgetMicros) ||
     (plan.priceMicros !== null && !Number.isSafeInteger(plan.priceMicros)))
@@ -125,7 +127,8 @@ export function MembershipAdminPlans({ report, apply }: { report: MembershipAdmi
       </section>)}
     </div>
     <p className="vb-muted">{t('每日额度设为 0 将暂停新调用。', 'Set the daily limit to 0 to pause new calls.')}
-      {hasUnpriced && t(' 金额模式只使用已计价模型。', ' USD limits only include priced models.')}</p>
+      {hasUnpriced && (gateway ? t(' 请在模型账户同步 New API 价格后再勾选未计价模型。', ' Sync New API prices to include unpriced models.')
+        : t(' 金额模式只使用已计价模型。', ' USD limits only include priced models.'))}</p>
     <div className="ma-models">
       {models.length > 6 && <Input type="search" value={query} onValueChange={setQuery}
         aria-label={t('筛选模型', 'Filter models')} placeholder={t('搜索模型名称或 ID', 'Search by model or ID')} />}
@@ -142,7 +145,7 @@ export function MembershipAdminPlans({ report, apply }: { report: MembershipAdmi
                 {!model.priced && <p>{t('未计价', 'Unpriced')}</p>}
               </th>
               {items.map(item => {
-                const disabled = item.unit === 'usd' && !model.priced
+                const disabled = (gateway || item.unit === 'usd') && !model.priced
                 const name = model.id === model.label ? model.id : model.label + ' · ' + model.id
                 return <td key={item.level}>
                   <label>

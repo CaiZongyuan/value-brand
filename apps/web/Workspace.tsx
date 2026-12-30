@@ -15,6 +15,7 @@ import {
   Plus,
   Search,
   Settings2,
+  Sparkles,
   SquarePen,
   UserRound,
   UsersRound,
@@ -60,11 +61,13 @@ const Collaborate = lazy(async () => ({
   default: (await import('../../packages/directory/Collaborate')).Collaborate,
 }))
 const CommunityView = lazy(() => import('../../modules/community/view'))
+const Membership = lazy(() => import('./Membership'))
+const MembershipAdmin = lazy(async () => ({ default: (await import('./MembershipAdmin')).MembershipAdmin }))
 const ModelAccounts = lazy(async () => ({
   default: (await import('../../modules/community/ModelAccounts')).ModelAccounts,
 }))
 
-type Page = 'chat' | 'messages' | 'services' | 'me' | 'admin' | 'tasks' | 'followups'
+type Page = 'chat' | 'messages' | 'services' | 'me' | 'admin' | 'membership' | 'tasks' | 'followups'
 type Panel = 'search' | 'members' | 'create' | 'leave' | null
 
 // Refresh lists and cards at most once per second while a reply streams.
@@ -93,6 +96,7 @@ function pageNames() {
     services: t('服务', 'Services'),
     me: t('我的', 'Profile'),
     admin: t('管理面板', 'Admin'),
+    membership: t('会员中心', 'Membership'),
     tasks: t('任务', 'Tasks'),
     followups: t('待跟进', 'Follow-ups'),
     chat: t('助手', 'Assistant'),
@@ -321,6 +325,7 @@ export function Workspace({
     }
   }, [api, revision])
   const isAdmin = user.role === 'admin'
+  const membershipTitle = isAdmin ? t('会员与方案', 'Members & plans') : titles.membership
   useEffect(() => {
     if (!isAdmin && page === 'admin') navigate('me')
   }, [isAdmin, page, navigate])
@@ -329,7 +334,7 @@ export function Workspace({
       if (panel) setPanel(null)
       else if (openDrawer) drawer(false)
       else if (active === 'messages' && page === 'chat') navigate('messages')
-      else if (page === 'admin') navigate('me')
+      else if (page === 'admin' || page === 'membership') navigate('me')
       else if (page !== 'chat' || roomId) navigate('chat')
       else return
       event.preventDefault()
@@ -431,7 +436,7 @@ export function Workspace({
   items.push(['me', UserRound])
   const backToMessages = active === 'messages' && page === 'chat'
   const privateChat = ready && page === 'chat' && (current?.kind === 'main' || current?.kind === 'topic')
-  const currentTitle = page === 'chat' && current ? roomTitle(current) : titles[page]
+  const currentTitle = page === 'chat' && current ? roomTitle(current) : page === 'membership' ? membershipTitle : titles[page]
   const label = {
     new: t('新建话题', 'New topic'),
     search: t('搜索对话', 'Search chats'),
@@ -587,7 +592,9 @@ export function Workspace({
                 >
                   <PanelLeft />
                 </IconButton>
-                {backToMessages ? (
+                {page === 'membership' ? (
+                  <IconButton aria-label={t('返回我的', 'Back to profile')} onClick={() => navigate('me')}><ArrowLeft /></IconButton>
+                ) : backToMessages ? (
                   <IconButton
                     aria-label={t('返回消息', 'Back to messages')}
                     onClick={() => navigate('messages')}
@@ -642,7 +649,10 @@ export function Workspace({
                     <SquarePen />
                   </IconButton>
                 )}
-                {page === 'admin' && isAdmin && <MemberInvitations api={api} server={session.server} />}
+                {page === 'admin' && isAdmin && info.capabilities?.membership && (
+                  <Button variant="ghost" onClick={() => navigate('membership')}>{membershipTitle}</Button>
+                )}
+                {(page === 'admin' || page === 'membership') && isAdmin && <MemberInvitations api={api} server={session.server} />}
                 {page === 'me' && (
                   <>
                     <Button className="vb-personal-entry" variant="ghost" onClick={onPersonal}>
@@ -706,14 +716,21 @@ export function Workspace({
                     {page === 'messages' && (
                       <Directory {...view} mode="messages" onClose={() => navigate('chat')} />
                     )}
+                    {page === 'membership' && info.capabilities?.membership && (
+                      isAdmin ? <MembershipAdmin key={clientKey} view={view} /> : <Membership key={clientKey} view={view} />
+                    )}
                     {(page === 'me' || page === 'tasks' || page === 'followups') && (
                       <div className="vb-personal" data-profile={page === 'me' || undefined}>
-                        {page === 'me' && isAdmin && (
-                          <button className="vb-admin-link" onClick={() => navigate('admin')}>
-                            <Settings2 size={18} />
-                            {titles.admin}
-                            <ChevronRight size={16} />
-                          </button>
+                        {page === 'me' && (isAdmin || info.capabilities?.membership) && (
+                          <div className="vb-profile-links">
+                            {isAdmin && <Button variant="ghost" className="vb-admin-link" onClick={() => navigate('admin')}>
+                              <Settings2 size={18} />{titles.admin}<ChevronRight size={16} />
+                            </Button>}
+                            {info.capabilities?.membership && <Button variant="ghost" className="vb-admin-link vb-vip-entry"
+                              onClick={() => navigate('membership')}>
+                              <Sparkles size={18} />{membershipTitle}<ChevronRight size={16} />
+                            </Button>}
+                          </div>
                         )}
                         <PersonalView {...view} section={page} onSectionChange={page === 'me' ? undefined : navigate}>
                           {main ? (

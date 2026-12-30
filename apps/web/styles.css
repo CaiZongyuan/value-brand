@@ -220,6 +220,8 @@ body, #root { margin: 0; height: 100dvh; overflow: hidden }
 .vb-topbar :is(.vb-members, .vb-preferences) { flex-shrink: 0; padding-inline: var(--s2); color: var(--muted) }
 .vb-view, .vb-personal { flex: 1; min-height: 0; display: flex; flex-direction: column; min-width: 0; overflow: auto }
 .vb-personal > :last-child { min-height: 0; flex: 1 }
+.vb-profile-links { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s2); margin-block: var(--s2); flex: none }
+.vb-profile-links .vb-vip-entry { background: linear-gradient(120deg,#ddedff,#efe5ff 66%,#fff0d9); color: #2a3453 }
 .vb-admin-link {
   display: flex;
   align-items: center;

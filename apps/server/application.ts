@@ -16,6 +16,7 @@ import { createAgent } from '../../packages/agent/index.ts'
 import { createRunContent } from '../../packages/agent/run-content.ts'
 import { openNewApi } from '../../packages/new-api/index.ts'
 import { mountNewApi } from '../../packages/new-api/panel.ts'
+import { mountMembership } from '../../packages/membership/routes.ts'
 import { createDeviceBroker } from '../../packages/devices/index.ts'
 import { mountConversationInsights } from './insight-routes.ts'
 import { loadVoices, mountSpeech } from './speech.ts'
@@ -118,6 +119,7 @@ export async function createApplication(dir: string, startWorkers = true) {
   mountConversationInsights(app, db, chat.visibleFrom, content.attachThinking)
   const agent = createAgent(services, app, openNewApi, content)
   const gateway = mountNewApi(app, services, agent.accounts)
+  mountMembership(app, services, agent.accounts)
   services.respond = agent.respond
   const valid = services.chat.valid.bind(services.chat)
   services.chat.valid = (run) => (run.id.startsWith('plan:') ? personal.valid(run) : valid(run))

@@ -131,6 +131,26 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
     }
   }
 
+  function planModelIds() {
+    const { models, mode } = catalog()
+    return models.filter(model => mode !== 'new-api' || model.cost).map(model => model.id)
+  }
+
+  function granted(plan: Plan, ceiling?: Policy) {
+    const allowed = ceiling && new Set(ceiling.allowedModels)
+    return plan.allowedModels.filter(id => byId.has(id) && (!allowed || allowed.has(id)))
+  }
+
+  function offeredPlans(id: string, plans: Plan[]) {
+    const ceiling = policy({ id, role: 'user', kind: 'user' }, Date.now(), true)
+    const pricedOnly = catalog().mode === 'new-api' || ceiling.monthlyBudgetMicros != null
+    return plans.map(plan => {
+      const allowedModels = granted(plan, ceiling.version ? ceiling : undefined)
+        .filter(model => !(pricedOnly || plan.dailyBudgetMicros != null) || byId.get(model)?.cost)
+      return { ...plan, allowedModels: ceiling.enabled ? allowedModels : [] }
+    })
+  }
+
   function policy(subject: GatewaySubject & { role?: User['role'] }, at = Date.now(), editing = false): Policy & { plan?: Plan } {
     const { models } = catalog()
     const role = subject.kind === 'user'
@@ -146,11 +166,10 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
       current.monthlyBudgetMicros ??= null
     }
     // Keep the saved ceiling editable even while the current tier temporarily hides some models.
-    const plan = role === 'user' && !(editing && row) ? activePlan(db, subject.id, [...byId.keys()], at) : undefined
+    const plan = role === 'user' && !(editing && row) ? activePlan(db, subject.id, planModelIds(), at) : undefined
     if (plan) {
       // Explicit grants, including an empty list, remain an upper bound across tier changes.
-      const ceiling = row && new Set(current.allowedModels)
-      const allowedModels = plan.allowedModels.filter(id => byId.has(id) && (!ceiling || ceiling.has(id)))
+      const allowedModels = granted(plan, row ? current : undefined)
       return { ...current, allowedModels, plan }
     }
     current.allowedModels = current.allowedModels.filter(id => byId.has(id))
@@ -386,7 +405,8 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
     if (!subject) throw new UserError('模型账号不存在。', 404)
     return c.json(await configure(actor, subject, parsed.data))
   })
-  return { catalog, selection, check, totals, dailyTotals, credentials, admin, replaceGatewayCatalog, quotaPerUnit, preparePricing }
+  return { catalog, selection, check, totals, dailyTotals, credentials, admin, replaceGatewayCatalog, quotaPerUnit, preparePricing,
+    offeredPlans, planModelIds }
 }
 
 export type Accounts = ReturnType<typeof createAccounts>

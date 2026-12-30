@@ -50,7 +50,7 @@ function pendingReport() {
 
 function setup() {
   const report: Report = {
-    mode: 'new-api', members: [bob, alice, { ...alice, user: admin }],
+    mode: 'direct', members: [bob, alice, { ...alice, user: admin }],
     models: [
       { id: 'a', label: 'Alpha', contextWindow: 4000, levels: [], priced: true },
       { id: 'b', label: 'Beta', contextWindow: 8000, levels: [], priced: false },
@@ -127,6 +127,17 @@ test('会员搜索和待审批筛选排除管理员，升级按申请等级提�
   expect(JSON.parse(api.mock.calls[1][1].body)).toEqual({ operationId: uuid, version: 3,
     action: 'approve', level: 'pro', days: 30, requestId: 'request-2' })
   expect(api.mock.calls[2]).toEqual(api.mock.calls[1])
+})
+
+test('New API 会员开通需要网关价格，Token 模式也排除未定价模型', async () => {
+  const { view, api, report } = setup()
+  api.mockResolvedValueOnce({ ...report, mode: 'new-api' })
+  render(<MembershipAdmin view={view} />)
+  await screen.findByText(bob.user.name)
+  await step('会员管理', 'setValue', '套餐设置')
+  expect(screen.getByRole('checkbox', { name: '免费 · Beta · b' })).toHaveProperty('disabled', true)
+  expect(screen.getByRole('checkbox', { name: 'VIP · Beta · b' })).toHaveProperty('disabled', true)
+  expect(screen.getByRole('checkbox', { name: 'VIP · Alpha · a' })).toHaveProperty('disabled', false)
 })
 
 test('套餐单位、价格和模型一并校验，金额精确到微美元，覆盖既有账号需确认', async () => {

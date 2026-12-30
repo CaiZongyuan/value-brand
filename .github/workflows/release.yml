@@ -119,6 +119,9 @@ jobs:
       - run: pnpm smoke
       - run: pnpm exec hono batch tests/polls.jsonl --compact
       - run: pnpm exec hono batch tests/agent-controls.jsonl --compact
+      - run: pnpm exec hono batch tests/membership.jsonl --compact
+        env:
+          MODEL_GATEWAY: mock
       - run: pnpm exec hono batch tests/device-smoke.jsonl --compact
         env:
           MODEL_GATEWAY: mock

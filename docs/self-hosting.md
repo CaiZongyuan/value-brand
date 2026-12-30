@@ -69,13 +69,15 @@ openssl s_client -connect 203.0.113.8:8443 -noservername </dev/null | openssl x5
 
 ### 在 Vivian 中配置 New API
 
-网关完成初始化后，为 Vivian 分配两个独立的访问令牌。`NEW_API_ADMIN_TOKEN` 管理用户和额度，授予 `user:read` 与 `user:write`。`NEW_API_CHANNEL_TOKEN` 管理渠道，授予 `channel:read`、`channel:write`、`channel:sensitive_write`、`channel:operate`。保留读取密钥原文的权限给网关所有者。仅在实例的 `app.env` 保存这些令牌。
+网关完成初始化后，给 Vivian 的 `NEW_API_ADMIN_TOKEN` 授予 `user:read` 与 `user:write`，用于账号和额度。`NEW_API_CHANNEL_TOKEN` 管理渠道，授予 `channel:read`、`channel:write`、`channel:sensitive_write`、`channel:operate`。要在 Vivian 内配置按次价格，另给 `NEW_API_PRICING_TOKEN` 授予 `option:read`、`option:write`。保留读取密钥原文的权限给网关所有者。仅在实例的 `app.env` 保存这些令牌。
 
 需要独立控制台地址时，给 New API 在生产 Compose 中配置回环映射 `127.0.0.1:4392:3000`，通过 HTTPS 反代或 Cloudflare Tunnel 将独立域名转发到该端口。完成管理员初始化，关闭公开注册并确认匿名访问渠道列表返回 401 后再发布。`NEW_API_CONSOLE_URL` 填入对外 HTTPS 地址。应用仍通过私网中的 `NEW_API_URL` 通信。重跑 `bash deploy/vivian.sh install` 使配置生效。
 
-1. 打开「管理面板 → 模型账户 → New API → 新增渠道」。填写渠道名称、协议、上游根地址、密钥和模型 ID 列表。核对后确认保存。更换地址或协议时需重新输入密钥。多密钥、特殊分组和其他协议使用「打开控制台」配置。
+1. 打开「管理面板 → 模型账户 → New API → 新增渠道」。填写渠道名称、协议、上游根地址和密钥，读取上游模型并勾选，或者手填模型 ID。核对后确认保存。更换地址或协议时需重新输入密钥。多密钥、特殊分组和其他协议使用「打开控制台」配置。
 2. 保存后立即同步。在 New API 独立控制台修改渠道时，后台默认每分钟刷新。管理员可选择「立即同步」、暂停自动同步或修改默认模型。首次启用渠道管理时默认开启自动同步，`NEW_API_AUTO_SYNC=0` 可调整初值。设置和最后一次成功目录保存在实例数据库中。
-3. 在下方给个人、社群公共助手或运营助手配置模型，核对并确认加权 Quota 和每月 Token 限额。渠道计费倍率及连通性测试在 New API 控制台管理。同步失败时保留上次成功的目录，在网关恢复后可重试。
+3. 在下方给个人、社群公共助手或运营助手配置模型及月预算。先给缺价模型定价，再按美元设置额度。按次价格由网关同步，既有 Token 限制仍可用。同步失败时保留上次成功的目录，在网关恢复后可重试。
+4. 在「我的 → 会员与方案」为免费、VIP 和 VIP Pro 选择模型及每日额度，检查是否也要应用到以前注册的会员，再统一保存。每日额度按北京时间零点重置，原有月度上限按 UTC 自然月计算。手工配置过的个人模型清单仍是授权上限。New API 的按日补额需要网关价格，首次获准调用时会自动开通账号、设置模型并补齐余额。
+5. 在「邀请会员」选择开放注册或仅凭邀请码，默认仅凭邀请码。申请人从「我的 → 会员中心」提交申请，管理员核对后指定期限。方案价格以美元计，展示周期为 30 天。费用由运营方自行收取，确认申请会立即变更权益。
 
 ### 私有连接和旧版部署
 

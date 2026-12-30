@@ -23,7 +23,7 @@ export type Member = {
   managed: boolean
   pending: Upgrade | null
 }
-export type Membership = Member & { plans: Plan[]; models: ModelOption[]; usage: DailyUsage }
+export type Membership = Member & { policyVersion: number; plans: Plan[]; models: Pick<ModelOption, 'id' | 'label'>[]; usage: DailyUsage }
 export type MembershipAdmin = {
   policy: MembershipPolicy
   models: (ModelOption & { priced: boolean })[]

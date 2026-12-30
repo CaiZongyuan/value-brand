@@ -1,0 +1,72 @@
+.vip-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  width: min(100%, 620px);
+  padding: var(--gutter);
+  margin-inline: auto;
+  color: var(--fg);
+  font-size: var(--text-sm);
+  container-type: inline-size;
+}
+.vip-page > * { flex: none }
+.vip-current, .vip-await, .vip-models li { display: flex; align-items: center; gap: var(--s2) }
+.vip-current { gap: var(--s3); flex-wrap: wrap }
+.vip-current time { margin-inline-start: auto; font-size: var(--text-xs) }
+.vip-current small { display: block; margin-top: var(--s1); color: var(--muted) }
+.vip-ring {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 56px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  corner-shape: round;
+  font-weight: 600;
+  background: radial-gradient(closest-side, var(--panel) calc(100% - 4px), transparent calc(100% - 3px)),
+    conic-gradient(var(--accent) var(--meter-value), var(--line) 0);
+}
+.vip-page h1 { text-align: center; font: 500 clamp(28px,7cqw,40px)/1.2 var(--serif); letter-spacing: -.035em }
+.vip-levels { width: min(100%, 306px); margin-inline: auto }
+.vip-levels [data-slot='radio'] { white-space: nowrap; font-size: var(--text-sm) }
+.vip-pass {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  min-height: 184px;
+  padding: clamp(20px, 6cqw, 32px);
+  border-radius: 28px;
+  color: #17334a;
+  background: linear-gradient(148deg, #e6f4ff 8%, #b9d8f0 68%, #f6e5dc);
+  box-shadow: inset 0 0 0 1px #ffffffa6, 0 6px 18px #23324a0e;
+}
+.vip-pass::before, .vip-pass::after { content: ''; position: absolute; z-index: -1; pointer-events: none }
+.vip-pass::before {
+  width: 145%;
+  height: 115%;
+  right: -20%;
+  bottom: -23%;
+  background: url('./garden/snow-peak.webp') 62% 45% / cover;
+  mask-image: linear-gradient(90deg, transparent 30%, #000 77%);
+}
+.vip-pass::after { inset: 0; background: linear-gradient(90deg, #eaf5ffcb, transparent 78%) }
+.vip-pass[data-tier='free'] { background: linear-gradient(165deg, #eaffdb, #b6dad2) }
+.vip-pass[data-tier='free']::before { background-image: url('./garden/pine-forest.webp') }
+.vip-pass[data-tier='pro'] { background: linear-gradient(140deg, #faf1ff, #b2acf3 68%, #becafb) }
+.vip-pass[data-tier='pro']::before { background-image: url('./garden/alpine-lake.webp'); filter: hue-rotate(50deg) }
+.vip-pass > span { font: 500 clamp(34px,10cqw,48px)/1 var(--serif); letter-spacing: -.05em }
+.vip-pass h2 { margin-block: var(--s2) var(--s5); font-size: var(--text-base) }
+.vip-pass p { margin-block-start: var(--s1); font-weight: 500; overflow-wrap: anywhere }
+.vip-models h2 { margin-block-end: var(--s3); font-size: var(--text-base) }
+.vip-models ul { padding: 0; display: flex; gap: var(--s2); flex-wrap: wrap }
+.vip-models li { padding: var(--s2) var(--s3); border-radius: var(--r-lg); background: var(--paper); overflow-wrap: anywhere }
+.vip-models li svg { flex: none; color: var(--accent) }
+.vip-models summary { cursor: pointer; margin-block: var(--s3); color: var(--accent) }
+.vip-await { justify-content: center; color: var(--accent) }
+.vip-page footer { position: sticky; bottom: 0; padding-block: var(--s3); background: linear-gradient(transparent, var(--bg) 80%) }
+.vip-page footer button { width: 100%; min-height: 48px; border-radius: var(--r-pill) }
+.vip-confirm { display: grid; gap: var(--s4) }
+@container (width < 340px) {
+  .vip-current time { margin-inline-start: 0 }
+  .vip-pass::before { right: -29%; mask-image: linear-gradient(90deg, transparent 36%, #000 88%) }
+}
