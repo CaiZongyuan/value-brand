@@ -114,7 +114,7 @@ export function AssistantHome(props: Props) {
   const reduced = display?.motion === false
   const header = createPortal(<>
     {!welcome && !garden && <div className="assistant-avatar">
-      {open ? <Bloom /> : <Companion state={state} size={44} fallback={<Bloom />} reduced={reduced} />}
+      {open ? <Bloom /> : <Companion state={state} size="header" fallback={<Bloom />} reduced={reduced} />}
     </div>}
     <Button variant="plain" className="assistant-identity" aria-label={homeLabel} aria-description={title + ' · ' + text} aria-haspopup="dialog"
       aria-expanded={open} title={title} onClick={event => open ? onOpenChange(false) : show(event.currentTarget, false)}>

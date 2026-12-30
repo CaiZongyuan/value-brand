@@ -84,33 +84,46 @@
 }
 .garden-layer::after {
   content: '';
-  opacity: .45;
-  background: radial-gradient(circle at 40% 40%, #ffffff91 .45px, transparent .9px) 0 0 / 4.5px 4.5px,
-    repeating-linear-gradient(90deg, #fff3 0 .5px, transparent .9px 3.2px, #37496114 3.5px),
-    repeating-linear-gradient(0deg, #fff3 0 .45px, transparent .9px 3.2px, #37496112 3.5px);
-  mask-image: linear-gradient(#000d, #000 19%, #0002 36% 62%, #000 83%);
-  mix-blend-mode: soft-light;
+  background: url('./garden/meadow.webp') 68% bottom / max(100%, 112cqh) 100% no-repeat;
+  opacity: .78;
 }
-.garden-flowers {
+.garden-layer[data-light='golden']::after { opacity: .48; filter: sepia(.48) saturate(1.35) }
+.garden-layer[data-light='dusk']::after { opacity: .38; filter: hue-rotate(-76deg) }
+.garden-layer[data-light='night']::after {
+  opacity: .27;
+  mask-image: linear-gradient(transparent 10%, #0005 46%, #000);
+  filter: saturate(.65) hue-rotate(195deg);
+}
+.garden-cosmos, .garden-flax {
   position: absolute;
-  inset: 24% auto auto -2.5%;
-  width: 105%;
-  max-width: none;
-  height: 61%;
-  object-fit: fill;
-  mask-image: linear-gradient(transparent 5%, #000 23% 79%, transparent);
-  transform-origin: center bottom;
+  bottom: -5%;
+  aspect-ratio: 2 / 3;
+  background-size: contain;
+  background-repeat: no-repeat;
+  opacity: .94;
 }
-.garden-layer[data-light='morning'] .garden-flowers { height: 52%; top: 23% }
-@container landscape (aspect-ratio > .72) {
-  .garden-layer .garden-flowers {
-    inset-inline: 0;
-    margin-inline: auto;
-    width: min(100%, 104cqh);
-    object-fit: cover;
-    object-position: 50% 44%;
-    mask-image: radial-gradient(ellipse at 50% 50%, #000 30%, transparent 70%);
-  }
+.garden-cosmos {
+  left: -3%;
+  width: min(36cqw, 42cqh);
+  transform-origin: left bottom;
+  background-image: url('./garden/cosmos.webp');
+}
+.garden-flax {
+  right: -7%;
+  width: min(42cqw, 53cqh);
+  transform-origin: right bottom;
+  background-image: url('./garden/flax.webp');
+}
+.garden-landscape[data-light='golden'] :is(.garden-cosmos, .garden-flax) { filter: sepia(.26) saturate(1.25) }
+.garden-landscape[data-light='dusk'] :is(.garden-cosmos, .garden-flax) { filter: sepia(.2) hue-rotate(-38deg) }
+.garden-landscape[data-light='night'] :is(.garden-cosmos, .garden-flax) {
+  opacity: .76;
+  filter: saturate(.72) hue-rotate(9deg) brightness(.88);
+}
+@container landscape (aspect-ratio < 1) {
+  .garden-cosmos, .garden-flax { bottom: 14%; mask-image: linear-gradient(#000 58%, transparent 95%) }
+  .garden-cosmos { width: min(51cqw, 34cqh); left: -12%; bottom: 18% }
+  .garden-flax { width: min(56cqw, 43cqh); right: -27%; bottom: 23% }
 }
 .garden-landscape::after { content: ''; transition: background-color .6s }
 .vb-stage:has(.vb-compose textarea:focus) .garden-landscape::after {
@@ -168,6 +181,7 @@
   font-weight: 500;
 }
 .garden-date { font-size: 13px; letter-spacing: .06em; gap: var(--s2) }
+.garden-date:focus-visible { outline-offset: -2px; border-radius: var(--r-sm) }
 .garden-hero h1 {
   font: 650 clamp(28px, 9cqw, 46px)/1.25 var(--sans);
   letter-spacing: -.055em;
@@ -214,10 +228,13 @@
   translate: min(6cqw, 28px) 0;
   font-size: 58px;
 }
-.garden-companion .companion-pet canvas { filter: drop-shadow(0 5px 7px #78361723) drop-shadow(0 0 18px #ffebbf7a) }
+.garden-companion .companion-pet :is(canvas, img) { filter: drop-shadow(0 5px 7px #78361723) drop-shadow(0 0 18px #ffebbf7a) }
 .garden-companion .companion-pet { transition: rotate .35s var(--ease), scale .4s var(--ease) }
 .garden-companion [data-activity='listening'] .companion-pet { rotate: -8deg; scale: 1.06 }
 .garden-companion .companion-pet:active { scale: 1.08 }
+@container conversation (max-width: 560px) {
+  .garden-companion { translate: 0 0 }
+}
 .vb-chat[data-garden] .vb-dock {
   display: grid;
   gap: var(--s3);
@@ -315,12 +332,44 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .garden-layer[data-fade] { animation: garden-light 1.6s cubic-bezier(.45,0,.32,1) }
-  .garden-hero[data-moving] .garden-companion > .companion { animation: garden-hover 3s ease-in-out }
-  .garden-hero[data-moving] h1 { animation: garden-welcome .4s var(--ease) }
+  .garden-cosmos {
+    translate: var(--drift-x, 0px) var(--drift-y, 0px);
+    animation: garden-breeze 9.6s steps(24) infinite paused;
+  }
+  .garden-flax {
+    translate: calc(var(--drift-x, 0px) * -.7) calc(var(--drift-y, 0px) * -.65);
+    animation: garden-breeze 12.8s steps(32) infinite reverse paused;
+  }
+  .garden-landscape[data-moving] :is(.garden-cosmos, .garden-flax) {
+    transition: translate var(--drift-time, .9s) var(--ease), opacity 1.6s, filter 1.6s;
+  }
+  .garden-flax { --drift-time: 1.3s }
+  .garden-hero:not([data-still]) .garden-companion > .companion { animation: garden-hover 6.4s steps(32) infinite paused }
+  .garden-landscape[data-moving] :is(.garden-cosmos, .garden-flax),
+  .garden-hero[data-moving]:not([data-still]) .garden-companion > .companion { animation-play-state: running }
+  .garden-hero[data-moving] .companion-pet[data-greeting] { animation: garden-hop .8s var(--ease) }
+  .garden-hero:not([data-still]) h1 { animation: garden-welcome .4s var(--ease) }
   .vb-stage:has(.garden-landscape[data-moving]) :is(.assistant-identity,.garden-date,.garden-hero,.garden-links button,.vb-topbar > [data-ui-icon],.assistant-bell) {
     transition: color 85ms linear .6s, background-color .7s, border-color .7s;
   }
   @keyframes garden-light { from { opacity: 0 } }
-  @keyframes garden-hover { 50% { transform: translateY(-8px) rotate(-4deg) } }
+  @keyframes garden-breeze {
+    12.5% { transform: rotate(1.5deg) }
+    25% { transform: rotate(2deg) }
+    37.5% { transform: rotate(.9deg) }
+    50% { transform: rotate(-.9deg) }
+    62.5% { transform: rotate(-1.35deg) }
+    75% { transform: rotate(-.4deg) }
+    87.5% { transform: rotate(.4deg) }
+  }
+  @keyframes garden-hover {
+    25%, 75% { transform: translateY(-5px) rotate(-2deg) }
+    50% { transform: translateY(-7px) rotate(-3deg) }
+  }
+  @keyframes garden-hop {
+    18% { transform: translateY(6px) scale(1.08,.9) }
+    46% { transform: translateY(-16px) rotate(10deg) }
+    72% { transform: translateY(1px) rotate(-5deg) }
+  }
   @keyframes garden-welcome { from { opacity: 0; translate: 16px 0; filter: blur(4px) } }
 }

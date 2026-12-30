@@ -93,10 +93,10 @@ test('the garden opens real follow-ups and preserves the main draft and previous
   const { user, requests } = setup(true)
   const resume = await screen.findByRole('button', { name: '继续主对话' })
   expect(screen.queryByText(main.preview)).toBeNull()
-  expect(header.querySelectorAll('video')).toHaveLength(1)
+  expect(header.querySelector('.garden-landscape[data-moving]')).toBeTruthy()
   await user.click(await screen.findByRole('button', { name: '1 项等你确认' }))
   expect(await screen.findByText('偏好人少的展览')).toBeTruthy()
-  expect(header.querySelector('video')).toBeNull()
+  expect(header.querySelector('.garden-landscape[data-moving]')).toBeNull()
   await user.keyboard('{Escape}')
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   const result = await agent.act({ steps: [{ ref: '周末看展', action: 'press' }] })
@@ -121,7 +121,7 @@ test('an unread reply opens history directly and stays there after sync', async 
   show(main, true)
   await waitFor(() => expect(opened).toHaveBeenCalledOnce())
   show(direct)
-  expect(header.querySelector('video')).toBeNull()
+  expect(header.querySelector('.garden-landscape')).toBeNull()
 })
 
 test('source navigation bypasses the garden and its buttons stay out of direct chats', async () => {
@@ -143,7 +143,7 @@ test('classic opens the main history without any garden media', async () => {
   expect(document.documentElement.dataset.light).toBeUndefined()
 })
 
-test('the selected light follows the user into chat while the film stays on the landing page', async () => {
+test('the selected light follows the user into chat while the flowers stay on the landing page', async () => {
   const { user } = setup(true)
   const resume = await screen.findByRole('button', { name: '继续主对话' })
   await user.click(screen.getByRole('button', { name: '花园光线' }))
@@ -153,35 +153,74 @@ test('the selected light follows the user into chat while the film stays on the 
   expect(await screen.findByText(main.preview)).toBeTruthy()
   expect(document.documentElement.dataset.light).toBe('dusk')
   expect(document.documentElement.dataset.scene).toBeUndefined()
-  expect(header.querySelector('video')).toBeNull()
+  expect(header.querySelector('.garden-landscape')).toBeNull()
 })
 
-test('the garden cycles a single video and pauses when the client is hidden', async () => {
+test('the garden cycles the light on the same flowers and pauses when the client is hidden', async () => {
   const { user } = setup(true)
   await screen.findByRole('button', { name: '继续主对话' })
   await user.click(screen.getByRole('button', { name: '花园光线' }))
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
   fireEvent.click(screen.getByText('循环播放'))
   const phase = () => header.querySelector<HTMLElement>('.garden-landscape')?.dataset.light
+  const flower = header.querySelector('.garden-cosmos')
+  expect(flower).toBeTruthy()
   expect(phase()).toBe('morning')
   act(() => { vi.advanceTimersByTime(5400) })
   expect(phase()).toBe('golden')
-  expect(header.querySelectorAll('video')).toHaveLength(1)
+  expect(header.querySelector('.garden-cosmos')).toBe(flower)
   const visible = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
   try {
     fireEvent(document, new Event('visibilitychange'))
     act(() => { vi.advanceTimersByTime(10800) })
     expect(phase()).toBe('golden')
-    expect(header.querySelector('video')).toBeNull()
+    expect(header.querySelector('.garden-landscape[data-moving]')).toBeNull()
   } finally {
     visible.mockRestore()
   }
   fireEvent(document, new Event('visibilitychange'))
   act(() => { vi.advanceTimersByTime(5400) })
   expect(phase()).toBe('dusk')
+  fireEvent.blur(window)
+  act(() => { vi.advanceTimersByTime(10_800) })
+  expect(phase()).toBe('dusk')
+  fireEvent.focus(window)
+  act(() => { vi.advanceTimersByTime(5400) })
+  expect(phase()).toBe('night')
 })
 
-test('scene changes respect the local clock, the theme and reduced motion, with a static media fallback', async () => {
+test('inactivity freezes the selected scene until a user interaction and blur blocks pointer wake', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'performance'] })
+  setup(true)
+  await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+  const layer = header.querySelector<HTMLElement>('.garden-landscape')!
+  const moving = () => layer.hasAttribute('data-moving')
+  expect(moving()).toBe(true)
+  act(() => { vi.advanceTimersByTime(19_500) })
+  fireEvent.pointerMove(window, { clientX: 100, clientY: 120 })
+  act(() => { vi.advanceTimersByTime(19_999) })
+  expect(moving()).toBe(true)
+  act(() => { vi.advanceTimersByTime(1) })
+  expect(moving()).toBe(false)
+  fireEvent.keyDown(window, { key: 'Tab' })
+  expect(moving()).toBe(true)
+  fireEvent.blur(window)
+  fireEvent.pointerMove(window)
+  expect(moving()).toBe(false)
+  fireEvent.focus(window)
+  expect(moving()).toBe(true)
+  act(() => { vi.advanceTimersByTime(20_000) })
+  expect(moving()).toBe(false)
+  const pet = screen.getByRole('button', { name: '摸摸绒糖' })
+  fireEvent.pointerDown(pet, { pointerType: 'touch' })
+  fireEvent.click(pet)
+  expect(moving()).toBe(true)
+  expect(pet.hasAttribute('data-greeting')).toBe(true)
+  act(() => { vi.advanceTimersByTime(1200) })
+  expect(pet.hasAttribute('data-greeting')).toBe(false)
+})
+
+test('scene changes respect the local clock, the theme and reduced motion without decoding a film', async () => {
   const motion = Object.assign(new EventTarget(), { matches: false })
   vi.stubGlobal('matchMedia', (query: string) => query.includes('reduced-motion') ? motion : new EventTarget())
   const { user } = setup(true)
@@ -191,9 +230,8 @@ test('scene changes respect the local clock, the theme and reduced motion, with 
   fireEvent(window, new Event('pageshow'))
   const scene = () => header.querySelector<HTMLElement>('.garden-landscape')!.dataset.light
   expect(scene()).toBe('golden')
-  fireEvent.error(header.querySelector('video')!)
-  expect(header.querySelector('video')).toBeNull()
-  expect(header.querySelector('img[src*="golden"]')).toBeTruthy()
+  expect(document.querySelector('video, canvas')).toBeNull()
+  expect(header.querySelector('.garden-flax')).toBeTruthy()
   vi.setSystemTime(new Date(2026, 11, 29, 18, 0))
   fireEvent(document, new Event('visibilitychange'))
   expect(scene()).toBe('dusk')
@@ -205,11 +243,12 @@ test('scene changes respect the local clock, the theme and reduced motion, with 
   expect(screen.queryByText('循环播放')).toBeNull()
   await user.click(await screen.findByText('清晨'))
   expect(scene()).toBe('morning')
-  expect(header.querySelector('video')).toBeNull()
+  fireEvent.pointerDown(window)
+  expect(header.querySelector('.garden-landscape[data-moving]')).toBeNull()
   expect(screen.getByRole('heading').textContent).toContain('早上好')
   motion.matches = false
   act(() => { motion.dispatchEvent(new Event('change')) })
-  expect(header.querySelectorAll('video')).toHaveLength(1)
+  expect(header.querySelector('.garden-landscape[data-moving]')).toBeTruthy()
 })
 
 test('the assistant profile loads private sections on demand and follows an approval back to its message', async () => {

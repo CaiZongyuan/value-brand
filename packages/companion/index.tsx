@@ -4,8 +4,17 @@ import {
 } from 'react'
 import { Radio, RadioGroup } from '@ui-sdk/react/radio'
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
+import { Button } from '../ui/controls'
 import { t, useLocale } from '../ui/i18n'
 import { avatars, bonbon, type Activity, type Avatar } from './avatars'
+import plush from './bonbon.webp'
+import laugh from './bonbon-laugh.webp'
+import listening from './bonbon-listening.webp'
+import thinking from './bonbon-thinking.webp'
+import working from './bonbon-working.webp'
+import waiting from './bonbon-waiting.webp'
+import speaking from './bonbon-speaking.webp'
+import concern from './bonbon-error.webp'
 import './companion.css'
 
 export type { Activity } from './avatars'
@@ -105,13 +114,44 @@ export function CompanionSettings({ reduced, preview = true }: { reduced?: boole
   )
 }
 
-type Props = { state: Activity; fallback: ReactNode; size?: number | 'hero'; reduced?: boolean }
+const expressions: Record<Activity, string> = {
+  idle: plush, listening, thinking, working, waiting, speaking, error: concern, done: laugh,
+}
+type Placement = 'header' | 'hero'
+type Props = { state: Activity; fallback: ReactNode; size?: number | Placement; reduced?: boolean }
 
 export function Companion({ state, fallback, size = 44, reduced = false }: Props) {
   const preference = useContext(CompanionContext)
   if (!preference?.enabled) return fallback
-  const side = size === 'hero' ? 144 : Number.isFinite(size) ? Math.max(24, Math.min(96, Math.round(size))) : 44
+  if (typeof size === 'string' && preference.avatar === bonbon) {
+    return <Bonbon state={state} placement={size} reduced={reduced} />
+  }
+  const side = typeof size === 'number' && Number.isFinite(size)
+    ? Math.max(24, Math.min(96, Math.round(size)))
+    : size === 'hero' ? 144 : 44
   return <VisiblePet avatar={preference.avatar} state={state} size={side} reduced={reduced} />
+}
+
+function Bonbon({ state, placement, reduced }: { state: Activity; placement: Placement; reduced: boolean }) {
+  useLocale()
+  const [greeting, setGreeting] = useState(false)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    if (!greeting) return
+    const timer = window.setTimeout(() => setGreeting(false), 1150)
+    return () => clearTimeout(timer)
+  }, [greeting])
+  const label = t('摸摸' + bonbon.zh, 'Pet ' + bonbon.en)
+  const expression = placement === 'hero' ? plush : expressions[state]
+  return <span className="companion companion-bonbon" data-placement={placement} data-activity={state}
+    data-reduced={reduced || undefined}>
+    {failed ? <Portrait avatar={bonbon} /> : (
+      <Button variant="plain" className="companion-pet" aria-label={label} title={label}
+        onClick={() => setGreeting(true)} data-greeting={greeting || undefined}>
+        <img src={greeting ? laugh : expression} alt="" draggable={false} onError={() => setFailed(true)} />
+      </Button>
+    )}
+  </span>
 }
 
 class PlayerBoundary extends Component<{ fallback: ReactNode; children: ReactNode }> {

@@ -87,6 +87,28 @@ test('a saved off switch keeps the brand even with a missing or unrecognized sha
   expect(view.container.querySelector('[data-shape="flower"]')).toBeTruthy()
 })
 
+test('the compact Bonbon tracks activity, accepts a greeting and handles a missing pose without a canvas', async () => {
+  const renderPet = (state: Activity) => <CompanionProvider storageKey="one">
+    <Companion state={state} size="header" fallback="Brand" />
+  </CompanionProvider>
+  const view = render(renderPet('idle'))
+  const pet = screen.getByRole('button', { name: '摸摸绒糖' })
+  const image = pet.querySelector('img')!
+  const still = image.src
+  view.rerender(renderPet('thinking'))
+  expect(image.src).toContain('bonbon-thinking')
+  view.rerender(renderPet('error'))
+  expect(image.src).toContain('bonbon-error')
+  view.rerender(renderPet('idle'))
+  expect(image.src).toBe(still)
+  const result = await agent.act({ steps: [{ ref: '摸摸绒糖', action: 'press' }] })
+  expect(result.ok).toBe(true)
+  expect(image.src).toContain('bonbon-laugh')
+  fireEvent.error(image)
+  expect(view.container.querySelector('[data-shape="flower"]')).toBeTruthy()
+  expect(view.container.querySelector('canvas')).toBeNull()
+})
+
 test('the switch and arrow keys restore this account’s pet and preserve its choice when disabled', async () => {
   motion.matches = true
   localStorage.setItem('one', JSON.stringify({ enabled: false, shape: 'pebble' }))

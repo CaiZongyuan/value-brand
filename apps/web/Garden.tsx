@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Menu, MenuContent, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, MenuTrigger } from '@ui-sdk/react/menu'
 import { Companion } from '../../packages/companion'
@@ -9,21 +9,13 @@ import { Check, ChevronDown, ChevronRight, Clock3, Moon, RefreshCw, Sun, Sunrise
 import { getLocale, t } from '../../packages/ui/i18n'
 import { Bloom } from './ui'
 import { syncBars, usePreset } from './Preferences'
-import morning from './garden/morning.mp4'
-import morningPoster from './garden/morning.webp'
-import golden from './garden/golden.mp4'
-import goldenPoster from './garden/golden.webp'
-import dusk from './garden/dusk.mp4'
-import duskPoster from './garden/dusk.webp'
-import night from './garden/night.mp4'
-import nightPoster from './garden/night.webp'
 import './garden.css'
 
 const lights = {
-  morning: { video: morning, poster: morningPoster, Icon: Sunrise, hour: 8, top: '#a4c9e8', bottom: '#9fb695' },
-  golden: { video: golden, poster: goldenPoster, Icon: Sun, hour: 16, top: '#edd2a6', bottom: '#7b8849' },
-  dusk: { video: dusk, poster: duskPoster, Icon: Sunset, hour: 18, top: '#cc9eaf', bottom: '#796879' },
-  night: { video: night, poster: nightPoster, Icon: Moon, hour: 21, top: '#1b2035', bottom: '#090e19' },
+  morning: { Icon: Sunrise, hour: 8, top: '#a4c9e8', bottom: '#9fb695' },
+  golden: { Icon: Sun, hour: 16, top: '#edd2a6', bottom: '#7b8849' },
+  dusk: { Icon: Sunset, hour: 18, top: '#cc9eaf', bottom: '#796879' },
+  night: { Icon: Moon, hour: 21, top: '#1b2035', bottom: '#090e19' },
 }
 type Light = keyof typeof lights
 const phases = Object.keys(lights) as Light[]
@@ -98,10 +90,69 @@ export function useGardenScene(obscured = false) {
   return preset === 'garden' ? { ...env, choice, select, light, obscured } : undefined
 }
 
+const idleAfter = 20_000
+
+function useGardenMotion(enabled: boolean) {
+  const landscape = useRef<HTMLDivElement>(null)
+  const [awake, setAwake] = useState(true)
+  const [focused, setFocused] = useState(true)
+  useEffect(() => {
+    const focus = () => setFocused(true)
+    const blur = () => setFocused(false)
+    window.addEventListener('focus', focus)
+    window.addEventListener('blur', blur)
+    return () => {
+      window.removeEventListener('focus', focus)
+      window.removeEventListener('blur', blur)
+    }
+  }, [])
+  useEffect(() => {
+    if (!enabled || !focused) return
+    const events = new AbortController()
+    const options = { signal: events.signal, passive: true, capture: true }
+    let timer: number | undefined
+    let lastInput: number
+    function sleep() {
+      clearTimeout(timer)
+      timer = undefined
+      setAwake(false)
+    }
+    function checkIdle() {
+      const remaining = idleAfter - (performance.now() - lastInput)
+      if (remaining > 0) timer = window.setTimeout(checkIdle, remaining)
+      else sleep()
+    }
+    function wake() {
+      lastInput = performance.now()
+      if (timer !== undefined) return
+      setAwake(true)
+      timer = window.setTimeout(checkIdle, idleAfter)
+    }
+    function drift(event: PointerEvent) {
+      wake()
+      const layer = landscape.current
+      if (!layer) return
+      const x = Math.round((event.clientX / window.innerWidth - .5) * 28)
+      const y = Math.round((event.clientY / window.innerHeight - .5) * 14)
+      layer.style.setProperty('--drift-x', x + 'px')
+      layer.style.setProperty('--drift-y', y + 'px')
+    }
+    window.addEventListener('pointerdown', drift, options)
+    window.addEventListener('pointermove', drift, options)
+    for (const event of ['keydown', 'input', 'wheel']) window.addEventListener(event, wake, options)
+    wake()
+    return () => {
+      events.abort()
+      clearTimeout(timer)
+    }
+  }, [enabled, focused])
+  return { moving: enabled && focused && awake, landscape }
+}
+
 function useGardenLight(controls: GardenControls, reduced: boolean, covered: boolean) {
   const [cycle, setCycle] = useState<Light>('morning')
   const still = controls.still || reduced
-  const moving = !still && !controls.hidden && !covered && !controls.obscured
+  const { moving, landscape } = useGardenMotion(!still && !controls.hidden && !covered && !controls.obscured)
   const mode = controls.choice === 'cycle' && still ? 'auto' : controls.choice
   const phase = mode === 'cycle' ? cycle : controls.light
   useEffect(() => {
@@ -109,28 +160,20 @@ function useGardenLight(controls: GardenControls, reduced: boolean, covered: boo
     const timer = setInterval(() => setCycle(current => phases[(phases.indexOf(current) + 1) % phases.length]), 5400)
     return () => clearInterval(timer)
   }, [mode, moving])
-  return { phase, mode, moving, still, now: controls.now }
+  return { phase, mode, moving, still, now: controls.now, landscape }
 }
 
-function Landscape({ phase, moving }: { phase: Light; moving: boolean }) {
+function Sky({ phase, moving }: { phase: Light; moving: boolean }) {
   const [previous, setPrevious] = useState(phase)
-  const [failed, fail] = useState<Light>()
   const fade = moving && phase !== previous
   useEffect(() => {
     if (!moving) setPrevious(phase)
   }, [moving, phase])
-  return <div className="garden-landscape" data-light={phase} data-moving={moving || undefined} aria-hidden="true">
-    {fade && <div className="garden-layer" data-light={previous}>
-      <img className="garden-flowers" src={lights[previous].poster} alt="" />
-    </div>}
+  return <>
+    {fade && <div className="garden-layer" data-light={previous} />}
     <div key={phase} className="garden-layer" data-light={phase} data-fade={fade || undefined}
-      onAnimationEnd={event => { if (event.target === event.currentTarget) setPrevious(phase) }}>
-      {moving && failed !== phase ? (
-        <video className="garden-flowers" muted playsInline loop autoPlay disablePictureInPicture
-          poster={lights[phase].poster} src={lights[phase].video} onError={() => fail(phase)} />
-      ) : <img className="garden-flowers" src={lights[phase].poster} alt="" />}
-    </div>
-  </div>
+      onAnimationEnd={() => setPrevious(phase)} />
+  </>
 }
 
 type Props = {
@@ -147,7 +190,7 @@ type Props = {
 }
 
 export function Garden({ controls, view, room, header, latest, typing, covered, reduced, notice, follow }: Props) {
-  const { phase, mode, moving, still, now } = useGardenLight(controls, reduced, covered)
+  const { phase, mode, moving, still, now, landscape } = useGardenLight(controls, reduced, covered)
   const { Icon, hour, top, bottom } = lights[phase]
   useLayoutEffect(() => {
     document.documentElement.dataset.scene = phase
@@ -165,8 +208,13 @@ export function Garden({ controls, view, room, header, latest, typing, covered, 
     + ' · ' + now.toLocaleDateString(getLocale(), { weekday: 'long' })
   const name = view.profile.nickname || view.user.name
   return <>
-    {createPortal(<Landscape phase={phase} moving={moving} />, header)}
-    <div className="garden-hero" data-moving={moving || undefined}>
+    {createPortal(<div ref={landscape} className="garden-landscape" data-light={phase}
+      data-moving={moving || undefined} aria-hidden="true">
+      <Sky phase={phase} moving={moving} />
+      <div className="garden-cosmos" />
+      <div className="garden-flax" />
+    </div>, header)}
+    <div className="garden-hero" data-moving={moving || undefined} data-still={still || undefined}>
       <div className="garden-intro">
         <Menu>
           <MenuTrigger className="garden-date" aria-label={label} aria-description={date + ' · ' + choices[mode]}>
