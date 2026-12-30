@@ -88,102 +88,139 @@ export function follow(
   api: Api,
   session: Session,
   info: ServerInfo,
-  onChange: (kinds: Set<string>) => void,
+  onChange: (kinds: Set<string>, keys?: Map<string, Set<string>>) => void,
   onStatus: (status: Connection) => void,
+  backgroundNotifications = false,
 ) {
   const cursorKey = ['vb.sync', session.server, info.id, session.user.id].join(':')
-  let stopped = false,
-    busy = false,
-    dirty = false,
-    connected = false,
-    cursor = Number(localStorage.getItem(cursorKey)) || 0
+  const lifetime = new AbortController()
+  const saved = Number(localStorage.getItem(cursorKey))
+  let cursor = Number.isSafeInteger(saved) && saved > 0 ? saved : 0
+  let connected = false
+  let offline = navigator.onLine === false
+  let busy = false
+  let required = false
+  let hinted = 0
+  let failures = 0
   let pending: ReturnType<typeof setTimeout> | undefined
+  let check: ReturnType<typeof setTimeout> | undefined
   const url = new URL(info.realtime || '/connection/websocket', session.server)
   if (info.development && !info.realtime && ['4310', '5173'].includes(url.port)) url.port = '8000'
   url.protocol = ['https:', 'wss:'].includes(url.protocol) ? 'wss:' : 'ws:'
   const centrifuge = new Centrifuge(url.href, {
-    getToken: async () => (await api<{ token: string }>('/api/realtime/token')).token,
+    getToken: async () => (await api<{ token: string }>('/api/realtime/token', requestOptions())).token,
     minReconnectDelay: 600,
     maxReconnectDelay: 8000,
   })
-  async function pull() {
-    if (stopped) return
-    if (busy) {
-      dirty = true
-      return
+  function requestOptions() {
+    return { signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(30000)]) }
+  }
+  function active() {
+    return !lifetime.signal.aborted && !offline && (!document.hidden || backgroundNotifications)
+  }
+  function schedule(seq?: number) {
+    if (!active()) return
+    if (seq === undefined) required = true
+    else {
+      if (seq <= cursor || (failures && check && !document.hidden)) return
+      hinted = Math.max(hinted, seq)
     }
+    if (busy || pending || (!required && hinted <= cursor)) return
+    clearTimeout(check)
+    check = undefined
+    pending = setTimeout(pull, 120)
+  }
+  async function pull() {
+    pending = undefined
+    if (!active()) return
+    required = false
+    hinted = 0
     busy = true
     try {
-      const changes = new Set<string>()
+      const keys = new Map<string, Set<string>>()
       let more = true
       let next = cursor
-      while (more && !stopped) {
-        const page = await api<SyncPage>('/api/sync?after=' + next)
-        for (const change of page.changes) changes.add(change.kind)
+      while (more) {
+        const page = await api<SyncPage>('/api/sync?after=' + next, requestOptions())
+        if (!active()) return
+        for (const change of page.changes) {
+          let values = keys.get(change.kind)
+          if (!values) {
+            values = new Set()
+            keys.set(change.kind, values)
+          }
+          values.add(change.key)
+        }
         more = page.more && page.cursor > next
         next = page.cursor
       }
-      if (!stopped) {
-        if (changes.size) onChange(changes)
-        if (next !== cursor) localStorage.setItem(cursorKey, String(next))
-        cursor = next
-        onStatus(connected ? 'online' : 'sync')
-      }
+      if (keys.size) onChange(new Set(keys.keys()), keys)
+      if (next !== cursor) localStorage.setItem(cursorKey, String(next))
+      cursor = next
+      failures = 0
+      onStatus(connected ? 'online' : 'sync')
     } catch (error) {
+      if (!active()) return
+      failures++
       if (error instanceof HttpError && error.status === 409 && cursor > 0) {
         cursor = 0
         localStorage.removeItem(cursorKey)
         onChange(new Set())
-        dirty = true
+        required = true
       }
-      if (!stopped) onStatus('offline')
+      onStatus('offline')
     } finally {
       busy = false
-      if (dirty) {
-        dirty = false
-        schedule()
+      if (active()) {
+        // A publication received mid-page may already be covered by the response.
+        if (required || (hinted > cursor && !failures)) schedule()
+        else if (!document.hidden) {
+          const delay = failures ? Math.min(30000, 4000 * 2 ** (failures - 1)) : connected ? 30000 : 4000
+          check = setTimeout(schedule, delay)
+        }
       }
     }
-  }
-  function schedule() {
-    if (pending || stopped) return
-    pending = setTimeout(() => {
-      pending = undefined
-      void pull()
-    }, 120)
   }
   centrifuge.on('connected', () => {
     connected = true
     schedule()
   })
-  centrifuge.on('disconnected', () => {
+  function disconnected() {
     connected = false
-    schedule()
-  })
-  centrifuge.on('connecting', () => {
-    connected = false
-    schedule()
-  })
-  centrifuge.on('subscribed', schedule)
-  centrifuge.on('publication', schedule)
-  centrifuge.connect()
-  const timer = setInterval(() => {
     if (!document.hidden) schedule()
-  }, 4000)
-  const resume = () => {
-    if (!document.hidden) {
+  }
+  centrifuge.on('disconnected', disconnected)
+  centrifuge.on('connecting', disconnected)
+  centrifuge.on('subscribed', () => schedule())
+  centrifuge.on('publication', ({ data }) => {
+    schedule(Number.isSafeInteger(data?.seq) && data.seq > 0 ? data.seq : undefined)
+  })
+  const resume = (event?: Event) => {
+    if (event?.type === 'offline') offline = true
+    if (event?.type === 'online') offline = false
+    clearTimeout(check)
+    check = undefined
+    if (!active()) {
+      clearTimeout(pending)
+      pending = undefined
+      centrifuge.disconnect()
+      if (offline) onStatus('offline')
+    } else if (!document.hidden) {
+      centrifuge.connect()
       schedule()
-      onChange(new Set())
     }
   }
+  resume()
+  window.addEventListener('offline', resume)
   window.addEventListener('online', resume)
   document.addEventListener('visibilitychange', resume)
   return () => {
-    stopped = true
+    lifetime.abort()
+    window.removeEventListener('offline', resume)
     window.removeEventListener('online', resume)
     document.removeEventListener('visibilitychange', resume)
     clearTimeout(pending)
-    clearInterval(timer)
+    clearTimeout(check)
     centrifuge.disconnect()
   }
 }

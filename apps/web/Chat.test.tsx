@@ -45,6 +45,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   f.chat.close()
   f.db.close()
   localStorage.clear()
@@ -164,6 +165,58 @@ test('侧栏、空列表和顶部新建话题直接进入输入框，首条消�
   await waitFor(() => expect(created).toHaveLength(3))
   expect(new Set(created.map(item => item.clientRequestId)).size).toBe(3)
   for (const item of created) expect(item).toEqual({ kind: 'topic', clientRequestId: expect.any(String) })
+})
+
+test('按房间和变更类型同步，流式推送期间合并侧栏请求并在停顿时补拉终态', async () => {
+  const runtime = await import('../../packages/client-runtime')
+  const follow = vi.spyOn(runtime, 'follow').mockReturnValue(() => {})
+  const { Workspace } = await import('./Workspace')
+  localStorage.setItem('vb-preset', 'classic')
+  const id = f.chat.main(f.alice)
+  f.hold()
+  const requests: string[] = []
+  const messages = '/api/conversations/' + id + '/messages'
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const { pathname, search } = new URL(url)
+    requests.push(pathname + search)
+    if (pathname === '/api/me') return Response.json(f.alice)
+    if (pathname === '/api/profile') return Response.json(f.services.personal.profile(f.alice))
+    if (pathname.startsWith('/api/personal/')) return Response.json([])
+    return f.app.request(pathname + search, init)
+  })
+  render(<Workspace session={{ server: 'http://localhost', serverId: 'demo', user: f.alice, token: 'test' }}
+    info={{ id: 'demo', version: 1, name: 'Test', community: false, development: true, realtime: null, model: null }}
+    signOut={vi.fn()} onPersonal={vi.fn()} />)
+  await screen.findByText('规划京都三日游')
+  const notify = follow.mock.calls[0][3]
+  const changed = (key: string) => notify(new Set(['conversation']), new Map([['conversation', new Set([key])]]))
+  requests.length = 0
+  vi.useFakeTimers()
+  await act(async () => {
+    notify(new Set(['read', 'device', 'poll']))
+    changed('different-room')
+  })
+  expect(requests).toEqual(['/api/conversations'])
+  requests.length = 0
+  f.chat.send(f.alice, id, { text: 'first', clientMessageId: 'source' })
+  await f.request(f.alice, 'conversations/' + id + '/read', {})
+  await act(async () => changed(id))
+  for (let i = 1; i <= 4; i++) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250)
+      f.controls[0].partial('text'.repeat(i))
+      changed(id)
+    })
+  }
+  expect(requests.filter(path => path.startsWith(messages))).toHaveLength(5)
+  expect(requests.filter(path => path === '/api/conversations').length).toBeLessThanOrEqual(2)
+  expect(requests).not.toContain('/api/profile')
+  f.controls[0].finish('complete')
+  await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
+  expect(screen.getByText('complete')).toBeTruthy()
+  const count = requests.filter(path => path.startsWith(messages)).length
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+  expect(requests.filter(path => path.startsWith(messages))).toHaveLength(count)
 })
 
 test('按本地时段问候，空态宠物随输入响应，发送后输入区只保留操作', async () => {

@@ -90,6 +90,29 @@ test('按地址、实例和账号隔离，复用前在线鉴权，拒绝后移�
   expect(request).toHaveBeenLastCalledWith(path, expect.objectContaining({ method: 'GET' }))
 })
 
+test('并发预览和下载只传输一份正文，复用者单独验权，同长度新版本重新下载', async () => {
+  let version = 'one'
+  const request = vi.fn(async (_: string, init?: RequestInit) => new Response(init?.method === 'GET' ? version : null,
+    { headers: { ETag: version, 'Content-Length': '3' } }))
+  const [first, next] = await Promise.all([readAttachment(scope, path, request), readAttachment(scope, path, request)])
+  expect(first).toBe(next)
+  version = 'two'
+  const changed = await readAttachment(scope, path, request)
+  expect(changed).not.toBe(first)
+  expect(request.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'HEAD', 'HEAD', 'GET'])
+  expect(await cachedBytes(scope)).toBe(3)
+})
+
+test('并发复用时第二位读取者被拒绝，缓存同时清除', async () => {
+  const request = vi.fn(async (_: string, init?: RequestInit) => {
+    if (init?.method === 'HEAD') throw new HttpError('revoked', 403)
+    return new Response('photo')
+  })
+  const results = await Promise.allSettled([readAttachment(scope, path, request), readAttachment(scope, path, request)])
+  expect(results).toMatchObject([{ status: 'fulfilled' }, { status: 'rejected', reason: { status: 403 } }])
+  expect(await cachedBytes(scope)).toBe(0)
+})
+
 test('超过容量时先淘汰最久未读的文件，读取过的附件保留', async () => {
   const large = new Blob([new Uint8Array(8 * 1024 * 1024)])
   const request = vi.fn(async (_: string, _init?: RequestInit) => {

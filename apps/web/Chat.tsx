@@ -4,6 +4,7 @@ import { Button } from '../../packages/ui/controls'
 import { getLocale, t } from '../../packages/ui/i18n'
 import { jsonPost, type Conversation, type Message, type ViewProps } from '../../packages/contracts'
 import { HttpError, type createClient } from '../../packages/client-runtime'
+import { messageReader, type ChatSyncView } from '../../packages/client-runtime/messages'
 import { conversationRuns, RunHistory, useConversationDisplay } from '../../packages/agent-ui'
 import { useConversationInsights } from '../../packages/agent-ui/conversation-insights'
 import { ConversationBar } from '../../packages/agent-ui/ConversationBar'
@@ -44,63 +45,87 @@ function memberLabels(room: Conversation, { profile, user }: ViewProps) {
   ]))
 }
 
-function useMessages(view: ViewProps, path: string) {
-  const { api, revision } = view
+function useMessages(view: ChatSyncView, path: string) {
+  const { api, messageRevision = view.revision } = view
   const [entries, setEntries] = useState<Message[]>()
   const [error, setError] = useState<unknown>()
   const load = useRef(() => {})
   const lastReceipt = useRef(0)
-  const streaming = entries?.some(message => message.status === 'streaming')
   useEffect(() => {
-    let active = true
+    const reader = messageReader(api, path)
+    const controller = new AbortController()
+    const { signal } = controller
     let fetching = false
     let queued = false
+    let streaming = false
+    let offline = navigator.onLine === false
+    let failed = false
+    let stalled: ReturnType<typeof setTimeout> | undefined
     async function refetch() {
-      if (fetching) {
+      clearTimeout(stalled)
+      if (fetching || document.hidden || offline) {
         queued = true
         return
       }
+      queued = false
       fetching = true
       const receipt = lastReceipt.current
       try {
-        const rows = await api<Message[]>(path)
-        if (!active) return
+        const rows = await reader.read(signal, () => setEntries(undefined))
+        if (signal.aborted) return
         if (receipt !== lastReceipt.current) {
           queued = true
           return
         }
+        reader.remember(rows)
+        failed = false
+        streaming = rows.some(message => message.status === 'streaming')
         setEntries(rows)
         setError(undefined)
       } catch (reason) {
-        if (!active) return
-        if (reason instanceof HttpError && [401, 403, 404].includes(reason.status)) setEntries(undefined)
+        if (signal.aborted) return
+        failed = true
+        if (reason instanceof HttpError && [401, 403, 404, 410].includes(reason.status)) {
+          reader.remember([])
+          streaming = false
+          setEntries(undefined)
+        }
         setError(reason)
       } finally {
         fetching = false
-        if (active && queued) {
-          queued = false
-          void refetch()
+        if (!signal.aborted && !document.hidden && !offline) {
+          if (queued) void refetch()
+          else if (streaming) stalled = setTimeout(refetch, failed ? 4000 : 1000)
         }
       }
     }
+    function resume(event: Event) {
+      if (event.type === 'offline') offline = true
+      if (event.type === 'online') offline = false
+      if (document.hidden || offline) clearTimeout(stalled)
+      else if (queued || streaming || failed) void refetch()
+    }
     load.current = refetch
-    return () => { active = false }
+    document.addEventListener('visibilitychange', resume)
+    window.addEventListener('online', resume)
+    window.addEventListener('offline', resume)
+    return () => {
+      controller.abort()
+      clearTimeout(stalled)
+      document.removeEventListener('visibilitychange', resume)
+      window.removeEventListener('online', resume)
+      window.removeEventListener('offline', resume)
+    }
   }, [api, path])
-  useEffect(() => { load.current() }, [revision, api, path])
-  useEffect(() => {
-    if (!streaming) return
-    const timer = setInterval(() => {
-      if (!document.hidden) load.current()
-    }, 750)
-    return () => clearInterval(timer)
-  }, [streaming])
+  useEffect(() => { load.current() }, [messageRevision, api, path])
   function received(sent: Message) {
     lastReceipt.current++
     setEntries(rows => {
       if (rows?.some(row => row.id === sent.id)) return rows
       return [...(rows ?? []), sent].sort((a, b) => a.seq - b.seq)
     })
-    view.refresh()
+    const refresh = view.refreshMessages ?? view.refresh
+    refresh()
   }
   return { entries, error, received, retry: () => load.current() }
 }
