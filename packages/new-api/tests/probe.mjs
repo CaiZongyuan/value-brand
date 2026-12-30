@@ -9,6 +9,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { openNewApi } from '../index.ts'
 import { createAgent } from '../../agent/index.ts'
 import { createFiles } from '../../files/index.ts'
+import { enroll, membershipPolicy } from '../../membership/store.ts'
+import { discoverModels } from '../../model-gateway/discovery.ts'
 import { fixture } from '../../messaging/tests/fixture.ts'
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')
@@ -251,6 +253,71 @@ try {
   await agentCall('anthropic')
   await agentCall('openai', true)
   process.env.NEW_API_MIN_QUOTA = '1'
+  async function memberCalls() {
+    const catalog = process.env.MODEL_CATALOG
+    const pricing = await (await fetch(origin + '/api/pricing')).json()
+    const priced = discoverModels(pricing, undefined, status.quota_per_unit).find(entry => entry.id === model)
+    assert.ok(priced?.cost?.output > 0)
+    process.env.MODEL_CATALOG = JSON.stringify([priced])
+    const f = fixture()
+    const directory = mkdtempDisposableSync(join(import.meta.dirname, '.probe-member-'))
+    f.services.dir = directory.path
+    const agent = createAgent(f.services, f.app, openNewApi)
+    f.services.respond = agent.respond
+    const network = globalThis.fetch
+    try {
+      enroll(f.db, f.alice.id)
+      const membership = membershipPolicy(f.db, [model])
+      const free = membership.plans[0]
+      Object.assign(free, { dailyTokens: null, dailyBudgetMicros: 100000 })
+      f.db.prepare('INSERT INTO membership_policy VALUES (1,?)').run(JSON.stringify(membership))
+      const room = f.chat.main(f.alice)
+      const settings = () => f.request(f.alice, 'agent/settings')
+      async function send(id) {
+        f.chat.send(f.alice, room, { text: 'hello', clientMessageId: id })
+        const started = performance.now()
+        let reply
+        do {
+          await delay(20)
+          reply = (await f.messages(room)).at(-1)
+        } while (reply.status === 'streaming' && performance.now() - started < 15000)
+        return reply
+      }
+      assert.equal((await settings()).remainingQuota, null)
+      assert.equal(f.db.prepare('SELECT count(*) AS n FROM new_api_accounts').get().n, 0)
+      let grants = 0
+      globalThis.fetch = async (url, options) => {
+        const response = await network(url, options)
+        if (url === origin + '/api/user/manage' && ++grants === 1) {
+          await response.body.cancel()
+          return new Response('', { headers: response.headers })
+        }
+        return response
+      }
+      assert.equal((await send('torn')).status, 'failed')
+      assert.equal((await settings()).daily.reservedTokens, 0)
+      for (const id of ['recovered', 'next']) {
+        const reply = await send(id)
+        assert.equal(reply.status, 'sent', reply.text)
+        assert.equal(reply.text, 'ok')
+      }
+      const after = await settings()
+      assert.equal(grants, 1)
+      assert.equal(after.daily.usedTokens, 60)
+      assert.equal(after.daily.usedMicros, 2 * log.quota * 1_000_000 / status.quota_per_unit)
+      assert.equal(after.remainingQuota, free.dailyBudgetMicros * status.quota_per_unit / 1_000_000 - 2 * log.quota)
+      assert.equal(f.db.prepare('SELECT count(*) AS n FROM agent_policies').get().n, 0)
+      console.log('Enrolled member, real pricing and lost grant receipt recovered, requests 2, quota grants', grants)
+    } finally {
+      globalThis.fetch = network
+      process.env.MODEL_CATALOG = catalog
+      f.chat.close()
+      await agent.close()
+      f.db.close()
+      directory.remove()
+    }
+  }
+  await memberCalls()
   assert.equal((await relay('hello', apiKey, 'gpt-4o')).ok, false)
   for (const error of ['429', '503']) {
     const failure = await relay(error)

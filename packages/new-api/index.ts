@@ -1,7 +1,8 @@
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { GatewaySubject, ModelGateway, OpenGateway } from '../contracts/gateway.ts'
 import { UserError } from '../contracts/server.ts'
+import type { MemberFunding } from '../model-gateway/accounts.ts'
 import { minimumQuota } from '../model-gateway/catalog.ts'
 import { newApiClient, Rejected, unavailable } from './client.ts'
 import { vault } from './secrets.ts'
@@ -59,6 +60,13 @@ function safeError(error: unknown) {
 type Pending = { id: string; policy: string; result: Promise<void> }
 const writes = new WeakMap<DatabaseSync, Map<string, Pending>>()
 
+type Credit = { day: number; target: number; coverage: number; increase: number }
+
+function shortfall(credit: Credit, balance: number) {
+  if (balance < 0) throw unavailable()
+  return Math.min(credit.increase, Math.max(0, credit.target - balance))
+}
+
 export const openNewApi: OpenGateway = db => {
   const config = configuration()
   if (!config) return offline
@@ -76,6 +84,8 @@ export const openNewApi: OpenGateway = db => {
       quota_before INTEGER, request_id TEXT, completed_at INTEGER
     );
     CREATE INDEX IF NOT EXISTS new_api_pending ON new_api_operations(subject) WHERE phase IN ('issuing','adjusting');
+    CREATE INDEX IF NOT EXISTS new_api_daily ON new_api_operations(subject,json_extract(policy,'$.day'))
+      WHERE phase='done' AND operation_id LIKE 'member/%';
   `)
 
   function account(subject: string) {
@@ -88,8 +98,9 @@ export const openNewApi: OpenGateway = db => {
   const complete = db.prepare("UPDATE new_api_operations SET phase='done', completed_at=? WHERE operation_id=?")
   const reset = db.prepare("UPDATE new_api_operations SET phase='pending' WHERE operation_id=?")
 
-  async function setToken(id: string, auth: string, userId: number, models: string, recovering: boolean) {
+  async function setToken(id: string, auth: string, userId: number, models: string, recovering: boolean, authorize?: () => void) {
     let token = await api.token(auth, userId)
+    authorize?.()
     if (recovering) {
       if (!token) throw unknownReceipt()
       reset.run(id)
@@ -136,7 +147,8 @@ export const openNewApi: OpenGateway = db => {
     }
   }
 
-  async function apply(subject: string, id: string, policy: string, models: string, delta: number) {
+  async function apply(subject: string, id: string, policy: string, models: string, delta: number,
+    member?: { credit: Credit; authorize: () => void }) {
     if (db.isTransaction) throw unavailable()
     const previous = db.prepare('SELECT * FROM new_api_operations WHERE operation_id=?').get(id)
     if (previous && (previous.subject !== subject || previous.policy !== policy)) {
@@ -184,27 +196,87 @@ export const openNewApi: OpenGateway = db => {
     }
     const box = vault(keys, origin, subject, row.username)
     const secrets = box.open(row.secrets)
-    if (row.user_id) await api.account(row.user_id, row.username)
+    async function finish(user: { id: number; quota: number }) {
+      member?.authorize()
+      const amount = member ? shortfall(member.credit, user.quota) : delta
+      if (amount) await changeQuota(id, user.id, user.quota, amount)
+      complete.run(Date.now(), id)
+    }
+    if (row.user_id) {
+      const user = await api.account(row.user_id, row.username)
+      // Daily refills of an unchanged token only need the management API.
+      if (member && row.models === models && row.token_id && secrets.apiKey) return finish(user)
+    }
+    member?.authorize()
     const { access_token: auth, user } = await api.login(row.username, secrets.password, row.user_id)
     db.prepare('UPDATE new_api_accounts SET user_id=? WHERE subject=?').run(user.id, subject)
-    const tokenId = await setToken(id, auth, user.id, models, previous?.phase === 'issuing')
+    const tokenId = await setToken(id, auth, user.id, models, previous?.phase === 'issuing', member?.authorize)
     let apiKey: string | undefined
     if (tokenId) apiKey = row.token_id === tokenId ? secrets.apiKey : await api.apiKey(auth, tokenId)
     if (models && !apiKey) throw unavailable()
     db.prepare('UPDATE new_api_accounts SET models=?, token_id=?, secrets=? WHERE subject=?')
       .run(models, tokenId, box.seal({ password: secrets.password, apiKey }), subject)
 
-    if (delta) await changeQuota(id, user.id, user.quota, delta)
-    complete.run(Date.now(), id)
+    return finish(user)
   }
 
-  async function prepareCall(subject: GatewaySubject, model: string, minQuota: number) {
+  async function recoverMember(key: string, revoking = false) {
+    const prior = db.prepare(`SELECT * FROM new_api_operations WHERE subject=? AND operation_id LIKE 'member/%'
+      AND phase IN ('issuing','adjusting')`).get(key)
+    if (!prior) return
+    const id = String(prior.operation_id)
+    const policy = String(prior.policy)
+    if (prior.phase === 'adjusting') {
+      if (revoking) return
+      const credit: Credit = JSON.parse(policy)
+      // Only the original request receipt can prove that the exact top-up succeeded.
+      await apply(key, id, policy, '', shortfall(credit, Number(prior.quota_before)))
+      return
+    }
+    const row = account(key)
+    if (!row?.user_id) throw unknownReceipt()
+    const { password } = vault(keys, origin, key, row.username).open(row.secrets)
+    const auth = await api.login(row.username, password, row.user_id)
+    if (!await api.token(auth.access_token, row.user_id)) throw unknownReceipt()
+    reset.run(id)
+  }
+
+  async function provision(key: string, funding: MemberFunding, minimum: number) {
+    await recoverMember(key)
+    const { unit, day, allowedModels, authorize } = funding
+    const target = Math.max(minimum, Math.floor(funding.targetMicros * unit / 1_000_000))
+    const coverage = target + Math.floor(funding.spentMicros * unit / 1_000_000)
+    if (!Number.isSafeInteger(coverage) || coverage < target) throw unavailable()
+    const models = [...new Set(allowedModels)].sort().join(',')
+    const row = account(key)
+    if (row?.current_operation && row.phase !== 'done' && !row.current_operation.startsWith('member/')) throw unknownReceipt()
+    const prior = db.prepare(`SELECT max(json_extract(policy,'$.coverage')) AS covered FROM new_api_operations
+      WHERE subject=? AND json_extract(policy,'$.day')=? AND phase='done' AND operation_id LIKE 'member/%'`).get(key, day)
+    // A lower balance on its own is never a reason to reissue today's grant.
+    const increase = Math.max(0, coverage - Number(prior?.covered ?? 0))
+    if (row?.phase === 'done' && row.models === models && !increase) return
+    const credit = { day, target, coverage, increase }
+    const policy = JSON.stringify({ enabled: true, models, ...credit })
+    const retry = db.prepare(`SELECT operation_id FROM new_api_operations
+      WHERE operation_id=? AND phase='pending' AND policy=?`).get(row?.current_operation ?? null, policy)
+    const id = retry ? String(retry.operation_id) : 'member/' + randomUUID()
+    authorize()
+    await apply(key, id, policy, models, 0, { credit, authorize })
+  }
+
+  async function prepareCall(subject: GatewaySubject, model: string, minQuota: number, funding?: MemberFunding) {
     try {
       const key = subjectKey(subject)
+      if (!Number.isSafeInteger(minQuota) || minQuota <= 0) throw unavailable()
+      if (funding) {
+        if (subject.kind !== 'user' || !funding.allowedModels.includes(model) || active.has(key)) throw unavailable()
+        const result = provision(key, funding, Math.max(floor, minQuota)).finally(() => active.delete(key))
+        active.set(key, { id: '', policy: '', result })
+        await result
+      }
       const row = account(key)
       if (!row?.user_id || row.phase !== 'done') throw new UserError('模型账号尚未就绪，请联系管理员。', 403)
       if (!row.token_id || !row.models.split(',').includes(model)) throw new UserError('没有该模型的使用权限。', 403)
-      if (!Number.isSafeInteger(minQuota) || minQuota <= 0) throw unavailable()
       const { quota } = await api.account(row.user_id, row.username)
       if (account(key)?.current_operation !== row.current_operation) throw unknownReceipt()
       if (quota < Math.max(floor, minQuota)) return null
@@ -231,7 +303,8 @@ export const openNewApi: OpenGateway = db => {
         if (pending.id === id && pending.policy === policy) return pending.result
         throw new UserError('该账号的模型配置正在更新。', 409)
       }
-      const result = apply(key, id, policy, enabled ? list : '', delta)
+      const result = recoverMember(key, (!enabled || !list) && !delta)
+        .then(() => apply(key, id, policy, enabled ? list : '', delta))
         .catch(error => { throw safeError(error) })
         .finally(() => active.delete(key))
       active.set(key, { id, policy, result })

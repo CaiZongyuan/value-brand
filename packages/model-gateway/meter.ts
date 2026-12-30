@@ -3,9 +3,11 @@ import type { Usage } from '@earendil-works/pi-ai'
 import type { ModelCost, RunInsights } from '../contracts/agent.ts'
 import type { GatewaySubject } from '../contracts/gateway.ts'
 import type { User } from '../contracts/index.ts'
-import { type Accounts, ModelError, period } from './accounts.ts'
+import { dayStart } from '../membership/store.ts'
+import { type Accounts, type MemberFunding, ModelError, period } from './accounts.ts'
 
-function insufficient() {
+function insufficient(daily = false) {
+  if (daily) return new ModelError('quota_exhausted', '今日剩余额度不足，请缩小请求或在北京时间零点重置后重试。', 429)
   return new ModelError('quota_exhausted', '本月剩余额度不足，请缩小请求或联系管理员补充额度。', 429)
 }
 
@@ -38,16 +40,19 @@ function charge(pricing: string | null, usage: RawUsage) {
 
 export function meter(db: DatabaseSync, accounts: Accounts, runId: string, subject: GatewaySubject & { role?: User['role'] }) {
   function reserve(model: string, turn: string, inputBound: number, outputLimit: number, minOutput: number) {
-    const month = period()
     db.exec('BEGIN IMMEDIATE')
     try {
-      const { monthlyTokens, monthlyBudgetMicros, version } = accounts.check(subject, model)
+      const at = Date.now()
+      const month = period(at)
+      const day = dayStart(at)
+      const current = accounts.check(subject, model, at)
+      const { monthlyTokens, monthlyBudgetMicros, version, plan } = current
       const gateway = accounts.catalog().mode === 'new-api'
       const cost = accounts.catalog().models.find(item => item.id === model)?.cost
       // A crash after the provider call but before Pi committed its reply must not trigger a second charge.
       const previous = db.prepare(`SELECT state FROM agent_model_calls WHERE runId=? AND turn=?
         AND state<>'rejected' ORDER BY id DESC LIMIT 1`).get(runId, turn)
-      if (previous && (previous.state === 'settled' || gateway || monthlyTokens !== null || monthlyBudgetMicros != null)) {
+      if (previous && (previous.state === 'settled' || gateway || plan || monthlyTokens !== null || monthlyBudgetMicros != null)) {
         throw new ModelError('settlement_unknown', '上次模型调用结果待核对，请联系管理员。', 409)
       }
       if (gateway && db.prepare("SELECT 1 FROM agent_model_calls WHERE subject=? AND state='reserved'").get(subject.id)) {
@@ -55,26 +60,63 @@ export function meter(db: DatabaseSync, accounts: Accounts, runId: string, subje
       }
       let maxTokens = outputLimit
       const base = cost ? (cost.requestUsd ?? 0) * 1_000_000 + inputBound * inputPrice(cost) : 0
-      let remaining = Number.MAX_SAFE_INTEGER
-      if (monthlyTokens !== null || monthlyBudgetMicros != null) {
-        const { usedTokens, reservedTokens, usedMicros, reservedMicros } = accounts.totals(subject.id, month)
-        if (monthlyTokens !== null) maxTokens = Math.min(maxTokens, monthlyTokens - usedTokens - reservedTokens - inputBound)
-        if (monthlyBudgetMicros != null) {
-          remaining = monthlyBudgetMicros - usedMicros - reservedMicros
-          if (remaining <= 0 || remaining < billedMicros(base, cost?.quotaPerUnit)) throw insufficient()
-          if (!cost) throw new ModelError('account_not_ready', '该模型缺少计价信息，请联系管理员。', 503)
-          if (cost.quotaPerUnit) remaining = Math.floor(remaining * cost.quotaPerUnit / 1_000_000) * 1_000_000 / cost.quotaPerUnit
-          if (cost.output) maxTokens = Math.min(maxTokens, Math.floor((remaining - base) / cost.output))
+      let tokensLeft = Infinity
+      let moneyLeft = Infinity
+      function limit(window: string | number, tokens: number | null, budget?: number | null) {
+        const daily = typeof window === 'number'
+        const totals = accounts.totals(subject.id, window)
+        if (tokens != null) {
+          tokensLeft = Math.min(tokensLeft, tokens - totals.usedTokens - totals.reservedTokens)
+          maxTokens = Math.min(maxTokens, tokensLeft - inputBound)
         }
+        if (budget != null) {
+          moneyLeft = Math.min(moneyLeft, budget - totals.usedMicros - totals.reservedMicros)
+          if (moneyLeft <= 0 || moneyLeft < billedMicros(base, cost?.quotaPerUnit)) throw insufficient(daily)
+          if (!cost) throw new ModelError('account_not_ready', '该模型缺少计价信息，请联系管理员。', 503)
+          if (daily && totals.unpricedCalls) {
+            throw new ModelError('account_not_ready', '今日有调用缺少计价记录，请联系管理员核对费用。', 503)
+          }
+          const unit = cost.quotaPerUnit
+          const available = unit ? Math.floor(moneyLeft * unit / 1_000_000) * 1_000_000 / unit : moneyLeft
+          if (cost.output) maxTokens = Math.min(maxTokens, Math.floor((available - base) / cost.output))
+        }
+        if (maxTokens < minOutput) throw insufficient(daily)
+        return totals
       }
+      if (monthlyTokens != null || monthlyBudgetMicros != null) limit(month, monthlyTokens, monthlyBudgetMicros)
+      const today = plan && limit(day, plan.dailyTokens, plan.dailyBudgetMicros)
       if (maxTokens < minOutput) throw insufficient()
       const hold = billedMicros(base + maxTokens * (cost?.output ?? 0), cost?.quotaPerUnit)
-      if (!Number.isSafeInteger(hold) || hold > Math.ceil(remaining)) throw insufficient()
+      if (!Number.isSafeInteger(hold) || hold > moneyLeft) throw insufficient(plan?.dailyBudgetMicros != null)
+      if (gateway && plan && !cost?.quotaPerUnit) {
+        throw new ModelError('account_not_ready', '模型缺少网关价格，请管理员同步 New API 定价。', 503)
+      }
       const result = db.prepare(`INSERT INTO agent_model_calls(runId,subject,period,version,startedAt,turn,state,reserved,reservedMicros,pricing)
-        VALUES (?,?,?,?,?,?,'reserved',?,?,?)`).run(runId, subject.id, month, version, Date.now(), turn,
+        VALUES (?,?,?,?,?,?,'reserved',?,?,?)`).run(runId, subject.id, month, version, at, turn,
           inputBound + maxTokens, hold, cost ? JSON.stringify(cost) : null)
+      const id = result.lastInsertRowid
+      let funding: MemberFunding | undefined
+      if (gateway && today && cost?.quotaPerUnit) {
+        // A flat fee buys one call. A token allowance bounds the most expensive token class.
+        const rate = Math.max(inputPrice(cost), cost.output)
+        const tokenCost = Number.isFinite(tokensLeft) ? (cost.requestUsd ?? 0) * 1_000_000 + tokensLeft * rate : Infinity
+        const targetMicros = Math.max(hold, Math.min(tokenCost, moneyLeft))
+        const snapshot = JSON.stringify([current, cost])
+        const priced = new Set(accounts.catalog().models.filter(item => item.cost).map(item => item.id))
+        funding = {
+          day, targetMicros, spentMicros: today.usedMicros + today.reservedMicros,
+          unit: cost.quotaPerUnit, allowedModels: current.allowedModels.filter(id => priced.has(id)),
+          authorize() {
+            const active = db.prepare("SELECT 1 FROM agent_model_calls WHERE id=? AND state='reserved'").get(id)
+            const price = accounts.catalog().models.find(item => item.id === model)?.cost
+            if (!active || JSON.stringify([accounts.check(subject, model), price]) !== snapshot) {
+              throw new ModelError('account_not_ready', '模型额度或权限已变更，请重试。', 409)
+            }
+          },
+        }
+      }
       db.exec('COMMIT')
-      return { id: result.lastInsertRowid, maxTokens }
+      return { id, maxTokens, funding }
     } catch (error) {
       db.exec('ROLLBACK')
       throw error

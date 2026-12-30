@@ -12,12 +12,11 @@ import './model-control.css'
 
 const path = '/api/agent/settings'
 
-function monthlyShare(settings: AgentSettings) {
-  const { monthlyBudgetMicros, monthlyTokens } = settings
+function share(tokens: number | null, budget: number | null | undefined, usedTokens: number, usedMicros = 0) {
   const shares: number[] = []
-  if (monthlyBudgetMicros === 0 || monthlyTokens === 0) return 0
-  if (monthlyBudgetMicros != null) shares.push((settings.usedMicros ?? 0) / monthlyBudgetMicros)
-  if (monthlyTokens != null) shares.push(settings.usedTokens / monthlyTokens)
+  if (budget === 0 || tokens === 0) return 0
+  if (budget != null) shares.push(usedMicros / budget)
+  if (tokens != null) shares.push(usedTokens / tokens)
   if (!shares.length) return null
   const used = Math.max(...shares)
   if (used > 0 && used < 0.01) return used * 100
@@ -25,30 +24,37 @@ function monthlyShare(settings: AgentSettings) {
 }
 
 function Usage({ settings }: { settings: AgentSettings }) {
-  const { remainingQuota, period, mode } = settings
+  const { remainingQuota, period, mode, daily, monthlyBudgetMicros, monthlyTokens } = settings
   const date = /^[0-9]{4}-(0[1-9]|1[012])$/.test(period)
     ? new Date(period + '-01T00:00:00').toLocaleDateString(getLocale(), { year: 'numeric', month: 'long' })
     : period
-  const percent = monthlyShare(settings)
-  const zero = settings.monthlyBudgetMicros === 0 || settings.monthlyTokens === 0
-  const label = zero ? t('本月可用', 'Available this month') : t('本月已用', 'Used this month')
+  const monthly = share(monthlyTokens, monthlyBudgetMicros, settings.usedTokens, settings.usedMicros)
+  const today = daily && share(daily.dailyTokens, daily.dailyBudgetMicros, daily.usedTokens, daily.usedMicros)
+  const percent = today ?? monthly
+  const dailyZero = daily?.dailyTokens === 0 || daily?.dailyBudgetMicros === 0
+  const monthlyZero = monthlyBudgetMicros === 0 || monthlyTokens === 0
+  const dailyLabel = dailyZero ? t('今日可用', 'Available today') : t('今日已用', 'Used today')
+  const monthlyLabel = monthlyZero ? t('本月可用', 'Available this month') : t('本月已用', 'Used this month')
+  const label = today != null ? dailyLabel : monthlyLabel
   const reading = percent && percent < 1 ? '<1%' : (percent ?? 0).toLocaleString(getLocale()) + '%'
-  const held = (settings.monthlyBudgetMicros != null && !!settings.reservedMicros) ||
-    (settings.monthlyTokens != null && !!settings.reservedTokens)
-  const exhausted = percent === 100 || zero
+  const held = (daily?.dailyBudgetMicros != null && !!daily.reservedMicros) || (daily?.dailyTokens != null && !!daily.reservedTokens) ||
+    (monthlyBudgetMicros != null && !!settings.reservedMicros) || (monthlyTokens != null && !!settings.reservedTokens)
+  const exhausted = today === 100 || dailyZero
+  const monthlyExhausted = monthly === 100 || monthlyZero
   return (
-    <section className="vb-monthly-usage" data-exhausted={exhausted || undefined}>
+    <section className="vb-monthly-usage" data-exhausted={exhausted || monthlyExhausted || undefined}>
       {percent !== null && <Meter className="vb-usage-ring" data-ui-round="" value={percent} aria-label={label} getValueLabel={() => reading}>
         <MeterValue>{() => reading}</MeterValue>
       </Meter>}
       <div>
         <h3>{percent === null ? t('本月不限额', 'No monthly limit') : label}</h3>
-        <span>{date}</span>
+        <span>{today != null ? t('北京时间 00:00 重置', 'Resets at 00:00 Beijing time') : date}</span>
         {mode === 'mock' && <span> · {t('模拟模式', 'Simulation')}</span>}
-        {exhausted && <p className="vb-error">{t('本月额度已用尽', 'Monthly limit reached')}</p>}
+        {exhausted && <p className="vb-error">{t('今日额度已用尽', 'Daily limit reached')}</p>}
+        {monthlyExhausted && <p className="vb-error">{t('本月额度已用尽', 'Monthly limit reached')}</p>}
         {held && <p>{t('另有用量待结算', 'Some usage is pending')}</p>}
-        {mode === 'new-api' && remainingQuota === null && <p>{t('网关余额暂不可用', 'Gateway balance unavailable')}</p>}
-        {remainingQuota !== null && remainingQuota <= 0 && <p className="vb-error">{t('网关额度已用尽', 'Gateway quota exhausted')}</p>}
+        {!daily && mode === 'new-api' && remainingQuota === null && <p>{t('网关余额暂不可用', 'Gateway balance unavailable')}</p>}
+        {!daily && remainingQuota !== null && remainingQuota <= 0 && <p className="vb-error">{t('网关额度已用尽', 'Gateway quota exhausted')}</p>}
       </div>
     </section>
   )
