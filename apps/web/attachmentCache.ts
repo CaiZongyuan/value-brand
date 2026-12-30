@@ -3,8 +3,11 @@ import { HttpError, type createClient } from '../../packages/client-runtime'
 export const cacheCapacity = 64 * 1024 * 1024
 const maxEntries = 256
 const storeName = 'attachments'
-type Index = { generation: number; files: { path: string; size: number }[] }
+type CachedFile = { path: string; size: number; etag?: string | null }
+type Index = { generation: number; files: CachedFile[] }
 type RequestFile = ReturnType<typeof createClient>['request']
+type Download = { blob: Blob; file: CachedFile }
+const downloads = new WeakMap<RequestFile, Map<string, Promise<Download>>>()
 
 function openDatabase() {
   return new Promise<IDBDatabase>((resolve, reject) => {
@@ -53,18 +56,18 @@ export function clearAttachments(scope: string) {
   })
 }
 
-function remember(scope: string, path: string, blob: Blob, generation: number) {
+function remember(scope: string, file: CachedFile, blob: Blob, generation: number) {
   return transact(scope, 'readwrite', (index, store) => {
     if (generation !== index.generation || !blob.size || blob.size > cacheCapacity) return
-    index.files = index.files.filter(file => file.path !== path)
-    index.files.push({ path, size: blob.size })
+    index.files = index.files.filter(entry => entry.path !== file.path)
+    index.files.push(file)
     let bytes = total(index)
     while (bytes > cacheCapacity || index.files.length > maxEntries) {
       const oldest = index.files.shift()!
       store.delete([scope, oldest.path])
       bytes -= oldest.size
     }
-    store.put(blob, [scope, path])
+    store.put(blob, [scope, file.path])
   })
 }
 
@@ -90,15 +93,20 @@ export function checkAttachment(scope: string, path: string, request: RequestFil
   return authorized(scope, path, request, 'HEAD', signal)
 }
 
+function matches(file: CachedFile, head: Response) {
+  const length = head.headers.get('content-length')
+  return (length === null || Number(length) === file.size) && head.headers.get('etag') === (file.etag ?? null)
+}
+
 export async function readAttachment(scope: string, path: string, request: RequestFile, signal?: AbortSignal) {
   const index = await transact(scope, 'readonly', index => index).catch(() => undefined)
+  signal?.throwIfAborted()
   const hit = index?.files.find(file => file.path === path)
   if (hit) {
     const head = await checkAttachment(scope, path, request, signal)
-    const length = head.headers.get('content-length')
-    if (length === null || Number(length) === hit.size) {
+    if (matches(hit, head)) {
       const read = await transact(scope, 'readwrite', (current, store) => {
-        if (current.generation !== index?.generation || !current.files.some(file => file.path === path)) return
+        if (current.generation !== index?.generation || !current.files.some(file => file.path === path && matches(file, head))) return
         current.files = current.files.filter(file => file.path !== path)
         current.files.push(hit)
         return store.get([scope, path])
@@ -106,8 +114,30 @@ export async function readAttachment(scope: string, path: string, request: Reque
       if (read?.result?.size === hit.size) return read.result as Blob
     }
   }
-  const response = await authorized(scope, path, request, 'GET', signal)
-  const blob = await response.blob()
-  if (index && !signal?.aborted) await remember(scope, path, blob, index.generation).catch(() => {})
-  return blob
+  const pending = downloads.get(request) ?? new Map<string, Promise<Download>>()
+  downloads.set(request, pending)
+  const key = JSON.stringify([scope, path])
+  const prior = pending.get(key)
+  if (prior) {
+    // Share the bytes, but verify this caller's access even if the download started before revocation.
+    const result = await prior.catch(error => {
+      if (error?.name !== 'AbortError') throw error
+    })
+    signal?.throwIfAborted()
+    if (result && matches(result.file, await checkAttachment(scope, path, request, signal))) return result.blob
+  }
+  async function download() {
+    const response = await authorized(scope, path, request, 'GET', signal)
+    const blob = await response.blob()
+    const file = { path, size: blob.size, etag: response.headers.get('etag') }
+    if (index && !signal?.aborted) await remember(scope, file, blob, index.generation).catch(() => {})
+    return { blob, file }
+  }
+  const result = download()
+  pending.set(key, result)
+  try {
+    return (await result).blob
+  } finally {
+    if (pending.get(key) === result) pending.delete(key)
+  }
 }

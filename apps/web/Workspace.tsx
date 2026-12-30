@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Bell,
@@ -29,7 +29,6 @@ import {
   type User,
   type Conversation,
   type Profile,
-  type ViewProps,
 } from '../../packages/contracts'
 import {
   createClient,
@@ -38,6 +37,7 @@ import {
   type ServerInfo,
   type Session,
 } from '../../packages/client-runtime'
+import { forgetHistory, type ChatSyncView } from '../../packages/client-runtime/messages'
 import PersonalView from '../../packages/personal/view'
 import { useRequestId } from '../../packages/directory/shared'
 import { CompanionProvider } from '../../packages/companion'
@@ -49,7 +49,7 @@ import { AssistantSettings } from './AssistantSettings'
 import { AutoReadButton, VoicePreferences } from './VoiceSettings'
 import { DeviceProvider } from '../../packages/device-client'
 import { draftKey } from './ChatDraft'
-import { writeCalendar, onNotification, showNotification } from '../mobile/bridge'
+import { writeCalendar, onNotification, platform, showNotification } from '../mobile/bridge'
 import { Preferences } from './Preferences'
 import { Bloom, errorMessage } from './ui'
 import { Chat } from './Chat'
@@ -66,6 +66,27 @@ const ModelAccounts = lazy(async () => ({
 
 type Page = 'chat' | 'messages' | 'services' | 'me' | 'admin' | 'tasks' | 'followups'
 type Panel = 'search' | 'members' | 'create' | 'leave' | null
+
+// Refresh lists and cards at most once per second while a reply streams.
+function useBatchedRevision() {
+  const [revision, bump] = useState(0)
+  const next = useRef(0)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const refresh = useCallback(() => {
+    if (timer.current) return
+    function update() {
+      timer.current = undefined
+      next.current = performance.now() + 1000
+      bump(value => value + 1)
+    }
+    const wait = next.current - performance.now()
+    if (wait > 0) timer.current = setTimeout(update, wait)
+    else update()
+  }, [])
+  useEffect(() => () => clearTimeout(timer.current), [])
+  return [revision, refresh] as const
+}
+
 function pageNames() {
   return {
     messages: t('消息', 'Messages'),
@@ -146,26 +167,55 @@ export function Workspace({
   const unread = rooms
     .filter((r) => ['direct', 'group'].includes(r.kind))
     .reduce((n, r) => n + r.unread, invites)
-  const [roomRevision, refreshRooms] = useState(0)
+  const [roomRevision, refreshRooms] = useBatchedRevision()
+  const previousUnread = useRef(new Map<string, number>())
+  const [cardRevision, refreshCards] = useBatchedRevision()
+  const [viewRevision, refreshView] = useState(0)
+  const [messageRevision, bumpMessages] = useState(0)
+  const [personalRevision, refreshPersonal] = useState(0)
   const [agentRevision, refreshAgent] = useState(0)
   const [pollRevision, refreshPolls] = useState(0)
   const [deviceSignal, wakeDevice] = useState(0)
   const refresh = useCallback(() => bump((v) => v + 1), [])
-  const syncChanges = useCallback(
-    (kinds: Set<string>) => {
-      if (kinds.has('poll')) {
-        refreshPolls(value => value + 1)
-        if (kinds.size === 1) return
+  const refreshMessages = useCallback(() => {
+    refreshRooms()
+    bumpMessages(value => value + 1)
+  }, [refreshRooms])
+  const deferred = useRef(false)
+  const syncChanges = useEffectEvent((kinds: Set<string>, keys?: Map<string, Set<string>>) => {
+    const removed = keys?.get('removed')
+    if (removed) {
+      for (const id of removed) {
+        forgetHistory(api, id)
+        previousUnread.current.delete(id)
       }
-      if (!kinds.size || kinds.has('device')) wakeDevice((value) => value + 1)
-      if (kinds.size === 1 && kinds.has('device')) return
-      if (!kinds.size || kinds.has('agent')) refreshAgent((value) => value + 1)
-      if (kinds.size && [...kinds].every((kind) => kind === 'conversation' || kind === 'read')) {
-        refreshRooms((value) => value + 1)
-      } else refresh()
-    },
-    [refresh],
-  )
+      setRooms(rows => rows.filter(room => !removed.has(room.id)))
+    }
+    if (document.hidden) {
+      // Native notifications depend on unread counts. Defer the other views until foreground.
+      if (kinds.has('conversation') || kinds.has('read') || removed) refreshRooms()
+      deferred.current = true
+      return
+    }
+    if (!kinds.size || kinds.has('device')) wakeDevice(value => value + 1)
+    if (!kinds.size || kinds.has('agent')) refreshAgent(value => value + 1)
+    if (kinds.has('poll')) refreshPolls(value => value + 1)
+    const scoped = ['device', 'agent', 'poll', 'conversation', 'read', 'context', 'personal', 'community']
+    if (!kinds.size || [...kinds].some(kind => !scoped.includes(kind)) ||
+        keys?.get('personal')?.has(user.id) || keys?.get('community')?.has('assistants')) {
+      refresh()
+      return
+    }
+    if (kinds.has('conversation') || kinds.has('read')) refreshRooms()
+    if (kinds.has('conversation') && page === 'chat' && current && (!keys || keys.get('conversation')?.has(current.id))) {
+      bumpMessages(value => value + 1)
+      refreshCards()
+    }
+    if (kinds.has('personal')) refreshPersonal(value => value + 1)
+    if (kinds.has('context') || kinds.has('community') || (kinds.has('agent') && (page === 'admin' || page === 'me'))) {
+      refreshView(value => value + 1)
+    }
+  })
   const toast = useCallback((message: string) => setNote(localizeError(message)), [])
   const navigate = useCallback((next: Page) => {
     setSource(undefined)
@@ -181,18 +231,55 @@ export function Workspace({
       setPage('chat')
       setPanel(null)
       drawer(false)
-      refresh()
+      if (!previousUnread.current.has(id)) refreshRooms()
     },
-    [refresh],
+    [refreshRooms],
   )
   useEffect(() => {
     if (!note) return
     const timeout = setTimeout(() => setNote(''), 3500)
     return () => clearTimeout(timeout)
   }, [note])
-  useEffect(() => follow(api, session, info, syncChanges, setStatus), [api, session, info, syncChanges, connectionAttempt])
+  useEffect(() => follow(api, session, info, (kinds, keys) => syncChanges(kinds, keys), setStatus, platform !== 'web'),
+    [api, session, info, connectionAttempt])
+  const revalidate = useEffectEvent(async (signal: AbortSignal) => {
+    if (deferred.current || error || !ready) {
+      deferred.current = false
+      syncChanges(new Set())
+      return
+    }
+    // Role changes may come from outside the account's change stream.
+    try {
+      const me = await api<User>('/api/me', { signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]) })
+      if (signal.aborted) return
+      setUser(me)
+      if (me.role !== user.role) refresh()
+    } catch (reason) {
+      if (!signal.aborted) setError(errorMessage(reason))
+    }
+  })
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>
+    let controller: AbortController | undefined
+    function resume() {
+      clearTimeout(timer)
+      controller?.abort()
+      if (document.hidden || navigator.onLine === false) return
+      timer = setTimeout(() => {
+        controller = new AbortController()
+        void revalidate(controller.signal)
+      }, 120)
+    }
+    document.addEventListener('visibilitychange', resume)
+    window.addEventListener('online', resume)
+    return () => {
+      controller?.abort()
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', resume)
+      window.removeEventListener('online', resume)
+    }
+  }, [api, revision])
   useEffect(() => onNotification(openRoom), [openRoom])
-  const previousUnread = useRef(new Map<string, number>())
   useEffect(() => {
     let active = true
     api<Conversation[]>('/api/conversations')
@@ -205,8 +292,8 @@ export function Workspace({
           if (document.hidden && previous !== undefined && r.unread > previous) {
             void showNotification(r.id).catch(() => {})
           }
-          previousUnread.current.set(r.id, r.unread)
         }
+        previousUnread.current = new Map(rows.map(r => [r.id, r.unread]))
       })
       .catch((reason) => {
         if (active) setRoomError(errorMessage(reason))
@@ -270,12 +357,14 @@ export function Workspace({
     layout.addEventListener('change', closeDrawer)
     return () => layout.removeEventListener('change', closeDrawer)
   }, [])
-  const view: ViewProps = {
+  const view: ChatSyncView = {
     api,
     user,
     profile,
     community: info.community,
-    revision: revision + roomRevision,
+    revision: revision + viewRevision + personalRevision + (page === 'messages' ? roomRevision : cardRevision),
+    messageRevision: revision + messageRevision,
+    refreshMessages,
     pollRevision,
     agentRevision,
     refresh,
@@ -603,7 +692,8 @@ export function Workspace({
                         server={session.server}
                         instanceId={info.id}
                         assistant={privateChat && assistantHeader ? {
-                          header: assistantHeader, rooms, revision, connection: status, connectionLabel: statusText[status],
+                          header: assistantHeader, rooms, revision: revision + personalRevision,
+                          connection: status, connectionLabel: statusText[status],
                           garden: garden && current.kind === 'main' && !roomId ? {
                             ...garden, storageKey: clientKey, continueChat: () => setRoomId(current.id),
                           } : undefined,
