@@ -6,6 +6,7 @@ def releaseJson = providers.exec {
 }.standardOutput.asText.get()
 def appVersion = new groovy.json.JsonSlurper().parseText(releaseJson)
 def product = appVersion.product
+def deviceSpeech = project.findProperty('deviceSpeech') == 'true'
 
 android {
     namespace = 'com.valuebrand.app'
@@ -13,6 +14,7 @@ android {
     buildFeatures { buildConfig = true }
     defaultConfig {
         applicationId = product.androidId
+        buildConfigField 'boolean', 'DEVICE_SPEECH', deviceSpeech.toString()
         buildConfigField 'String', 'UPDATE_REPOSITORY', groovy.json.JsonOutput.toJson(product.repository)
         buildConfigField 'String', 'ASSET_PREFIX', groovy.json.JsonOutput.toJson(product.assetPrefix)
         manifestPlaceholders = [productIcon: product.icon ? '@drawable/product_icon' : '@drawable/ic_launcher']
@@ -26,6 +28,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_21
     }
     sourceSets.main.assets.srcDir(layout.buildDirectory.dir('webAssets').get().asFile)
+    if (deviceSpeech) {
+        sourceSets.main.assets.srcDir(layout.buildDirectory.dir('deviceSpeech/assets').get().asFile)
+        sourceSets.main.jniLibs.srcDir(layout.buildDirectory.dir('deviceSpeech/libs').get().asFile)
+    }
     sourceSets.main.res.srcDir(layout.buildDirectory.dir('productResources').get().asFile)
 }
 

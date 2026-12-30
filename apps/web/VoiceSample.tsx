@@ -7,7 +7,7 @@ import { FileText } from '../../packages/ui/icons'
 import { t, useLocale } from '../../packages/ui/i18n'
 import { byteLimit } from './attachmentFiles'
 import { localEngine, transcribe } from './localTranscription'
-import type { RequestAudio } from './localSpeech'
+import type { VoiceService } from './speechService'
 import { VoiceRecorder } from './VoiceRecorder'
 import { errorMessage } from './ui'
 
@@ -44,7 +44,7 @@ export async function prepareSample(file: File) {
 type Sample = Awaited<ReturnType<typeof prepareSample>> & { url: string; id: string }
 
 export function VoiceSample({ service, saved, cancel }: {
-  service: RequestAudio
+  service: VoiceService
   saved: (profile: VoiceProfile) => void
   cancel: () => void
 }) {
@@ -102,15 +102,9 @@ export function VoiceSample({ service, saved, cancel }: {
     upload.current = controller
     setSaving(true)
     setError('')
-    const body = new FormData()
-    body.set('id', sample.id)
-    body.set('name', name.trim())
-    body.set('transcript', text.trim())
-    body.set('reference', sample.wav, 'reference.wav')
     try {
-      const response = await service('/api/speech/voices', { method: 'POST', body,
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]) })
-      const profile: VoiceProfile = await response.json()
+      const profile = await service.add({ id: sample.id, name: name.trim(), transcript: text.trim(), wav: sample.wav },
+        AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]))
       if (!controller.signal.aborted) saved(profile)
     } catch (reason) {
       if (!controller.signal.aborted) setError(errorMessage(reason))
@@ -148,12 +142,14 @@ export function VoiceSample({ service, saved, cancel }: {
         placeholder={recognizing ? t('本机转写中…', 'Transcribing on device…') : t('请填写录音里实际说的话', 'Enter the words spoken in the recording')}
         onValueChange={value => { edited.current = true; setText(value) }} />
     </label>}
-    <small>{t('保存后，样本和原文将存入当前实例，仅你的账号可用。', 'Saving stores the recording and transcript on this instance for your account only.')}</small>
+    <small>{service.onDevice ? t('音色和原文仅保存在这台设备，限当前账号使用。', 'The voice and transcript stay on this device for this account.')
+      : t('保存后，样本和原文将存入当前实例，仅你的账号可用。', 'Saving stores the recording and transcript on this instance for your account only.')}</small>
     {error && <p role="alert">{error}</p>}
     <div className="vb-sample-actions">
       <Button variant="ghost" onClick={cancel}>{t('取消', 'Cancel')}</Button>
       <Button variant="primary" disabled={!sample || !name.trim() || !text.trim() || saving} onClick={() => void save()}
-        data-agent-confirm={t('上传样本和原文并设为当前音色', 'Upload the sample and transcript and use this voice')}>
+        data-agent-confirm={service.onDevice ? t('在本机保存并使用音色', 'Save and use this voice on this device')
+          : t('上传样本和原文并设为当前音色', 'Upload the sample and transcript and use this voice')}>
         {saving ? t('正在保存…', 'Saving…') : t('保存并使用', 'Save and use')}
       </Button>
     </div>

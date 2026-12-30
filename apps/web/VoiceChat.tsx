@@ -99,7 +99,8 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
     toast(message)
   }
   const captureError = t('请检查麦克风权限和本机语音模型后重试。', 'Check microphone permissions and the local recognition model, then try again.')
-  const voiceError = t('请安装本机朗读语音或启用 NeuTTS。', 'Install a local voice or enable NeuTTS.')
+  const voiceError = service?.onDevice ? t('本机语音合成失败，请重试。', 'On-device synthesis failed. Try again.')
+    : t('请安装本机朗读语音或启用 NeuTTS。', 'Install a local voice or enable NeuTTS.')
   function insert(text: string) {
     const range = selection.current
     if (!range || draft.snapshot().text !== range.original) return fail(t('草稿已变更，请重新听写。', 'Draft changed. Dictate again.'))

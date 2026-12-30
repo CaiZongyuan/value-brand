@@ -9,6 +9,7 @@ import { setLocale } from '../../packages/ui/i18n'
 import { ChatMessage } from './ChatMessage'
 import { MessageAttachment } from './MessageAttachment'
 import { createReader, SpeechService } from './localSpeech'
+import { voiceService } from './speechService'
 import { VoicePreferences, VoiceSettings } from './VoiceSettings'
 
 Object.assign(globalThis, { __UI_SDK_STRICT__: true })
@@ -297,7 +298,7 @@ test('没有系统音色也能用 NeuTTS 朗读可见正文，暂停、继续、
   const response = () => new Response(new Uint8Array(100), { headers: { 'Content-Type': 'audio/wav' } })
   const request = vi.fn(async (_path: string, _init?: RequestInit) => response())
   const user = userEvent.setup()
-  render(<SpeechService value={request}>{view(reply)}</SpeechService>)
+  render(<SpeechService value={voiceService('alice', request)}>{view(reply)}</SpeechService>)
   await user.click(button('朗读回复 · 1'))
   await waitFor(() => expect(playAudio).toHaveBeenCalledOnce())
   expect(request.mock.calls[0][0]).toBe('/api/speech')
@@ -331,7 +332,7 @@ test('第一句播放时只预合成下一句，暂停保持顺序，停止丢�
     return new Response(new Uint8Array(100), { headers: { 'Content-Type': 'audio/wav' } })
   })
   const done = vi.fn()
-  const reader = createReader(() => {}, done, { service, speaker: 'katy' })
+  const reader = createReader(() => {}, done, { service: voiceService('alice', service), speaker: 'katy' })
   try {
     reader.update('我在听。接下来', false)
     await waitFor(() => expect(played).toHaveLength(1))
@@ -367,7 +368,7 @@ test('已预取的后一句被修订时丢弃旧音频，重播队列只采用�
     return new Response(new Uint8Array(text === '旧时间。' ? 100 : 200), { headers: { 'Content-Type': 'audio/wav' } })
   })
   const done = vi.fn()
-  const reader = createReader(() => {}, done, { service, speaker: 'rick' })
+  const reader = createReader(() => {}, done, { service: voiceService('alice', service), speaker: 'rick' })
   try {
     reader.update('明天见。旧时间。', false)
     await waitFor(() => expect(service).toHaveBeenCalledTimes(2))

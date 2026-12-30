@@ -56,16 +56,17 @@ export async function saveSession(value: string | null): Promise<void> {
   if (isMobile) return mobile.saveSession({ value })
 }
 
+export function blobBase64(blob: Blob) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error(t('无法读取附件', 'Couldn’t read the attachment.')))
+    reader.onload = () => resolve(String(reader.result).split(',')[1])
+    reader.readAsDataURL(blob)
+  })
+}
+
 export async function saveAttachment(blob: Blob, name: string): Promise<void> {
-  if (isMobile) {
-    const data = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onerror = () => reject(new Error(t('无法读取附件', 'Couldn’t read the attachment.')))
-      reader.onload = () => resolve(String(reader.result).split(',')[1])
-      reader.readAsDataURL(blob)
-    })
-    return documents.saveAttachment({ name, data })
-  }
+  if (isMobile) return documents.saveAttachment({ name, data: await blobBase64(blob) })
   const anchor = document.createElement('a')
   const url = URL.createObjectURL(blob)
   anchor.href = url

@@ -78,6 +78,8 @@ flowchart TB
 
 ### 本机语音
 
+Vivian Android ARM64 通过 Capacitor 的 VivianSpeech 直接调用 NeuTTS Mini 1，端侧分支在读取实例语音能力前选定。首次使用时将 APK 私有资源原子解包，单线程加载 Q8 模型并复用。播报生成 24 kHz PCM16 WAV，交给共用播放队列。取消信号到达合成回调，应用退到后台时释放模型。自建音色在本机编码，按实例地址、实例 ID 和账号隔离保存编码文件与原文。手机语音引擎关闭遥测。[原生插件](../apps/mobile/android/app/src/main/java/com/valuebrand/app/SpeechPlugin.kt) · [端侧合成](../apps/mobile/android/app/src/main/cpp/speech.cpp) · [语音路由](../apps/web/speechService.ts)
+
 Web、Electron 和 Capacitor 共用语音会话。构建时可指定 Speech Runtime，Vite 仅发布 Web SDK、WASM 和已准备的 TinyASR 语言资源。客户端按语言从同源载入，SDK 验证模型与识别 Worker。AudioWorklet 采集单声道音频并转换为 16 kHz，按 100 ms 分块顺序交给 Worker，积压超过三秒时结束采集。未打包对应语言时仅接受浏览器确认已安装、支持 `processLocally` 的识别器。[资源装配](../apps/web/speechAssets.ts) · [采集](../apps/web/tinyAsr.ts)
 
 实时对话复用 A4 的消息提交、去重、执行位置与补拉。稳定文字后等待 550 ms，临时结果会推迟提交。按回执消息 ID 与助手的 `replyTo` 关联本轮。临时插话暂停当前音频，撤回后恢复，确认新句后停止上一轮。静音只释放采集，退出时同时取消播报和待发送计时器。[话轮控制](../apps/web/VoiceChat.tsx) · [调研记录](voice-research.md)

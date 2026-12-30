@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Radio, RadioGroup } from '@ui-sdk/react/radio'
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
@@ -11,13 +11,14 @@ import { Button, IconButton, Modal } from '../../packages/ui/controls'
 import { Check, ChevronRight, Plus, Square } from '../../packages/ui/icons'
 import { t, useLocale } from '../../packages/ui/i18n'
 import { platform } from '../mobile/bridge'
-import { createReader, stopReading, type RequestAudio } from './localSpeech'
+import { createReader, stopReading } from './localSpeech'
+import { voiceService, type RequestAudio, type VoiceService } from './speechService'
 import { VoiceSample } from './VoiceSample'
 import { usePhoneLayout } from './PhoneInput'
 import './voice-settings.css'
 
 type Preferences = { automatic: boolean; speaker: string }
-type Settings = Preferences & { save: (next: Preferences) => void; service?: RequestAudio }
+type Settings = Preferences & { save: (next: Preferences) => void; service?: VoiceService }
 const defaults: Preferences = { automatic: true, speaker: 'katy' }
 const VoiceContext = createContext<Settings | null>(null)
 
@@ -33,9 +34,10 @@ function load(key: string): Preferences {
   }
 }
 
-export function VoicePreferences({ storageKey, service, children }: {
+export function VoicePreferences({ storageKey, service: request, children }: {
   storageKey: string; service?: RequestAudio; children: ReactNode
 }) {
+  const service = useMemo(() => voiceService(storageKey, request), [storageKey, request])
   const [settings, update] = useState(() => load(storageKey))
   useEffect(() => {
     function sync(event: StorageEvent) {
@@ -88,9 +90,8 @@ function VoicePicker({ prefs, close }: { prefs: Settings; close(): void }) {
     if (!service || adding) return
     const controller = new AbortController()
     const { signal } = controller
-    void service('/api/speech/voices', { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) })
-      .then(response => response.json())
-      .then((rows: VoiceProfile[]) => {
+    void service.list(AbortSignal.any([signal, AbortSignal.timeout(15000)]))
+      .then(rows => {
         if (!signal.aborted) sync(rows)
       }).catch(() => {
         if (!signal.aborted) setError(t('自建音色加载失败，请重新打开设置。', 'Reopen settings to load your voices.'))
@@ -116,7 +117,7 @@ function VoicePicker({ prefs, close }: { prefs: Settings; close(): void }) {
     setBusy(true)
     setError('')
     try {
-      await service('/api/speech/voices/' + encodeURIComponent(profile.id), { method: 'DELETE' })
+      await service.remove(profile.id)
       if (speaker === profile.id) save({ automatic, speaker: 'katy' })
       setPersonal(rows => rows.filter(row => row.id !== profile.id))
       setRemoving(undefined)
@@ -164,7 +165,7 @@ function VoicePicker({ prefs, close }: { prefs: Settings; close(): void }) {
           })}
         </RadioGroup>
         {removing ? <div className="vb-voice-delete">
-          <p>{t('删除音色和录音样本「', 'Delete voice and recording “') + removing.name + t('」？', '”?')}</p>
+          <p>{(service.onDevice ? t('删除本机音色「', 'Delete device voice “') : t('删除音色和录音样本「', 'Delete voice and recording “')) + removing.name + t('」？', '”?')}</p>
           <div className="vb-sample-actions">
             <Button disabled={busy} onClick={() => setRemoving(undefined)}>{t('取消', 'Cancel')}</Button>
             <Button variant="danger" disabled={busy} data-agent-confirm={t('删除音色和样本', 'Delete voice and sample')}

@@ -65,7 +65,7 @@ export function ReadAloud({ answer, text, seq, toast, automatic }: Props) {
     }}>{paused ? <Play size={16} /> : <Pause size={16} />}</IconButton>}
     <Button variant="ghost" className="vb-read-aloud" data-ui-round="" aria-label={label + suffix}
       title={service ? label + ' · NeuTTS' : label} onClick={toggle}
-      data-agent-confirm={reading ? undefined : service ? t('使用实例的 NeuTTS 朗读回复', 'Read this reply with the instance’s NeuTTS')
+      data-agent-confirm={reading ? undefined : service && !service.onDevice ? t('使用实例的 NeuTTS 朗读回复', 'Read this reply with the instance’s NeuTTS')
         : t('在本机朗读这条回复', 'Read this reply aloud on this device')}>
       {reading ? <Square size={16} /> : <Volume size={16} strokeWidth={1.75} />}
       {reading ? t('停止', 'Stop') : t('朗读', 'Read aloud')}

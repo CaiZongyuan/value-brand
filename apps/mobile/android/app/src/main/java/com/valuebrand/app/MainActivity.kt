@@ -21,6 +21,7 @@ class MainActivity : BridgeActivity() {
         registerPlugin(HealthPlugin::class.java)
         registerPlugin(DocumentsPlugin::class.java)
         registerPlugin(UpdatesPlugin::class.java)
+        if (BuildConfig.DEVICE_SPEECH) registerPlugin(SpeechPlugin::class.java)
         super.onCreate(savedInstanceState)
         if (bridge == null) return
 

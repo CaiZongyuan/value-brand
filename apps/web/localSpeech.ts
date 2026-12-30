@@ -1,9 +1,8 @@
 import { createContext } from 'react'
-import { jsonPost, speechLanguage, type SpeechInput } from '../../packages/contracts'
-import type { createClient } from '../../packages/client-runtime'
+import { speechLanguage } from '../../packages/contracts'
+import type { VoiceService } from './speechService'
 
-export type RequestAudio = ReturnType<typeof createClient>['request']
-export const SpeechService = createContext<RequestAudio | undefined>(undefined)
+export const SpeechService = createContext<VoiceService | undefined>(undefined)
 
 export function localVoice(text: string) {
   const language = speechLanguage(text)
@@ -39,7 +38,7 @@ export function stopReading() {
 }
 
 type ReaderOptions = {
-  service?: RequestAudio
+  service?: VoiceService
   speaker?: string
   audible?: (active: boolean) => void
   preview?: boolean
@@ -110,13 +109,10 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
       finish(true)
     }
   }
-  async function synthesize(send: RequestAudio, clip: Clip) {
+  async function synthesize(engine: VoiceService, clip: Clip) {
     try {
       const text = clip.segment.trim()
-      const response = await send('/api/speech', {
-        ...jsonPost({ text, speaker } satisfies SpeechInput), signal: AbortSignal.any([signal, AbortSignal.timeout(50000)]),
-      })
-      const wav = await response.blob()
+      const wav = await engine.synthesize({ text, speaker }, AbortSignal.any([signal, AbortSignal.timeout(50000)]))
       if (wav.type !== 'audio/wav' || wav.size <= 44) throw new Error()
       clip.wav = wav
     } catch {
