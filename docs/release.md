@@ -42,7 +42,7 @@ gh run view RUN_ID
 gh run download RUN_ID --name Vivian-TEST-v0.4.0-beta.2 --dir deliverables/Vivian-TEST-v0.4.0-beta.2
 ~~~
 
-在 GitHub Actions 选择 **Client release → Run workflow**，选待测分支或标签后运行。手动入口只演练，所有作业使用只读仓库权限。Windows 使用未签名 NSIS，macOS 使用 ad hoc 签名，Android 使用调试签名。桌面测试版使用独立的 `.test` 安装 ID 与数据目录。测试版关闭应用内更新。请用独立测试环境安装，调试 APK 和正式 APK 具有相同包名，签名不同会导致 Android 拒绝覆盖安装。
+在 GitHub Actions 选择 **Client release → Run workflow**，选待测分支或标签后运行。手动入口只演练。读取 Android 模型草稿附件需要仓库写权限，独立的下载作业只读取指定附件。构建和校验使用只读仓库权限。Windows 使用未签名 NSIS，macOS 使用 ad hoc 签名，Android 使用调试签名。桌面测试版使用独立的 `.test` 安装 ID 与数据目录。测试版关闭应用内更新。请用独立测试环境安装，调试 APK 和正式 APK 具有相同包名，签名不同会导致 Android 拒绝覆盖安装。
 
 选中的目标全部通过后，从本次运行的 Artifacts 下载 `Vivian-TEST-v<版本>`，保留 14 天。测试安装包带 `Vivian-TEST-` 前缀。解压后在目录内执行 `sha256sum --check --strict SHA256SUMS`，macOS 可用 `shasum -a 256 -c SHA256SUMS`。Linux 下载后给 AppImage 添加执行权限。单平台中间产物保留两天，两份 macOS 清单在最终包内合并。
 
@@ -93,7 +93,11 @@ gh run download RUN_ID --name Vivian-TEST-v0.4.0-beta.2 --dir deliverables/Vivia
 
 首个免费签名版本为 `v0.5.0-beta`，Android 版本码 500000。无序号的 `-beta` 占用该版本的第 0 个预发布位置。下一次同版本发布从 `-beta.1` 开始，随后可升级到更高序号或正式版。
 
-Vivian 的发布和演练工作流从固定提交构建 Speech Runtime 的 WASM，核对 TinyASR 中英文模型、识别 Worker 与 VAD 资源摘要，并携带对应许可证及 TinyASR 源码。安装包按登录实例公布的能力启用 NeuTTS 与本机专用执行。预置音色与用户录音由实例独立保管。[Speech Runtime](https://github.com/CaiZongyuan/speech-runtime/tree/7e5a5a0a9c91573349088c24c956029508fe37d6) · [TinyASR](https://github.com/dkaraush/tinyasr/tree/8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0)
+Vivian 的发布和演练工作流从固定提交构建 Speech Runtime 的 WASM，核对 TinyASR 中英文模型、识别 Worker 与 VAD 资源摘要，并携带对应许可证及 TinyASR 源码。[Speech Runtime](https://github.com/CaiZongyuan/speech-runtime/tree/7e5a5a0a9c91573349088c24c956029508fe37d6) · [TinyASR](https://github.com/dkaraush/tinyasr/tree/8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0)
+
+从 v0.5.0-beta.1 起，Vivian Android ARM64 使用 NDK 28.2.13676358 编译固定版本的原生引擎。构建从仓库草稿 `android-speech-models-1` 读取 `mini1.zip`，按 SHA-256 核对包含 Q8 主干、解码器、音色编码器、Katy 和 Rick 编码音色、原文及许可证的归档。保留该草稿以便重建。更换资源时同步更新工作流中的附件 ID、构建脚本摘要和 SpeechEngine 的资源目录版本。模型适用 NeuTTS Open License v1.1。自建音色保存在手机私有目录。[NeuTTS 引擎](https://github.com/neuphonic/neutts/tree/508ae30ef672c0c523365d1671fbbd29851ada4d/runtime) · [资源装配](../apps/mobile/android-speech.mjs)
+
+本地打包时将工作流的 `android-neutts` 产物解到 `engine` 子目录，旁边放 `mini1.zip`。让 `VALUE_BRAND_ANDROID_SPEECH` 指向两者的父目录，`ANDROID_NDK` 指向 NDK，按常规执行 `pnpm build` 和 `pnpm android`。
 
 1. 更新根版本，运行 `node scripts/release/version.mjs` 查看对应标签、通道和 Android 版本码。提交后演练该提交。确认发布仓库允许工作流写入 Releases，客户端可匿名读取发行源。
 2. 在该提交上创建并推送同名版本标签。`0.3.0-beta.1` 对应 `v0.3.0-beta.1`，生成 GitHub 预发布与 `beta` 清单。`0.3.0` 对应 `v0.3.0`，生成最新正式发布与 `latest` 清单。手动选中标签依然只产出测试包。
