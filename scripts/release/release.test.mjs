@@ -22,6 +22,8 @@ test('Vivian keeps its installed identity and blank derivatives must choose thei
   assert.equal(vivian.androidId, 'com.valuebrand.app')
   assert.equal(repository, 'CaiZongyuan/value-brand')
   const blank = selectProduct('blank')
+  assert.equal(vivian.defaultServerUrl, 'https://vivian.nayoukeji.site')
+  assert.equal(blank.defaultServerUrl, '')
   assert.notEqual(blank.androidId, vivian.androidId)
   assert.notEqual(blank.desktopId, vivian.desktopId)
   assert.notEqual(blank.repository, repository)
@@ -49,7 +51,8 @@ test('native packaging rejects stale web versions and mixed products', t => {
   const write = overrides => writeFileSync(join(dir, 'product.json'), JSON.stringify({ ...webIdentity, ...overrides }))
   write({})
   verifyWebBuild(dir)
-  for (const overrides of [{ version: 'stale' }, { repository: 'other/repo' }, { name: 'mixed' }]) {
+  for (const overrides of [{ version: 'stale' }, { repository: 'other/repo' }, { name: 'mixed' },
+    { defaultServerUrl: 'https://stale.example' }]) {
     write(overrides)
     assert.throws(() => verifyWebBuild(dir), /mismatch/)
   }

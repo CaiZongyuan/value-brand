@@ -4,7 +4,7 @@
   "desktopId": "com.valuebrand.desktop",
   "androidId": "com.valuebrand.app",
   "repository": "CaiZongyuan/value-brand",
-  "defaultServerUrl": "",
+  "defaultServerUrl": "https://vivian.nayoukeji.site",
   "icon": "",
   "modules": ["community"]
 }

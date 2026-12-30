@@ -92,7 +92,7 @@ pnpm vivian search "Node.js 官方文档" --demo user1
 
 - **Web** 使用 `pnpm build` 生成静态资源，由 Server 提供。开发时也可在另一个终端运行 `pnpm web`。
 - **Electron** 使用 `pnpm desktop` 启动。Windows 打包命令为 `node apps/desktop/package.mjs`，输出 `apps/desktop/out/Vivian/Vivian.exe`。用 `Vivian.exe --local-server` 连接本机开发服务，正常启动时可填写独立部署的 HTTPS 地址。
-- **Android** 使用 JDK 21 或 Android Studio JBR、Android SDK 37，设置 `JAVA_HOME` 与 `ANDROID_HOME`，在 Web 构建完成后运行 `pnpm android`。调试包输出至 `apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk`，模拟器默认连接 `http://10.0.2.2:4310`。正式构建运行 `node apps/mobile/build.mjs release` 并使用自己的发布证书签名。
+- **Android** 使用 JDK 21 或 Android Studio JBR、Android SDK 37，设置 `JAVA_HOME` 与 `ANDROID_HOME`，在 Web 构建完成后运行 `pnpm android`。调试包输出至 `apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk`。Vivian 首次启动读取[产品配置](products/vivian.json)中的服务地址。在模拟器上调试本机服务时可手填 `http://10.0.2.2:4310`。正式构建运行 `node apps/mobile/build.mjs release` 并使用自己的发布证书签名。
 - **独立部署** 在已有 `.env` 的主机运行 `docker compose up --build -d --wait`。使用 Compose 自带的应用进程时，请先释放 4310 端口。容器内连接模型需要容器可以访问的独立模型端点。生产环境使用独立数据卷，配置 `NODE_ENV=production`、公开 HTTPS 域名、可信来源和首个管理员，参见[账号与实时服务](packages/auth/README.md)。
 
 - **iOS 验证版** 在 Web 构建后执行 `node apps/mobile/ios.mjs`，使用 Mac 打开 [Xcode 工程](apps/mobile/ios/Vivian.xcodeproj)。待验证编译、签名和真机能力。[iOS 指南](apps/mobile/ios/README.md)

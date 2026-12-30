@@ -92,7 +92,7 @@ Use a real model for assistant queries. The last two commands write messages to 
 | --- | --- |
 | Web | `pnpm build` creates the static client served by Hono. For hot reload, run `pnpm web` in a second terminal. |
 | Electron | After the web build, run `pnpm desktop`. Package with `node apps/desktop/package.mjs`. On Windows, launch `apps/desktop/out/Vivian/Vivian.exe --local-server` for local testing or enter a remote HTTPS address on the sign-in page. |
-| Android | Set `JAVA_HOME` to JDK 21 or Android Studio JBR and `ANDROID_HOME` to an Android SDK with API 37. After the web build, run `pnpm android`. The emulator uses `http://10.0.2.2:4310` by default. For release builds, run `node apps/mobile/build.mjs release` and sign with your own certificate. |
+| Android | Set `JAVA_HOME` to JDK 21 or Android Studio JBR and `ANDROID_HOME` to an Android SDK with API 37. After the web build, run `pnpm android`. Vivian starts with the [configured server](products/vivian.json). Enter `http://10.0.2.2:4310` on the emulator to test a local server. For release builds, run `node apps/mobile/build.mjs release` and sign with your own certificate. |
 | iOS preview | Run `node apps/mobile/ios.mjs` after the web build and open the [Xcode project](apps/mobile/ios/Vivian.xcodeproj) on a Mac. Compilation, signing and device testing are pending. [iOS guide](apps/mobile/ios/README.md) |
 
 On supported phones, open **Profile → Health summary** to select steps, walking distance or sleep. Review the selected fields, add them to a private draft and send when ready. Android uses Health Connect and iOS uses HealthKit.

@@ -38,10 +38,8 @@ const calendar = registerPlugin<{
 const device = Capacitor.getPlatform()
 export const platform = desktop ? 'desktop' : device === 'android' || device === 'ios' ? device : 'web'
 const isMobile = platform === 'android' || platform === 'ios'
-const debugAndroid = platform === 'android' && location.protocol === 'http:'
-export const defaultServerUrl: string = import.meta.env?.VITE_SERVER_URL ||
-  (platform !== 'web' && clientProduct.defaultServerUrl) || desktop?.defaultServerUrl ||
-  (debugAndroid ? 'http://10.0.2.2:4310' : '')
+export const defaultServerUrl: string = import.meta.env?.VITE_SERVER_URL || desktop?.defaultServerUrl ||
+  (platform === 'web' ? '' : clientProduct.defaultServerUrl)
 
 export function updateAppearance(dark: boolean, background: string, bottom?: string) {
   if (isMobile) void mobile.updateAppearance({ dark, background, bottom }).catch(() => {})
