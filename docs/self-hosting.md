@@ -34,6 +34,31 @@ bash deploy/vivian.sh status
 
 仅映射 Centrifugo 的 WebSocket 路径。其发布接口通过 Compose 内网供 App 使用。打开站点登录首位管理员，检查管理面板，在另一台设备登录同账号，确认发送消息后能收到实时更新。[连接与认证](connection-and-auth.md)
 
+### 可选的腾讯云公网 IP 直连
+
+域名可以继续走 Cloudflare。直连入口由腾讯云主机上的反向代理提供，两个入口共用同一套 App、Centrifugo、账号和数据。下文用文档示例地址 `203.0.113.8:8443`，部署时换成这台主机的固定公网 IP 和实际 HTTPS 端口。
+
+1. 准备客户端系统信任的证书链和私钥，确认证书的 `subjectAltName` 包含该公网 IP 的 `IP Address` 项。仅覆盖域名的证书和 Cloudflare Origin CA 证书无法在普通客户端验证该 IP。按签发方要求设置自动续期，换证后重新加载 Caddy。腾讯云安全组和主机防火墙只需为直连增加选定的 TCP 端口。App 的 4310 和 Centrifugo 的 8000 继续绑定回环地址。直连请求绕过 Cloudflare，访问限制与限流应在源站实施。
+2. 按[示例](../deploy/Caddyfile)启用 IP 站点，填入证书路径和现有实例的回环端口。IP 客户端通常省略 TLS SNI。如果公网 IP 经 NAT 映射到主机内网地址，在 Caddy 顶部的全局选项中合并示例的 `default_sni`，确保无 SNI 时返回 IP 证书。若域名已用 Cloudflare Tunnel 转发，只需加入 `(vivian_routes)` 和 IP 站点及所需的全局选项。执行 `caddy validate --config /etc/caddy/Caddyfile` 后重新加载 Caddy。
+3. 已安装的实例使用配套的 [vivian.sh](../deploy/vivian.sh) 和 [Compose 覆盖文件](../deploy/compose.direct.yaml)。在 `$VIVIAN_HOME/current/app.env`（默认 `$HOME/.local/share/vivian/current/app.env`）加入下面的配置。首次安装则写入 `VIVIAN_CONFIG` 指定的文件。已有 `TRUSTED_ORIGINS` 时在同一行用英文逗号追加，使用完整 HTTPS 源，省略末尾斜线和默认的 443 端口。`BETTER_AUTH_URL` 继续使用原域名。脚本将明确列出的 HTTPS IP 源同步给 Centrifugo，Hono 与 Better Auth 直接读取该列表。
+
+~~~dotenv
+TRUSTED_ORIGINS=https://203.0.113.8:8443
+~~~
+
+执行 `bash deploy/vivian.sh install` 应用配置，随后执行 `bash deploy/vivian.sh status`。已有实例沿用已锁定镜像。使用包含新登录页的客户端或 Web 镜像即可手填 IP。旧客户端可输入完整 HTTPS 地址。让 `REALTIME_URL` 留空，旧客户端也会使用相同来源的 `/connection/websocket`。
+
+在外网设备上先检查证书和两个入口的 `/api/server-info`。下面第一条命令要求证书链和 IP 均通过校验，第二条显示证书的有效期和 IP 项。确认两个入口返回的实例 `id` 相同后再登录。
+
+~~~bash
+openssl s_client -connect 203.0.113.8:8443 -noservername -verify_ip 203.0.113.8 -verify_return_error -brief </dev/null
+openssl s_client -connect 203.0.113.8:8443 -noservername </dev/null | openssl x509 -noout -dates -ext subjectAltName
+~~~
+
+登录页展开当前服务地址，填 `203.0.113.8:8443` 或 `[2001:db8::8]:8443`，省略端口时使用 443。核对显示的 IP、端口和实例名，重新输入密码并登录。直连时 API 使用 HTTPS，实时通知连接同一 IP 和端口的 WSS。分别从域名和 IP 登录同一账号，在两台设备间验证消息与实时更新。客户端记住登录成功的地址，退出后可展开地址选择「恢复默认地址」。安装版使用产品预设，Web 默认回到当前站点。从域名页面跨源连接 IP 时，刷新后需重新登录。需要使用同源 Cookie 的 Web 用户可直接打开 IP 站点。
+
+撤销直连时，先切回域名。从 `TRUSTED_ORIGINS` 移除 IP，重新执行 `install`，撤下 IP 站点和对应的 `default_sni`，重新加载 Caddy，再关闭专用端口。
+
 ### 模型和文件
 
 `VIVIAN_CONFIG` 是首次复制的配置文件。后续修改 `$VIVIAN_HOME/current/app.env`（默认 `$HOME/.local/share/vivian/current/app.env`），再执行 `bash deploy/vivian.sh install` 应用配置。每行填写一个 `KEY=value`，值按原文读取，外层引号也会成为值的一部分。重复安装沿用已锁定的版本、实例密钥与账号。保管好配置原件和实例目录。

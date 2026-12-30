@@ -4,7 +4,8 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { Centrifuge } from 'centrifuge'
 
-const headers = new Headers({ origin: process.env.BETTER_AUTH_URL })
+const origin = process.argv[2] || process.env.BETTER_AUTH_URL
+const headers = new Headers({ origin })
 async function api(path, data) {
   const requestHeaders = new Headers(headers)
   if (data && !(data instanceof FormData)) {
@@ -15,6 +16,7 @@ async function api(path, data) {
     headers: requestHeaders, method: data ? 'POST' : 'GET', body: data,
   })
   assert.equal(response.status, 200, path)
+  assert.equal(response.headers.get('access-control-allow-origin'), origin)
   return path.startsWith('files/') ? response.text() : response.json()
 }
 
@@ -24,7 +26,14 @@ const login = await api('login', { email: 'owner@example.test', password: readFi
 assert.equal(login.user.role, 'admin')
 headers.set('authorization', 'Bearer ' + login.token)
 const { token } = await api('realtime/token')
-const client = new Centrifuge('ws://realtime:8000/connection/websocket', { token })
+const client = new Centrifuge('ws://realtime:8000/connection/websocket', {
+  token,
+  websocket: class extends WebSocket {
+    constructor(url, protocols) {
+      super(url, { protocols, headers: { origin } })
+    }
+  },
+})
 client.connect()
 try {
   await client.ready(8000)

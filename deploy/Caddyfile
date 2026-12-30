@@ -1,4 +1,9 @@
-vivian.example.com {
+# For a direct IP site behind NAT, merge this into the global options at the top.
+# {
+#     default_sni 203.0.113.8
+# }
+
+(vivian_routes) {
     handle /connection/websocket {
         reverse_proxy 127.0.0.1:8000
     }
@@ -6,3 +11,13 @@ vivian.example.com {
         reverse_proxy 127.0.0.1:4310
     }
 }
+
+vivian.example.com {
+    import vivian_routes
+}
+
+# Optional direct site. The trusted certificate must include the IP address as an IP SAN.
+# https://203.0.113.8:8443 {
+#     tls /etc/caddy/vivian-ip/fullchain.pem /etc/caddy/vivian-ip/privkey.pem
+#     import vivian_routes
+# }

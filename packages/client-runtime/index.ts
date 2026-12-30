@@ -16,30 +16,50 @@ export type ServerInfo = {
 export type Session = { server: string; serverId: string; user: User; token: string }
 export type Connection = 'online' | 'connecting' | 'offline' | 'sync'
 
-export function serverUrl(raw: string) {
+const ipv4 = /^\d+\.\d+\.\d+\.\d+$/
+const localHosts = new Set(['localhost', '127.0.0.1', '[::1]', '10.0.2.2'])
+
+function isDirectIp(url: URL) {
+  return url.protocol === 'https:' && (ipv4.test(url.hostname) || url.hostname.startsWith('['))
+}
+
+export function serverAddress(raw: string) {
+  let value = raw.trim()
+  if (/^[a-f\d:.]+$/i.test(value) && value.indexOf(':') !== value.lastIndexOf(':')) value = '[' + value + ']'
+  const parts = /^(https?:\/\/)?(\[[a-f\d:.]+\]|[^:/\\\s%?#@]+)(?::(\d{1,5}))?\/?$/i.exec(value)
+  if (!parts) return
+  const [, scheme, host, port] = parts
+  if (port && Number(port) === 0) return
   let url: URL
   try {
-    url = new URL(raw.trim())
+    url = new URL(scheme ? value : 'https://' + value)
   } catch {
-    throw new Error(t('请填写完整的服务地址', 'Enter the full server address.'))
+    return
   }
-  if (
-    !['https:', 'http:'].includes(url.protocol) ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    url.pathname !== '/'
-  )
-    throw new Error(t('请使用 HTTP 或 HTTPS 站点地址', 'Enter an HTTP or HTTPS origin without a path.'))
-  if (
-    url.protocol === 'http:' &&
-    !['localhost', '127.0.0.1', '[::1]', '10.0.2.2'].includes(url.hostname) &&
-    !import.meta.env?.DEV
-  )
-    throw new Error(t('远程服务请使用 HTTPS', 'Use HTTPS for a remote server.'))
-  return url.origin
+  const direct = isDirectIp(url)
+  if (!scheme && !direct) return
+  // URL accepts octal and abbreviated IPv4 literals that can point to a different host.
+  if (ipv4.test(url.hostname) && host !== url.hostname) return
+  if (url.protocol === 'http:' && !localHosts.has(url.hostname)) return
+  return { origin: url.origin, direct }
 }
+
+export function serverUrl(raw: string) {
+  const address = serverAddress(raw)
+  if (!address) throw new Error(t('请填写 HTTPS 站点地址或 IP，可附端口', 'Enter an HTTPS origin or IP address, optionally with a port.'))
+  return address.origin
+}
+
+export function realtimeUrl(server: string, info: Pick<ServerInfo, 'development' | 'realtime'>) {
+  const base = new URL(server)
+  const path = '/connection/websocket'
+  if (isDirectIp(base)) return 'wss://' + base.host + path
+  const url = new URL(info.realtime || path, base)
+  if (info.development && !info.realtime && ['4310', '5173'].includes(url.port)) url.port = '8000'
+  url.protocol = base.protocol === 'https:' || ['https:', 'wss:'].includes(url.protocol) ? 'wss:' : 'ws:'
+  return url.href
+}
+
 export class HttpError extends Error {
   status: number
   constructor(message: string, status: number) {
@@ -98,10 +118,7 @@ export function follow(
     connected = false,
     cursor = Number(localStorage.getItem(cursorKey)) || 0
   let pending: ReturnType<typeof setTimeout> | undefined
-  const url = new URL(info.realtime || '/connection/websocket', session.server)
-  if (info.development && !info.realtime && ['4310', '5173'].includes(url.port)) url.port = '8000'
-  url.protocol = ['https:', 'wss:'].includes(url.protocol) ? 'wss:' : 'ws:'
-  const centrifuge = new Centrifuge(url.href, {
+  const centrifuge = new Centrifuge(realtimeUrl(session.server, info), {
     getToken: async () => (await api<{ token: string }>('/api/realtime/token')).token,
     minReconnectDelay: 600,
     maxReconnectDelay: 8000,

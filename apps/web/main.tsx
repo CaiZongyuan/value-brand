@@ -16,6 +16,7 @@ const Workspace = lazy(async () => ({ default: (await loadWorkspace()).Workspace
 const UpdateNotice = lazy(async () => ({ default: (await import('../../packages/updates')).UpdateNotice }))
 
 const developmentServers = new Set(['http://127.0.0.1:4310', 'http://localhost:4310', 'http://10.0.2.2:4310'])
+const preset = defaultServerUrl || (platform === 'web' ? window.location.origin : '')
 
 function isLegacyDevelopmentServer(server: string) {
   // A successful login with the current preset can still explicitly select a local server.
@@ -26,7 +27,7 @@ function isLegacyDevelopmentServer(server: string) {
 function initialServer() {
   const saved = localStorage.getItem('vb-server')
   if (saved && !isLegacyDevelopmentServer(saved)) return saved
-  return defaultServerUrl || (platform === 'web' ? window.location.origin : '')
+  return preset
 }
 
 async function persist(value: Session | null) {
@@ -57,7 +58,7 @@ function App() {
           return
         }
         const user = await createClient(target, s.token).api<User>('/api/me', { signal })
-        if (user.id === s.user.id) setData({ session: { ...s, user }, info })
+        if (user.id === s.user.id) setData({ session: { ...s, server: target, user }, info })
       } catch {
         /* The login view can reconnect when the server returns. */
       } finally {
@@ -106,6 +107,7 @@ function App() {
   return (
     <Login
       initial={origin}
+      preset={preset}
       onPersonal={(address) => {
         setOrigin(address)
         setPersonal(true)

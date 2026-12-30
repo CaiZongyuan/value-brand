@@ -1,0 +1,4 @@
+services:
+  realtime:
+    environment:
+      CENTRIFUGO_CLIENT_ALLOWED_ORIGINS: "${BETTER_AUTH_URL:?} https://localhost app://localhost ${VIVIAN_WS_IP_ORIGINS:?}"

@@ -42,7 +42,7 @@
 .vb-fill small { font-size: var(--text-xs); padding-inline-end: var(--s3); margin-inline-end: var(--s1); border-inline-end: 1px solid var(--line) }
 .vb-fill button { padding: var(--s1) var(--s2); color: var(--fg) }
 .vb-server { color: var(--muted); font-size: var(--text-sm) }
-.vb-server button {
+.vb-server [data-slot='collapsible-trigger'] {
   display: flex;
   align-items: center;
   min-height: var(--hit);
@@ -51,11 +51,17 @@
   text-align: start;
   gap: var(--s2);
 }
-.vb-server button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.vb-server button svg:last-child { margin-inline-start: auto; transition: transform var(--normal) var(--ease) }
-.vb-server button[aria-expanded='true'] svg:last-child { transform: rotate(180deg) }
+.vb-server [data-slot='collapsible-trigger'] span { overflow-wrap: anywhere }
+.vb-server [data-slot='collapsible-trigger'] b { flex: none; color: var(--fg); font-weight: 500 }
+.vb-server [data-slot='collapsible-trigger'] svg:last-child { margin-inline-start: auto; transition: transform var(--normal) var(--ease) }
+.vb-server [data-slot='collapsible-trigger'][data-open] svg:last-child { transform: rotate(180deg) }
 .vb-server .vb-connected { color: var(--success) }
-.vb-server input { margin-block: var(--s2); color: var(--fg) }
+.vb-server-label { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); min-height: var(--hit) }
+.vb-server-label label { margin: 0; color: var(--fg) }
+.vb-server-label button { color: var(--accent); padding-inline: var(--s2) }
+.vb-server input { margin-bottom: var(--s2); color: var(--fg) }
+.vb-server-identity { overflow-wrap: anywhere; margin-top: var(--s1) }
+.vb-server-identity strong { color: var(--fg); font-weight: 500 }
 .vb-server .vb-error { margin-top: var(--s2) }
 @media (hover: hover) { .vb-server button:hover { color: var(--fg) } }
 @media (max-width: 800px) {

@@ -42,10 +42,18 @@ field() { sed -n "s/^$2=//p" "$1"; }
 compose() {
   local dir=$1
   shift
-  local profile=()
-  if grep -qx 'MODEL_GATEWAY=new-api' "$dir/app.env"; then profile=(--profile model-gateway); fi
-  docker compose -p "$project" -f "$dir/compose.yaml" --env-file "$dir/instance.env" \
-    --env-file "$dir/release.env" --env-file "$dir/volume.env" "${profile[@]}" "$@"
+  local options=() trusted=() origin ip_origins=''
+  if grep -qx 'MODEL_GATEWAY=new-api' "$dir/app.env"; then options+=(--profile model-gateway); fi
+  # Share only explicit HTTPS IP origins with Centrifugo. Keep app.env in raw mode.
+  IFS=, read -ra trusted <<< "$(field "$dir/app.env" TRUSTED_ORIGINS)"
+  for origin in "${trusted[@]}"; do
+    if [[ $origin =~ ^[[:space:]]*(https://(([0-9]{1,3}\.){3}[0-9]{1,3}|\[[a-f0-9:]+\])(:[0-9]{1,5})?)[[:space:]]*$ ]]; then
+      ip_origins+="${ip_origins:+ }${BASH_REMATCH[1]%:443}"
+    fi
+  done
+  if [[ -n $ip_origins ]]; then options+=(-f "$deploy/compose.direct.yaml"); fi
+  VIVIAN_WS_IP_ORIGINS="$ip_origins" docker compose -p "$project" -f "$dir/compose.yaml" "${options[@]}" \
+    --env-file "$dir/instance.env" --env-file "$dir/release.env" --env-file "$dir/volume.env" "$@"
 }
 
 start() { compose "$1" up -d --wait --wait-timeout 120 --pull never --remove-orphans; }
