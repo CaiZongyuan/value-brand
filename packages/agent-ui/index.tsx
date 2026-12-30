@@ -4,10 +4,10 @@ import { version } from '../../package.json'
 import type { ViewProps } from '../contracts'
 import type { ActivityPreferences } from '../contracts/agent'
 import { Button } from '../ui/controls'
-import { Clock3 } from '../ui/icons'
+import { ChevronRight, Clock3, Eye, Settings2, Workflow } from '../ui/icons'
 import { t } from '../ui/i18n'
 import { ModelControl } from './ModelControl'
-import { DisplaySettings, savedDisplay } from './display'
+import { DisplaySettings, displayModeLabel, savedDisplay } from './display'
 import './agent.css'
 
 const ToolStatus = lazy(() => import('./ToolStatus'))
@@ -39,8 +39,14 @@ function AccountControls({ view, storageKey, children }: ProviderProps) {
   const unlocked = view.user.role === 'admin' || enabled || mode === 'off'
   function toggle(value: boolean) {
     const next = value ? 'on' : 'off'
-    localStorage.setItem(key, next)
+    setShowDisplay(false)
     setMode(next)
+    try {
+      localStorage.setItem(key, next)
+      if (!unlocked) view.toast(t('已在本机开启高级控制', 'Advanced controls enabled on this device'))
+    } catch {
+      view.toast(t('当前设备无法保存高级控制设置', 'This device couldn’t save your advanced controls.'))
+    }
   }
   function change(next: ActivityPreferences) {
     setDisplay(next)
@@ -58,11 +64,18 @@ export function useConversationDisplay() {
   return controls?.enabled ? controls.display : undefined
 }
 
-export function DisplayButton() {
+export function DisplayButton({ detailed = false }: { detailed?: boolean }) {
   const controls = useContext(Controls)
   if (!controls?.enabled) return null
-  return <Button variant="ghost" className="vb-display-button" aria-haspopup="dialog" onClick={controls.configure}>
-    {t('对话展示', 'Conversation display')}
+  const title = t('对话展示', 'Conversation display')
+  const { thinking, tools, context } = controls.display
+  return <Button variant="ghost" className="vb-display-button" aria-label={title} title={title} aria-haspopup="dialog" onClick={controls.configure}>
+    <Eye size={18} />
+    <span>{title}{detailed && <small>
+      {t('思考 ', 'Thinking ') + displayModeLabel(thinking)} · {t('工具 ', 'Tools ') + displayModeLabel(tools)} · {context
+        ? t('显示上下文', 'Context on') : t('隐藏上下文', 'Context off')}
+    </small>}</span>
+    {detailed && <ChevronRight size={16} />}
   </Button>
 }
 
@@ -83,36 +96,46 @@ export function AgentControlsSettings() {
   const { enabled, unlocked, toggle, view } = controls
   const label = t('高级控制', 'Advanced controls')
   const release = t('版本 ', 'Version ') + version
+  const remaining = countTaps(7 - taps)
   function tap() {
     if (taps < 6) return setTaps(taps + 1)
     setTaps(0)
     toggle(true)
-    view.toast(t('已在本机开启高级控制', 'Advanced controls enabled on this device'))
   }
   return (
-    <div className="vb-agent-settings">
+    <section className="vb-agent-settings" aria-label={label}>
       {unlocked ? (
         <>
-          <label>
-            {label}
-            <Switch checked={enabled} onCheckedChange={toggle} aria-label={label}><SwitchThumb /></Switch>
+          <label className="vb-advanced-toggle">
+            <Settings2 />
+            <span>{label}<small>{release}{!enabled && t(' · 设置模型、对话展示和工具连接', ' · Model, conversation display and tool connections')}</small></span>
+            <Switch checked={enabled} onCheckedChange={value => { setShowTools(false); toggle(value) }} aria-label={label}><SwitchThumb /></Switch>
           </label>
-          {enabled && <ModelControl view={view} />}
-          <DisplayButton />
-          {enabled && <Button variant="ghost" onClick={() => setShowTools(true)}>{t('工具连接', 'Tool connections')}</Button>}
+          {enabled && <div className="vb-advanced-options">
+            <DisplayButton detailed />
+            <ModelControl view={view} />
+            <Button variant="ghost" aria-haspopup="dialog" onClick={() => setShowTools(true)}>
+              <Workflow size={16} />{t('工具连接', 'Tool connections')}<ChevronRight size={16} />
+            </Button>
+          </div>}
           {enabled && showTools && <Suspense fallback={<span role="status">{t('加载中…', 'Loading…')}</span>}>
             <ToolStatus api={view.api} close={() => setShowTools(false)} />
           </Suspense>}
-          <span>{release}</span>
         </>
       ) : (
-        <Button variant="ghost" onClick={tap} aria-label={release}>
-          {release}
-          {taps >= 4 && <span role="status">{t('再轻点 ' + (7 - taps) + ' 次', (7 - taps) + ' more taps')}</span>}
+        <Button className="vb-advanced-toggle" variant="ghost" onClick={tap} aria-label={release} aria-description={label + ' · ' + remaining}>
+          <Settings2 />
+          <span>{label}<small role="status">{remaining}</small></span>
+          <span className="vb-agent-release">{release}</span>
         </Button>
       )}
-    </div>
+    </section>
   )
+}
+
+function countTaps(remaining: number) {
+  if (remaining === 7) return t('连续轻点版本号 7 次解锁', 'Tap the version 7 times to unlock')
+  return t('再轻点 ' + remaining + ' 次', remaining === 1 ? '1 more tap' : remaining + ' more taps')
 }
 
 export function AgentBar({ onLastRun }: { onLastRun?: () => void }) {

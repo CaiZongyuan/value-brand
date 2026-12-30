@@ -648,7 +648,7 @@ export function Workspace({
                     <Button className="vb-personal-entry" variant="ghost" onClick={onPersonal}>
                       {t('个人模式', 'Personal mode')}
                     </Button>
-                    <Preferences />
+                    <Preferences profile />
                     <IconButton aria-label={label.leave} onClick={() => openPanel('leave')}>
                       <LogOut />
                     </IconButton>
@@ -707,7 +707,7 @@ export function Workspace({
                       <Directory {...view} mode="messages" onClose={() => navigate('chat')} />
                     )}
                     {(page === 'me' || page === 'tasks' || page === 'followups') && (
-                      <div className="vb-personal">
+                      <div className="vb-personal" data-profile={page === 'me' || undefined}>
                         {page === 'me' && isAdmin && (
                           <button className="vb-admin-link" onClick={() => navigate('admin')}>
                             <Settings2 size={18} />
@@ -716,14 +716,15 @@ export function Workspace({
                           </button>
                         )}
                         <PersonalView {...view} section={page} onSectionChange={page === 'me' ? undefined : navigate}>
-                          {main && (
+                          {main ? (
                             <AssistantSettings
                               view={view}
                               mainId={main.id}
                               mainKey={draftKey(session.server, info.id, user.id, main.id)}
-                            />
-                          )}
-                          <AttachmentCacheSettings scope={clientKey} />
+                            >
+                              <AttachmentCacheSettings scope={clientKey} />
+                            </AssistantSettings>
+                          ) : <AttachmentCacheSettings scope={clientKey} />}
                         </PersonalView>
                       </div>
                     )}

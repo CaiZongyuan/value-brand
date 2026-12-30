@@ -1,0 +1,49 @@
+.vb-preference-groups {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+  margin-block-end: var(--s5);
+}
+.vb-personal[data-profile] .personal-inner { gap: var(--s3) }
+.vb-personal[data-profile] .personal-quick [data-ui-button] {
+  min-height: var(--hit);
+  color: var(--muted);
+  background: transparent;
+  box-shadow: none;
+}
+.vb-personal[data-profile] .personal-quick [data-ui-button]:hover { color: var(--fg); background: var(--wash) }
+.vb-preference-groups .vb-assistant-settings {
+  gap: 0;
+  margin: 0;
+  padding: var(--s1) var(--s4);
+}
+.vb-preference-groups .vb-assistant-settings > * + * { padding-block-start: 0 }
+.vb-preference-groups :is(.vb-health-entry, .vb-device-entry) {
+  width: 100%;
+  min-height: var(--s12);
+  gap: var(--s3);
+  padding-block: var(--s2);
+  text-align: start;
+  font-size: var(--text-sm);
+  border-radius: 0;
+}
+.vb-preference-groups :is(.vb-health-entry, .vb-device-entry) > svg:first-child { color: var(--accent) }
+.vb-appearance-entry [data-open] > svg:last-child { transform: rotate(90deg) }
+.vb-appearance-entry [data-slot='collapsible-panel'] { padding-block: var(--s2) var(--s4) }
+.vb-preference-groups .vb-assistant-settings > :is(.vb-updates, .vb-attachment-cache) {
+  padding-block: var(--s3);
+  margin: 0;
+  border-block-end: 0;
+}
+.vb-preference-groups .vb-attachment-cache h3 { font-size: var(--text-sm) }
+.vb-preference-groups .vb-attachment-cache p { font-size: var(--text-xs) }
+.vb-preference-groups + .personal-form > .personal-group {
+  padding: var(--s4);
+  background: var(--panel);
+  border-radius: var(--r-xl);
+  border: 1px solid var(--line);
+}
+.vb-topbar .vb-preferences small { color: var(--muted); font-size: var(--text-xs) }
+@media (max-width: 800px) {
+  .vb-topbar .vb-preferences small { display: none }
+}

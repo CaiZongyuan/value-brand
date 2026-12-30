@@ -4,14 +4,14 @@ import type { RunInsights } from '../../contracts/agent'
 
 type RunRef = Pick<RunInsights, 'runId' | 'rounds'> & { status: RunInsights['status'] | Message['status'] }
 
-export function useRun(api: Api, run?: RunRef) {
+export function useRun(api: Api | undefined, run?: RunRef) {
   const [result, setResult] = useState<{ api: Api; runId: string; detail: RunInsights | null }>()
   const [attempt, retry] = useState(0)
   const runId = run?.runId
   const latest = run?.rounds?.at(-1)
   useEffect(() => {
-    setResult(previous => previous?.api === api && previous.runId === runId ? previous : undefined)
-    if (!runId) return
+    setResult(previous => previous && previous.api === api && previous.runId === runId ? previous : undefined)
+    if (!api || !runId) return
     const path = '/api/agent/runs/' + encodeURIComponent(runId) + '?content=1'
     let active = true
     let timer: ReturnType<typeof setTimeout>
@@ -36,7 +36,7 @@ export function useRun(api: Api, run?: RunRef) {
     }
   }, [api, runId, run?.status, latest?.index, latest?.status, attempt])
   return {
-    detail: result?.api === api && result.runId === runId ? result.detail : undefined,
+    detail: result && result.api === api && result.runId === runId ? result.detail : undefined,
     reload() { setResult(undefined); retry(value => value + 1) },
   }
 }

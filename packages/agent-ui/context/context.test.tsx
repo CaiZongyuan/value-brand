@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Conversation, ViewProps } from '../../contracts'
 import type { ContextPolicy, ConversationRun, ModelRound, RunInsights } from '../../contracts/agent'
 import { setLocale } from '../../ui/i18n'
+import { ConversationBar } from '../ConversationBar'
 import { RunHistory } from '../RunHistory'
 import RunReport from '../RunReport'
 import ContextPanel from './index'
@@ -251,6 +252,75 @@ test('旧版只有结构时明确说明正文缺失，忽略未声明的字段�
   expect(screen.getAllByText('未采集正文')).toHaveLength(5)
   expect(screen.getByText('未记录响应正文')).toBeTruthy()
   expect(document.body.textContent).not.toContain('private')
+})
+
+test('首屏先显示窗口和逐轮变化，支持跨回复比较与历史图定位，严守受保护的摘要', async () => {
+  const props = setup()
+  const load = deferred<RunInsights>()
+  props.api.mockReturnValueOnce(load.promise).mockResolvedValueOnce(older)
+  const user = userEvent.setup()
+  render(<ContextPanel {...props} />)
+  expect(screen.getByText('12.5%')).toBeTruthy()
+  expect(screen.getByText('较上一轮 -300 Token')).toBeTruthy()
+  expect(screen.getByRole('meter').getAttribute('aria-valuenow')).toBe('1000')
+  expect(screen.getByText('输入 1,234 · 输出 567')).toBeTruthy()
+  expect(screen.getByText('正在读取调用记录…')).toBeTruthy()
+  await act(async () => load.resolve({ ...captured, rounds: captured.rounds!.map(round =>
+    round.thinkingWithheld ? { ...round, publicSummary: '隐藏的摘要' } : round) }))
+  await user.click(radio('第 2 轮'))
+  expect(screen.getByText('较上一轮 +500 Token')).toBeTruthy()
+  expect(document.body.textContent).not.toMatch(/隐藏的摘要|private/)
+  await user.click(radio('第 1 轮'))
+  expect(screen.getByText('较上次回复 -200 Token')).toBeTruthy()
+  await user.click(tab('历史'))
+  await user.click(radio(/#4/))
+  await user.click(button(/查看回复 #4/))
+  expect(await screen.findByText(/只记录了汇总/)).toBeTruthy()
+  expect(props.api).toHaveBeenLastCalledWith('/api/agent/runs/b?content=1')
+})
+
+test('小用量、未知窗口和超过窗口的旧记录保留数值与可信边界', () => {
+  const small = { ...older, contextWindow: 2_000_000 }
+  const panel = render(<RunReport run={small} />)
+  expect(screen.getByText('<0.1%')).toBeTruthy()
+  panel.rerender(<RunReport run={{ ...small, contextWindow: 0 }} />)
+  expect(screen.queryByRole('meter')).toBeNull()
+  expect(screen.getByText('窗口大小未知')).toBeTruthy()
+  panel.rerender(<RunReport run={{ ...small, contextWindow: 800 }} />)
+  expect(screen.getByRole('meter').getAttribute('aria-valuenow')).toBe('800')
+  expect(screen.getByText('125%')).toBeTruthy()
+  expect(screen.getByText('超过窗口 200')).toBeTruthy()
+})
+
+test('对话栏可直接查看估算与窗口，未知窗口只报用量，重试与检查分别可达', async () => {
+  const open = vi.fn()
+  const retry = vi.fn()
+  const page = render(<ConversationBar latest={latest} open={open} retry={retry} error={false} loading={false} />)
+  const trigger = button('上下文管理')
+  expect(trigger.textContent).toContain('≈ 12.5%')
+  expect(trigger.getAttribute('aria-description')).toContain('1,000 / 8,000 Token')
+  const result = await agent.act({ steps: [{ ref: '上下文管理', action: 'press' }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  expect(open).toHaveBeenCalledOnce()
+  page.rerender(<ConversationBar latest={{ ...older, contextWindow: 0 }} open={open} retry={retry} error loading={false} />)
+  expect(trigger.textContent).toContain('≈ 1,000 Token')
+  expect(trigger.textContent).not.toContain('%')
+  await userEvent.setup().click(button('重新读取调用'))
+  expect(retry).toHaveBeenCalledOnce()
+})
+
+test('长历史可整组展开，搜索可直接定位折叠条目', async () => {
+  const rows = Array.from({ length: 6 }, (_, i) => ({ kind: 'user' as const, tokens: 10, body: '第' + i + '条历史' }))
+  render(<RunReport run={{ ...latest, rounds: [{ ...request(1, 60), items: rows }] }} />)
+  const user = userEvent.setup()
+  const group = button(/带入的历史消息/)
+  expect(group.getAttribute('aria-expanded')).toBe('false')
+  await user.click(group)
+  expect(screen.getAllByRole('button', { name: /历史用户消息/ })).toHaveLength(6)
+  await user.click(group)
+  await user.type(screen.getByRole('searchbox'), '第5条')
+  expect(screen.getByText('第5条', { selector: 'mark' })).toBeTruthy()
+  expect(screen.queryByText('第4条历史')).toBeNull()
 })
 
 test('上次调用也按需请求正文，可展开工具定义，选择轮次后查看用量', async () => {

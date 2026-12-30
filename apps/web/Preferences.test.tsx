@@ -4,6 +4,10 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, expect, test, vi } from 'vitest'
+import { AgentControlsProvider } from '../../packages/agent-ui'
+import { CompanionProvider } from '../../packages/companion'
+import type { ViewProps } from '../../packages/contracts'
+import { AssistantSettings } from './AssistantSettings'
 import { Preferences, usePreferences } from './Preferences'
 import { getLocale, setLocale, t } from '../../packages/ui/i18n'
 import { localizeError } from '../../packages/ui/errors'
@@ -102,6 +106,49 @@ test('a failed preset save keeps the current selection and can be retried', asyn
   } finally {
     write.mockRestore()
   }
+})
+
+test('偏好页按组展开形象、解锁高级控制并回显对话展示选择', async () => {
+  const api = vi.fn().mockResolvedValue({ enabled: false, models: [] })
+  const view: ViewProps = {
+    api, user: { id: 'me', role: 'user', name: 'A', email: '' }, revision: 0, community: false,
+    profile: { assistant: '', nickname: '', instructions: '', tone: '', autoMemory: true },
+    refresh: vi.fn(), toast: vi.fn(), openRoom: vi.fn(), writeCalendar: vi.fn(),
+  }
+  const user = userEvent.setup()
+  localStorage.setItem('pet', JSON.stringify({ enabled: false }))
+  render(<AgentControlsProvider view={view} storageKey="profile">
+    <CompanionProvider storageKey="pet">
+      <AssistantSettings view={view} mainKey="draft" mainId="main" />
+    </CompanionProvider>
+  </AgentControlsProvider>)
+  const release = screen.getByRole('button', { name: /^版本 / })
+  expect(release.textContent).toContain('连续轻点版本号 7 次解锁')
+  const appearance = await agent.act({ steps: [{ ref: '助手形象', action: 'setOpen', args: [true] }] })
+  expect(appearance.ok, appearance.error?.message).toBe(true)
+  expect(screen.getByRole('switch', { name: '助手宠物' })).toBeTruthy()
+  for (let i = 0; i < 6; i++) await user.click(release)
+  expect(screen.getByText('再轻点 1 次')).toBeTruthy()
+  expect(api).not.toHaveBeenCalled()
+  await user.click(release)
+  const labels = agent.snapshot().filter(entry => !entry.offPage && !['more', 'closed'].includes(entry.component)).map(item => item.label)
+  expect(labels.every(Boolean)).toBe(true)
+  expect(labels).toEqual(expect.arrayContaining(['高级控制', '对话展示', '模型与用量', '工具连接']))
+  const display = screen.getByRole('button', { name: '对话展示' })
+  expect(display.textContent).toContain('思考 折叠 · 工具 折叠 · 显示上下文')
+  await user.click(display)
+  for (const name of ['显示上下文用量', '对话动效']) {
+    const toggle = await screen.findByRole('switch', { name })
+    toggle.focus()
+    await user.keyboard(' ')
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+  }
+  await user.click(screen.getByRole('button', { name: '完成' }))
+  await waitFor(() => expect(document.activeElement).toBe(display))
+  expect(display.textContent).toContain('隐藏上下文')
+  await user.click(screen.getByRole('switch', { name: '高级控制' }))
+  expect(screen.queryByRole('button', { name: '对话展示' })).toBeNull()
+  expect(localStorage.getItem('profile:agent-controls')).toBe('off')
 })
 
 test('the language and appearance controls preserve a draft and follow system changes only in system mode', async () => {

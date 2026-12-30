@@ -1,11 +1,15 @@
+import { useState } from 'react'
 import {
   Timeline, TimelineConnector, TimelineDescription, TimelineItem, TimelineMarker, TimelineTitle,
 } from '@ui-sdk/react/timeline'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
-import type { ModelRound, RunInsights, ToolInsight } from '../../contracts/agent'
+import type { Api } from '../../contracts'
+import type { ContextItem, ModelRound, RunInsights, ToolInsight } from '../../contracts/agent'
+import { Button } from '../../ui/controls'
 import { Check, ChevronRight, LoaderCircle, Minus, X } from '../../ui/icons'
 import { t } from '../../ui/i18n'
-import { count, duration } from '../format'
+import { count, duration, visibleBody } from '../format'
+import { useRun } from '../context/useRun'
 import { toolLabel } from '../tools'
 
 type Progress = { tools: ToolInsight[]; live: boolean; stopped: boolean }
@@ -173,10 +177,61 @@ function bytes(value: number) {
   return value < 1024 ? count(value) + ' B' : count(Math.round(value / 1024 * 10) / 10) + ' KiB'
 }
 
-export function ToolCalls({ tools, live, stopped }: Progress) {
+function readableOutput(text: string) {
+  if (!text.startsWith('{') && !text.startsWith('[')) return text
+  try {
+    const data = JSON.parse(text)
+    return JSON.stringify(data) === text ? JSON.stringify(data, null, 2) : text
+  } catch {
+    return text
+  }
+}
+
+function ToolBody({ item, position }: { item: ContextItem; position: number }) {
+  const { body, note } = visibleBody(item)
+  const title = item.kind === 'toolCall' ? t('调用参数', 'Arguments') : t('返回结果', 'Result')
+  const label = title + ' · #' + count(position)
+  return <div className="vb-activity-body">
+    <strong>{label}</strong>
+    {note && <span>{note}</span>}
+    {body?.trim() && <pre dir="auto" tabIndex={0} aria-label={label}>{readableOutput(body)}</pre>}
+  </div>
+}
+
+function ToolBodies({ detail, reload, tool }: ReturnType<typeof useRun> & { tool: ToolInsight }) {
+  if (detail === null) return <div className="vb-agent-pair">
+    <p role="alert">{t('暂时无法查看这次调用', 'Run details unavailable')}</p>
+    <Button onClick={reload}>{t('重试', 'Retry')}</Button>
+  </div>
+  if (!detail) return <p role="status">{t('正在读取调用记录…', 'Loading run…')}</p>
+  const round = detail.rounds?.find(row => row.index === tool.round)
+  const next = round && detail.rounds?.find(row => row.index === round.index + 1)
+  const request = next?.items ?? []
+  // Later requests repeat earlier tool results. Only the trailing batch belongs to this round.
+  const boundary = request.findLastIndex(item => item.kind !== 'toolResult')
+  const calls = (round?.response ?? []).flatMap((item, index) => item.kind === 'toolCall' && item.name === tool.name
+    ? [<ToolBody key={'call:' + index} item={item} position={index + 1} />] : [])
+  const results = request.flatMap((item, index) => index > boundary && item.kind === 'toolResult' && item.name === tool.name
+    ? [<ToolBody key={'result:' + index} item={item} position={index + 1} />] : [])
+  return <>
+    {calls.length ? calls : <p>{t('未记录调用参数', 'Arguments not recorded')}</p>}
+    {results.length ? results : <p>{detail.status === 'running' && !next
+      ? t('等待下一轮记录工具返回…', 'Waiting for the next request to record results…')
+      : t('未记录返回正文', 'Result body not recorded')}</p>}
+  </>
+}
+
+export function ToolCalls({ tools, live, stopped, api, run, suffix }: Progress & { api?: Api; run?: RunInsights; suffix: string }) {
+  const [expanded, expand] = useState<string>()
+  const record = useRun(api, expanded ? run : undefined)
   const ordered = tools.every(step => step.offsetMs != null)
     ? tools.slice().sort((a, b) => a.offsetMs! - b.offsetMs!) : tools
   const occurrences = new Map<string, number>()
+  const batches = new Map<string, { last: number; repeated: boolean }>()
+  for (const [index, tool] of ordered.entries()) {
+    const key = tool.round + ':' + tool.name
+    batches.set(key, { last: index, repeated: batches.has(key) })
+  }
   return (
     <Timeline aria-label={t('工具执行顺序', 'Tool execution order')} loop={false}>
       {ordered.map((tool, index) => {
@@ -184,6 +239,11 @@ export function ToolCalls({ tools, live, stopped }: Progress) {
         occurrences.set(tool.name, occurrence)
         const title = count(index + 1) + ' · ' + toolName(tool.name)
         const domains = tool.domains?.filter(host => /^(?:[\w-]+\.)+[\w-]+$/.test(host))
+        const batch = tool.round + ':' + tool.name
+        const { repeated, last } = batches.get(batch)!
+        const show = api && last === index && tool.round != null && run?.rounds?.some(round => round.index === tool.round)
+        const label = repeated ? t('本轮同名工具的参数与结果', 'All arguments and results for this tool in this round')
+          : t('参数与结果', 'Arguments and results')
         return (
           <Step key={tool.name + ':' + occurrence} record={tool} title={title} live={live} stopped={stopped}>
             {tool.round != null && <span>{roundName(tool.round)}</span>}
@@ -191,6 +251,13 @@ export function ToolCalls({ tools, live, stopped }: Progress) {
             {tool.inputBytes != null && <span>{t('请求 ', 'Request ') + bytes(tool.inputBytes)}</span>}
             {tool.outputBytes != null && <span>{t('输出 ', 'Output ') + bytes(tool.outputBytes)}</span>}
             {!!domains?.length && <p>{t('来源 · ', 'Sources · ')}<bdi>{domains.join(t('、', ', '))}</bdi></p>}
+            {show && <Collapsible className="vb-activity-output" open={expanded === batch}
+              onOpenChange={open => expand(open ? batch : undefined)}>
+              <CollapsibleTrigger aria-label={label + ' · ' + title + suffix}>
+                {label}<ChevronRight className="vb-activity-chevron" size={14} />
+              </CollapsibleTrigger>
+              <CollapsiblePanel><ToolBodies {...record} tool={tool} /></CollapsiblePanel>
+            </Collapsible>}
           </Step>
         )
       })}

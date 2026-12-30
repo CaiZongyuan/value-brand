@@ -37,8 +37,9 @@ function withDetails(brief: ConversationRun, detail: RunInsights) {
   return { ...brief, rounds: brief.rounds?.map(round => ({ ...stored.get(round.index), ...round })) }
 }
 
-function RunDetails({ brief, detail, reload, mode, selection }: {
+function RunDetails({ brief, detail, reload, mode, selection, previous }: {
   brief: ConversationRun
+  previous?: ConversationRun
   mode: DetailTab
   selection: RoundSelection
 } & ReturnType<typeof useRun>) {
@@ -47,10 +48,11 @@ function RunDetails({ brief, detail, reload, mode, selection }: {
     <Button onClick={reload}>{t('重试', 'Retry')}</Button>
   </div>
   const run = detail ? withDetails(brief, detail) : brief
+  if (mode === 'content') return <Content run={run} previous={previous?.context} pending={!detail}
+    loadedThrough={detail?.rounds?.at(-1)?.index ?? 0} {...selection} />
   return <>
     {!detail && <p role="status">{t('正在读取调用记录…', 'Loading run…')}</p>}
-    {mode === 'content' ? detail && <Content run={run} loadedThrough={detail.rounds?.at(-1)?.index ?? 0} {...selection} />
-      : <RunUsage run={run} loading={!detail} {...selection} />}
+    <RunUsage run={run} loading={!detail} {...selection} />
   </>
 }
 
@@ -68,7 +70,7 @@ function Dashboard({ view, room, runs, more, loadMore, initialRunId, close, loca
   const jumpLabel = run && t('在对话中定位回复 ', 'Go to reply ') + '#' + run.replySeq
   const timestamp = run && <time aria-live="polite" title={stamp(run)}>
     <span>{new Date(run.createdAt).toLocaleDateString(getLocale(), { dateStyle: 'short' })}</span>
-    <span>{new Date(run.createdAt).toLocaleTimeString(getLocale(), { timeStyle: 'short' })} · {index === 0 ? t('最新', 'Latest') : '#' + run.replySeq}</span>
+    <span>{new Date(run.createdAt).toLocaleTimeString(getLocale(), { timeStyle: 'short' })} · {index === 0 && t('最新 ', 'Latest ')}#{run.replySeq}</span>
   </time>
   const record = useRun(view.api, tab === 'usage' || tab === 'content' ? run : undefined)
   const round = useRoundSelection(target)
@@ -104,7 +106,8 @@ function Dashboard({ view, room, runs, more, loadMore, initialRunId, close, loca
               <IconButton aria-label={t('较新一次', 'Next run')} disabled={index === 0}
                 onClick={() => select(index === 1 ? undefined : runs[index - 1].runId)}><ArrowRight /></IconButton>
             </div>
-            <RunDetails key={run.runId} brief={run} mode={mode} selection={round} {...record} />
+            <RunDetails key={run.runId} brief={run} previous={runs[index + 1]} mode={mode} selection={round} {...record} />
+            {index === runs.length - 1 && pagination}
           </> : <>
             <p role="status">{target ? t('已加载的历史中没有这次调用。', 'This run is outside the loaded history.')
               : t('暂无调用记录', 'No runs yet')}</p>
