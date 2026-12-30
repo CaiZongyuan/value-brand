@@ -1,12 +1,10 @@
 package com.valuebrand.app
 
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.provider.Settings
-import androidx.activity.result.ActivityResultLauncher
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -22,13 +20,12 @@ import kotlinx.coroutines.withContext
 
 @CapacitorPlugin(name = "VivianUpdates")
 class UpdatesPlugin : Plugin() {
-    private val current = UpdateVersion.parse(BuildConfig.VERSION_NAME).takeUnless {
+    private var current = UpdateVersion.parse(BuildConfig.VERSION_NAME).takeUnless {
         BuildConfig.DEBUG || BuildConfig.UPDATE_REPOSITORY.isEmpty()
     }
     private val source = "${BuildConfig.UPDATE_REPOSITORY}/${BuildConfig.ASSET_PREFIX}"
     private val prefs by lazy { context.getSharedPreferences("updates", Context.MODE_PRIVATE) }
     private val apk by lazy { UpdatePackage(context) }
-    private lateinit var installer: ActivityResultLauncher<Intent>
     private var automatic = false
     private var release: UpdateRelease? = null
     private var sha: String? = null
@@ -37,12 +34,6 @@ class UpdatesPlugin : Plugin() {
 
     override fun load() {
         val installed = current ?: return
-        installer = bridge.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            state = state.returnedFromSystem(
-                granted = context.packageManager.canRequestPackageInstalls(),
-                failed = result.resultCode == Activity.RESULT_FIRST_USER
-            )
-        }
         automatic = prefs.getBoolean("automatic", false)
         if (prefs.getString("source", null) != source) {
             apk.discard()
@@ -59,7 +50,7 @@ class UpdatesPlugin : Plugin() {
             release = cached
             if (apk.exists(cached)) sha = prefs.getString("sha", null)
         }
-        if (sha == null) apk.discard()
+        apk.discard(except = release?.takeIf { sha != null })
         val last = prefs.getLong("attempt", 0)
         val success = prefs.getLong("success", 0) == last && last != 0L
         if (prefs.getString("current", null) != installed.name || checkDue(last, success, System.currentTimeMillis())) {
@@ -81,7 +72,7 @@ class UpdatesPlugin : Plugin() {
                 "status" -> Unit
                 "check" -> if (!state.busy) checkUpdates()
                 "download" -> if (!state.busy) download()
-                "install" -> if (!state.busy) install()
+                "install" -> if (state.phase == "ready") install()
                 "automatic" -> {
                     automatic = call.getBoolean("enabled") ?: return@launch call.resolve(status(UpdateState("error", "settings")))
                     prefs.edit { putBoolean("automatic", automatic) }
@@ -95,7 +86,7 @@ class UpdatesPlugin : Plugin() {
 
     private fun status(snapshot: UpdateState = state) = JSObject().apply {
         put("phase", snapshot.phase)
-        put("current", BuildConfig.VERSION_NAME)
+        put("current", current?.name ?: BuildConfig.VERSION_NAME)
         put("autoDownload", automatic)
         release?.let {
             put("version", it.version.name)
@@ -164,45 +155,64 @@ class UpdatesPlugin : Plugin() {
         }
     }
 
-    private suspend fun install() {
+    override fun handleOnResume() {
+        if (state.message != "settings") return
+        // Capacitor calls this before the activity reaches RESUMED.
+        activity.window.decorView.post {
+            if (state.message != "settings") return@post
+            if (context.packageManager.canRequestPackageInstalls()) install()
+            else transition("ready", "permission")
+        }
+    }
+
+    private fun install() {
         val target = release ?: return transition("error", "install")
         val digest = sha ?: return transition("error", "install")
-        transition("installing")
-        try {
-            withContext(Dispatchers.IO) { apk.verify(target, digest) }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            sha = null
-            prefs.edit { remove("sha") }
-            apk.discard()
-            return transition("error", "verification")
-        }
         if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return transition("error", "install")
-        try {
-            if (context.packageManager.canRequestPackageInstalls()) {
-                installer.launch(apk.installIntent())
-            } else {
-                transition("error", "settings")
+        if (!context.packageManager.canRequestPackageInstalls()) {
+            transition("installing", "settings")
+            try {
                 val uri = Uri.fromParts("package", context.packageName, null)
-                installer.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, uri))
+                activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, uri))
+            } catch (_: Exception) {
+                transition("ready", "permission")
             }
-        } catch (_: Exception) {
-            transition("error", "install")
+            return
+        }
+        start("installing", "install") {
+            val result = try {
+                UpdateInstaller(activity).install(apk, target, digest)
+            } catch (invalid: IllegalArgumentException) {
+                sha = null
+                prefs.edit { remove("sha") }
+                apk.discard()
+                throw invalid
+            }
+            when (result) {
+                PackageInstaller.STATUS_FAILURE_ABORTED -> transition("ready")
+                PackageInstaller.STATUS_SUCCESS -> {
+                    if (apk.isInstalled(target)) {
+                        current = target.version
+                        release = null
+                        sha = null
+                        prefs.edit {
+                            remove("version")
+                            remove("size")
+                            remove("sha")
+                            remove("notes")
+                        }
+                        apk.discard()
+                        transition("current")
+                    } else transition("error", "unchanged")
+                }
+                else -> transition("error", "install")
+            }
         }
     }
 }
 
 internal data class UpdateState(val phase: String, val message: String? = null) {
     val busy get() = phase == "checking" || phase == "downloading" || phase == "installing"
-
-    // Returning from Settings never starts an installation. It needs another user action.
-    fun returnedFromSystem(granted: Boolean, failed: Boolean): UpdateState = when {
-        message == "settings" && granted -> UpdateState("ready")
-        phase != "installing" -> this
-        failed -> UpdateState("error", "install")
-        else -> UpdateState("ready")
-    }
 
     companion object {
         fun known(release: UpdateRelease?, sha: String?, message: String?, success: Boolean = true) = when {

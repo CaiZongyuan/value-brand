@@ -23,16 +23,15 @@ export function releaseMatrix(selection = 'windows,linux,android') {
 }
 
 export function releaseVersion(version) {
-  const parts = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta(?:\.(0|[1-9]\d*))?)?$/.exec(version)
-  if (!parts || typeof version !== 'string') throw new Error('Use X.Y.Z, X.Y.Z-beta or X.Y.Z-beta.N in the root package.json')
-  const [major, minor, patch] = parts.slice(1, 4).map(Number)
-  const stable = !version.includes('-beta')
-  const build = stable ? 999 : Number(parts[4] ?? 0)
-  const versionCode = ((major * 100 + minor) * 100 + patch) * 1000 + build
-  if (minor > 99 || patch > 99 || (!stable && build > 998) || versionCode < 1 || versionCode > 2_100_000_000) {
-    throw new Error('Android requires minor and patch <= 99, beta <= 998 and versionCode in 1..2100000000')
+  const parts = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(version)
+  if (!parts || typeof version !== 'string') throw new Error('Use X.Y.Z in the root package.json')
+  const [major, minor, patch] = parts.slice(1).map(Number)
+  // Installed clients expect the last code in each block for a stable release.
+  const versionCode = ((major * 100 + minor) * 100 + patch) * 1000 + 999
+  if (minor > 99 || patch > 99 || versionCode > 2_100_000_000) {
+    throw new Error('Android requires minor and patch <= 99 and versionCode in 1..2100000000')
   }
-  return { version, versionCode, tag: 'v' + version, channel: stable ? 'latest' : 'beta' }
+  return { version, versionCode, tag: 'v' + version, channel: 'latest' }
 }
 
 export function releaseContext(env = process.env, version = manifest.version, identity = product) {

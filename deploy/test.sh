@@ -79,6 +79,7 @@ run() { bash "$deploy/vivian.sh" "$@"; }
 reject() { if run "$@"; then echo "Unexpected success: $*" >&2; exit 1; fi; }
 current=$VIVIAN_HOME/current
 cp "$tmp/v0.1.0-beta.1" "$tmp/beta"
+cp "$tmp/v0.1.0" "$tmp/stable"
 run install
 project=vivian-$(<"$VIVIAN_HOME/project")
 app() { command docker exec -i "$project-app-1" "$@"; }
@@ -98,16 +99,14 @@ origins=$(command docker exec "$project-realtime-1" printenv CENTRIFUGO_CLIENT_A
 [[ $origins == "$VIVIAN_URL https://localhost app://localhost $direct" ]]
 exercise verify
 run status
-run update
+run update v0.1.0-beta.1
 check 1
 (
   flock -n 8
   reject update
 ) 8>"$VIVIAN_HOME/.lock"
-reject update v0.1.0
 reject update v0.1.0-beta.4
-cp "$tmp/v0.1.0-beta.2" "$tmp/beta"
-run update
+run update v0.1.0-beta.2
 check 2
 reject update v0.1.0-beta.1
 reject update v0.1.0-beta.3
@@ -120,4 +119,9 @@ reject rollback "$tmp/corrupt"
 app sh -c 'echo changed > /data/attachment'
 run rollback
 check 1
+run update
+grep -qx 'VERSION=v0.1.0' "$current/release.env"
+grep -qx 'CHANNEL=stable' "$current/release.env"
+reject update v0.1.0-beta.2
+exercise verify "$direct"
 echo 'Install, retry, locking, channel, backup, failed migration recovery and rollback passed.'

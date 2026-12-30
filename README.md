@@ -119,7 +119,7 @@ adb -s SERIAL reverse tcp:8000 tcp:8000
 
 ## Deploy and customize
 
-For a published Linux amd64 beta, run `VIVIAN_CHANNEL=beta bash deploy/vivian.sh install` from this repository. Set up HTTPS and enter the initial administrator credentials when prompted. Run `bash deploy/vivian.sh update` to upgrade within the selected channel. [Installation, backups and rollback](docs/self-hosting.md)
+For a published Linux amd64 release, run `bash deploy/vivian.sh install` from this repository. Set up HTTPS and enter the initial administrator credentials when prompted. Run `bash deploy/vivian.sh update` to upgrade to the latest stable version. [Installation, backups and rollback](docs/self-hosting.md)
 
 On a host with a configured `.env` and port 4310 available, run `docker compose up --build -d --wait`. Use a model endpoint reachable from the container. Production requires a separate persistent volume, `NODE_ENV=production`, a public HTTPS origin, trusted client origins and an initial administrator. [Authentication and realtime configuration](packages/auth/README.md)
 

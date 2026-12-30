@@ -96,7 +96,6 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       prefix: ${{ steps.version.outputs.prefix }}
-      channel: ${{ steps.version.outputs.channel }}
       repository: ${{ steps.version.outputs.repository }}
       name: ${{ steps.version.outputs.name }}
       matrix: ${{ steps.version.outputs.matrix }}
@@ -364,13 +363,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PRODUCT_NAME: ${{ needs.test.outputs.name }}
           TAG: ${{ needs.test.outputs.tag }}
-          BETA: ${{ needs.test.outputs.channel == 'beta' }}
-          LATEST: ${{ needs.test.outputs.channel == 'latest' }}
         run: |
           test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq '.sha')" = "$GITHUB_SHA"
           marker="<!-- client-release:$GITHUB_RUN_ID:$GITHUB_SHA -->"
           if ! gh release view "$TAG" --json databaseId > /dev/null; then
-            gh release create "$TAG" --verify-tag --draft --title "$PRODUCT_NAME $TAG" --notes "$marker" --generate-notes --prerelease="$BETA"
+            gh release create "$TAG" --verify-tag --draft --title "$PRODUCT_NAME $TAG" --notes "$marker" --generate-notes
           fi
           draft=$(gh release view "$TAG" --json databaseId,isDraft,body,assets)
           id=$(jq -er --arg marker "$marker" 'select(.isDraft and (.body | contains($marker))) | .databaseId' <<< "$draft")
@@ -383,4 +380,4 @@ jobs:
           sha256sum ./* | sed -e 's/^/sha256:/' -e 's|  \./|  |' | sort > ../local
           diff -u ../local ../remote
           test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq '.sha')" = "$GITHUB_SHA"
-          gh release edit "$TAG" --draft=false --prerelease="$BETA" --latest="$LATEST"
+          gh release edit "$TAG" --draft=false --prerelease=false --latest

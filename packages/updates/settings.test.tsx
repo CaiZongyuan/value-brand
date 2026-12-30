@@ -158,7 +158,7 @@ test('an agent can change settings, check and download, but needs approval for a
   await screen.findByText('正在重启并安装…')
 })
 
-test('Android passes plugin options, supports cancellation and opens the system installer after confirmation', async () => {
+test('Android opens the system installer in one tap and lets the user recheck an already downloaded update', async () => {
   const user = userEvent.setup()
   delete window.vivianUpdates
   device.getPlatform.mockReturnValue('android')
@@ -169,13 +169,18 @@ test('Android passes plugin options, supports cancellation and opens the system 
   expect(device.update).toHaveBeenCalledWith({ action: 'status' })
   await user.click(screen.getByRole('switch', { name: 'Download updates automatically' }))
   expect(device.update).toHaveBeenLastCalledWith({ action: 'automatic', enabled: true })
-  await user.click(await button('Install update'))
-  await user.click(await button('Cancel'))
-  expect(device.update).toHaveBeenCalledTimes(2)
-  await user.click(await button('Install update'))
-  await user.click(await button('Open installer'))
+  const install = await button('Install update')
+  await user.click(install)
   expect(device.update).toHaveBeenLastCalledWith({ action: 'install' })
+  expect(screen.queryByRole('alertdialog')).toBeNull()
   await screen.findByText('Continue in the system installer.')
+  device.update.mockResolvedValue(ready)
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect((await agent.act({ steps: [{ ref: 'Install update', action: 'press' }] })).ok).toBe(false)
+  const count = device.update.mock.calls.length
+  expect((await agent.act({ steps: [{ ref: 'Check for updates', action: 'press' }] })).ok).toBe(true)
+  expect(device.update).toHaveBeenCalledTimes(count + 1)
+  expect(device.update).toHaveBeenLastCalledWith({ action: 'check' })
 })
 
 test('a failed desktop download can retry, cancel a restart with Escape and check again', async () => {

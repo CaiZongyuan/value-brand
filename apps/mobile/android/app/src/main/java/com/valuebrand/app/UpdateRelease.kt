@@ -31,7 +31,8 @@ internal data class GitHubRelease(
 
 internal class UpdateRelease(val version: UpdateVersion, val size: Long, val notes: String?) {
     private val tag = "v${version.name}"
-    val apkUrl = "https://github.com/${BuildConfig.UPDATE_REPOSITORY}/releases/download/$tag/${apkName(tag)}"
+    val filename = apkName(tag)
+    val apkUrl = "https://github.com/${BuildConfig.UPDATE_REPOSITORY}/releases/download/$tag/$filename"
 }
 
 internal data class UpdateCheck(val release: UpdateRelease?, val message: String? = null)

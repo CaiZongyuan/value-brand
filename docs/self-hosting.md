@@ -4,22 +4,22 @@
 
 ## 首次安装
 
-首次试用可以直接下载 [Vivian Server 0.4.0-beta.1 部署包](https://github.com/CaiZongyuan/value-brand/releases/tag/server-v0.4.0-beta.1)，核对页面上的 SHA-256，解压后进入 `vivian-server` 目录。运行 `bash deploy/vivian.sh install v0.4.0-beta.1`，后续使用 `bash deploy/vivian.sh update`。脚本默认使用本地文件存储。私有 RustFS 和 Cloudflare R2 配置见[附件存储](../packages/files/README.md#附件存储)。
+从下方的仓库获取当前部署脚本。脚本默认使用本地文件存储。私有 RustFS 和 Cloudflare R2 配置见[附件存储](../packages/files/README.md#附件存储)。
 
-将域名指向主机，给 HTTPS 反向代理开放 80、443。选一个已在 GHCR 发布的版本，用运行服务的同一账号执行以下命令。示例选用 beta 通道。
+将域名指向主机，给 HTTPS 反向代理开放 80、443。选一个已在 GHCR 发布的版本，用运行服务的同一账号执行以下命令。示例使用稳定通道。
 
 ~~~bash
 git clone https://github.com/CaiZongyuan/value-brand.git
 cd value-brand
 install -m 600 deploy/app.env.example "$HOME/vivian.env"
 vi "$HOME/vivian.env"
-VIVIAN_CHANNEL=beta VIVIAN_CONFIG="$HOME/vivian.env" bash deploy/vivian.sh install
+VIVIAN_CONFIG="$HOME/vivian.env" bash deploy/vivian.sh install
 bash deploy/vivian.sh status
 ~~~
 
 安装时依次输入站点地址（如 `https://vivian.example.com`）、管理员邮箱和 12 至 128 字符的密码。脚本生成各自独立的登录、实时、发布、网关密钥，通过标准输入交给一次性容器初始化首位管理员。密码只写入容器内的临时文件。正式服务在生产模式启动，检查 Web、`/api/health` 和实时服务的健康状态。自动部署可提前设置 `VIVIAN_URL`、`VIVIAN_ADMIN_EMAIL`、`VIVIAN_ADMIN_PASSWORD_FILE`，密码文件由部署者保管，用完删除。[账号初始化约定](../packages/auth/README.md)
 
-默认安装稳定版。指定版本时执行 `bash deploy/vivian.sh install v0.3.0-beta.3`，将示例版本换成已发布的标签。脚本从版本推断通道，显式设置的 `VIVIAN_CHANNEL=beta|stable` 必须匹配。首次发布前可按文末在本机演练。
+默认安装最新稳定版，也可指定 `bash deploy/vivian.sh install v0.6.0`。旧版 beta 实例使用新版部署脚本执行 `bash deploy/vivian.sh update` 即可转到稳定通道。升级前保留实例定制的 Compose 映射。
 
 默认实例目录是 `$HOME/.local/share/vivian`。自定义位置时，在首次安装和以后的每次操作前导出同一个 `VIVIAN_HOME`。每个实例独立生成 Compose 项目名。多实例同机时，安装前分别设置 `VIVIAN_APP_PORT` 和 `VIVIAN_WS_PORT`，同步修改反向代理的目标端口。
 
@@ -103,7 +103,7 @@ bash deploy/vivian.sh update
 | 命令 | 行为 |
 | --- | --- |
 | `bash deploy/vivian.sh status` | 查看项目、通道、实际版本、锁定的镜像摘要和容器状态 |
-| `bash deploy/vivian.sh update v0.3.0-beta.4` | 指定本次目标版本。检查通道、版本、Linux amd64 和镜像摘要，拒绝降级和同版本改写 |
+| `bash deploy/vivian.sh update v0.6.0` | 指定本次目标版本。检查通道、版本、Linux amd64 和镜像摘要，拒绝降级和同版本改写 |
 | `bash deploy/vivian.sh backup` | 短暂停机，保存一致恢复点并启动原版本，打印备份目录 |
 | `bash deploy/vivian.sh rollback` | 使用本次换版前自动生成的恢复点，同时还原镜像、配置和数据 |
 | `bash deploy/vivian.sh rollback /path/to/backup` | 恢复指定的可信备份。可在空实例目录上执行 |
@@ -118,11 +118,11 @@ bash deploy/vivian.sh update
 
 ## 构建和发行
 
-服务端可以单独发版。给通过演练的提交创建与根版本对应的 `server-vX.Y.Z-beta.N` 或 `server-vX.Y.Z` 标签，推送到主仓库后只运行服务端工作流。镜像版本仍为 `vX.Y.Z-beta.N` 或 `vX.Y.Z`。以后同版本的客户端标签须指向同一份源码。若需要改动代码，使用递增版本号。
+服务端可以单独发版。给通过演练的提交创建与根版本对应的 `server-vX.Y.Z` 标签，推送到主仓库后只运行服务端工作流。镜像版本仍为 `vX.Y.Z`。以后同版本的客户端标签须指向同一份源码。若需要改动代码，使用递增版本号。
 
 [Vivian server image](../.github/workflows/server-release.yml) 支持手动演练和主仓库新建 `v*` 版本标签。版本沿用[根版本校验](../scripts/release/version.mjs)。手动运行用只读仓库权限构建并测试 Linux amd64 镜像，在 Actions 留存两天的 `server.tar` 和运行摘要中的 SHA-256。下载后校验摘要，执行 `docker load -i server.tar` 和 `bash deploy/test.sh vivian:candidate` 可复测。
 
-新建与根版本一致的标签时，独立发布作业取得 `packages: write`，核对提交和已演练的镜像包，向 GHCR 写入 `vX.Y.Z-beta.N` 与 `beta`，或 `vX.Y.Z` 与 `stable`。旧版本重跑会保护较新的通道。GitHub Releases 和 Latest 由[客户端发行流程](release.md)管理。维护者需给主仓库 Actions 授予对应 GHCR 包的写权限，并在首次发布后确认软件包可公开拉取。私有包需部署账号先用有读取权限的凭据登录 GHCR。
+新建与根版本一致的标签时，独立发布作业取得 `packages: write`，核对提交和已演练的镜像包，向 GHCR 写入 `vX.Y.Z` 与 `stable`。旧版本重跑会保护较新的通道。GitHub Releases 和 Latest 由[客户端发行流程](release.md)管理。维护者需给主仓库 Actions 授予对应 GHCR 包的写权限，并在首次发布后确认软件包可公开拉取。私有包需部署账号先用有读取权限的凭据登录 GHCR。
 
 也可在仓库根目录本机复验。演练使用随机项目、临时目录、回环动态端口和本地候选镜像模拟通道，覆盖生产首启、同版本重入、并发锁、跨通道拒绝、升级、备份、迁移破坏数据后的自动恢复及手动回滚。
 

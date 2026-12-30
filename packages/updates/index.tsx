@@ -20,16 +20,21 @@ function description(status: UpdateStatus, mobile: boolean) {
       ? t('当前通道暂无发布版本', 'No releases on this channel yet.')
       : t('已是最新版本', 'You’re up to date.')
     case 'available': return t('发现新版本 ' + version, 'Version ' + version + ' is available.')
-    case 'ready': return t('版本 ' + version + ' 已下载', 'Version ' + version + ' is ready to install.')
-    case 'installing': return mobile
-      ? t('请在系统安装器中继续', 'Continue in the system installer.')
-      : t('正在重启并安装…', 'Restarting to install…')
+    case 'ready': return status.message === 'permission'
+      ? t('请允许此应用安装更新，然后重试。', 'Allow this app to install updates, then try again.')
+      : t('版本 ' + version + ' 已下载', 'Version ' + version + ' is ready to install.')
+    case 'installing':
+      if (!mobile) return t('正在重启并安装…', 'Restarting to install…')
+      return status.message === 'settings'
+        ? t('允许安装后将自动打开系统安装器', 'Allow installation to continue to the system installer.')
+        : t('请在系统安装器中继续', 'Continue in the system installer.')
     case 'unsupported': return t('此版本不支持应用内更新', 'In-app updates are unavailable in this build.')
     case 'error':
       switch (status.message) {
         case 'verification': return t('更新验证失败，请重新检查', 'Update verification failed. Check again.')
         case 'download': return t('下载失败，请检查网络和可用空间', 'Download failed. Check your connection and storage.')
         case 'install': return t('安装未完成，请重试', 'Installation didn’t finish. Try again.')
+        case 'unchanged': return t('系统未切换到目标版本，请重新检查更新。', 'The installed version did not change. Check for updates again.')
         case 'network': return t('无法连接到发布服务，请检查网络', 'Can’t reach the release server. Check your connection.')
         default: return t('更新失败，请重试', 'Update failed. Please retry.')
       }
@@ -37,10 +42,12 @@ function description(status: UpdateStatus, mobile: boolean) {
 }
 
 function InstallUpdate({ mobile, version, install }: { mobile: boolean; version?: string; install: () => void }) {
-  const label = mobile ? t('安装更新', 'Install update') : t('重启并安装', 'Restart and install')
-  const detail = mobile
-    ? t('将在系统安装器中打开更新包，请按提示完成安装。', 'Follow the prompts in the system installer to finish updating.')
-    : clientProduct.name + t(' 将关闭并重启，请先保存手头的工作。', ' will close and restart. Save your work first.')
+  if (mobile) return <Button variant="primary" onClick={install}
+    data-agent-confirm={t('打开系统安装器安装 ', 'Open the system installer for ') + version}>
+    {t('安装更新', 'Install update')}
+  </Button>
+  const label = t('重启并安装', 'Restart and install')
+  const detail = clientProduct.name + t(' 将关闭并重启，请先保存手头的工作。', ' will close and restart. Save your work first.')
   return (
     <AlertDialog onOpenChange={(open, details) => {
       if (!open && details.returnValue === 'confirm') install()
@@ -53,7 +60,7 @@ function InstallUpdate({ mobile, version, install }: { mobile: boolean; version?
         <div className="vb-actions">
           <AlertDialogClose data-ui-button="outline">{t('取消', 'Cancel')}</AlertDialogClose>
           <AlertDialogClose data-ui-button="primary" value="confirm" data-agent-confirm={detail}>
-            {mobile ? t('打开安装器', 'Open installer') : t('立即重启', 'Restart now')}
+            {t('立即重启', 'Restart now')}
           </AlertDialogClose>
         </div>
       </AlertDialogContent>
@@ -145,9 +152,9 @@ function UpdatePanel({ inDialog = false }: { inDialog?: boolean }) {
       </Button>}
       {!failed && status && !busy && phase !== 'unsupported' && (
         <div className="vb-update-buttons">
-          {(!mobile || phase !== 'ready') && <Button disabled={pending} onClick={() => run('check')}>
+          <Button disabled={pending} onClick={() => run('check')}>
             {phase === 'error' && !retryDownload ? t('重试', 'Retry') : t('检查更新', 'Check for updates')}
-          </Button>}
+          </Button>
           {(phase === 'available' || retryDownload) && <Button variant="primary" disabled={pending} onClick={() => run('download')}>
             {retryDownload ? t('重新下载', 'Retry download') : t('立即下载', 'Download now')}
           </Button>}

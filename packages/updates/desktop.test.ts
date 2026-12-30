@@ -337,15 +337,17 @@ test('a valid project signature cannot replace a configured Windows publisher', 
   expect(updater.downloadUpdate).not.toHaveBeenCalled()
 })
 
-test('signed Windows installs follow an unnumbered beta and the following numbered beta', async () => {
+test('signed Windows installs migrate from legacy betas to stable releases and patches', async () => {
   const product = { ...vivian, updatePublicKey, authenticode: false }
-  for (const [current, next] of [['0.4.0-beta.2', '0.5.0-beta'], ['0.5.0-beta', '0.5.0-beta.1']]) {
+  for (const [current, next] of [['0.4.0-beta.2', '0.5.0-beta'], ['0.5.0-beta', '0.5.0-beta.1'],
+    ['0.5.0-beta.1', '0.6.0'], ['0.6.0-beta', '0.6.0'], ['0.6.0', '0.6.1']]) {
     const { update, release, request } = desktop({ product, current })
     release(next)
     update('check')
     await flush()
     expect(update().phase).toBe('available')
-    expect(request.mock.calls.at(-1)?.[0].path).toContain('/v' + next + '/beta.yml.sig')
+    const channel = next.includes('-beta') ? 'beta' : 'latest'
+    expect(request.mock.calls.at(-1)?.[0].path).toContain('/v' + next + '/' + channel + '.yml.sig')
   }
 })
 

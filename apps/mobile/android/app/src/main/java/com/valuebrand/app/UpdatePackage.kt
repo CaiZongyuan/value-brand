@@ -1,18 +1,15 @@
 package com.valuebrand.app
 
 import android.content.Context
-import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
-import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.util.zip.ZipFile
 import kotlin.coroutines.coroutineContext
-
-class UpdateFileProvider : FileProvider()
 
 internal data class ApkIdentity(
     val packageName: String, val version: String?, val code: Long, val signers: Set<String>
@@ -34,12 +31,20 @@ private fun PackageInfo.identity(): ApkIdentity {
 
 internal class UpdatePackage(private val context: Context) {
     private val directory = File(context.cacheDir, "updates")
-    private val apk = File(directory, "${BuildConfig.ASSET_PREFIX}.apk")
+    private fun apk(release: UpdateRelease) = File(directory, release.filename)
 
-    fun exists(release: UpdateRelease) = apk.length() == release.size
+    fun exists(release: UpdateRelease) = apk(release).length() == release.size
 
-    fun discard() {
-        apk.delete()
+    @Suppress("DEPRECATION")
+    fun isInstalled(release: UpdateRelease): Boolean {
+        val current = context.packageManager.getPackageInfo(context.packageName, 0)
+        return current.versionName == release.version.name && PackageInfoCompat.getLongVersionCode(current) == release.version.code
+    }
+
+    fun discard(except: UpdateRelease? = null) {
+        directory.listFiles()?.forEach { file ->
+            if (file.name != except?.filename && file.extension == "apk") file.delete()
+        }
     }
 
     suspend fun download(release: UpdateRelease, progress: (Int) -> Unit): String {
@@ -53,16 +58,26 @@ internal class UpdatePackage(private val context: Context) {
             verifyPackage(temporary, release)
             job.ensureActive()
             directory.mkdirs()
-            check(temporary.renameTo(apk))
+            check(temporary.renameTo(apk(release)))
+            discard(except = release)
             return sha
         } finally {
             temporary.delete()
         }
     }
 
-    fun verify(release: UpdateRelease, sha: String) {
-        apk.inputStream().use { verifyBytes(it, null, release.size, sha) }
-        verifyPackage(apk, release)
+    suspend fun stage(release: UpdateRelease, sha: String, session: PackageInstaller.Session) {
+        val file = apk(release)
+        require(file.length() == release.size)
+        verifyPackage(file, release)
+        val job = coroutineContext
+        // Hash the exact bytes handed to Android before allowing this session to commit.
+        session.openWrite("base.apk", 0, release.size).use { output ->
+            file.inputStream().buffered().use { input ->
+                verifyBytes(input, output, release.size, sha) { job.ensureActive() }
+            }
+            session.fsync(output)
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -79,13 +94,5 @@ internal class UpdatePackage(private val context: Context) {
                 .map { it.substringAfter('/').substringBefore('/') }.toSet()
             require(abis.isEmpty() || Build.SUPPORTED_ABIS.any { it in abis })
         }
-    }
-
-    @Suppress("DEPRECATION")
-    fun installIntent(): Intent {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", apk)
-        return Intent(Intent.ACTION_INSTALL_PACKAGE, uri)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            .putExtra(Intent.EXTRA_RETURN_RESULT, true)
     }
 }

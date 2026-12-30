@@ -142,7 +142,10 @@ resolve_release() {
       reapply
       exit 0
     fi
-    printf '%s\n' "$old_version" "$version" | sort -VC || die 'Use rollback with a matching backup to downgrade.'
+    # GNU version sort puts a bare release before its beta. Promote that pair explicitly.
+    if [[ $old_version != "$version-beta" && $old_version != "$version-beta."* ]]; then
+      printf '%s\n' "$old_version" "$version" | sort -VC || die 'Use rollback with a matching backup to downgrade.'
+    fi
   fi
   printf -v release 'CHANNEL=%s\nVERSION=%s\nAPP_IMAGE=%s\n' "$channel" "$version" "$image"
 }
@@ -269,7 +272,9 @@ case $action in
     resolve_release "${VIVIAN_CHANNEL:-$channel}" ;;
   update)
     [[ -d $current ]] || die 'Install this instance first.'
-    resolve_release "$(field "$current/release.env" CHANNEL)" ;;
+    channel=stable
+    if [[ $argument == *-beta* && $(field "$current/release.env" CHANNEL) == beta ]]; then channel=beta; fi
+    resolve_release "$channel" ;;
   rollback)
     if [[ -z $argument ]]; then
       [[ -s $current/previous ]] || die 'Specify a backup directory.'

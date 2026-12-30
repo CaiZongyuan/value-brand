@@ -48,6 +48,20 @@ class UpdatesTest {
             .forEach { assertNull(it, UpdateVersion.parse(it)) }
     }
 
+    @Test fun betaClientsFindTheFirstStableBuildAndPreviouslyDownloadedBytesCannotReplaceIt() {
+        val target = published("v0.6.0")
+        val releases = listOf(published("v0.5.0-beta.1"), published("v0.6.0-beta"), target)
+        for (old in listOf("0.5.0-beta.1", "0.6.0-beta")) {
+            val installed = UpdateVersion.parse(old)!!
+            val release = selectUpdate(installed, releases).release!!
+            assertEquals(600999L, release.version.code)
+            val previous = ApkIdentity("app", old, installed.code, setOf("signer"))
+            assertThrows(IllegalArgumentException::class.java) { verifyIdentity(previous, previous, release.version) }
+        }
+        assertNull(selectUpdate(UpdateVersion.parse("0.6.0")!!, releases).release)
+        assertEquals(601999L, UpdateVersion.parse("0.6.1")!!.code)
+    }
+
     @Test fun emptyFeedAndNoNewVersionAreDistinct() {
         assertEquals(UpdateCheck(null, "no-release"), selectUpdate(stable, emptyList()))
         assertEquals(UpdateCheck(null), selectUpdate(stable, listOf(published("v0.2.0"), published("v0.1.9"))))
@@ -158,17 +172,12 @@ class UpdatesTest {
         assertEquals(UpdateState("ready"), UpdateState.known(available, abcSha, null))
     }
 
-    @Test fun cancellationAndPermissionReturnAllowExplicitRetry() {
-        val settings = UpdateState("error", "settings")
-        assertEquals(settings, settings.returnedFromSystem(granted = false, failed = false))
-        val ready = settings.returnedFromSystem(granted = true, failed = false)
-        assertEquals(UpdateState("ready"), ready)
-        assertFalse(ready.busy)
-        val installing = UpdateState("installing")
-        assertTrue(installing.busy)
-        assertEquals(ready, installing.returnedFromSystem(granted = true, failed = false))
-        assertEquals(UpdateState("error", "install"), installing.returnedFromSystem(granted = true, failed = true))
-        val checking = UpdateState("checking")
-        assertEquals(checking, checking.returnedFromSystem(granted = true, failed = false))
+    @Test fun eachDownloadHasItsOwnNameAndPermissionPromptKeepsTheInstallExclusive() {
+        val old = selectUpdate(beta, listOf(published("v0.5.0-beta.1"))).release!!
+        val next = selectUpdate(beta, listOf(published("v0.6.0"))).release!!
+        assertEquals("${BuildConfig.ASSET_PREFIX}-Android-v0.6.0.apk", next.filename)
+        assertFalse(old.filename == next.filename)
+        assertTrue(UpdateState("installing", "settings").busy)
+        assertFalse(UpdateState("ready", "permission").busy)
     }
 }

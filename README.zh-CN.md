@@ -113,7 +113,7 @@ pnpm vivian search "Node.js 官方文档" --demo user1
 
 ## 客户端与部署
 
-在 Linux amd64 上使用已发布的镜像时，在仓库目录运行 `VIVIAN_CHANNEL=beta bash deploy/vivian.sh install`。首启按提示配置域名和管理员。后续执行 `bash deploy/vivian.sh update` 更新当前通道，故障恢复和外部存储备份见[自托管指南](docs/self-hosting.md)。
+在 Linux amd64 上使用已发布的镜像时，在仓库目录运行 `bash deploy/vivian.sh install`。首启按提示配置域名和管理员。后续执行 `bash deploy/vivian.sh update` 升级到最新稳定版，故障恢复和外部存储备份见[自托管指南](docs/self-hosting.md)。
 
 - **Web** 使用 `pnpm build` 生成静态资源，由 Server 提供。开发时也可在另一个终端运行 `pnpm web`。
 - **Electron** 使用 `pnpm desktop` 启动。Windows 打包命令为 `node apps/desktop/package.mjs`，输出 `apps/desktop/out/Vivian/Vivian.exe`。用 `Vivian.exe --local-server` 连接本机开发服务，正常启动时可填写独立部署的 HTTPS 地址。

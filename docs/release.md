@@ -39,7 +39,7 @@ pnpm build
 ~~~sh
 gh workflow run release.yml --ref main -f platforms=windows,linux,android
 gh run view RUN_ID
-gh run download RUN_ID --name Vivian-TEST-v0.4.0-beta.2 --dir deliverables/Vivian-TEST-v0.4.0-beta.2
+gh run download RUN_ID --name Vivian-TEST-v0.6.0 --dir deliverables/Vivian-TEST-v0.6.0
 ~~~
 
 在 GitHub Actions 选择 **Client release → Run workflow**，选待测分支或标签后运行。手动入口只演练。读取 Android 模型草稿附件需要仓库写权限，独立的下载作业只读取指定附件。构建和校验使用只读仓库权限。Windows 使用未签名 NSIS，macOS 使用 ad hoc 签名，Android 使用调试签名。桌面测试版使用独立的 `.test` 安装 ID 与数据目录。测试版关闭应用内更新。请用独立测试环境安装，调试 APK 和正式 APK 具有相同包名，签名不同会导致 Android 拒绝覆盖安装。
@@ -91,7 +91,7 @@ gh run download RUN_ID --name Vivian-TEST-v0.4.0-beta.2 --dir deliverables/Vivia
 
 ## 推出版本
 
-首个免费签名版本为 `v0.5.0-beta`，Android 版本码 500000。无序号的 `-beta` 占用该版本的第 0 个预发布位置。下一次同版本发布从 `-beta.1` 开始，随后可升级到更高序号或正式版。
+根清单只接受 `X.Y.Z`。功能更新递增次版本并把补丁号归零，例如 `0.5.0 → 0.6.0`。兼容性修复递增补丁号，例如 `0.6.0 → 0.6.1`。旧版 beta 客户端可直接升级到同一组数字的正式版。
 
 Vivian 的发布和演练工作流从固定提交构建 Speech Runtime 的 WASM，核对 TinyASR 中英文模型、识别 Worker 与 VAD 资源摘要，并携带对应许可证及 TinyASR 源码。[Speech Runtime](https://github.com/CaiZongyuan/speech-runtime/tree/7e5a5a0a9c91573349088c24c956029508fe37d6) · [TinyASR](https://github.com/dkaraush/tinyasr/tree/8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0)
 
@@ -100,35 +100,35 @@ Vivian 的发布和演练工作流从固定提交构建 Speech Runtime 的 WASM�
 本地打包时将工作流的 `android-neutts` 产物解到 `engine` 子目录，旁边放 `mini1.zip`。让 `VALUE_BRAND_ANDROID_SPEECH` 指向两者的父目录，`ANDROID_NDK` 指向 NDK，按常规执行 `pnpm build` 和 `pnpm android`。
 
 1. 更新根版本，运行 `node scripts/release/version.mjs` 查看对应标签、通道和 Android 版本码。提交后演练该提交。确认发布仓库允许工作流写入 Releases，客户端可匿名读取发行源。
-2. 在该提交上创建并推送同名版本标签。`0.3.0-beta.1` 对应 `v0.3.0-beta.1`，生成 GitHub 预发布与 `beta` 清单。`0.3.0` 对应 `v0.3.0`，生成最新正式发布与 `latest` 清单。手动选中标签依然只产出测试包。
+2. 在该提交上创建并推送同名版本标签。例如 `0.6.0` 对应 `v0.6.0`，公开为 GitHub 最新正式版，生成 `latest` 更新清单。手动触发工作流用于演练。
 3. 标签工作流先检查来源与版本，执行发版测试、类型检查、Vitest、Hono 冒烟测试，构建 Web 和 Worker。构建矩阵检查应用包版本、架构、更新器依赖和平台签名，Windows 另从 ASAR 运行 SQLite Worker，Android 执行 JVM 测试。
 4. 汇总作业校验所选平台的文件名、大小、SHA-512 和 APK 摘要，签署桌面清单并生成 `SHA256SUMS`。发布作业复验下载的产物，为公开仓库生成 GitHub 构建来源证明，再创建草稿。重跑同一工作流时只补传该运行、该提交的草稿中缺少的文件。逐项对照远端附件摘要并复核标签提交，全部一致后公开。
 
-以下命令以已完成演练并配置签名凭据的候选提交为例。`REVIEWED_SHA` 指向实际通过的提交。推送标签会触发公开预发布。
+以下命令以已完成演练并配置签名凭据的候选提交为例。`REVIEWED_SHA` 指向实际通过的提交。推送标签会触发正式发布。
 
 ~~~sh
-git tag -a v0.3.0-beta.1 REVIEWED_SHA -m "Vivian 0.3.0 beta 1"
-git push origin refs/tags/v0.3.0-beta.1
+git tag -a v0.6.0 REVIEWED_SHA -m "Vivian 0.6.0"
+git push origin refs/tags/v0.6.0
 ~~~
 
 ## 客户端更新行为
 
 桌面和 Android 发行版发现适用的新版本时，登录页和应用内都显示版本提示。「查看更新」打开说明、下载进度和安装操作，关闭后回到原页面。选择「稍后」或查看后，本机记住该版本，可随时从「我的 → 软件更新」继续。发现另一个新版会再次提示。Web 跟随实例部署。
 
-桌面安装版启动约 30 秒后检查，以后每 6 小时检查。Android 发行版启动时对照上次检查时间，成功后间隔 6 小时，失败后间隔 15 分钟。可从「我的 → 软件更新」主动检查。自动下载默认关闭。客户端从受信仓库最近 100 条发布中筛选目标平台与适用通道的最高版本。Windows 使用 NSIS，macOS 使用系统签名和 Squirrel，Linux 使用 AppImage。Android 下载完成后复核摘要和已安装应用签名，由用户在系统界面完成安装。Android 调试包与未包含更新配置的桌面便携包提供手动安装。更新器只访问固定的项目发行源及 GitHub 授权的资产下载域名。应用服务器地址与更新源分开配置。
+桌面安装版启动约 30 秒后检查，以后每 6 小时检查。Android 发行版启动时对照上次检查时间，成功后间隔 6 小时，失败后间隔 15 分钟。可从「我的 → 软件更新」主动检查。自动下载默认关闭。客户端从受信仓库最近 100 条发布中筛选目标平台与适用通道的最高版本。Windows 使用 NSIS，macOS 使用系统签名和 Squirrel，Linux 使用 AppImage。Android 点「安装更新」后由系统确认。首次授权安装来源时，允许并返回将继续当前安装。若旧安装器仍显示相同版本，从 GitHub Releases 下载新版本的原名 APK 覆盖安装。Android 调试包与未包含更新配置的桌面便携包提供手动安装。更新器只访问固定的项目发行源及 GitHub 授权的资产下载域名。应用服务器地址与更新源分开配置。
 
 | 目标 | 发行附件，以 `<tag>` 表示含 v 前缀的标签 | 更新清单 |
 | --- | --- | --- |
-| Windows x64 | `Vivian-Windows-x64-<tag>.exe` | `latest.yml` 或 `beta.yml` |
-| macOS x64、arm64 | `Vivian-macOS-<架构>-<tag>.dmg` 和同名 `.zip` | `latest-mac.yml` 或 `beta-mac.yml`，更新器按架构选择 ZIP |
-| Linux x64 | `Vivian-Linux-x64-<tag>.AppImage` | `latest-linux.yml` 或 `beta-linux.yml` |
+| Windows x64 | `Vivian-Windows-x64-<tag>.exe` | `latest.yml` |
+| macOS x64、arm64 | `Vivian-macOS-<架构>-<tag>.dmg` 和同名 `.zip` | `latest-mac.yml`，更新器按架构选择 ZIP |
+| Linux x64 | `Vivian-Linux-x64-<tag>.AppImage` | `latest-linux.yml` |
 | Android | `Vivian-Android-<tag>.apk` 和 `Vivian-Android-<tag>.apk.sha256` | [GitHub Releases API](https://api.github.com/repos/CaiZongyuan/value-brand/releases)，摘要文件首列为 64 位十六进制 SHA-256 |
 
-Windows 和 macOS 还发布同名 `.blockmap`。Android 的 `versionName` 与根版本一致，`versionCode = ((major × 100 + minor) × 100 + patch) × 1000 + build`。minor 和 patch 取 0 到 99，beta.N 使用 N（0 到 998），正式版使用 999，版本码须在 1 到 2100000000 内。例如 `0.3.0-beta.1 → 0.3.0 → 0.3.1-beta.1` 对应 `300001 → 300999 → 301001`。Android 通过摘要、包名、版本和签名校验后，由用户在系统安装器确认升级。
+Windows 和 macOS 还发布同名 `.blockmap`。Android 的 `versionName` 与根版本一致，`versionCode = ((major × 100 + minor) × 100 + patch) × 1000 + 999`。minor 和 patch 取 0 到 99，版本码须在 1 到 2100000000 内。沿用历史版本码映射，`0.6.0-beta → 0.6.0 → 0.6.1` 对应 `600000 → 600999 → 601999`。Android 每次将目标 APK 写入独立系统安装会话，复核实际写入内容的 SHA-256 后直接打开系统确认。
 
 ## 验收、暂停与恢复
 
-用上一版正式安装包和上一版 beta 分别在「我的」检查更新。核对正式版过滤预发布，beta 能升到更高的候选版和正式版。检查无更新、说明和进度、手动及自动下载、断网后重试、损坏文件拒绝、取消安装后重新检查。确认重启或系统安装完成后，实例、账号、草稿和本机备注可继续使用。
+用上一版正式安装包和上一版 beta 分别在「我的」检查更新。核对旧版 beta 升到正式版，以及正式版升到下一个补丁版本。检查无更新、说明和进度、手动及自动下载、断网后重试、损坏文件拒绝、取消安装后重新检查。确认重启或系统安装完成后，实例、账号、草稿和本机备注可继续使用。
 
 缺少签名配置时按失败步骤列出的名称补齐，再从原标签运行记录重跑。上传中断时优先重跑失败的发布作业，复用已验证的产物和原草稿。若已上传的文件摘要冲突，工作流会停止，核对产物和草稿来源后再处理。保留上一个可用 Release 及附件。已公开版本出现问题时暂停继续发版，撤下问题发布并恢复上一版的 Latest 指向。以可用提交为基础修复，沿用签名并提高版本号，先演练再发布修复版，已升级用户通过正常更新路径安装。
 
