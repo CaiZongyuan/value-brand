@@ -1,14 +1,18 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Menu, MenuContent, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, MenuTrigger } from '@ui-sdk/react/menu'
-import { Companion } from '../../packages/companion'
+import { Companion, useCompanion } from '../../packages/companion'
 import type { Conversation, Message, ViewProps } from '../../packages/contracts'
 import { GroupProposal } from '../../packages/directory/GroupProposal'
-import { Button } from '../../packages/ui/controls'
-import { Check, ChevronDown, ChevronRight, Clock3, Moon, RefreshCw, Sun, Sunrise, Sunset } from '../../packages/ui/icons'
+import { Button, IconButton } from '../../packages/ui/controls'
+import { Check, ChevronDown, ChevronRight, Clock3, Moon, RefreshCw, Settings2, Sun, Sunrise, Sunset } from '../../packages/ui/icons'
 import { getLocale, t } from '../../packages/ui/i18n'
 import { Bloom } from './ui'
 import { syncBars, usePreset } from './Preferences'
+import { GardenPicker, Scenery } from './GardenPicker'
+import { readScene, shuffleScene, type Scene } from './gardenScenes'
+import { createReader, isReading, localVoice } from './localSpeech'
+import { useVoicePreferences } from './VoiceSettings'
 import './garden.css'
 
 const lights = {
@@ -21,6 +25,7 @@ type Light = keyof typeof lights
 const phases = Object.keys(lights) as Light[]
 type GardenChoice = Light | 'auto' | 'cycle'
 export type GardenControls = NonNullable<ReturnType<typeof useGardenScene>> & {
+  storageKey?: string
   continueChat: () => void
 }
 
@@ -146,13 +151,13 @@ function useGardenMotion(enabled: boolean) {
       clearTimeout(timer)
     }
   }, [enabled, focused])
-  return { moving: enabled && focused && awake, landscape }
+  return { moving: enabled && focused && awake, visible: enabled && focused, landscape }
 }
 
 function useGardenLight(controls: GardenControls, reduced: boolean, covered: boolean) {
   const [cycle, setCycle] = useState<Light>('morning')
   const still = controls.still || reduced
-  const { moving, landscape } = useGardenMotion(!still && !controls.hidden && !covered && !controls.obscured)
+  const { moving, visible, landscape } = useGardenMotion(!still && !controls.hidden && !covered && !controls.obscured)
   const mode = controls.choice === 'cycle' && still ? 'auto' : controls.choice
   const phase = mode === 'cycle' ? cycle : controls.light
   useEffect(() => {
@@ -160,7 +165,40 @@ function useGardenLight(controls: GardenControls, reduced: boolean, covered: boo
     const timer = setInterval(() => setCycle(current => phases[(phases.indexOf(current) + 1) % phases.length]), 5400)
     return () => clearInterval(timer)
   }, [mode, moving])
-  return { phase, mode, moving, still, now: controls.now, landscape }
+  return { phase, mode, moving, still, visible, now: controls.now, landscape }
+}
+
+function useGardenGreeting(active: boolean, speak: boolean) {
+  const [line, setLine] = useState('')
+  const { service, speaker } = useVoicePreferences() ?? {}
+  const locale = getLocale()
+  useEffect(() => {
+    if (!active) return
+    const lines = [t('今天想聊点什么？', 'What’s on your mind?'), t('一起伸个懒腰吧。', 'Let’s stretch a little.'),
+      t('我在这儿呢。', 'I’m right here.'), t('要不要歇一会儿？', 'Time for a little break?')]
+    let index = Math.floor(Math.random() * lines.length)
+    let clear: number | undefined
+    let reader: ReturnType<typeof createReader> | undefined
+    let timer = window.setTimeout(greet, 9500)
+    function greet() {
+      timer = window.setTimeout(greet, 42000 + Math.random() * 18000)
+      if (isReading() || document.hidden || document.querySelector('[role="dialog"], .vb-voice-row, .vb-phone-feedback, textarea:focus')) return
+      const text = lines[index++ % lines.length]
+      setLine(text)
+      clear = window.setTimeout(() => setLine(''), 3300)
+      if (speak && (service?.onDevice || localVoice(text))) {
+        reader = createReader(() => {}, () => {}, { service: service?.onDevice ? service : undefined, speaker })
+        reader.update(text, true)
+      }
+    }
+    return () => {
+      clearTimeout(timer)
+      clearTimeout(clear)
+      reader?.stop()
+      setLine('')
+    }
+  }, [active, speak, service, speaker, locale])
+  return line
 }
 
 function Sky({ phase, moving }: { phase: Light; moving: boolean }) {
@@ -190,7 +228,20 @@ type Props = {
 }
 
 export function Garden({ controls, view, room, header, latest, typing, covered, reduced, notice, follow }: Props) {
-  const { phase, mode, moving, still, now, landscape } = useGardenLight(controls, reduced, covered)
+  const key = 'vb-garden:' + (controls.storageKey ?? view.user.id)
+  const [scene, setScene] = useState(() => readScene(key))
+  const [picking, setPicking] = useState(false)
+  const { phase: light, mode, moving, still, visible, now, landscape } = useGardenLight(controls, reduced, covered || picking)
+  const day = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000
+  const layers = scene.daily ? shuffleScene(Math.imul(day, 2654435761)) : scene
+  const phase = layers.sky === 'stars' && mode === 'auto' ? 'night' : light
+  const pet = useCompanion()
+  const greetingLine = useGardenGreeting(!!pet && visible && !typing, scene.speak)
+  function save(next: Scene) {
+    setScene(next)
+    setPicking(false)
+    try { localStorage.setItem(key, JSON.stringify(next)) } catch { /* session only */ }
+  }
   const { Icon, hour, top, bottom } = lights[phase]
   useLayoutEffect(() => {
     document.documentElement.dataset.scene = phase
@@ -211,11 +262,11 @@ export function Garden({ controls, view, room, header, latest, typing, covered, 
     {createPortal(<div ref={landscape} className="garden-landscape" data-light={phase}
       data-moving={moving || undefined} aria-hidden="true">
       <Sky phase={phase} moving={moving} />
-      <div className="garden-cosmos" />
-      <div className="garden-flax" />
+      <Scenery layers={layers} />
     </div>, header)}
     <div className="garden-hero" data-moving={moving || undefined} data-still={still || undefined}>
       <div className="garden-intro">
+        <div className="garden-date-row">
         <Menu>
           <MenuTrigger className="garden-date" aria-label={label} aria-description={date + ' · ' + choices[mode]}>
             <Icon size={18} /><span>{date}</span><ChevronDown size={14} />
@@ -232,6 +283,10 @@ export function Garden({ controls, view, room, header, latest, typing, covered, 
             </MenuRadioGroup>
           </MenuContent>
         </Menu>
+        <IconButton aria-label={t('装扮花园', 'Style your garden')} aria-haspopup="dialog" onClick={() => setPicking(true)}>
+          <Settings2 size={17} />
+        </IconButton>
+        </div>
         <h1 key={phase}>{greeting(name, mode === 'auto' ? now.getHours() : hour)}</h1>
         <div className="garden-links">
           {notice && <Button variant="plain" onClick={event => follow(event.currentTarget)}>
@@ -245,8 +300,11 @@ export function Garden({ controls, view, room, header, latest, typing, covered, 
         </div>
       </div>
       <div className="garden-companion">
-        <Companion size="hero" state={typing ? 'listening' : 'idle'} reduced={!moving} fallback={<Bloom />} />
+        {greetingLine && <span className="garden-greeting">{greetingLine}</span>}
+        <Companion size="hero" state={typing ? 'listening' : greetingLine ? 'done' : 'idle'} reduced={!visible} fallback={<Bloom />} />
       </div>
     </div>
+    {picking && createPortal(<GardenPicker scene={{ ...scene, ...layers }} light={light} save={save} pet={pet?.image}
+      close={() => setPicking(false)} />, document.body)}
   </>
 }

@@ -91,7 +91,7 @@ test('a rejected lazy import leaves the selected still in place', async () => {
   )
   act(() => intersect(true))
   await waitFor(() => expect(onCaughtError).toHaveBeenCalled())
-  expect(view.container.querySelector('[data-shape="pebble"]')).toBeTruthy()
+  expect(view.container.querySelector('[data-shape="droplet"]')).toBeTruthy()
   expect(screen.queryByText('Brand')).toBeNull()
   expect(view.container.querySelector('canvas')).toBeNull()
 })

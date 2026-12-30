@@ -46,78 +46,12 @@
 .companion-pet[aria-hidden='true'] { opacity: 0; pointer-events: none }
 .companion-pet canvas { filter: drop-shadow(0 3px 3px #71412214) }
 .companion-portrait {
-  position: relative;
-  display: inline-block;
-  width: calc(var(--companion-side) * .78);
-  aspect-ratio: 1;
-  color: var(--coat);
-  background: currentColor;
-  border-radius: 54% 46% 56% 44% / 63% 57% 43% 37%;
-  corner-shape: round;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
 }
-.companion-portrait[data-shape='flower'] {
-  width: calc(var(--companion-side) * .9);
-  border-radius: 50%;
-  background:
-    radial-gradient(ellipse 10% 5% at 44% 12%, #fff9e5 10%, transparent),
-    radial-gradient(ellipse 8% 6% at 20% 36%, #fff9e5b3, transparent),
-    radial-gradient(ellipse 10% 8% at 24% 60%, #ec774e88, transparent),
-    radial-gradient(ellipse 10% 8% at 76% 60%, #ec774e88, transparent),
-    radial-gradient(ellipse at 46% 34%, #fff1d2, currentColor 52%, #d87549 85%);
-  --petal: #000 20%, #000d 22%, transparent 24%;
-  mask:
-    radial-gradient(circle at 50% 24%, var(--petal)),
-    radial-gradient(circle at 25% 43%, var(--petal)),
-    radial-gradient(circle at 75% 43%, var(--petal)),
-    radial-gradient(circle at 34% 72%, var(--petal)),
-    radial-gradient(circle at 66% 72%, var(--petal)),
-    radial-gradient(circle, #000 32%, transparent 35%);
-  --glint: #ffeed7;
-}
-.companion-picker [data-slot='radio'] .companion-portrait { width: var(--s6) }
-.companion-portrait[data-shape='cloud'] {
-  background:
-    radial-gradient(circle at 50% 39%, currentColor 36%, transparent 38%),
-    radial-gradient(circle at 29% 58%, currentColor 32%, transparent 34%),
-    radial-gradient(circle at 71% 58%, currentColor 32%, transparent 34%);
-}
-.companion-portrait[data-shape='ghost'] {
-  border-radius: 50% 50% 16% 16%;
-  clip-path: polygon(0 0, 100% 0, 100% 100%, 75% 86%, 50% 100%, 25% 86%, 0 100%);
-}
-.companion-portrait::after, .companion[data-activity='speaking'] .companion-portrait::before {
-  content: '';
-  position: absolute;
-  color: var(--eyes, white);
-}
-.companion-portrait::after {
-  inset: 40% 0 38%;
-  background:
-    radial-gradient(ellipse 2% 9% at 34% 34%, var(--glint, transparent) 65%, transparent),
-    radial-gradient(ellipse 2% 9% at 62% 34%, var(--glint, transparent) 65%, transparent),
-    radial-gradient(ellipse 7% 46% at 36% 50%, currentColor 88%, transparent),
-    radial-gradient(ellipse 7% 46% at 64% 50%, currentColor 88%, transparent);
-}
-.companion-portrait[data-shape='flower']::after { inset: 42% 6% 40%; rotate: -4deg }
-.companion[data-activity='listening'] .companion-portrait::after { scale: 1.1 1.3 }
-.companion[data-activity='thinking'] .companion-portrait::after { scale: 1 .4; translate: 5% -15% }
-.companion[data-activity='working'] .companion-portrait::after { scale: .9 .72; translate: 0 24% }
-.companion[data-activity='waiting'] .companion-portrait::after { rotate: -10deg; translate: 3% -16% }
-.companion[data-activity='error'] .companion-portrait::after {
-  background:
-    linear-gradient(-28deg, transparent 29%, currentColor 33% 66%, transparent 70%) 31% 50% / 17% 58% no-repeat,
-    linear-gradient(28deg, transparent 29%, currentColor 33% 66%, transparent 70%) 69% 50% / 17% 58% no-repeat;
-}
-.companion[data-activity='done'] .companion-portrait::after {
-  background:
-    radial-gradient(ellipse 10% 66% at 35% 100%, transparent 40%, currentColor 48% 88%, transparent),
-    radial-gradient(ellipse 10% 66% at 65% 100%, transparent 40%, currentColor 48% 88%, transparent);
-}
-.companion[data-activity='speaking'] .companion-portrait::before {
-  inset: 60% 44% 24%;
-  background: currentColor;
-  border-radius: var(--r-pill);
-}
-:root[data-theme='dark'] .companion-portrait { color: var(--night-coat) }
-:root[data-theme='dark'] .companion-portrait::after,
-:root[data-theme='dark'] .companion-portrait::before { color: var(--eyes, var(--bg)) }
+.companion-picker [data-slot='radio'] .companion-portrait { width: 36px; height: 36px }
+.companion-picker .vb-segments { gap: var(--s1); border-radius: var(--r-xl) }
+.companion-picker .vb-segments [data-slot='radio'] { border-radius: var(--r-lg); padding: var(--s2) var(--s1) }

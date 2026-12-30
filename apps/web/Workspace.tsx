@@ -605,7 +605,7 @@ export function Workspace({
                         assistant={privateChat && assistantHeader ? {
                           header: assistantHeader, rooms, revision, connection: status, connectionLabel: statusText[status],
                           garden: garden && current.kind === 'main' && !roomId ? {
-                            ...garden, continueChat: () => setRoomId(current.id),
+                            ...garden, storageKey: clientKey, continueChat: () => setRoomId(current.id),
                           } : undefined,
                         } : undefined}
                         source={source?.roomId === current.id ? source : undefined}

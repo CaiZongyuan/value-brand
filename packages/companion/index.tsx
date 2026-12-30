@@ -7,8 +7,6 @@ import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
 import { Button } from '../ui/controls'
 import { t, useLocale } from '../ui/i18n'
 import { avatars, bonbon, type Activity, type Avatar } from './avatars'
-import plush from './bonbon.webp'
-import laugh from './bonbon-laugh.webp'
 import listening from './bonbon-listening.webp'
 import thinking from './bonbon-thinking.webp'
 import working from './bonbon-working.webp'
@@ -27,7 +25,9 @@ const Player = lazy(() => import('./Player'))
 function readPreference(key: string): Preference {
   try {
     const saved = JSON.parse(localStorage.getItem(key) ?? 'null')
-    const avatar = avatars.find(item => item.shape === saved?.shape) ?? bonbon
+    const previous = new Map([['pebble', 'droplet'], ['cloud', 'spark'], ['ghost', 'octopus']])
+    const shape = previous.get(saved?.shape) ?? saved?.shape
+    const avatar = avatars.find(item => item.shape === shape) ?? bonbon
     return { enabled: saved?.enabled !== false, avatar }
   } catch {
     return initial
@@ -59,17 +59,13 @@ export function CompanionProvider({ storageKey, children }: { storageKey: string
   return <CompanionContext.Provider value={{ ...preference, save }}>{children}</CompanionContext.Provider>
 }
 
+export function useCompanion() {
+  const current = useContext(CompanionContext)
+  return current?.enabled ? current.avatar : undefined
+}
+
 function Portrait({ avatar }: { avatar: Avatar }) {
-  return <span
-    aria-hidden="true"
-    className="companion-portrait"
-    data-shape={avatar.shape}
-    style={{
-      '--coat': avatar.light,
-      '--night-coat': avatar.dark,
-      '--eyes': avatar === bonbon ? bonbon.eyes : undefined,
-    } as CSSProperties}
-  />
+  return <img className="companion-portrait" data-shape={avatar.shape} src={avatar.image} draggable={false} alt="" />
 }
 
 export function CompanionSettings({ reduced, preview = true }: { reduced?: boolean; preview?: boolean }) {
@@ -115,24 +111,24 @@ export function CompanionSettings({ reduced, preview = true }: { reduced?: boole
 }
 
 const expressions: Record<Activity, string> = {
-  idle: plush, listening, thinking, working, waiting, speaking, error: concern, done: laugh,
+  idle: bonbon.image, listening, thinking, working, waiting, speaking, error: concern, done: bonbon.laugh,
 }
 type Placement = 'header' | 'hero' | 'call'
 type Props = { state: Activity; fallback: ReactNode; size?: number | Placement; reduced?: boolean }
 
 export function Companion({ state, fallback, size = 44, reduced = false }: Props) {
-  const preference = useContext(CompanionContext)
-  if (!preference?.enabled) return fallback
-  if (typeof size === 'string' && size !== 'call' && preference.avatar === bonbon) {
-    return <Bonbon state={state} placement={size} reduced={reduced} />
+  const avatar = useCompanion()
+  if (!avatar) return fallback
+  if (typeof size === 'string' && size !== 'call') {
+    return <PlushPet key={avatar.shape} avatar={avatar} state={state} placement={size} reduced={reduced} />
   }
   const side = typeof size === 'number' && Number.isFinite(size)
     ? Math.max(24, Math.min(96, Math.round(size)))
-    : size === 'header' ? 44 : 144
-  return <VisiblePet avatar={preference.avatar} state={state} size={side} reduced={reduced} call={size === 'call'} />
+    : 144
+  return <VisiblePet avatar={avatar} state={state} size={side} reduced={reduced} call={size === 'call'} />
 }
 
-function Bonbon({ state, placement, reduced }: { state: Activity; placement: Placement; reduced: boolean }) {
+function PlushPet({ avatar, state, placement, reduced }: { avatar: Avatar; state: Activity; placement: Placement; reduced: boolean }) {
   useLocale()
   const [greeting, setGreeting] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -141,14 +137,14 @@ function Bonbon({ state, placement, reduced }: { state: Activity; placement: Pla
     const timer = window.setTimeout(() => setGreeting(false), 1150)
     return () => clearTimeout(timer)
   }, [greeting])
-  const label = t('摸摸' + bonbon.zh, 'Pet ' + bonbon.en)
-  const expression = placement === 'hero' ? plush : expressions[state]
-  return <span className="companion companion-bonbon" data-placement={placement} data-activity={state}
+  const label = t('摸摸' + avatar.zh, 'Pet ' + avatar.en)
+  const expression = avatar === bonbon && placement !== 'hero' ? expressions[state] : avatar.image
+  return <span className="companion companion-bonbon" data-placement={placement} data-activity={state} data-shape={avatar.shape}
     data-reduced={reduced || undefined}>
-    {failed ? <Portrait avatar={bonbon} /> : (
+    {failed ? <Portrait avatar={avatar} /> : (
       <Button variant="plain" className="companion-pet" aria-label={label} title={label}
         onClick={() => setGreeting(true)} data-greeting={greeting || undefined}>
-        <img src={greeting ? laugh : expression} alt="" draggable={false} onError={() => setFailed(true)} />
+        <img src={greeting || state === 'done' ? avatar.laugh : expression} alt="" draggable={false} onError={() => setFailed(true)} />
       </Button>
     )}
   </span>
@@ -160,7 +156,7 @@ class PlayerBoundary extends Component<{ fallback: ReactNode; children: ReactNod
   render() { return this.state.failed ? this.props.fallback : this.props.children }
 }
 
-function useCanvasSize(size: number, plush: boolean) {
+function useCanvasSize(size: number) {
   const [density, setDensity] = useState(() => globalThis.devicePixelRatio || 1)
   useEffect(() => {
     const resolution = window.matchMedia?.('(resolution: ' + density + 'dppx)')
@@ -170,13 +166,13 @@ function useCanvasSize(size: number, plush: boolean) {
   }, [density])
 
   // High-density screens need a larger buffer to keep the full-size plush portrait legible.
-  const pixels = size === 144 ? 384 : plush && size >= 92 ? 256 : 192
+  const pixels = size === 144 ? 384 : size >= 92 ? 256 : 192
   return Math.max(1, Math.min(size, Math.floor(pixels / Math.max(1, density))))
 }
 
 function VisiblePet({ avatar, state, size, reduced, call }: { avatar: Avatar; state: Activity; size: number; reduced: boolean; call: boolean }) {
   const target = useRef<HTMLSpanElement>(null)
-  const side = useCanvasSize(size, avatar === bonbon)
+  const side = useCanvasSize(size)
   const [mode, setMode] = useState<'static' | 'active' | 'paused'>('static')
   useEffect(() => {
     if (reduced || !window.matchMedia || !window.IntersectionObserver || !window.ResizeObserver) {
@@ -205,8 +201,8 @@ function VisiblePet({ avatar, state, size, reduced, call }: { avatar: Avatar; st
     }
   }, [reduced])
 
-  const portrait = call && avatar === bonbon
-    ? <Bonbon state={state} placement="call" reduced={reduced} /> : <Portrait avatar={avatar} />
+  const portrait = call
+    ? <PlushPet avatar={avatar} state={state} placement="call" reduced={reduced} /> : <Portrait avatar={avatar} />
   const style = { width: size, height: size, '--companion-side': side + 'px' } as CSSProperties
   return (
     <span className="companion" ref={target} style={style} data-activity={state}>

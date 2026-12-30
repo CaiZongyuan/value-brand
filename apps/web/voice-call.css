@@ -66,6 +66,21 @@
   background: radial-gradient(closest-side, var(--panel), color-mix(in srgb, var(--panel) 70%, transparent) 48%, transparent);
 }
 .vb-call-pet .companion-pet img { filter: drop-shadow(0 12px 14px #44261620) }
+.vb-call-aura {
+  position: absolute;
+  z-index: -1;
+  inset: -13%;
+  border-radius: 50%;
+  background: conic-gradient(from 20deg, #a2e2ff, #c796ff, #fea8b7, #ffda80, #96e6db, #a2e2ff);
+  mask-image: radial-gradient(closest-side, transparent 48%, #0005 63%, #000a 79%, transparent 100%);
+}
+.vb-call-aura::before, .vb-call-aura::after {
+  content: '';
+  position: absolute;
+  inset: 9%;
+  border-radius: 50%;
+  box-shadow: 0 0 10px 3px #fff8, inset 0 0 14px #fff9;
+}
 .vb-call-pet > .companion { scale: 1.5; scale: clamp(.65, calc(min(62vw, 34dvh, 300px) / 144px), 2) }
 .vb-call-pet .companion-pet canvas { width: 100% !important; height: 100% !important }
 .vb-call-state { border-radius: var(--r-pill); background: var(--paper, var(--panel)); padding: var(--s1) var(--s4); font-weight: 500 }
@@ -99,6 +114,18 @@
 .vb-voice-call footer [data-muted] { color: var(--on-accent); background: var(--accent) }
 .vb-voice-call footer [data-ui-button='danger'] { color: var(--on-accent); background: var(--danger) }
 @media (prefers-reduced-motion: no-preference) {
+  .vb-voice-call:not([data-reduced]) .vb-call-aura { animation: vb-halo 5s linear infinite }
+  .vb-voice-call:not([data-reduced]) .vb-call-aura::before,
+  .vb-voice-call:not([data-reduced]) .vb-call-aura::after { animation: vb-ripple 1.5s ease-out infinite }
+  .vb-voice-call:not([data-reduced]) .vb-call-aura::after { animation-delay: -.75s }
+  @keyframes vb-halo {
+    0% { transform: rotate(0) scale(.95) }
+    30% { transform: rotate(108deg) scale(1.05) }
+    60% { transform: rotate(216deg) scale(.94) }
+    80% { transform: rotate(288deg) scale(1.04) }
+    100% { transform: rotate(360deg) scale(.95) }
+  }
+  @keyframes vb-ripple { from { transform: scale(.7); opacity: .85 } to { transform: scale(1.18); opacity: 0 } }
   .vb-voice-call:not([data-reduced]) .vb-call-stage[data-activity='listening'] .vb-call-pet { animation: vb-pet-listen 4s ease-in-out infinite }
   .vb-voice-call:not([data-reduced]) .vb-call-stage[data-activity='thinking'] .vb-call-pet { animation: vb-pet-ponder 2.6s ease-in-out infinite }
   .vb-voice-call:not([data-reduced]) .vb-call-stage[data-activity='working'] .vb-call-pet { animation: vb-pet-ponder 1.35s ease-in-out infinite }

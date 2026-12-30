@@ -1,0 +1,42 @@
+.garden-picker { display: grid; gap: var(--s4); font-size: var(--text-sm) }
+.garden-sample {
+  position: relative;
+  container: landscape / size;
+  overflow: hidden;
+  height: clamp(110px, 19dvh, 184px);
+  border-radius: var(--r-xl);
+}
+.garden-sample .garden-sample-pet { position: absolute; height: 42%; top: 28%; left: 50%; transform: translateX(-50%) }
+.garden-picker :is(footer, label), .garden-moods { display: flex; align-items: center; justify-content: space-between; gap: var(--s2) }
+.garden-picker footer { position: sticky; bottom: 0; background: var(--panel); padding-block: var(--s2) }
+.garden-picker footer [data-ui-button='primary'] { min-width: 40% }
+.garden-moods { flex-wrap: wrap; gap: var(--s1) }
+.garden-moods button { flex: auto; padding-inline: var(--s2); font-size: var(--text-sm); background: var(--wash) }
+.garden-options {
+  display: grid;
+  grid-template-columns: repeat(4,minmax(0,1fr));
+  gap: var(--s2);
+  padding-top: var(--s2);
+}
+.garden-options [data-slot='radio'] {
+  min-height: 48px;
+  position: relative;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: var(--s1);
+  padding: var(--s1);
+  font-size: var(--text-xs);
+  color: var(--muted);
+  border-radius: var(--r-lg);
+  background: var(--wash);
+  cursor: pointer;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.garden-options [data-slot='radio'][data-checked] { color: var(--accent); box-shadow: inset 0 0 0 1.5px var(--accent); background: var(--panel) }
+.garden-options img { width: 100%; height: 36px; object-fit: contain; border-radius: var(--r-md) }
+.garden-options [data-slot='radio'] svg { position: absolute; right: 4px; top: 4px; background: var(--panel); border-radius: 100% }
+.garden-weather { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: var(--s2) }
+.garden-weather small { grid-column: 1 / -1; color: var(--muted); font-size: var(--text-xs) }
+.garden-picker label { cursor: pointer; min-height: var(--s9) }

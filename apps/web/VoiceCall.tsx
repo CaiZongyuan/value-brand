@@ -112,6 +112,7 @@ export function VoiceCall({ assistant, reduced, energy, preview, sent, reply, mu
       </header>
       <div className="vb-call-stage" data-activity={activity}>
         <div className="vb-call-pet">
+          {speaking && <span aria-hidden="true" className="vb-call-aura" />}
           <Companion size="call" state={activity} reduced={reduced} fallback={<Bloom />} />
         </div>
         <div className="vb-call-state" role="status">{status}</div>

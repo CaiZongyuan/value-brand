@@ -5,15 +5,15 @@ import {
 } from '@meowsora/bloub-react'
 import { Button } from '../ui/controls'
 import { t, useLocale } from '../ui/i18n'
-import { bonbon, type Activity, type Avatar } from './avatars'
+import { avatars, type Activity, type Avatar } from './avatars'
 
 const Bot = memo(BloubBot)
-const apricot = defineColor({
-  name: bonbon.en, body: bonbon.light, eyes: bonbon.eyes,
-  dark: { body: bonbon.dark, eyes: bonbon.eyes },
-})
+const coats = new Map(avatars.map(avatar => [avatar.shape, defineColor({
+  name: avatar.en, body: avatar.light, eyes: '#4b291e',
+  dark: { body: avatar.dark, eyes: '#4b291e' },
+})]))
 const buttonEyes = defineExpression({
-  name: bonbon.en, gap: 0.61, gaze: { yaw: 2, pitch: -2, roll: -4 },
+  name: 'Bonbon', gap: 0.61, gaze: { yaw: 2, pitch: -2, roll: -4 },
   both: { width: 0.275, height: 0.335, oval: 1 }, motion: { amplitude: 0.85 },
 })
 const poses: Record<Activity, { state: StateId; expression?: ExpressionId }> = {
@@ -43,8 +43,7 @@ export default function Player({ avatar, state, size, visible, fallback, call }:
   const [resting, setResting] = useState(false)
   const [gesture, setGesture] = useState<{ action: Avatar['action'] }>()
   const touch = useRef(0)
-  const plush = avatar === bonbon
-  const failed = status === 'error' || status === 'unavailable' || (plush && plushFailed)
+  const failed = status === 'error' || status === 'unavailable' || plushFailed
   const ready = !failed && status === 'ready'
 
   useEffect(() => {
@@ -94,16 +93,16 @@ export default function Player({ avatar, state, size, visible, fallback, call }:
       >
         <Bot
           ref={bot}
-          material={plush ? 'plush' : 'flat'}
+          material="plush"
           size={size}
           shape={avatar.shape}
-          color={plush ? apricot : avatar[palette]}
+          color={coats.get(avatar.shape)}
           theme={palette}
           state={pose.state}
-          expression={pose.expression ?? (plush ? buttonEyes : 'natural')}
+          expression={pose.expression ?? buttonEyes}
           paused={!visible || resting || status === 'lost'}
           onRenderStatus={setStatus}
-          onMaterialError={plush ? onPlushError : undefined}
+          onMaterialError={onPlushError}
         />
       </Button>
     </>

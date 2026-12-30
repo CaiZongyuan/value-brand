@@ -38,6 +38,10 @@ export function stopReading() {
   owner?.()
 }
 
+export function isReading() {
+  return !!owner
+}
+
 type ReaderOptions = {
   service?: VoiceService
   speaker?: string

@@ -863,6 +863,7 @@ test('通话静音释放采集并撤销未发话轮，助手播报继续，解�
   await waitFor(() => expect(speak).toHaveBeenCalledOnce(), { timeout: 2500 })
   act(() => speak.mock.calls[0][0].onstart?.(new Event('start') as SpeechSynthesisEvent))
   expect(call.querySelector('.companion')?.getAttribute('data-activity')).toBe('speaking')
+  expect(call.querySelector('.vb-call-aura')).toBeTruthy()
   await user.click(button('通话字幕'))
   expect(call.querySelector('.vb-call-captions')?.hasAttribute('hidden')).toBe(true)
   expect(speak).toHaveBeenCalledOnce()
@@ -880,6 +881,7 @@ test('通话静音释放采集并撤销未发话轮，助手播报继续，解�
   expect(drafts.map(row => row.text)).toEqual(['第一句', '第二句'])
   await user.click(button('结束对话'))
   expect(sessions[2].abort).toHaveBeenCalledOnce()
+  expect(document.querySelector('.vb-call-aura')).toBeNull()
 })
 
 test('实时发送丢失回执后保留同一条待重试消息', async () => {
