@@ -1,15 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
-import type { MemberInvitation } from '../../packages/auth/invitations'
+import { Field, FieldDescription, FieldLabel } from '@ui-sdk/react/field'
+import { SegmentedControl, SegmentedControlItem } from '@ui-sdk/react/segmented-control'
+import type { MemberInvitation, RegistrationSettings } from '../../packages/auth/invitations'
 import { HttpError } from '../../packages/client-runtime'
 import { jsonPost, type Api } from '../../packages/contracts'
 import { Button, Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle, DialogTrigger, IconButton } from '../../packages/ui/controls'
 import { getLocale, t } from '../../packages/ui/i18n'
 import { Copy, RefreshCw, UserRoundPlus, X } from '../../packages/ui/icons'
 import { errorMessage } from './ui'
+import './registration.css'
 
 const path = '/api/admin/member-invitations'
 type Props = { api: Api; server: string }
 type Issued = MemberInvitation & { code: string; instanceId: string }
+type InvitationPage = { registration: RegistrationSettings; invitations: MemberInvitation[] }
 
 export function MemberInvitations(props: Props) {
   const [open, setOpen] = useState(false)
@@ -33,6 +37,7 @@ export function MemberInvitations(props: Props) {
 
 function InvitationList({ api, server }: Props) {
   const [items, setItems] = useState<MemberInvitation[]>([])
+  const [registration, setRegistration] = useState<RegistrationSettings>()
   const [issued, setIssued] = useState<Issued>()
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
@@ -51,7 +56,9 @@ function InvitationList({ api, server }: Props) {
     setError('')
     setNotice('')
     try {
-      const rows = await api<MemberInvitation[]>(path)
+      const result = await api<InvitationPage | MemberInvitation[]>(path + '?registration=1')
+      const rows = Array.isArray(result) ? result : result.invitations
+      setRegistration(Array.isArray(result) ? undefined : result.registration)
       setItems(rows)
       setIssued(current => rows.some(row => row.id === current?.id && row.status === 'active') ? current : undefined)
     } catch (e) {
@@ -61,6 +68,22 @@ function InvitationList({ api, server }: Props) {
     }
   }
   useEffect(() => { void refresh() }, [api])
+
+  async function changeMode(mode: string | null) {
+    if (busy || !registration || !mode || mode === registration.mode) return
+    setBusy(true)
+    setNotice('')
+    setError('')
+    try {
+      const updated = await api<RegistrationSettings>('/api/admin/registration', jsonPost({ ...registration, mode }))
+      setRegistration(updated)
+    } catch (e) {
+      if (e instanceof HttpError && (e.status === 409 || e.status === 0)) await refresh()
+      setError(errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function issue() {
     setBusy(true)
@@ -114,6 +137,23 @@ function InvitationList({ api, server }: Props) {
   const copyCode = t('复制邀请码', 'Copy code')
   return (
     <div className="vb-modal-body grid gap-4" aria-busy={busy}>
+      {registration && (
+        <Field className="vb-registration-mode">
+          <FieldLabel>{t('注册方式', 'Registration')}</FieldLabel>
+          <SegmentedControl value={registration.mode} readOnly={busy} onValueChange={changeMode}
+            data-agent-confirm={registration.mode === 'open'
+              ? t('改为仅凭邀请码注册', 'Require an invitation to sign up')
+              : t('允许任何人用邮箱注册', 'Allow anyone to sign up with email')}>
+            <SegmentedControlItem value="invite">{t('仅凭邀请码', 'Invite only')}</SegmentedControlItem>
+            <SegmentedControlItem value="open">{t('开放注册', 'Open sign-up')}</SegmentedControlItem>
+          </SegmentedControl>
+          <FieldDescription aria-live="polite">
+            {registration.mode === 'open'
+              ? t('任何人都可以用邮箱注册，已有邀请仍可领取。', 'Anyone can sign up with email. Existing invitations still work.')
+              : t('新会员需要有效的邀请码或邀请链接。', 'New members need an invitation code or link.')}
+          </FieldDescription>
+        </Field>
+      )}
       <p className="text-sm text-(--muted)">
         {t('每份邀请可创建一个普通账号，24 小时内有效。', 'Each invitation creates one member account and expires in 24 hours.')}
       </p>

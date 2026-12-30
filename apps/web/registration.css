@@ -1,0 +1,50 @@
+.vb-registration-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s2);
+  margin-top: var(--s3);
+}
+.vb-registration-actions button {
+  min-height: var(--s11);
+  padding-inline: var(--s2);
+  color: var(--accent);
+}
+[data-preset='garden'] .vb-registration-actions button { border-radius: var(--r-pill) }
+[data-preset='garden'] .vb-registration-actions [data-ui-button='outline'] {
+  background: var(--paper);
+  box-shadow: var(--shadow);
+}
+.vb-registration-mode {
+  display: grid;
+  gap: var(--s2);
+  padding: var(--s3);
+  border-radius: var(--r-lg);
+  background: var(--wash);
+}
+[data-preset='garden'] .vb-registration-mode {
+  background: var(--daylight);
+  box-shadow: inset 0 0 0 1px var(--glint);
+}
+.vb-registration-mode [data-slot='field-label'] { font-weight: 600 }
+.vb-registration-mode [data-slot='field-description'] { color: var(--muted); font-size: var(--text-sm) }
+.vb-registration-mode [data-slot='segmented-control'] {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: var(--s1);
+  gap: var(--s1);
+  border-radius: var(--r-pill);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+.vb-registration-mode [data-slot='segmented-control-item'] {
+  min-height: var(--control);
+  padding: var(--s1) var(--s2);
+  border-radius: var(--r-pill);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+.vb-registration-mode [data-checked] {
+  color: var(--on-accent);
+  background: var(--accent);
+}
