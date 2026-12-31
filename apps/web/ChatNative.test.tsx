@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Draft } from '../../packages/contracts'
 import type { NativeChatAction, NativeChatFrame, NativeChatPlugin } from '../../packages/contracts/native-chat'
 import * as lists from '../../packages/light-apps/store'
+import * as sandbox from '../../packages/light-apps/widgets/sandbox'
 import frames from '../../tests/native-chat-frames.json'
 import home from '../../tests/native-garden.json'
 import voiceFrames from '../../tests/native-voice.json'
@@ -115,7 +116,7 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
-function workspace(garden = false, messageReceipt = false, token = 'test', community = false) {
+function workspace(garden = false, messageReceipt = false, token = 'test', community = false, inlineApps = false) {
   if (!garden) localStorage.setItem('vb-preset', 'classic')
   const requests: string[] = []
   const sent: Draft[] = []
@@ -138,6 +139,17 @@ function workspace(garden = false, messageReceipt = false, token = 'test', commu
       notifications: { zone: 'Asia/Taipei' }, cards: approvals(), memories: [], skills: [], runs: [], plans: [],
     })
     if (pathname.startsWith('/api/personal/')) return Response.json([])
+    if (inlineApps && pathname === '/api/light-apps/model') {
+      return Response.json({ text: '<title>旅行记账本</title><label>金额<input name="amount"></label>' })
+    }
+    if (inlineApps && pathname.endsWith('/messages')) {
+      if (search === '?localApp=1') {
+        const draft = JSON.parse(String(init.body))
+        sent.push(draft)
+        return Response.json({ ...post(draft.text), localApp: true })
+      }
+      return Response.json((await f.messages(id)).map(row => ({ ...row, localApp: true })))
+    }
     if (pathname.endsWith('/messages') && blocked()) return Response.json({}, { status: 403 })
     const headers = new Headers(init.headers)
     headers.set('x-user', user.id)
@@ -150,7 +162,7 @@ function workspace(garden = false, messageReceipt = false, token = 'test', commu
   })
   const app = () => <Workspace session={{ server: 'http://localhost', serverId: 'demo', user, token }}
     info={{ id: 'demo', version: 1, name: 'Test', community, development: true, realtime: null, model: null,
-      capabilities: { messageReceipt } }}
+      capabilities: { messageReceipt, ...(inlineApps && { inlineApps, widgetModel: true }) } }}
     signOut={vi.fn()} onPersonal={vi.fn()} />
   const page = render(app())
   function switchAccount() {
@@ -1393,6 +1405,24 @@ test('a pending send blocks handoff and the retry error survives opening the ful
   expect(screen.getByLabelText('输入消息')).toHaveProperty('value', '待回执')
   expect(screen.getByRole('alert').textContent).toContain('发送失败')
   expect(sent).toHaveLength(1)
+})
+
+test.each([false, true])('native send stays in the same conversation for app delivery, garden=%s', async garden => {
+  plugin.capabilities.mockResolvedValue({ garden: 1, checklist: 1 })
+  vi.spyOn(sandbox, 'runWidget').mockImplementation(async (html, state) => ({ html, state }))
+  const { sent, requests } = workspace(garden, false, 'test', false, true)
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  const native = actions()
+  await act(async () => {
+    native({ kind: 'send', text: '做个旅行记账本' })
+    native({ kind: 'send', text: '迟到' })
+  })
+  await screen.findByLabelText('金额', {}, { timeout: 4000 })
+  expect(screen.getByLabelText('输入消息')).toBeTruthy()
+  expect(sent.map(item => item.text)).toEqual(['做个旅行记账本'])
+  expect(requests.filter(path => path.endsWith('light-apps/model'))).toHaveLength(1)
+  expect(JSON.stringify(plugin.update.mock.calls)).not.toContain('<input')
+  expect(plugin.dismiss).toHaveBeenCalledOnce()
 })
 
 test.each(['chat', 'garden'])('the native %s /app command hands its prompt to the app builder exactly once', async surface => {
