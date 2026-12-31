@@ -39,11 +39,12 @@ import androidx.compose.ui.unit.sp
 internal fun ChatNavigation(page: ChatPage) {
     val frame = page.frame
     val colors = MaterialTheme.colorScheme
+    val night = frame.home?.let { it.phase == GardenMode.Night } ?: frame.dark
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp),
         shape = CircleShape,
-        color = colors.surface.copy(alpha = 0.94f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = if (frame.dark) 0.12f else 0.72f)),
+        color = colors.surface.copy(alpha = if (frame.home == null) 0.94f else 0.84f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = if (night) 0.12f else 0.72f)),
         shadowElevation = 2.dp,
     ) {
         Row(Modifier.padding(4.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {

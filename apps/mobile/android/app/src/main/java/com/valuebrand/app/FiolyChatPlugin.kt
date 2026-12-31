@@ -36,7 +36,7 @@ class FiolyChatPlugin : Plugin() {
 
     @PluginMethod
     fun capabilities(call: PluginCall) {
-        call.resolve(JSObject().put("checklist", 1))
+        call.resolve(JSObject().put("checklist", 1).put("garden", 1))
     }
 
     @PluginMethod
