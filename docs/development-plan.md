@@ -50,6 +50,7 @@ M2 以 06ebaa1 为产品基线。先固定模型与网关接口，再并行推�
 
 | 阶段 | 进度 | 集成提交与证据 |
 | --- | --- | --- |
+| 在助手对话里创建和修改应用 | 本地集成通过 | `c17ba28`。Windows 桌面实测主对话发送「帮我做一个健身教练应用」，验证真实模型生成、应用问答、修改后保留训练、最近话题重开与互动预览。导入含旧式排版标签的备份，空列表与新增记录显示正常。Android 16 模拟器在个人模式中从预览打卡，保存并覆盖安装后重开仍有记录。类型检查、Web 构建、Hono 六组 156 步、Android JVM 136 项通过，lint 0 错误、6 条警告。开发期间 Vitest 全量通过 1,356 项，5 项跳过，官方 npm 连接重置导致的 1 项失败单独重跑通过。最后复验开发对话、会话存储与依赖 42 项通过。真机和 iOS 待验。[对话回归](../apps/web/Chat.test.tsx) · [旧应用显示](../packages/light-apps/widgets/Surface.test.tsx) · [草稿和版本](../packages/light-apps/projects/session.test.ts) |
 | 网页应用、React 工程和自定义插件 | 已集成 | `65f05a3`。九个独立工作树，固定快照复验类型、Vite 和桌面打包。Vitest 1,217 项通过，跳过 macOS Swift 3 项和 RustFS 1 项。Hono 四组 117 步通过，Android JVM 106 项通过，lint 0 错误、5 条警告。Electron 实测生成、修订、版本恢复、依赖断网重开、应用文件与数据库、插件授权和服务器函数。Android 16 模拟器复验两个工程，iOS 原生构建与真机验证待补。[集成记录](mobile-app-research.md#网页与-react-工程联调) · [工程契约](../packages/light-apps/projects/contract.ts) |
 | 跨端平台第二批 · 家庭协作 | 已集成，设备验收待补 | `4e2ca7d`。四端共享编辑器、Rust 协作事务与内置 SSE。Rust 12 项、只读对照 58/58、Vitest 1,249 项通过，跳过 5 项。Rust 模式 Hono 10 组 269 步、Android JVM 119 项通过。Linux 镜像完成同库回切和进程故障重试。四端界面接续、Xcode 构建和生产代理待验。[第二批集成记录](agent-platform-plan.md#第二批集成记录) · [千份清单测量](agent-platform-plan.md#家庭清单资源测量) |
 | 跨端平台第一批 · 出行清单 | 已集成，设备验收待补 | `2835feb`。Android、iOS 原生清单与共享 React 编辑器回放京都样例。Axum 只读对照 58/58，快照一致。Vitest 1,183 项通过、5 项跳过，Hono 9 组 259 步通过，Android JVM 94 项通过。Android 设备交互、Xcode 构建和实机升级待验。[首批集成记录](agent-platform-plan.md#第一批集成记录) |
