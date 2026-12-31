@@ -1,14 +1,18 @@
+mod auth;
 mod receipt;
+pub mod server;
 mod spaces;
 mod sync;
 #[cfg(test)]
 mod tests;
 
+pub use auth::AuthSession;
 pub use spaces::run_space_writer;
 
 use std::{
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
 };
 
 use axum::{
@@ -23,7 +27,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-/// The caller supplies this extension from Hono's authenticated context for each request.
+/// Supplied by the HTTP session middleware or by Hono's private offline replay.
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VerifiedIdentity {
@@ -43,6 +47,20 @@ impl Snapshot {
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         // Pin one read transaction for the entire offline replay, including authorization.
         db.execute_batch("PRAGMA query_only = ON; BEGIN")?;
+        Self::from_connection(db, community)
+    }
+
+    fn writable(path: &Path, community: bool) -> rusqlite::Result<Self> {
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        if db.is_readonly("main")? {
+            return Err(rusqlite::Error::InvalidPath(path.into()));
+        }
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        Self::from_connection(db, community)
+    }
+
+    fn from_connection(db: Connection, community: bool) -> rusqlite::Result<Self> {
         let instance_id = db.query_row("SELECT id FROM instance", [], |row| row.get(0))?;
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
@@ -77,12 +95,24 @@ impl IntoResponse for ApiError {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct User {
     id: String,
     name: String,
     email: String,
     role: String,
+}
+
+fn check_expected(headers: &axum::http::HeaderMap, user_id: &str) -> Result<(), ApiError> {
+    for expected in headers.get_all("x-expected-user") {
+        if !expected.is_empty() && expected.as_bytes() != user_id.as_bytes() {
+            return Err(ApiError(
+                StatusCode::UNAUTHORIZED,
+                "当前账号已变更，请重新登录",
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl FromRequestParts<Snapshot> for User {
@@ -96,14 +126,12 @@ impl FromRequestParts<Snapshot> for User {
         if identity.instance_id != state.instance_id {
             return Err(UNAUTHORIZED);
         }
-        if let Some(expected) = parts.headers.get("x-expected-user")
-            && !expected.is_empty()
-            && expected.as_bytes() != identity.user_id.as_bytes()
-        {
-            return Err(ApiError(
-                StatusCode::UNAUTHORIZED,
-                "当前账号已变更，请重新登录",
-            ));
+        check_expected(&parts.headers, &identity.user_id)?;
+        // The live middleware already joined the account to its current session.
+        if let Some(user) = parts.extensions.get::<User>() {
+            return (user.id == identity.user_id)
+                .then(|| user.clone())
+                .ok_or(UNAUTHORIZED);
         }
 
         let db = state.connection()?;
@@ -133,15 +161,19 @@ async fn no_store(request: Request, next: Next) -> Response {
     response
 }
 
-pub fn router(snapshot: &Path, community: bool) -> rusqlite::Result<Router> {
-    Ok(Router::new()
-        .route("/api/health", get(|| async { Json(json!({ "ok": true })) }))
+fn read_routes() -> Router<Snapshot> {
+    Router::new()
         .route("/api/me", get(|user: User| async { Json(user) }))
         .route("/api/sync", get(sync::page))
         .route(
             "/api/conversations/{id}/message-receipt",
             post(receipt::lookup),
         )
+}
+
+pub fn router(snapshot: &Path, community: bool) -> rusqlite::Result<Router> {
+    Ok(read_routes()
+        .route("/api/health", get(|| async { Json(json!({ "ok": true })) }))
         .layer(middleware::from_fn(no_store))
         .with_state(Snapshot::open(snapshot, community)?))
 }
