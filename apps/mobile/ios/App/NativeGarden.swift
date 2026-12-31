@@ -56,13 +56,13 @@ extension NativeGarden.Phase {
         switch self {
         case .morning:
             return Palette(sky: 0xa4c9e8, haze: 0xc7b9df, meadow: 0xafc699,
-                           background: 0xf7f9f8, paper: 0xfefffa, secondary: 0x435b60, accent: 0x245953)
+                           background: 0xeff6f6, paper: 0xfbfefb, secondary: 0x435b60, accent: 0x245953)
         case .golden:
             return Palette(sky: 0xedc888, haze: 0xf3d8b6, meadow: 0xb0b66f,
-                           background: 0xfcf9f2, paper: 0xfffbed, secondary: 0x594b32, accent: 0x675021)
+                           background: 0xfcf4df, paper: 0xfffdf2, secondary: 0x645336, accent: 0x675021)
         case .dusk:
             return Palette(sky: 0xeeb4ac, haze: 0xc3a4d9, meadow: 0xa59abd,
-                           background: 0xfbf7fa, paper: 0xfff7fc, secondary: 0x57435c, accent: 0x704260)
+                           background: 0xf8eefa, paper: 0xfff8ff, secondary: 0x614763, accent: 0x704260)
         case .night:
             return Palette(sky: 0x8a99dc, haze: 0xa58acf, meadow: 0x7574b7,
                            background: 0x111626, paper: 0x202639, secondary: 0xc4c6db, accent: 0xc7c8ff)

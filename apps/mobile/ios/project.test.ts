@@ -49,14 +49,18 @@ test('the host registers FiolyChat and exposes the native conversation contract'
   expect(plugin).toContain('guard let owner = SessionStore.current?.generation')
 })
 
-test('non-chat navigation shares the accessible native tabs and measures only the reserved content area', () => {
+test('navigation keeps the measured bar under chat with one interactive and accessible set of tabs', () => {
   const root = readFileSync(join(app, 'App.swift'), 'utf8')
   const host = readFileSync(join(app, 'HostPlugin.swift'), 'utf8')
   const plugin = readFileSync(join(app, 'FiolyNavigation.swift'), 'utf8')
   const views = readFileSync(join(app, 'ChatViews.swift'), 'utf8')
   expect(root).toContain('registerPluginInstance(FiolyNavigation())')
-  expect(root).toContain('if next != nil { navigation?.invalidate() }')
-  expect(root).toContain('!keyboardVisible, chat == nil')
+  const showChat = root.slice(root.indexOf('func showChat(')).split('\n    }')[0]
+  expect(showChat).not.toContain('navigation?.invalidate()')
+  expect(showChat).toContain('navigation?.layoutBar()')
+  expect(root).toContain('guard !keyboardVisible, let window')
+  expect(plugin).toContain('bar.view.isUserInteractionEnabled = !root.chatCoversNavigation')
+  expect(plugin).toContain('bar.view.accessibilityElementsHidden = root.chatCoversNavigation')
   expect(root).toContain('UIScene.willDeactivateNotification')
   expect(root).toContain('UIScene.didDisconnectNotification')
   expect(host).toContain('as? FiolyNavigation)?.closeForSessionChange()')

@@ -59,7 +59,7 @@ internal fun DestinationButton(page: ChatPage, modifier: Modifier = Modifier) {
     val label = frame.t("执行位置", "Run on")
     TextButton(
         onClick = { page.compose(ComposerTool.Destination) },
-        enabled = page.canCompose,
+        enabled = page.composerReady,
         modifier = modifier.semantics {
             contentDescription = label
             if (frame.target.isNotBlank()) stateDescription = frame.target
@@ -180,7 +180,7 @@ private fun AddButton(page: ChatPage) {
     val colors = MaterialTheme.colorScheme
     FilledTonalIconButton(
         onClick = { page.compose(ComposerTool.Add) },
-        enabled = page.canCompose,
+        enabled = page.composerReady,
         colors = IconButtonDefaults.filledTonalIconButtonColors(
             containerColor = colors.primaryContainer, contentColor = colors.primary,
         ),
@@ -197,13 +197,13 @@ private fun SendButtons(page: ChatPage) {
     if (frame.personal) {
         val label = if (page.holdMode) frame.t("切换键盘输入", "Switch to keyboard")
             else frame.t("切换语音输入", "Switch to voice input")
-        val enabled = if (page.holdMode) page.canCompose else page.canDictate
+        val enabled = if (page.holdMode) page.composerReady else page.dictationReady
         ChatButton(if (page.holdMode) ChatIcon.Keyboard else ChatIcon.Microphone, label, enabled, page::toggleVoiceInput)
     }
-    val call = page.canCall
+    val call = page.showCall
     FilledIconButton(
         onClick = { if (call) page.compose(ComposerTool.Call) else page.send() },
-        enabled = call || page.canSend,
+        enabled = call || page.sendReady,
     ) {
         when {
             call -> Icon(ChatIcon.Waveform, frame.t("开始实时对话", "Start voice conversation"))

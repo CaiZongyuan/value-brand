@@ -110,12 +110,17 @@ internal class ChatPage(
     val sending get() = frame.draft.pending || submission > frame.ack
     val retryingDraft get() = frame.draft.retry && lastEdit <= frame.ack
     val voiceBusy get() = capture != null || frame.voice != null || voiceRequest > frame.ack
-    val canSend get() = canCompose && editor.composition == null && (retryingDraft || editor.text.isNotBlank())
-    val canCompose get() = !closing && !sending && !voiceBusy
-    val canDictate get() = canCompose && frame.personal && !retryingDraft && editor.composition == null && lastPrompt <= frame.ack
-    val canCall get() = canDictate && frame.draft.replyTo == null && editor.text.isEmpty() &&
+    // Retiring input must not dim the outgoing dock or swap its call icon for a send arrow.
+    val composerReady get() = !sending && !voiceBusy
+    val sendReady get() = composerReady && editor.composition == null && (retryingDraft || editor.text.isNotBlank())
+    val dictationReady get() = composerReady && frame.personal && !retryingDraft && editor.composition == null && lastPrompt <= frame.ack
+    val showCall get() = dictationReady && frame.draft.replyTo == null && editor.text.isEmpty() &&
         frame.rows.none { it.status == "streaming" }
-    val showPrompts get() = frame.home != null && !sending && !voiceBusy && !retryingDraft && lastPrompt <= frame.ack &&
+    val canSend get() = !closing && sendReady
+    val canCompose get() = !closing && composerReady
+    val canDictate get() = !closing && dictationReady
+    val canCall get() = !closing && showCall
+    val showPrompts get() = frame.home != null && composerReady && !retryingDraft && lastPrompt <= frame.ack &&
         editor.text.isEmpty() && editor.composition == null
     val canPrompt get() = showPrompts && !closing
     private val historyVisible get() = !closing && frame.home == null && frame.voice?.live != true

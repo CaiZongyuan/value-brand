@@ -23,7 +23,7 @@ import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
 
 private val daylight = lightColorScheme(
-    background = Color(0xFFF7F9F8), surface = Color.White,
+    background = Color(0xFFEFF6F6), surface = Color.White,
     onSurface = Color(0xFF192E30), onSurfaceVariant = Color(0xFF435B60),
     primary = Color(0xFF245953), onPrimary = Color.White,
     primaryContainer = Color(0xFFDCEAE5), error = Color(0xFFA23240), outline = Color(0xFF738589),
@@ -59,19 +59,19 @@ private val morning = ChatPalette(
     Color(0x63A4C9E8), Color(0x50C7B9DF), Color(0x60AFC699),
 )
 private val golden = ChatPalette(
-    daylight.copy(background = Color(0xFFFBF8F1), surface = Color(0xFFFFFFEF), onSurface = Color(0xFF302815),
+    daylight.copy(background = Color(0xFFFCF4DF), surface = Color(0xFFFFFDF2), onSurface = Color(0xFF302815),
         onSurfaceVariant = Color(0xFF483D24), primary = Color(0xFF675021), primaryContainer = Color(0xFFF7E8C6),
         outline = Color(0xFF897C62)),
     Color(0x63EDC888), Color(0x50F3D8B6), Color(0x60B0B66F),
 )
 private val dusk = ChatPalette(
-    daylight.copy(background = Color(0xFFFAF5F9), surface = Color(0xFFFFF8FF), onSurface = Color(0xFF2A1C31),
+    daylight.copy(background = Color(0xFFF8EEFA), surface = Color(0xFFFFF8FF), onSurface = Color(0xFF2A1C31),
         onSurfaceVariant = Color(0xFF42324C), primary = Color(0xFF704260), primaryContainer = Color(0xFFF3DFEE),
         outline = Color(0xFF8B7285)),
     Color(0x63EEB4AC), Color(0x50C3A4D9), Color(0x60A59ABD),
 )
 private val moonlight = ChatPalette(
-    night.copy(surface = Color(0xFF242336), onSurface = Color(0xFFFFFAF4), onSurfaceVariant = Color(0xFFE5E2F0)),
+    night.copy(onSurface = Color(0xFFFFFAF4), onSurfaceVariant = Color(0xFFE5E2F0)),
     Color(0x268A99DC), Color(0x24A58ACF), Color(0x217574B7),
 )
 private val warm = ChatPalette(classic)
