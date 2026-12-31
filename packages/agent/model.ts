@@ -9,6 +9,7 @@ import { directKey } from '../model-gateway/catalog.ts'
 import { pendingCharge } from '../model-gateway/meter.ts'
 import { interruptible } from './context.ts'
 import type { createModelAccess, Insight } from './insights.ts'
+import { trackMockStream } from './model-recovery.ts'
 
 type ModelRun = ReturnType<typeof createModelAccess> & {
   beginRound?: Insight['beginRound']
@@ -83,6 +84,7 @@ export function createModel(mock: MockReply, run: ModelRun, authorize: () => voi
       let status: number | undefined
       let credential: string | undefined
       let sent = false
+      let finishMock: (() => void) | undefined
       return lazyStream(model, async () => {
         try {
           if (run.catalog.mode === 'new-api') {
@@ -117,6 +119,7 @@ export function createModel(mock: MockReply, run: ModelRun, authorize: () => voi
           beforeStream?.(attempt.id)
           round = run.beginRound?.(transcript, attempt.id, apiKey)
           const attemptId = attempt.attemptId
+          if (run.catalog.mode === 'mock') finishMock = trackMockStream(attemptId)
           return provider.streamSimple({ ...model, id: selected.upstream ?? model.id, baseUrl, maxTokens: attempt.maxTokens }, transcript, {
             ...options, apiKey, maxTokens: attempt.maxTokens, maxRetries: 0,
             headers: { ...options?.headers, 'X-Client-Request-Id': attemptId },
@@ -166,6 +169,7 @@ export function createModel(mock: MockReply, run: ModelRun, authorize: () => voi
           }
           round?.stream(event)
         },
+        onResult() { finishMock?.() },
       }, options?.signal)
     },
   })

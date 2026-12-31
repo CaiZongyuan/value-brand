@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { pendingModelCleanup } from '../agent/model-recovery.ts'
 import type { Message, Participant } from '../contracts/index.ts'
 import { topicReply } from '../contracts/reply.ts'
 import { topicHint } from './rooms.ts'
@@ -361,6 +362,8 @@ export function createRuns(store: Store) {
   async function execute(run: Run, signal: AbortSignal) {
     try {
       if (run.execution && !services.devices) throw new UserError('设备执行暂不可用，请选择服务端', 503)
+      const cleanup = pendingModelCleanup(db, run, signal)
+      if (cleanup) await cleanup
       const text = await services.respond(run, partial => publish(run, 'streaming', partial), signal)
       publish(run, 'sent', text)
     } catch (error) {
