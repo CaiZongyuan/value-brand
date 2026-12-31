@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react'
 import type { Api } from '../contracts'
+import { useDeviceTools } from '../device-client'
 import { Button, Modal } from '../ui/controls'
 import { t } from '../ui/i18n'
 
 type ToolStatus = {
+  execution?: 'device'
   searchProviders: string[]
   mcpTools: string[]
   mcpStatus:
@@ -18,6 +20,7 @@ type ToolStatus = {
 }
 
 export default function ToolConnections({ api, close }: { api: Api; close: () => void }) {
+  const device = useDeviceTools()
   const [result, setResult] = useState<ToolStatus | null>()
   const [attempt, retry] = useState(0)
   useEffect(() => {
@@ -42,6 +45,8 @@ export default function ToolConnections({ api, close }: { api: Api; close: () =>
     timeout: t('连接超时，请重试。', 'Connection timed out. Try again.'),
     unavailable: t('服务暂不可用，请重试。', 'Service unavailable. Try again.'),
   }
+  const local = result?.execution === 'device'
+  const search = local ? (device.search ? 'Bing → DuckDuckGo' : '') : result?.searchProviders.join(' → ')
   return (
     <Modal title={t('工具连接', 'Tool connections')} onClose={close}>
       <div className="vb-agent-panel">
@@ -51,11 +56,12 @@ export default function ToolConnections({ api, close }: { api: Api; close: () =>
           <>
             <section>
               <h3>{t('搜索来源顺序', 'Search order')}</h3>
-              <p>{result.searchProviders.join(' → ') || t('已关闭', 'Disabled')}</p>
+              <p>{search || t('已关闭', 'Disabled')}</p>
             </section>
             <section>
               <h3>{t('MCP 只读工具', 'Read-only MCP tools')}</h3>
-              <p>{states[result.mcpStatus]}</p>
+              <p>{local ? device.mcp?.join(', ') || t('在「应用」的本机插件中连接只读服务。',
+                'Connect a read-only service in Apps → Plugins on this device.') : states[result.mcpStatus]}</p>
             </section>
           </>
         )}

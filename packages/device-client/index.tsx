@@ -257,6 +257,16 @@ function targetLabel(device: Context | null, choice: Choice | null, room: string
   return choice?.label ?? t('服务器', 'Server')
 }
 
+export function useDeviceTools() {
+  const device = useContext(DeviceContext)
+  const connection = useSyncExternalStore(subscribeMcp, () => mcpConnection(device?.storageKey ?? ''), () => undefined)
+  const tools = device?.enabled && device.state.device?.online ? device.state.device.tools : []
+  return {
+    search: tools.includes('web_search'),
+    mcp: tools.includes('mcp_query') ? connection?.tools : undefined,
+  }
+}
+
 export function useDestination(room: string, retry?: ExecutionTarget | null) {
   const device = useContext(DeviceContext)
   const choice = device && destination(device, room)
