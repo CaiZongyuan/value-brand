@@ -79,8 +79,9 @@ export function meter(db: DatabaseSync, accounts: Accounts, runId: string, subje
           moneyLeft = Math.min(moneyLeft, budget - totals.usedMicros - totals.reservedMicros)
           if (moneyLeft <= 0 || moneyLeft < billedMicros(base, cost?.quotaPerUnit)) throw insufficient(daily)
           if (!cost) throw new ModelError('account_not_ready', '该模型缺少计价信息，请联系管理员。', 503)
-          if (daily && totals.unpricedCalls) {
-            throw new ModelError('account_not_ready', '今日有调用缺少计价记录，请联系管理员核对费用。', 503)
+          if (totals.unpricedCalls) {
+            const interval = daily ? '今日' : '本月'
+            throw new ModelError('account_not_ready', interval + '有调用缺少计价记录，请联系管理员核对费用。', 503)
           }
           const unit = cost.quotaPerUnit
           const available = unit ? Math.floor(moneyLeft * unit / 1_000_000) * 1_000_000 / unit : moneyLeft

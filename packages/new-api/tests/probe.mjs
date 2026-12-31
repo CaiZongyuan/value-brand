@@ -10,6 +10,7 @@ import { openNewApi } from '../index.ts'
 import { createAgent } from '../../agent/index.ts'
 import { createFiles } from '../../files/index.ts'
 import { enroll, membershipPolicy } from '../../membership/store.ts'
+import { createAccounts } from '../../model-gateway/accounts.ts'
 import { discoverModels } from '../../model-gateway/discovery.ts'
 import { fixture } from '../../messaging/tests/fixture.ts'
 
@@ -146,10 +147,12 @@ try {
   console.log('Anthropic-compatible stream, balance', await gateway.balance(subject))
 
   // Exercise the public management route, messaging queue, Pi auth and both SDKs against the same gateway.
-  async function agentCall(provider, low = false) {
+  async function agentCall(provider, scenario = 'funded') {
     process.env.MODEL_PROVIDER = provider
+    const low = scenario !== 'funded'
+    process.env.MODEL_CATALOG = JSON.stringify([scenario === 'default' ? { id: model } : { id: model, minQuota: 5 }])
     // Leave enough for the gateway's own precharge, then cross the application's floor in one turn.
-    const floor = low ? 5000 : 1
+    const floor = scenario === 'media' ? 5000 : 1
     process.env.NEW_API_MIN_QUOTA = String(floor)
     const f = fixture(db)
     const directory = mkdtempDisposableSync(join(import.meta.dirname, '.probe-'))
@@ -215,19 +218,37 @@ try {
         assert.equal(prior.remainingQuota - current.remainingQuota, log.quota * 3)
         console.log('Pi', provider, extension, 'raw tokens', detail.totalTokens, 'Quota', prior.remainingQuota - current.remainingQuota)
       }
-      const reply = await send(provider)
+      const network = globalThis.fetch
+      const attempts = []
+      if (low) globalThis.fetch = async (url, options) => {
+        const response = await network(url, options)
+        if (String(url).endsWith('/chat/completions')) {
+          const error = response.ok ? undefined : (await response.clone().json()).error
+          attempts.push({ status: response.status, code: error?.code })
+        }
+        return response
+      }
+      const reply = await send(provider + '-' + scenario).finally(() => { globalThis.fetch = network })
       const info = await f.request(actor, 'agent/runs/' + reply.runId)
       const after = await f.request(actor, 'agent/settings')
       const call = db.prepare('SELECT subject, state, reserved FROM agent_model_calls WHERE runId=?').get(reply.runId)
       assert.equal(call.subject, actor.id)
       assert.equal(call.reserved, 0)
       if (low) {
+        assert.equal(before.remainingQuota, 1)
         assert.equal(reply.status, 'failed')
-        assert.equal(info.errorCode, 'quota_exhausted')
         assert.equal(call.state, 'rejected')
         assert.equal(after.remainingQuota, 1)
         assert.equal(after.usedTokens, 0)
-        console.log('Pi low-balance request refused, Quota still', after.remainingQuota)
+        if (scenario === 'default') {
+          assert.deepEqual(attempts, [{ status: 403, code: 'insufficient_user_quota' }])
+          console.log('Pi floor 1, gateway refused', attempts[0], 'run', info.errorCode, 'Quota still 1')
+          return
+        }
+        assert.equal(info.errorCode, 'quota_exhausted')
+        assert.equal(attempts.length, 0)
+        console.log('Pi floor', Math.max(5, floor), 'gateway calls 0, Quota still 1')
+        if (scenario !== 'media') return
         // Fund only the first Pi turn. The subsequent tool must check the remaining Quota again.
         await f.request(f.admin, path, { ...update, version: account.version, operationId: 'media-guard', quotaDelta: floor - 1 })
         await checkMedia('pdf', pdf)
@@ -251,7 +272,9 @@ try {
   }
   await agentCall('openai')
   await agentCall('anthropic')
-  await agentCall('openai', true)
+  await agentCall('openai', 'default')
+  await agentCall('openai', 'model-floor')
+  await agentCall('openai', 'media')
   process.env.NEW_API_MIN_QUOTA = '1'
   async function memberCalls() {
     const catalog = process.env.MODEL_CATALOG
@@ -368,12 +391,13 @@ try {
   const before = await gateway.balance(subject)
   const interrupted = { ...policy, operationId: 'interrupted', quotaDelta: 17 }
   const network = globalThis.fetch
-  globalThis.fetch = async (url, options) => {
+  const loseAdjustmentBody = async (url, options) => {
     const response = await network(url, options)
     if (url !== origin + '/api/user/manage') return response
     await response.body.cancel()
     return new Response('', { headers: response.headers })
   }
+  globalThis.fetch = loseAdjustmentBody
   try {
     await assert.rejects(gateway.configure(subject, interrupted), /待核对/)
   } finally {
@@ -396,6 +420,39 @@ try {
   const afterRestore = await relay('hello', restored)
   assert.ok(afterRestore.ok && (await afterRestore.text()).includes('[DONE]'))
   console.log('gateway outage and cold restore to a new volume verified')
+
+  // A shorter request to the same gateway can pass precharge even with just one unit.
+  await gateway.configure(other, { ...policy, operationId: 'single', quotaDelta: 1 - await gateway.balance(other) })
+  assert.equal(await gateway.balance(other), 1)
+  const single = await relay('low', otherKey)
+  assert.equal(single.status, 200)
+  await single.text()
+  assert.equal(await gateway.balance(other), 1 - log.quota)
+  console.log('direct gateway, one Quota, one short request charged', log.quota, 'balance', 1 - log.quota)
+
+  const f = fixture(db)
+  createAccounts(f.services, f.app, openNewApi)
+  try {
+    const payer = { id: f.bob.id, kind: 'user' }
+    const key = (await gateway.credentials(payer, model)).apiKey
+    const path = 'admin/model-accounts/' + payer.id
+    const prior = (await f.request(f.admin, 'admin/model-accounts')).accounts.find(row => row.id === payer.id)
+    const grant = { ...policy, operationId: 'torn-admin', quotaDelta: 17, version: prior.version, monthlyTokens: prior.monthlyTokens }
+    globalThis.fetch = loseAdjustmentBody
+    await f.request(f.admin, path, grant, 503).finally(() => { globalThis.fetch = network })
+    const stop = { ...grant, enabled: false, quotaDelta: 0, operationId: 'revoke-admin' }
+    const revoked = await f.request(f.admin, path, stop)
+    assert.equal(revoked.enabled, false)
+    assert.equal(revoked.remainingQuota, prior.remainingQuota + 17)
+    assert.equal((await relay('revoked', key)).status, 401)
+    assert.deepEqual(await f.request(f.admin, path, grant), revoked)
+    assert.deepEqual(await f.request(f.admin, path, grant), revoked)
+    await assert.rejects(gateway.credentials(payer, model))
+    assert.equal(await gateway.balance(payer), prior.remainingQuota + 17)
+    console.log('Hono torn +17 adjustment, revoked key HTTP 401, confirmed twice, balance', revoked.remainingQuota)
+  } finally {
+    f.chat.close()
+  }
 } finally {
   db.close()
   compose('down', '--volumes', '--timeout', '2')

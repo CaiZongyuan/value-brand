@@ -45,7 +45,7 @@ it('migrates historical calls without fabricating costs and preserves a legacy z
   open(db)
   const accounts = open(db)
   expect(accounts.totals(subject.id, period())).toEqual({ usedTokens: 7, reservedTokens: 20,
-    usedMicros: 0, reservedMicros: 0, unpricedCalls: 1 })
+    usedMicros: 0, reservedMicros: 0, unpricedCalls: 2 })
   expect(accounts.selection(subject).current).toEqual({ ...legacy, monthlyBudgetMicros: null })
   expect(() => meter(db, accounts, 'next', subject).reserve('chat', 'turn', 1, 4, 1)).toThrow(/额度不足/)
 })

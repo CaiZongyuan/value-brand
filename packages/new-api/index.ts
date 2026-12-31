@@ -290,6 +290,10 @@ export const openNewApi: OpenGateway = db => {
 
   return {
     quotaPerUnit: api.quotaPerUnit,
+    hasAdjustment(subject, id) {
+      return !!db.prepare(`SELECT 1 FROM new_api_operations WHERE subject=? AND operation_id=?
+        AND phase IN ('adjusting','done') AND quota_before IS NOT NULL`).get(subjectKey(subject), id)
+    },
     async configure(subject, update) {
       const key = subjectKey(subject)
       const { operationId: id, enabled, allowedModels, quotaDelta: delta = 0 } = update
