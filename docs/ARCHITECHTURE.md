@@ -14,7 +14,7 @@ M3 在同账号的终端中增加 Pi 执行器。Web 与 Capacitor 采用 Worker
 
 通道配置通过 Hono 的管理员接口调用服务端固定的 New API 源。独立控制台使用单独的 HTTPS 域名。控制台链接和内部网关地址分别配置。同步器将当前可用聊天模型映射为实例模型目录，持久化上次成功快照与同步偏好，原子更新选择与授权查询，按账号发送设置变更提示。仅在配置渠道权限时开放渠道管理操作。渠道写入与用户、额度管理使用独立的限权令牌。
 
-一个独立 Server 管理实例账号、托管数据、授权和 Agent 调度。私人轻应用默认由创建端保存和运行，服务器按需承担分享、同步或指定任务。起步部署为同机的两个进程。Hono 承载应用，Centrifugo 负责在线通知。一个人的助手由状态和配置定义，空闲时释放执行资源。实例模型由 Server 调用外部提供方。
+一个独立 Server 管理实例账号、托管数据、授权和 Agent 调度。私人轻应用默认由创建端保存和运行，服务器按需承担分享、同步或指定任务。Hono 承载应用和 SSE。镜像内由一个 Rust 子进程处理整套协作空间写入。一个人的助手由状态和配置定义，空闲时释放执行资源。实例模型由 Server 调用外部提供方。
 
 ~~~mermaid
 flowchart TB
@@ -23,12 +23,16 @@ flowchart TB
     Mobile[Capacitor Android 与 iOS] --> Client
     Mobile --- Device[Kotlin 与 Swift 设备工具]
     Client -->|HTTPS 命令与同步| Hono
-    Realtime -->|WSS 变更提示| Client
+    Realtime -->|SSE 变更序号| Client
+    Legacy -->|旧版 WSS| Client
     subgraph Instance[独立 Server]
         Hono[Hono 5 与 Better Auth] --> Domain[业务模块与授权]
         Domain --> DB[(SQLite 业务数据)]
+        Domain -->|私有管道| Writer[Rust 协作写入]
+        Writer --> DB
         DB --> Dispatch[待发事件与调度]
-        Dispatch --> Realtime[Centrifugo]
+        Dispatch --> Realtime[内置通知流]
+        Dispatch --> Legacy[Centrifugo]
         Dispatch --> Runner[Pi Durable]
         Runner --> State[(SQLite 执行状态)]
         Runner -->|受控工具与结果| Domain
@@ -37,7 +41,7 @@ flowchart TB
     Runner -->|Pi AI| Model[外部模型]
 ~~~
 
-- **部署**。pnpm workspace 管理 TypeScript 工程。Docker Compose 启动 Node.js 24 与 Centrifugo 单节点内存引擎。用持久卷保存实例标识、数据库和附件。外部用一个 HTTPS 域名，`/connection/websocket` 指向 Centrifugo，业务请求和 Web 资源交给应用。发布接口只给 Server 使用。
+- **部署**。pnpm workspace 管理 TypeScript 工程。应用镜像包含 Node.js 24 和 Rust 可执行文件。持久卷保存实例标识、数据库和附件。HTTPS 站点把 Web、业务请求和 SSE 交给应用。现有 Compose 为旧客户端启动单节点 Centrifugo，`/connection/websocket` 指向该服务，发布接口只给 Server 使用。[启动与回切](self-hosting.md#协作写入与回切)
 - **配置**。每一套实例独立持有 Better Auth、实时连接签名、发布及模型凭据。公开配置只有实例标识、展示名、协议版本、登录方式和品牌。客户端使用固定或手填地址连接，Web 默认同源。切换实例时停止旧订阅并撤下旧视图。
 - **恢复**。应用启动先执行数据库迁移，再恢复待发事件、未结束的执行和到期计划，最后开放就绪检查。停机前停止领取新任务并关闭 Harness。备份时协调业务库、执行库和附件的同一恢复点。重启后的跨库一致性依赖稳定请求 ID 与对账。
 
@@ -62,6 +66,7 @@ flowchart TB
 | `packages/contracts` | 定义运行时可验证的请求、事件、返回值与错误类型。各端从此处消费协议，协议变更附兼容性用例 |
 | `packages/client-runtime` | 连接、登录态、草稿、待发队列、变更游标、重连和本机缓存。页面调用界面行为，连接状态统一维护 |
 | `apps/server` | Hono 入口、Better Auth 挂载、模块装配、SQLite 迁移、生命周期与健康检查 |
+| `crates/control-plane` | 同一可执行文件提供 Axum 只读对照和独立的协作写入模式。写入模式通过标准输入输出与 Hono 通信 |
 | `packages/messaging` | 接收消息、确认成员资格、记录变更、解析唤醒目标、取得可见历史和投递结果 |
 | `packages/agent` | 组织获准上下文、模型准入和运行记录。迁移时将现有服务端工具分派移交给执行设备 |
 | `packages/device-runtime`、`packages/device-client` | 在客户端驱动 Pi 循环，按设备权限调用工具、请求本人确认并提交回执 |
@@ -101,6 +106,10 @@ flowchart TB
 开发话题按本机身份和应用标识写入 localStorage，发布时沿用草稿标识。界面切换期间保留正在执行的请求，离开该账号时中止。新客户端通过 NDJSON 获取字符计数和最终结果，兼容原 JSON 返回。编辑优先请求精确文本替换，逐条核对唯一匹配，完整结果通过启动与交互检查后才替换预览。宿主绘制卡片、指标和最多八张图表，每张限 32 个数据点。[话题](../packages/light-apps/widgets/topics.ts) · [增量编辑](../packages/light-apps/widgets/patch.ts) · [图表](../packages/light-apps/widgets/WidgetChart.tsx)
 
 **现有服务接口。** 支持第二批功能的实例分别声明 widgetModel、lightSpaces、widgetPlugins 和 lightWatches。开发请求与普通聊天分离，模型调用复用账号权限、并发和用量账本，实例跳过正文、工具日志和模型轮次存档。协作按账号和成员角色授权，按空间版本和操作编号写入，使用 lightSpace 事件通知客户端补拉。共享状态与分享链接共用容量计数。网页和 MCP 插件的授权票据绑定会话、应用和参数，30 秒内仅可消费一次。查价使用独立的持久记录和一个最近唤醒点。[模型](../packages/agent/widget-model.ts) · [协作](../packages/light-apps/spaces.ts) · [插件](../packages/light-apps/widgets/plugin-routes.ts) · [查价](../packages/light-apps/watches/worker.ts)
+
+**协作写入。** 实例启动时选择 Rust 或 Hono 作为唯一写入方，覆盖创建、编辑、邀请、接受、拒绝、撤邀、移除成员和删除空间。Hono 校验会话、限定输入、生成规范状态和请求摘要。Rust 模式通过私有管道传递实例、账号、会话编号和命令。子进程在 SQLite `BEGIN IMMEDIATE` 内复核实例、会话、操作权限、版本与容量，将状态、回执、账号变更及触发器生成的待发记录一并提交。提交后 Hono 按当前权限重读详情。每个实例最多 32 条在途命令，超时或管道中断返回 `503`，后续请求重新建立管道。提交结果未知时由客户端用原编号和原载荷重试。[协议](../packages/contracts/spaces.ts) · [进程管理](../apps/server/space-writer.ts) · [事务](../crates/control-plane/src/spaces.rs)
+
+共享清单详情中的 `itemGrant` 标识本次成员资格，所有者使用空间编号，受邀成员使用本次邀请编号。移除成员会提升空间版本并清理该成员的编辑回执。重新加入产生新的邀请编号。每个空间保留最近 64 个编辑版本的回执，命中后返回当前可见详情。过期回执由版本检查阻止重放。旧实例的详情缺少该字段时，客户端沿用整份 `PUT`。[清单接口](../packages/light-apps/spaces.ts) · [客户端合并](../packages/light-apps/space-edit.ts)
 
 **工具迁移目标。** 设备宿主检查权限并执行应用操作。网页、查价和 HTTP MCP 由宿主直接连接获准的外部服务。客户端按本机能力开放受限脚本和系统工具，新增原生能力随宿主发布。外部账号凭据由执行设备保管。模型渠道密钥留在实例。协作写入、预约等共享操作经业务接口提交，由服务端复核身份、范围、版本和当前授权。[应用与授权](adr/0013-apps-and-plugins.md) · [迁移计划](agent-platform-plan.md#客户端工具迁移)
 
@@ -201,13 +210,15 @@ Web、Electron 和 Capacitor 共用语音会话。构建时可指定 Speech Runt
 
 实例声明 `capabilities.localOnly` 时，客户端自动注册设置 `localOnly=true`，仅当前登录会话可选。旧实例沿用显式注册和原有同账号委派权限，首次连接通过服务器发送。明确选择服务器与尚未选择分别记录，注册期间保留待发送内容。未命名话题以空标题入库，首次发言在标题位置临时显示简短摘录，首轮 Agent 输出携带的标题在消息投递前分离，正式标题和回复在同一事务落库。[设备注册](../packages/devices/registry.ts) · [话题处理](../packages/messaging/runs.ts)
 
-[开发账号、部署和联调记录](connection-and-auth.md)列出当前配置。下一阶段由实例内置 SSE 发送账号变更序号，继续通过下表的同步接口恢复。旧版连接的迁移和 Centrifugo 退役条件见[跨端重构计划](agent-platform-plan.md#实时通知)。
+实例声明 `capabilities.realtimeSse` 时，客户端从同一个 API 入口接收 SSE，沿用账号游标补拉。连接旧实例时走原 WebSocket 通道。[联调记录](connection-and-auth.md) · [Centrifugo 退役条件](agent-platform-plan.md#实时通知)
 
 | 接口 | 契约 |
 | --- | --- |
 | `GET /api/health`、`GET /api/server-info` | 检查就绪状态与公开配置。明确提示不可达、实例变化和协议版本不兼容 |
 | `/api/auth/*`、`GET /api/me` | Better Auth 处理登录与撤销。返回当前身份、角色和可见模块 |
-| `GET /api/realtime/token` | 校验登录后签发短期连接 JWT。`sub` 取本实例的用户 ID，响应禁止缓存 |
+| `GET /api/realtime/events` | Cookie 或 Bearer 鉴权，核对 `X-Expected-User`。首帧和后续变更仅含本账号 `{seq}`，空账号从 0 开始。约 15 秒一次心跳，撤销会话时关闭相应连接 |
+| `GET /api/realtime/token` | 兼容旧客户端。校验登录后签发短期连接 JWT。`sub` 取本实例的用户 ID，响应禁止缓存 |
+| `POST /api/light-apps/spaces/:id/items` | 提交 `requestId`、空间 `version`、`itemGrant` 和一次 `change`，支持 `add`、`check`、`rename`、`remove`。只读成员返回 403，失去访问权返回 404，版本或授权编号冲突返回 409 |
 | `POST /api/speech` | 启用 NeuTTS 后，提交单段 `{text, speaker?}`，最多 320 个 UTF-16 码元。音色为 katy、rick 或本账号的自建音色 ID。每账号同时合成一段，返回禁止缓存的 WAV |
 | `GET / POST /api/speech/voices` | 列出本账号的自建音色 ID 和名称。创建用 multipart 提交 id、name、transcript、reference，同 ID 同内容重试返回原记录 |
 | `DELETE /api/speech/voices/:id` | 按账号与音色 ID 删除自建音色、录音与原文，返回 204 |
@@ -224,7 +235,7 @@ sequenceDiagram
     participant H as Hono
     participant B as 业务库
     participant Q as 后台调度
-    participant N as Centrifugo
+    participant N as 实例通知分发器
     participant P as Pi Durable
     C->>H: 发送消息与客户端消息 ID
     H->>B: 校验并原子写入消息、变更、待发事件和唤醒记录
@@ -244,7 +255,7 @@ sequenceDiagram
 ~~~
 
 - **发送**。唯一键为会话、发送参与者和 `clientMessageId`。相同请求返回原记录，主动重新生成创建新执行并关联旧回复。业务提交完成即可确认，实时组件故障时保留待发记录，重试时重查收件人。
-- **通知**。现有客户端用 `centrifuge` SDK 连接，服务端自动订阅 `personal:#<userId>`。客户端订阅其他账号和直接发布均关闭。变更提示只含该账号的最新序号 `{seq}`。登录会话 ID 用于单设备退出时定位连接。Agent 在 Server 端消费已提交的工作。[分发实现](../packages/auth/outbox.ts)
+- **通知**。一个分发器消费 `auth_outbox`。先按会话向 SSE 连接发送序号，再按原序号确认队列或异步发布到旧版个人频道 `personal:#<userId>`。分发器检查本地写入计数和 SQLite `data_version`，捕获 Rust 提交。慢连接的待发缓冲达到上限后关闭流，由客户端重连补拉。旧通道的退避期间继续分发 SSE。[分发器](../packages/auth/outbox.ts) · [事件流](../packages/auth/events.ts) · [客户端](../packages/client-runtime/events.ts)
 - **恢复**。订阅建立后立即补拉，补拉期间继续合并新提示。按消息 ID 和版本去重，在本机写入整页结果后才前移游标。重连、切回前台、发现序号缺口和流式回复长时间无进展时执行对账。短暂丢失最后一条提示时，通过低频前台对账找回。删除和撤权用清理事件同步。
 - **退出**。撤销业务会话，停止签发连接令牌，断开对应设备的连接。每次补拉独立验权。过期通知不能换取正文。移动端进入后台后允许连接被回收。
 
@@ -252,7 +263,7 @@ sequenceDiagram
 
 查询本人的群列表、待处理邀请和私有任务只能在本人私聊执行。群内公共助手由社群预算承担，私人助手由主动委托人承担，受托操作沿用委托的预算范围。
 
-[产品规则](PRODUCT.md#p4-人和-agent-的群聊)在服务端执行。客户端可以离线。Centrifugo 的发布、重连补拉、已读回执和客户端渲染都不会创建 Agent 任务。
+[产品规则](PRODUCT.md#p4-人和-agent-的群聊)在服务端执行。客户端可以离线。实时通知、重连补拉、已读回执和客户端渲染都不会创建 Agent 任务。
 
 ### 接收与路由
 

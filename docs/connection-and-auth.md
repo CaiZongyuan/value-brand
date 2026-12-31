@@ -16,6 +16,12 @@ Hono 5 挂载 Better Auth，开启 `emailAndPassword`。开发数据初始化时
 
 ## 实时通信联调
 
+2026-12-31 的家庭协作联调使用内置 SSE。用 `cargo build --locked -p value-brand-control` 构建本机写入进程后，从仓库根目录运行 `pnpm exec tsx tests/compat/family.ts`。该脚本创建临时账号与同一份业务库，依次启动 Hono、Rust 写入模式和回切后的 Hono。通过实际 HTTP 连接检查同源 Cookie 与 Bearer，验证邀请、编辑、重复提交、补拉与移除成员。独立镜像在关闭外部网络时也通过。[跨进程验证](../tests/compat/family.ts) · [集成记录](agent-platform-plan.md#第二批集成记录)
+
+`pnpm exec vitest run packages/auth/events.test.ts packages/client-runtime/sync.test.ts` 覆盖四条连接、会话隔离、单设备退出、断流恢复、慢读者、其他 SQLite 连接提交和旧通道阻塞。生产域名、可信 IP 的反向代理和手机后台唤醒仍需部署验收。
+
+### 旧版 WebSocket 联调
+
 开发机上使用一个 Centrifugo 进程和默认内存引擎。配置 `client.subscribe_to_user_personal_channel.enabled = true`、`personal_channel_namespace = personal`，保留多设备连接。验证用的服务端 API Key 与 JWT 签名密钥分开生成。[内存引擎](https://centrifugal.dev/docs/server/engines) · [服务端订阅](https://centrifugal.dev/docs/server/server_subs)
 
 ### 从登录到收到新消息

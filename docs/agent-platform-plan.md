@@ -135,6 +135,35 @@
 - **写入移交。** 按业务列出关联表、触发器、调度器和消费者。特别核对消息写入连接上的临时推送触发器。先排空旧任务，协调备份业务库、Pi 库、文件、密钥和已启用的网关卷。在副本演练升级和恢复。仅当旧版能读回新写入并接续未完成任务时直接回切，否则停写后前滚修复或按演练恢复点对账。[手机推送](../packages/auth/mobile-push.ts) · [部署与恢复](self-hosting.md#更新和恢复)
 - **集成验收。** 按同一数据、权限策略、模型模拟延迟与 4 核 4 GiB 限额，分别改变通知方式和控制面实现。先过旧端兼容、重复提交、撤权、费用和故障回归，再比较整机内存、CPU、P95/P99 与恢复时间。Hono 使用 CLI 复验，Axum 回放同一批契约，长连接另做进程级验证。分别记录 Web、Electron、Android 和 iOS 的构建、模拟环境与实机结果。[群聊回归](group-chat.md) · [移动端计划](native-mobile-plan.md)
 
+## 第二批集成记录
+
+2026-12-31。以 `3e2aa59` 为基线，`aa3bc74` 固定条目操作和私有写入协议。三个独立工作树交付 Rust 事务 `c142f62`、通知和客户端同步 `8ff8eaa`、共享编辑器 `a753189`。Hono 入口与写入进程管理见 `615648f`。集成版本为 `4e2ca7d7c6519b13e2e48c3582a01e4e9dd8da61`。客户端和全量测试使用该提交的独立源码快照。
+
+**家庭清单。** Web、Electron、Android 和 iOS 复用「应用」中的 React 协作页面。选取条目时重新生成空间内的条目编号。编辑按稳定编号定位，冲突后核对原值、本人修改和空间最新值。页面挂载期间保留断线输入，当前成员资格变化时清除待提交内容。旧版实例和轻应用仍可整份提交。[复制范围](../packages/light-apps/space-create.tsx) · [编辑器](../packages/light-apps/space-detail.tsx) · [交互测试](../packages/light-apps/Spaces.test.tsx)
+
+**业务移交。** 本版镜像默认将协作写入交给 Rust，源码启动通过 `VALUE_BRAND_SPACE_WRITER=rust` 启用。Hono 与 Better Auth 负责登录、读取、输入校验和通知分发。Rust 持有协作事务，账号变更与待发通知随操作提交。沿用已有表和会话，切换时只启用一个写入方。[事务与故障测试](../crates/control-plane/tests/space_writer.rs) · [启动与回切](self-hosting.md#协作写入与回切)
+
+| 复验 | 结果 |
+| --- | --- |
+| huacnlee/cargo `0.103.0-6`，工作区格式、锁定构建、Clippy 和测试 | Rust 12 项通过。`pnpm exec tsx tests/compat/compare.ts` 的 Axum 只读对照 58/58，快照逐字节一致 |
+| `pnpm exec tsx tests/compat/family.ts` | Windows 和 Linux amd64 镜像均跑通 Hono → Rust → Hono。复用原登录会话，检查 Cookie 和 Bearer 的 HTTP 事件流、重复请求、版本冲突、撤权补拉及旧版整份写入。镜像测试关闭外网。[脚本](../tests/compat/family.ts) |
+| 两账号、四会话 | 用四个共享客户端 `follow()` 实例连接同一 HTTP 服务，两个使用模拟的手机游标接口。邀请、接受、异端勾选、停止一条连接再补拉、移除后两条被撤权连接读详情均为 404。单设备退出另由[通知测试](../packages/auth/events.test.ts)覆盖 |
+| `CENTRIFUGO_TEST_DOCKER=1` 下运行 `pnpm exec vitest run --maxWorkers=2` | 1,249 项通过，5 项跳过。另在 Rust 模式单跑协作、事件流和客户端同步共 46 项通过 |
+| Rust 模式 `pnpm exec hono batch tests/<流程>.jsonl apps/server/index.ts --compact` | 关闭后台工作器，10 组 269 步通过。条目 10、空间 51、手机 33、设备 20、核心 24、助手控制 26、会员 31、投票 37、轻应用 13、分享 24。[条目操作](../tests/space-items.jsonl) · [协作授权](../tests/light-spaces.jsonl) |
+| `pnpm typecheck`、`pnpm build`、`pnpm package:desktop`、`node --test scripts/release/release.test.mjs` | 类型检查、Web 构建、Windows x64 便携包和 10 项发布脚本测试通过。Web 与 Electron 的页面交互由组件测试覆盖 |
+| `pnpm native:android :app:testDebugUnitTest :app:lintDebug --offline --max-workers=3` | 独立调试预览包通过 v2 签名检查。JVM 119 项通过，Lint 0 错误、5 条既有警告。唯一模拟器由另一会话占用，安装和设备操作待验 |
+| `pnpm native:ios`、Swift 6 Linux 容器 | iOS 预览资源构建、Swift 源文件语法解析和聊天逻辑样例通过。Xcode 构建、签名与设备操作待 macOS 环境 |
+
+**故障恢复。** 在隔离镜像中让 Rust 提交成功后丢弃回执并结束该进程。原请求返回 503，新进程按原编号重试读回已提交的版本，空间版本只增加一次。两位编辑者同时提交同一版本，一次成功、一次返回 409。数据库完整性和外键检查均通过。反向代理、手机前后台、实机升级及四端界面接续待设备验收。[连接联调](connection-and-auth.md#实时通信联调)
+
+### 家庭清单资源测量
+
+Windows 上的 Docker Desktop，Linux amd64，单容器限 4 核、4 GiB，关闭外网。业务库为 SQLite WAL，使用开发账号和模拟模型。以下测量均为零次模型调用。[预算与口径](ARCHITECHTURE.md#服务器资源预算)
+
+- **空闲。** 两个容器分别使用空库和预置的 1,000 份合成清单，每份 20 项、3 人、1 条次日唤醒记录和 1 份微型模板。使用独立进程直接建样例库，重新启动服务并开启后台工作器，在线连接数均为零。预热 10 秒后每 5 秒采样一次，持续 5 分钟。Node 与 Rust 合计平均 RSS 从 128.49 增至 128.83 MiB，按原始样本计算增量 0.33 MiB。单核 CPU 增量约 0.007 个百分点，数据目录增量 3.59 MiB。
+- **连续写入。** 关闭后台工作器，三名成员中两人交替勾选同一份 20 项清单。预热 80 次后经已认证的 Hono 进程内请求连续提交 1,000 次，全部成功，最终版本 1,081，保留 64 份回执。容器可写层上的管道往返 P95 为 6.74 ms，换用部署采用的 Docker 数据卷后为 3.61 ms，后者完整请求 P95 为 6.67 ms，采样数据目录峰值增量 4.00 MiB。
+- **事务边界。** 在同一数据卷配置的隔离构建中，仅添加从申请写锁前到提交成功的计时，再运行 1,000 次。事务 P95 为 2.88 ms，含管道往返 P95 为 3.16 ms，含鉴权和序列化的完整请求 P95 为 5.69 ms。按进程 CPU 累计量折算，Rust 平均每次 0.35 ms，包含请求生成与采样的 Node 进程平均每次 2.83 ms。5 ms 预算适用于事务耗时。
+
 ## 第一批集成记录
 
 2026-12-31。服务端对照以 `527c0d5` 为起点，清单契约和京都样例由 `3f61367` 固定。TypeScript 接入 `ad7e77a`、Rust `db9ef4b`、Android `612ae88`、iOS `fc4d05b` 均已合入 `2835feba229e8d0ff69cd697889a879ccb7b668e`。客户端复验使用该提交的独立源码快照。Rust 和 Hono 对照另在集成工作区复验。

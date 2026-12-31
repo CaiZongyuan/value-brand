@@ -4,7 +4,7 @@
 
 ## 生产首启
 
-1. 使用独立的数据目录，设置 `NODE_ENV=production` 和站点的 HTTPS 地址 `BETTER_AUTH_URL`。每个实例为 `BETTER_AUTH_SECRET`、`CENTRIFUGO_TOKEN_SECRET`、`CENTRIFUGO_API_KEY` 分别生成 32 个随机字节，编码为十六进制保存。重启沿用同一组密钥。
+1. 使用独立的数据目录，设置 `NODE_ENV=production` 和站点的 HTTPS 地址 `BETTER_AUTH_URL`。每个实例为 `BETTER_AUTH_SECRET` 生成 32 个随机字节，编码为十六进制保存。使用现有 Compose 或单独启用旧版连接时，为 `CENTRIFUGO_TOKEN_SECRET` 和 `CENTRIFUGO_API_KEY` 分别生成独立密钥。重启沿用同一组密钥。
 2. 在仅部署方和服务进程可读的临时文件中写入 UTF-8 JSON 数组，设置 `AUTH_BOOTSTRAP_FILE` 为其绝对路径。每条记录有 `email`、`name`、`role` 和 `password`，邮箱唯一，角色取 `user` 或 `admin`，密码 12 至 128 位。首次至少提供一个管理员。启动时 Better Auth 处理密码并创建缺少的账号。
 3. 验证登录后移除该环境变量和临时文件。增加管理员可再次导入，普通会员由管理员邀请。已有邮箱的密码和角色以当前数据库记录为准。启用过开发账号的数据库会被生产进程拒绝。
 
@@ -20,7 +20,11 @@
 
 运行 `pnpm exec vitest run packages/auth apps/web/Login.test.tsx apps/web/MemberInvitations.test.tsx` 验证开发账号、生产首启与重启、并发领取、过期撤销、跨实例隔离和客户端操作。
 
-## Centrifugo 6
+## 内置 SSE
+
+`/api/server-info` 声明 `capabilities.realtimeSse` 后，客户端用同源 Cookie 或 Bearer 请求 `GET /api/realtime/events`，同时携带 `X-Expected-User`。首帧与变更帧只含 `{seq}`。连接就绪、重连和回到前台时从本地游标调用 `/api/sync`。流不可用时前台继续定期补拉。退出一个会话只关闭相关连接。[服务端](events.ts) · [客户端](../client-runtime/events.ts) · [实测记录](../../docs/connection-and-auth.md#实时通信联调)
+
+## Centrifugo 6 兼容通道
 
 加载 [config.json](../../infra/centrifugo/config.json)。在 Centrifugo 进程中把 `CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY` 设为应用的 `CENTRIFUGO_TOKEN_SECRET`，`CENTRIFUGO_HTTP_API_KEY` 设为应用的 `CENTRIFUGO_API_KEY`。生产用 `CENTRIFUGO_CLIENT_ALLOWED_ORIGINS` 覆盖开发来源，包含实际 Web 站点和已启用宿主的来源。公网只代理 `/connection/websocket`。应用的 `CENTRIFUGO_API_URL` 指向服务端可达的内部基地址，默认 `http://127.0.0.1:8000`。
 

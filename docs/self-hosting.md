@@ -1,6 +1,6 @@
 # 在 Linux 上部署 Fioly
 
-在一台 Linux amd64 主机上准备 Docker Engine、Compose 插件 2.30+、Bash、Git、OpenSSL、flock 和 GNU coreutils。部署账号需能运行 Docker。安装使用 [GHCR 镜像](https://github.com/CaiZongyuan/value-brand/pkgs/container/value-brand)和仓库里的脚本。App 提供 Web、API、Pi Durable、SQLite 和本地附件，Centrifugo 提供实时连接。
+在一台 Linux amd64 主机上准备 Docker Engine、Compose 插件 2.30+、Bash、Git、OpenSSL、flock 和 GNU coreutils。部署账号需能运行 Docker。安装使用 [GHCR 镜像](https://github.com/CaiZongyuan/value-brand/pkgs/container/value-brand)和仓库里的脚本。App 提供 Web、API、Pi Durable、SQLite 和本地附件。支持内置实时通知的版本通过 App 发送 SSE，Compose 同时为旧客户端提供 Centrifugo。
 
 ## 首次安装
 
@@ -32,7 +32,15 @@ bash deploy/vivian.sh status
 | `wss://vivian.example.com/connection/websocket`，精确匹配 | `127.0.0.1:8000` |
 | 同域名的 Web、API 与其他路径 | `127.0.0.1:4310` |
 
-仅映射 Centrifugo 的 WebSocket 路径。其发布接口通过 Compose 内网供 App 使用。打开站点登录首位管理员，检查管理面板，在另一台设备登录同账号，确认发送消息后能收到实时更新。[连接与认证](connection-and-auth.md)
+在 `/api/server-info` 中检查 `capabilities.realtimeSse`。值为 `true` 时，新客户端从 `/api/realtime/events` 接收变更序号。该路径与 API 共用 HTTPS 入口。代理应实时转发 `text/event-stream`，关闭响应缓存和缓冲，读取超时留足至少两个 15 秒心跳。现有 Caddy 站点按 API 路径转发。旧客户端用 WebSocket，Centrifugo 的发布接口通过 Compose 内网供 App 使用。打开站点登录首位管理员，检查管理面板，在另一台设备登录同账号，确认发送消息后能收到实时更新。[连接与认证](connection-and-auth.md)
+
+### 协作写入与回切
+
+从本仓库 [Dockerfile](../Dockerfile) 构建的镜像默认设置 `VALUE_BRAND_SPACE_WRITER=rust`。应用启动时会检查内置的 `value-brand-control` 和业务库。协作写入通过本机管道进行，公网入口沿用 App。镜像内已有可执行文件，部署主机只需 Docker。
+
+源码启动默认使用 `hono`。本机开发在仓库根目录用 [huacnlee/cargo](https://huacnlee.github.io/cargo/) 执行 `cargo -Vv` 和 `cargo build --locked -p value-brand-control`，在启动环境中设置 `VALUE_BRAND_SPACE_WRITER=rust`，再运行 `pnpm dev`。开发模式默认查找 `target/debug`，生产模式查找 `target/release`。运行其他路径下的构建时，用 `VALUE_BRAND_SPACE_BINARY` 指向可执行文件。
+
+切换前暂停新的协作提交，等待在途请求结束。使用本版镜像回切时，在 `$VIVIAN_HOME/current/app.env` 中设置 `VALUE_BRAND_SPACE_WRITER=hono`，运行 `bash deploy/vivian.sh install` 和 `bash deploy/vivian.sh status`。两种模式共用原有 SQLite 表和回执。核对已有账号能读取最新清单、旧请求重试只生效一次、已移除的成员仍无法打开。恢复 Rust 时改回 `rust` 并重复以上步骤。[移交演练](agent-platform-plan.md#第二批集成记录)
 
 ### 可选的腾讯云公网 IP 直连
 
@@ -55,7 +63,7 @@ openssl s_client -connect 203.0.113.8:8443 -noservername -verify_ip 203.0.113.8 
 openssl s_client -connect 203.0.113.8:8443 -noservername </dev/null | openssl x509 -noout -dates -ext subjectAltName
 ~~~
 
-登录页展开当前服务地址，填 `203.0.113.8:8443` 或 `[2001:db8::8]:8443`，省略端口时使用 443。核对显示的 IP、端口和实例名，重新输入密码并登录。直连时 API 使用 HTTPS，实时通知连接同一 IP 和端口的 WSS。分别从域名和 IP 登录同一账号，在两台设备间验证消息与实时更新。客户端记住登录成功的地址，退出后可展开地址选择「恢复默认地址」。安装版使用产品预设，Web 默认回到当前站点。从域名页面跨源连接 IP 时，刷新后需重新登录。需要使用同源 Cookie 的 Web 用户可直接打开 IP 站点。
+登录页展开当前服务地址，填 `203.0.113.8:8443` 或 `[2001:db8::8]:8443`，省略端口时使用 443。核对显示的 IP、端口和实例名，重新输入密码并登录。直连时 API 与 SSE 共用 HTTPS 入口，旧版 WSS 连接同一 IP 和端口。分别从域名和 IP 登录同一账号，在两台设备间验证消息与实时更新。客户端记住登录成功的地址，退出后可展开地址选择「恢复默认地址」。安装版使用产品预设，Web 默认回到当前站点。从域名页面跨源连接 IP 时，刷新后需重新登录。需要使用同源 Cookie 的 Web 用户可直接打开 IP 站点。
 
 撤销直连时，先切回域名。从 `TRUSTED_ORIGINS` 移除 IP，重新执行 `install`，撤下 IP 站点和对应的 `default_sni`，重新加载 Caddy，再关闭专用端口。
 
