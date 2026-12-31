@@ -1,0 +1,149 @@
+# 跨端 Agent 应用平台重构
+
+2026-12-31 定稿。合并[四端应用提案 #2](https://github.com/CaiZongyuan/value-brand/issues/2)和[后端提案 #3](https://github.com/CaiZongyuan/value-brand/issues/3)的实施顺序。产品行为与验收以 [P8](PRODUCT.md#p8-模板与版本范围) 和 [P9](PRODUCT.md#p9-验收时还要试什么) 为准。交付结果按[批次约定](development-plan.md#pm-和子代理怎样协作)另记集成提交。
+
+首批从「去京都五天要带什么」开始。用户能在原生对话里勾选清单、保存并断网重开，同时用相同账号验证 Axum 与 Hono 的同步和消息回执。随后在家庭协作中移交首个业务写入，再推进个人与社群设备、应用开发和服务端切换。[四批交付与验收](#跨端与基础设施共同交付)
+
+## 已定架构
+
+| 范围 | 责任归属 | 交接条件 |
+| --- | --- | --- |
+| 服务实例 | Rust/Axum 模块化单体接手共享业务、授权、调度、预算与投递。沿用 SQLite WAL、本地文件及可选对象存储 | Hono 先交付新契约。按业务事务交接写入权，关联的通知、回执和恢复任务一起验证。[决策 0019](adr/0019-axum-control-plane.md) |
+| 账号与通信 | Rust 服务独立处理认证、消息和同步，SSE 发送变更序号 | 所有 Pi Worker 退出时仍能使用核心服务。旧会话迁移和旧通知通道分别验收。[决策 0021](adr/0021-independent-instance.md) |
+| 助手执行 | 客户端运行 Pi 工具循环和插件，按需调用系统能力或本机沙箱。实例负责排期、模型请求和结果投递 | 领取版本有效才能提交。工具步骤只能由获准设备执行，缺少设备时等待，失联后核对上一份回执。[决策 0023](adr/0023-client-tools.md) |
+| 设备授权 | 个人助手使用本人授权的设备，公共助手使用社群独立登记的常开电脑。手机按平台条件提供可选 Linux 环境 | 个人与社群的权限、连接、资料和预算隔离。普通应用在默认安装中可用。[决策 0024](adr/0024-community-execution.md) |
+| 模型接入 | 默认多渠道直连，唯一可选网关为 New API。实例负责授权、预留和结算 | 已发出但费用未知的请求先核对，覆盖所有额度策略。迁移时核对网关余额和未决操作。[决策 0022](adr/0022-model-channels-and-settlement.md) |
+| 四端应用 | Value Brand 定义应用与插件契约。React、Compose、SwiftUI 按共同目录渲染，复杂内容走隔离宿主 | 一份样例核对数据、动作、授权与恢复。宿主支持某项能力时仍需独立检查访问权。[决策 0020](adr/0020-app-contract-and-renderers.md) |
+| 私人和共享数据 | 本机应用由创建端保存。明确选中的协作内容复制到指定数据空间，服务实例管理该空间的版本与成员 | 用独立标记核对原件、共享副本和开发记录的范围。共享空间撤权后拒绝旧页面操作。[决策 0016](adr/0016-local-first-apps.md) |
+
+## 四端接口
+
+共享协议从现有 [contracts](../packages/contracts/) 演进。REST 用 OpenAPI 描述，消息内容、操作和事件用版本化 JSON Schema 校验。每种数据结构只维护一份源定义，生成或校验四端绑定。继续以实例和登录身份划分缓存，实例地址变化时按 [P2](PRODUCT.md#p2-账号和入口) 重新登录。
+
+- `AppDescriptor` 声明应用标识、版本、兼容组件、已登记的操作和降级入口。受信插件经管理员启用后按权限发现。停用时撤下入口和工具，保留数据及恢复依据。
+- `UiBlock` 关联消息、内容版本、组件目录摘要、状态引用和备用文字。焦点、滚动位置和临时展开状态留在当前设备，持久记录由对应数据空间管理。
+- `ArtifactRef` 引用不可变内容版本与摘要。脚本只通过绑定当前内容和打开实例的受限通道请求操作。关闭、换版或撤权后旧通道失效。验证来源伪造、越权请求和直接访问设备桥均被拒绝，隔离失败时只显示静态内容。[已有脚本隔离](adr/0017-widget-runtime.md)
+- `ActionIntent` 带稳定操作编号、目标范围、预期版本和参数。身份取自受信宿主或登录会话。重试先复核权限，同编号同内容复用回执，同编号不同内容或版本冲突返回明确错误。需要本人批准时，将批准绑定到确切操作、参数、版本和期限。
+- `EventEnvelope` 关联已提交的变更与获准读取的资源。账号同步游标、单次执行的进度和数据版本分别推进。重连按已保存位置恢复，历史已过期时重取授权快照。临时文本片段允许合并，正式回复和工具回执可重新读取。
+
+## 客户端工具迁移
+
+现有设备模式已经在客户端驱动 Pi，但只有六种本机工具走设备处理，其余请求仍可能在实例执行。按调用去向逐项替换，覆盖助手、应用插件和定时任务三个入口。[当前工具表](../packages/contracts/device.ts) · [客户端循环](../packages/device-runtime/core.ts) · [服务端分派](../packages/agent/device.ts)
+
+1. **设备领取。** 实例按账号、任务、用途和有效期检查设备授权。客户端按本机能力与系统权限生成可用工具表，执行前再核验。原机独有的文件、日历或外部账号保留原设备绑定。浏览器遇到跨域限制或缺少本机能力时，提示改用获准的安装版。
+2. **实际执行。** 设备直接执行文件处理、脚本和原生操作，直接连接获准网页或外部 MCP 服务。远端 MCP 的实际服务逻辑由对端处理。旧版实例保管的外部凭据由用户在执行设备重新连接。实例保留模型密钥和预算，处理共享业务的读写、权限与回执。以预约为例，客户端决定提交哪份申请，实例在事务内核验资格和余位。[插件入口](../packages/light-apps/widgets/plugin-routes.ts)
+3. **恢复与升级。** 切换前让旧版服务端停止领取新任务，核对在途操作和未决费用。保留原计划、期限和已通知状态，待指定客户端后恢复。外部操作已发出而结果未知时先查原回执。错过的多次查价合并成一次仍有效的检查，取消、过期、换号或撤权后拒绝旧请求。[查价调度](../packages/light-apps/watches/worker.ts) · [设备交接](../packages/devices/dispatch.ts)
+4. **验收。** 分别从对话、轻应用和定时任务请求同一个受控测试站点，核对请求来源、参数范围与回执。覆盖客户端被系统挂起、只有另一台获准设备在线、全部离线、重启和回执丢失。验收时单独统计模型请求、业务 API 和外部工具请求，实例发起的外部工具请求应为零。[P9](PRODUCT.md#p9-验收时还要试什么)
+
+**兼容已有工程。** 盘点项目清单中的自定义函数及其数据。遇到请求实例执行脚本的旧接口时，先核对原有状态、权限和未决回执。纯计算移交客户端沙箱，涉及共享记录的部分改用有明确权限和版本检查的业务接口。无法安全映射时保留原项目和数据，标出待迁移的能力，防止试用成功后在正式使用中把代码发送到实例。[项目清单](../packages/light-apps/projects/contract.ts)
+
+### 社群执行设备
+
+现有登记随个人登录失效，设备分派只接受本人私聊。新协议由管理员配对社群电脑，单独发放设备凭据。现有个人登记继续按登录会话撤销。管理员退出个人账号后，社群电脑可继续值守。社群停用、设备撤权或授权到期时，原凭据和旧租约失效。[注册实现](../packages/devices/registry.ts) · [分派条件](../packages/devices/dispatch.ts)
+
+用同一条群消息分别点名个人助手和活动助手。按各自的唤醒记录选设备、限制可见材料并核对付款主体。活动助手查票走社群外部账号和社群预算，运营分析沿用运营预算。对照个人目录、社群目录及工具回执，验证撤权、离线、过期、退群重入和迟到结果。社群设备全部离线时只保留等待记录。换机前把旧版执行绑定中的设备信息与委托身份分开，校验原授权后再移交。[群聊回归](group-chat.md) · [执行绑定](../packages/agent/insights.ts) · [付款主体](../packages/model-gateway/accounts.ts)
+
+### 手机上的可选 Linux 环境
+
+默认安装先验证原生工具、QuickJS 轻量脚本、应用预览和离线重开。具备发行条件的安装包允许用户另行启用 Linux。按端验证运行环境、Python、Shell 和依赖安装，公开能力以实测结果为准。日常应用的发布和使用独立验收。[工具与设备](ARCHITECHTURE.md#工具和设备)
+
+| 平台 | 参考路径 | 单独记录 |
+| --- | --- | --- |
+| Android | 验证 PRoot、原生加载器和 Alpine 文件系统的打包与启动 | CPU 架构、安装增量、文件授权、低存储失败恢复、后台回收 |
+| iOS | 验证 iSH 与 Alpine 文件系统，分别构建模拟器和真机版本 | 签名与发行条件、包兼容性、进程中断、前台恢复 |
+
+上述实现来自 OpenMinis 源码，作为端侧验证候选。两端均需测量首次启动、峰值内存与空闲占用，检查取消、重置、停用后原有应用数据可用。只有设备实际启用的工具才能领取任务。[构建依赖](https://github.com/OpenMinis/OpenMinis/blob/91901db77349579890c2449d607a19e93caf5274/BUILDING.md) · [Android 加载器](https://github.com/OpenMinis/OpenMinis/blob/91901db77349579890c2449d607a19e93caf5274/deps/build_proot.sh#L333) · [iOS 构建](https://github.com/OpenMinis/OpenMinis/blob/91901db77349579890c2449d607a19e93caf5274/deps/build_ish.sh#L14-L23)
+
+## 对话内交付应用
+
+**创建和试用。** 用户在主对话、独立话题或个人模式提出制作需求，直接得到可操作的回复。现有聊天入口会把部分需求转到制作页。迁移时复用已有开发流程，把试用结果送回原消息。显式打开制作页、使用 /app 或连接旧实例时仍有对应入口。仅咨询方法时返回说明。涉及额外本机材料和接收方变化时先核对。[私聊入口](../apps/web/Chat.tsx) · [个人模式](../apps/web/PersonalChat.tsx) · [现有引导](../packages/light-apps/guidance.ts)
+
+**保存和修改。** 在旅行记账本里录入一笔实际消费，展开、收起、重复保存、离线重开，检查只有一个应用和一笔消费。说「再记一笔」只更新记录，说「加上多人分账」则更新开发副本。源码、依赖、测试结果和历史版本按需展开。首存沿用真实试用数据，自动检查使用独立测试数据。新版确认后沿用当前账目，失败或放弃时仍可使用原版。[试用与发布](../packages/light-apps/widgets/Studio.tsx) · [开发话题](../packages/light-apps/widgets/topics.ts) · [应用标识](adr/0015-app-identity.md)
+
+**呈现和授权。** 常用卡片、图表和表单由宿主按当前主题绘制，特殊交互按需打开隔离页面。用户只需说「加上查价提醒」，助手沿用原应用，连接外部服务时由宿主展示授权。项目文件、依赖锁和测试沿用现有项目契约，打包、预览和自定义函数在执行设备运行。列表只取标题、图标和摘要，离开后保存草稿和位置并释放空闲页面。[轻应用协议](../packages/light-apps/widgets/protocol.ts) · [项目契约](../packages/light-apps/projects/contract.ts) · [渲染决策](adr/0020-app-contract-and-renderers.md)
+
+### 参考实现
+
+- **OpenMinis。** 客户端把工具表发给模型，在设备上分派调用。Android 的 PRoot 和 iOS 的 iSH 可连接本机原生处理器。iOS 计时器依赖进程存活，错过的执行在恢复后按规则处理。Fioly 沿用端侧分派，跨设备领取和实例额度由本项目提供。[Android 分派](https://github.com/OpenMinis/OpenMinis/blob/91901db77349579890c2449d607a19e93caf5274/src/android/app/src/main/java/com/openminis/app/ui/chat/ChatViewModel.kt#L15537-L15587) · [原生调用](https://github.com/OpenMinis/OpenMinis/blob/91901db77349579890c2449d607a19e93caf5274/src/android/app/src/main/java/com/openminis/app/sandbox/NativeOffload.kt#L17-L28) · [iOS 定时恢复](https://github.com/OpenMinis/OpenMinis/blob/91901db77349579890c2449d607a19e93caf5274/src/ios/Agent/Jobs/ScheduledJobRunner.swift#L6-L16)
+- **Pi Roam。** 助手生成一份 HTML、CSS 和脚本构成的 Widget，隔离页面负责显示，每次改版保留源码，共用一份服务端 JSON 状态。完整应用由可信插件注册 React 视图。隐藏页面可能继续运行脚本并占用订阅。[Widget](https://github.com/earendil-works/pi/blob/58ac65df2476a35430267a9d0c77fb9f9cb9a5a4/apps/roam/plugins/html-widgets/README.md#L10-L46) · [应用登记](https://github.com/earendil-works/pi/blob/58ac65df2476a35430267a9d0c77fb9f9cb9a5a4/apps/roam/docs/apps.md#L3-L30) · [隐藏页面](https://github.com/earendil-works/pi/blob/58ac65df2476a35430267a9d0c77fb9f9cb9a5a4/apps/roam/docs/page.md#L142-L151)
+- **Meta Muse 与 nanoMuse。** Meta Muse 让行程表、开销看板等成果从对话中独立打开，批准和凭据交给宿主控件。其专属云端虚拟机承载每位用户的整套执行环境。nanoMuse 在 Android 上让半屏预览和全屏共用一个页面。上述资料用于核对机制，资源成本需在同一设备和任务上另测。[Muse 交互](https://muse.ai/blog/how-we-designed-muse) · [Muse 运行环境](https://muse.ai/blog/security-and-safety-for-ai-agents-our-approach-with-muse) · [nanoMuse 预览](https://github.com/nano-muse/nanoMuse/blob/81b6227008c29f8626936d4fb58df2207ff70c4e/android/src/android/app/src/main/java/com/openminis/app/ui/preview/WebViewHolder.kt#L17-L52)
+
+## 跨端与基础设施共同交付
+
+**准备。** 开工时固定本地 main 的完整 SHA、依赖和旧安装样本。记录旧接口、每张表和后台任务的负责人。将旧版请求、响应、错误、同步页和中断恢复做成同一组脱敏样例，供 TypeScript、Rust、Kotlin 和 Swift 回放。保留旧客户端的协议版本与路径，通过能力协商启用新功能。
+
+跨端体验与基础设施同等优先。每批用同一场景同时验收两条线。Hono 提供四端联调环境，Axum 从独立数据快照开始。新客户端可先用旧服务验证，正式移交需通过对应的服务端和客户端检查。
+
+| 批次与验收场景 | 四端体验 | 基础设施 |
+| --- | --- | --- |
+| 第一批 · 出行清单 | 在真实助手对话里直接勾选、保存、断网重开，四端回放同一份示例 | Axum 对照身份、同步页和消息回执，核查本机编辑产生的实例应用写入为零 |
+| 第二批 · 家庭协作 | 两名用户在四端接续选中的条目，核对冲突和撤权，原私人清单留在手机 | 验证 SSE 和断线补拉，整批移交协作空间、写入回执和通知。关闭 Pi 后仍能协作 |
+| 第三批 · 个人查价与社群查票 | 手机离线后授权电脑继续查价。公共助手在社群设备查票。独立验证手机可选 Linux 环境 | 验证设备授权、任务租约、模型多渠道、分账和费用待核对。核对旧计划恢复、一次提醒和迟到结果 |
+| 第四批 · 对话交付应用与换版 | 旅行记账本在原对话里试用、保存和改版。社群插件验证跨角色审批。旧安装带数据升级 | 完成业务和认证移交，按兼容条件退役旧依赖。验收停机恢复、备份回退、资源预算和独立部署 |
+
+### 首批并行工作
+
+1. **手机原生清单。** 在主对话问「去京都五天要带什么」。当前已加载的个人清单会令原生对话回退。先用同一份清单内容与有限操作在四端呈现，分别跟踪消息版本、本机记录版本和页面更新序号。勾选、自填、重试保存、删除来源对话、断网重开后，只有一份保存记录。沿用已有登录、草稿和本机存储写入方。[当前入口](../apps/web/Chat.tsx) · [帧样例](../tests/native-chat-frames.json) · [本机存储](../packages/light-apps/store.ts)
+2. **服务端只读对照。** 由现有认证入口核验一次身份。对冻结快照上的同一账号比较 Hono 与 Axum 的 `GET /api/sync`，覆盖普通和压缩分页、撤权与更新共存、合法序号间隔、错误游标和过期游标。再核对发送者本人在当前成员区间查询消息回执。旧服务装配会重排执行中的任务，即使关闭后台工作也只能在隔离副本上启动。[同步](../packages/auth/sync.ts) · [任务恢复](../packages/messaging/runs.ts)
+
+### 后续批次的移交条件
+
+**在共享空间汇合。** 用户选择清单条目，创建协作空间。另一账号按只读或编辑权限参与，同一账号在四端接续。核对重复操作、并发修改、断线补拉、移除成员及旧请求重放。保留现有整份状态写入的兼容入口，新业务按明确的操作与字段授权。[协作实现](../packages/light-apps/spaces.ts)
+
+**从调度到计量。** 设备接续前，先在旧路径验证原工具回执、模型预留和投递可以独立恢复。随后将计划、设备领取、模型准入与结算逐项交给新服务，沿用同一执行和付款主体。个人设备与社群设备分别验证，手机 Linux 的发布资格单独记录。
+
+**跨角色验证。** 用合成数据演练会员提交预约申请、获授权的教练确认。教练是业务关系。来自按钮、客户端助手工具和隔离内容的同一操作调用同一业务接口，提交时复核操作者、成员关系、内容版本、预期记录版本和确认范围。仅教练能批准，重复确认只生效一次。停用插件后拒绝旧页面和助手的新请求。四端核对同一份已发布内容、原有记录和角色可见范围。[应用与插件](PRODUCT.md#应用与插件)
+
+**默认部署切换。** 分批验证消息与群成员可见区间、附件引用与配额、私人记忆撤回、会员与社群配置。用空白模板和社群模板分别演练新装、带数据升级、恢复和旧客户端重连。记录最低兼容版本、实际资源收益和回退条件，完成[独立认证](#登录与会话)及[通知迁移](#实时通知)后再将 Axum 设为默认入口。
+
+## 实时通知
+
+目标是单实例内置 SSE，移除 Centrifugo 部署依赖。业务变更、账号同步记录和待发通知同事务提交。SSE 仅提示最新序号，客户端按已有游标补拉，再按当前权限读取内容。通知合并、乱序或丢失后，重新连接和回前台都要主动对账。登录撤销时按会话关闭连接，独立的 APNs 和 FCM 唤醒继续检查资格。
+
+1. 先发布能协商 SSE 的客户端。同源 Web 使用 Cookie，安装版和跨源请求沿用 Bearer 和账号校验。流连接单独设置心跳和超时，在域名与可信 IP 入口验证代理转发、慢连接和重连。手机沿用登录会话所属的补拉与游标提交路径，验证旧宿主兼容性。游标只记录变更处理进度，断网重开时另查消息正文和草稿是否可用。[客户端同步](../packages/client-runtime/index.ts)
+2. 迁移期由一个分发器消费待发记录，按客户端能力投递。交接时停旧消费者，核对积压及迟到回执。旧安装版在前台失连后会轮询，后台仍依赖变更提示。旧版实时兼容期内保留对应通道。[客户端同步](../packages/client-runtime/index.ts) · [通知队列](../packages/auth/outbox.ts)
+3. 覆盖最低支持版本后，复验双账号四连接、单设备退出、退群重入、断流重启、投票与无通知补拉。通过后移除旧 SDK、服务、实时专用反代路径、密钥与安装依赖，验证旧备份可恢复。旧版投票实验可用作同场景参照。[验证记录](m4-m6-plan.md#首轮集成结果)
+
+## 认证与模型接入
+
+以下为迁移条件与选型依据。代码核查基线为 `a0edf4a`。认证探针和容器记录来自不同环境，各自用于评估对应组件。
+
+### 登录与会话
+
+迁移期保留现有 Better Auth，通过受信的内部接口传递最小身份和续签响应。登录、邀请领取及会员登记继续由原事务处理。切换到成熟的 Rust 认证组件前，用存量样本验证密码登录、Cookie 续签、Bearer 优先级、同账号单设备退出、切换实例与升级回退。账号及会话只由一方更新。移交后移除 Better Auth，在隔离测试实例停掉服务端的 Node 进程，复验新旧登录、真人消息、协作清单、权限撤销和同步。再启动 Pi Worker，核对等待中的任务和调用回执。[认证入口](../packages/auth/index.ts) · [邀请事务](../packages/auth/invitations.ts)
+
+- 官方 Better Auth 是 TypeScript 框架。仓库锁定 1.7.32。社区 Axum 实现 1.0.0-alpha.5 的兼容目标是 1.7.6，接口和表结构仍在演进。[官方文档](https://better-auth.com/docs/llms.txt) · [社区实现](https://github.com/better-auth-rs/better-auth-rs/blob/bc6e98a3cd835d60f29516593189b609c1e5b80d/README.md#L3)
+- Windows、Node 24.18、内存 SQLite，七轮独立进程取两次垃圾回收后的 RSS 中位数。加载 Pi、Zod 和 SQLite 为 83.40 MiB，再导入现有三个认证入口为 117.79 MiB，初始化空账号库后为 127.01 MiB，最后一步含 TypeScript 加载和迁移。生产决策需对照完整部署的空闲内存、登录与验权延迟、执行进程重启期间的可用性。
+
+### 实例模型
+
+| 部署需求 | 接入范围 | 依据 |
+| --- | --- | --- |
+| 单一供应商、会员等级、个人与社群预算 | 默认由实例直连。平台管理授权、预留和结算，Pi AI 适配模型协议 | 现有账本已核对每日和每月上限。[账号策略](../packages/model-gateway/accounts.ts) · [计量](../packages/model-gateway/meter.ts) |
+| 少量固定供应商 | 直连提供分渠道密钥、启停、模型选择和定价。每次请求锁定渠道、上游模型、协议和价格版本，同名不同价使用不同标识 | 当前目录允许不同地址和协议，密钥由全目录共用。[模型目录](../packages/model-gateway/catalog.ts) |
+| 存量网关、独立渠道池或加权余额 | 唯一可选集成为 New API。沿用账号映射、渠道管理、目录刷新、网关余额检查与未决回执。区分外置网关与随实例安装的网关 | 既有用户的余额和授权依赖网关。历史容器空闲总内存由 118 增至 226 MiB，每组约 31 秒、6 次采样。[部署记录](m4-m6-plan.md) · [网关验证](../packages/new-api/README.md) |
+| 本机订阅聚合与动态路由 | 暂缓 Magpie 专用集成 | Magpie 可聚合来源和转换协议。其按密钥预算使用估算，仍需平台处理主体、预留和核对。尚缺同负载实测。[接入说明](https://github.com/yetone/magpie/blob/f476877781073cfed00ac5a7fed80ff3bd7a706c/docs/integrating.md) · [预算实现](https://github.com/yetone/magpie/blob/f476877781073cfed00ac5a7fed80ff3bd7a706c/internal/budget/budget.go) |
+
+**切换渠道。** 先用两家供应商的同名模拟模型核对实际目的地、凭据、价格和用量。已启用 New API 的实例沿用原模式，网关故障时暂停该路径的新调用。迁移前核对在途执行、未决授额、历史账本和上游余额，按新渠道重新配置凭据。旧网关余额由原网关结算。[现有约定](adr/0012-model-access.md)
+
+**费用待核对。** 先在现有执行路径验证 [P9](PRODUCT.md#p9-验收时还要试什么) 的故障场景，随后对 Rust 与 Pi 组合重放同一批样例。当前无上限直连在中断后可能重发，定时任务失败后可能换编号重试，轻应用模型请求使用临时执行编号。用稳定的调用标识关联每次尝试，重放同一回执后核对请求、预留、结算和正式投递次数。保留轻应用正文的本机存储边界。[计量检查](../packages/model-gateway/meter.ts) · [计划重试](../packages/personal/scheduler.ts) · [轻应用请求](../packages/agent/widget-model.ts)
+
+## 技术验证与切换
+
+- **原生工具链。** 固定 OpenUI `bc6ce32`。Swift 包要求 Swift 6.4 与 Xcode 27+，`openui-compose` 1.3.1 发布包引入 Kotlin 2.4.21 和 Compose 1.12.1。分别构建上游样例与现有安装目标，验证旧内容、无障碍、流式结束和未知组件回退。Rust 客户端核心与 UniFFI 先用同一组帧离线回放，比对取消、缺帧、重试和跨语言开销。[Swift](https://github.com/thesysdev/openui/blob/bc6ce32001122192aefd327786685fc941cc9ad5/packages/swift-lang/README.md) · [Android 依赖](https://repo.maven.apache.org/maven2/com/openui/openui-compose/1.3.1/openui-compose-1.3.1.pom)
+- **执行隔离。** Pi Roam `58ac65d` 要求 Node 26.15.1 以上，项目基线为 24.18。用独立进程和公开插件验证身份、授权与恢复。让一条真实 Pi 执行经历手机关闭、桌面确认、执行进程崩溃、显式取消和旧领取者回传。检查已完成的工具回执和最终消息。[包配置](https://github.com/earendil-works/pi/blob/58ac65df2476a35430267a9d0c77fb9f9cb9a5a4/apps/roam/package.json#L130) · [执行恢复](https://github.com/earendil-works/pi/blob/58ac65df2476a35430267a9d0c77fb9f9cb9a5a4/apps/roam/plugins/harness/runtime.ts#L298-L302)
+- **写入移交。** 按业务列出关联表、触发器、调度器和消费者。特别核对消息写入连接上的临时推送触发器。先排空旧任务，协调备份业务库、Pi 库、文件、密钥和已启用的网关卷。在副本演练升级和恢复。仅当旧版能读回新写入并接续未完成任务时直接回切，否则停写后前滚修复或按演练恢复点对账。[手机推送](../packages/auth/mobile-push.ts) · [部署与恢复](self-hosting.md#更新和恢复)
+- **集成验收。** 按同一数据、权限策略、模型模拟延迟与 4 核 4 GiB 限额，分别改变通知方式和控制面实现。先过旧端兼容、重复提交、撤权、费用和故障回归，再比较整机内存、CPU、P95/P99 与恢复时间。Hono 使用 CLI 复验，Axum 回放同一批契约，长连接另做进程级验证。分别记录 Web、Electron、Android 和 iOS 的构建、模拟环境与实机结果。[群聊回归](group-chat.md) · [移动端计划](native-mobile-plan.md)
+
+## 现有实现复验
+
+2026-12-31 在 Windows 的共享工作区复验，HEAD 为 `329149b`，当时另有进行中的轻应用改动。下列结果覆盖现有 Hono 和 TypeScript 路径。Axum、真实 SSE 连接、上游原生样例构建与实机升级仍待验证。
+
+- Hono CLI 分别运行 `pnpm exec hono batch tests/<流程>.jsonl apps/server/index.ts --compact`，`mobile-native` 33 步、`membership` 31 步、`light-spaces` 51 步、`polls` 37 步，合计 152 步全部通过。[双端登录与补拉](../tests/mobile-native.jsonl) · [会员](../tests/membership.jsonl) · [协作](../tests/light-spaces.jsonl) · [投票](../tests/polls.jsonl)
+- `pnpm exec vitest run packages/auth packages/client-runtime/sync.test.ts packages/new-api packages/model-gateway packages/agent/agent.test.ts` 通过 11 个文件的 136 项测试，覆盖会话、旧通知适配、模型权限、网关操作和执行恢复。
+
+定稿时另用 `80929dc844bb676d828bd4290ee507d09c7ef31c` 的独立源码快照及本机依赖复验。Hono CLI 运行 `mobile-native`、`device-smoke`、`light-spaces` 和 `widget-flow`，分别通过 33、20、51、13 步。下列 Vitest 范围通过 36 个文件的 373 项测试，覆盖现有群聊、设备、轻应用、计量与客户端路径。新架构的完成条件见 [P9](PRODUCT.md#p9-验收时还要试什么)。
+
+~~~sh
+pnpm exec vitest run packages/messaging/tests packages/device-client/host.test.ts packages/devices/tests packages/device-runtime/core.test.ts packages/light-apps packages/agent/widget-model.test.ts packages/model-gateway packages/client-runtime/sync.test.ts apps/web/PersonalMode.test.tsx apps/web/Chat.test.tsx modules/community/tests/assistants.test.ts --maxWorkers=3
+~~~
