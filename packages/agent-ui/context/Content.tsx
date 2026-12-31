@@ -1,14 +1,13 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
 import { Field } from '@ui-sdk/react/field'
-import { Radio, RadioGroup } from '@ui-sdk/react/radio'
 import type { ContextItem, ContextUsage, ModelRound, RunInsights } from '../../contracts/agent'
 import { Button, Input } from '../../ui/controls'
 import { ChevronDown, Search } from '../../ui/icons'
 import { t } from '../../ui/i18n'
-import { count, duration, estimate, visibleBody } from '../format'
+import { count, duration, visibleBody } from '../format'
 import { toolLabel } from '../tools'
-import { Composition, NoRounds, type RoundSelection, useVisibleChoice } from './Requests'
+import { Composition, Growth, NoRounds, roundStatus, type RoundSelection } from './Requests'
 
 type Entry = {
   id: string
@@ -169,40 +168,43 @@ type ContentProps = RoundSelection & {
 export function Content({ run, pinned, pin, loadedThrough, previous, pending }: ContentProps) {
   const rounds = run.rounds ?? []
   const current = rounds.find(round => round.index === pinned) ?? rounds.at(-1)
-  const choices = useVisibleChoice(current?.index, rounds.length)
   const baseline = current && current.index > 1 ? rounds.find(round => round.index === current.index - 1)?.context : previous
   const sources = run.sources
+  const reader = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    if (reader.current) reader.current.scrollTop = 0
+  }, [current?.index])
   return <div className="vb-ctx-inspector">
     <div className="vb-ctx-stack vb-ctx-overview">
       <Composition context={current?.context ?? run.context} contextWindow={run.contextWindow} index={current?.index} previous={baseline} />
-      {current && rounds.length > 1 && <RadioGroup ref={choices} className="vb-ctx-filters vb-ctx-rounds"
-        aria-label={t('选择请求轮次', 'Select request')} value={String(current.index)} onValueChange={value => value && pin(Number(value))}>
-        {rounds.map(round => {
-          const label = t('第 ' + count(round.index) + ' 轮', 'Request ' + count(round.index))
-          return <Radio key={round.index} value={String(round.index)} aria-label={label}
-            onClick={() => { if (current.index === round.index) pin(round.index) }}>
-            {label}<small aria-hidden="true">≈ {count(estimate(round.context))}</small>
-          </Radio>
-        })}
-      </RadioGroup>}
+      {current && rounds.length > 1 && <Growth view="content" rounds={rounds} current={current} pin={pin} />}
       {pinned != null && run.status === 'running' && <Button variant="ghost" onClick={() => pin()}>{t('跟随最新一轮', 'Follow latest request')}</Button>}
-      <div className="vb-ctx-facts">
-        <strong>{run.model || t('未知模型', 'Unknown model')}</strong>
-        {current && <span>{t('本轮实际用量', 'Provider usage for this request')}</span>}
-        {current && <span>{current.inputTokens == null && current.outputTokens == null ? t('未提供', 'Unavailable')
-          : t('输入 ', 'In ') + count(current.inputTokens) + ' · ' + t('输出 ', 'Out ') + count(current.outputTokens)}</span>}
-        <span>{duration(current ? current.durationMs : run.durationMs)}</span>
-      </div>
       {sources && <div className="vb-ctx-facts">
         <span>{t('带入历史 ', 'History included ') + count(sources.historyMessages)}</span>
         <span>{t('排除历史 ', 'Excluded ') + count(sources.historyExcluded)}</span>
         <span>{t('可用工具 ', 'Available tools ') + count(sources.toolCount)}</span>
       </div>}
+    </div>
+    <section ref={reader} className="vb-ctx-stack vb-ctx-reader" aria-label={t('本轮详情', 'Request details')}>
+      <header className="vb-ctx-facts">
+        {current && <h3 aria-live="polite">
+          {t('第 ' + count(current.index) + ' 轮', 'Request ' + count(current.index))}
+          {rounds.length > 1 && t(' · 共 ' + count(rounds.length) + ' 轮', ' of ' + count(rounds.length))}
+        </h3>}
+        <strong>{run.model || t('未知模型', 'Unknown model')}</strong>
+        {current && <span>{roundStatus(current.status)}</span>}
+        <span>{duration(current ? current.durationMs : run.durationMs)}</span>
+      </header>
+      {current && <div className="vb-ctx-facts">
+        <span>{t('本轮实际用量', 'Provider usage for this request')}</span>
+        <span>{current.inputTokens == null && current.outputTokens == null ? t('未提供', 'Unavailable')
+          : t('输入 ', 'In ') + count(current.inputTokens) + ' · ' + t('输出 ', 'Out ') + count(current.outputTokens)}</span>
+      </div>}
       {run.status === 'failed' && <p role="status" className="vb-error">{t('调用失败', 'Run failed')}</p>}
       {run.status === 'stopped' && <p role="status" className="vb-muted">{t('调用已停止', 'Run stopped')}</p>}
-    </div>
-    {pending ? <p role="status">{t('正在读取调用记录…', 'Loading run…')}</p>
-      : current ? <Browser current={current} loading={loadedThrough != null && current.index > loadedThrough} />
-      : <NoRounds status={run.status} />}
+      {pending ? <p role="status">{t('正在读取调用记录…', 'Loading run…')}</p>
+        : current ? <Browser current={current} loading={loadedThrough != null && current.index > loadedThrough} />
+        : <NoRounds status={run.status} />}
+    </section>
   </div>
 }
