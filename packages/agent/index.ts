@@ -14,6 +14,7 @@ import { deviceJournal } from './device-journal.ts'
 import { createInsights, type Insight } from './insights.ts'
 import { createRunContent } from './run-content.ts'
 import { createModel, modelFailure } from './model.ts'
+import { recoverModel } from './model-recovery.ts'
 import { createTools, RunDoc } from './tools.ts'
 import { mountWidgetModel } from './widget-model.ts'
 
@@ -94,9 +95,14 @@ export function createAgent(services: Services, app?: import('../contracts/serve
       throw new UserError('仅本人的私人对话可使用设备执行。', 403)
     }
     if (run.execution && !services.devices) throw new UserError('设备执行服务不可用，请选择服务端。', 503)
+    const released = recoverModel(services.db, run)
     const mock = () => ({ text: '【开发模式 · 回显】' + run.source.text.slice(0, 500), tokensPerSecond: 60 })
-    const provider = createModel(mock, insight, check, error => stop.abort(error),
-      () => journal?.begin('round:' + journal.turns.length))
+    const provider = createModel(mock, insight, check, error => stop.abort(error), id => {
+      if (!journal) return
+      const step = 'round:' + journal.turns.length
+      services.db.prepare('UPDATE agent_model_calls SET deviceStep=? WHERE id=? AND runId=?').run(step, id, run.id)
+      journal.begin(step)
+    })
     const { model, models } = provider
     usage.model = model.provider + '/' + model.id
     const prompt = preparePrompt(services, run, model, insight.readAttachment)
@@ -173,11 +179,13 @@ export function createAgent(services: Services, app?: import('../contracts/serve
       })
       try {
         check()
-        const submission = await root.submit({ type: 'input', content: input, requestId: run.id }, background)
+        const submission = saved?.status === 'unanswered' && released
+          ? await root.submit({ type: 'continue', requestId: run.id + ':resume:' + released }, background)
+          : await root.submit({ type: 'input', content: input, requestId: run.id }, background)
         const result = await submission.wait(withAbortSignal(cancelled, background))
         await watch?.stop()
         check()
-        if (result.type !== 'input' || result.status !== 'done') {
+        if (result.status !== 'done') {
           if (result.reason === 'aborted') throw new DOMException('已停止回复', 'AbortError')
           throw modelFailure(result.reason ?? 'model_error', result.detail)
         }
@@ -222,7 +230,9 @@ export function createAgent(services: Services, app?: import('../contracts/serve
       clearInterval(recheck)
       try {
         if (harness && !shutdown.signal.aborted) {
+          const selected = usage.model
           await measure(harness, usage).catch(() => console.warn('未能读取模型用量'))
+          if (model.id.startsWith('direct:')) usage.model = selected
         }
         if ((harness || journal) && !shutdown.signal.aborted) insight.reconcile(usage)
       } finally {

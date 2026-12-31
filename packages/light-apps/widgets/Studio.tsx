@@ -56,7 +56,8 @@ async function build(session: DevelopmentSession, model: WidgetDeveloper['develo
   const signal = session.start(goal, 'generate')
   try {
     let stage: 'generate' | 'repair' = 'generate'
-    const result = await developWidget(model, goal, html, runWidget, signal, phase => {
+    const generate: WidgetDeveloper['develop'] = (prompt, signal, progress) => model(prompt, signal, progress, session.topic.id)
+    const result = await developWidget(generate, goal, html, runWidget, signal, phase => {
       if (signal.aborted) return
       if (phase !== 'check') stage = phase
       session.progress(phase)
