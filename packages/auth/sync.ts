@@ -51,6 +51,17 @@ export function mountRealtime(app: App, { db }: Base) {
     return c.json(c.get('user'))
   })
 
+  app.get('/api/realtime/events', c => {
+    const user = c.get('user').id
+    const expected = c.req.header('X-Expected-User')
+    if (expected && expected !== user) throw new UserError('当前账号已变更，请重新登录', 401)
+    c.header('Content-Type', 'text/event-stream; charset=utf-8')
+    c.header('Cache-Control', 'no-store, no-transform')
+    c.header('X-Accel-Buffering', 'no')
+    if (c.req.method === 'HEAD') return c.body(null)
+    return c.body(c.get('realtimeEvents')(user, c.get('authSession').id, c.req.raw.signal))
+  })
+
   app.get('/api/realtime/token', async c => {
     c.header('Cache-Control', 'no-store')
     if (!signingKey) throw new UserError('实时通知尚未配置', 503)

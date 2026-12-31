@@ -3,6 +3,7 @@ import type { Api, SyncPage, User } from '../contracts/index.ts'
 import type { NativeSyncPlugin } from '../contracts/native-sync.ts'
 import { t } from '../ui/i18n.ts'
 import { localizeError } from '../ui/errors.ts'
+import { followEvents } from './events.ts'
 
 export type ServerInfo = {
   id: string
@@ -13,6 +14,7 @@ export type ServerInfo = {
   realtime: string | null
   model: string | null
   capabilities?: {
+    realtimeSse?: boolean
     neuTts?: boolean; localOnly?: boolean; membership?: boolean; listShares?: boolean; messageReceipt?: boolean
     mobilePush?: ('android' | 'ios')[]
     lightSpaces?: boolean; widgetModel?: boolean; widgetPlugins?: boolean; lightWatches?: boolean
@@ -94,7 +96,7 @@ export function createClient(server: string, token?: string, onExpire?: () => vo
       throw new HttpError(localizeError('暂时无法连接服务，请检查网络后重试'), 0)
     }
     if (!response.ok) {
-      if (response.status === 401) onExpire?.()
+      if (response.status === 401 && !init.signal?.aborted) onExpire?.()
       const body = await response.json().catch(() => null)
       const message = body?.error?.message || body?.error || body?.message
       const description = typeof message === 'string' ? message : '操作未完成，请重试'
@@ -133,11 +135,6 @@ export function follow(
   let failures = 0
   let pending: ReturnType<typeof setTimeout> | undefined
   let check: ReturnType<typeof setTimeout> | undefined
-  const centrifuge = new Centrifuge(realtimeUrl(session.server, info), {
-    getToken: async () => (await api<{ token: string }>('/api/realtime/token', requestOptions())).token,
-    minReconnectDelay: 600,
-    maxReconnectDelay: 8000,
-  })
   function requestOptions() {
     return { signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(30000)]) }
   }
@@ -167,10 +164,10 @@ export function follow(
     if (!active()) return
     if (seq === undefined) required = true
     else {
-      if (seq <= cursor || (failures && check && !document.hidden)) return
+      if (seq <= cursor) return
       hinted = Math.max(hinted, seq)
     }
-    if (busy || pending || (!required && hinted <= cursor)) return
+    if (busy || pending || (failures && check)) return
     clearTimeout(check)
     check = undefined
     pending = setTimeout(pull, 120)
@@ -179,7 +176,7 @@ export function follow(
     pending = undefined
     if (!active()) return
     required = false
-    hinted = 0
+    const target = hinted
     busy = true
     try {
       if (native && !generation) {
@@ -215,14 +212,19 @@ export function follow(
         throw new Error('Sync checkpoint changed')
       }
       if (!active()) return
+      // A successful but lagging page must not retire the last notification, even in the background.
+      if (cursor < target && hinted >= target) throw new Error('Sync target not reached')
       failures = 0
       onStatus(connected ? 'online' : 'sync')
     } catch (error) {
       if (!active()) return
+      if (error instanceof HttpError && error.status === 401) return stop()
       failures++
       if (error instanceof HttpError && error.status === 409 && cursor > 0) {
         onChange(new Set())
+        hinted = 0
         required = await checkpoint(0).catch(() => false)
+        if (required) failures = 0
       }
       if (!active()) return
       onStatus('offline')
@@ -230,54 +232,83 @@ export function follow(
       busy = false
       if (active()) {
         // A publication received mid-page may already be covered by the response.
-        if (required || (hinted > cursor && !failures)) schedule()
-        else if (!document.hidden) {
+        if (!failures && (required || hinted > cursor)) schedule()
+        else if (failures || !document.hidden) {
           const delay = failures ? Math.min(30000, 4000 * 2 ** (failures - 1)) : connected ? 30000 : 4000
-          check = setTimeout(schedule, delay)
+          check = setTimeout(() => {
+            check = undefined
+            schedule()
+          }, delay)
         }
       }
     }
   }
-  centrifuge.on('connected', () => {
+  function subscribed(seq = 0) {
     connected = true
+    hinted = seq
     schedule()
-  })
+  }
   function disconnected() {
     connected = false
     if (!document.hidden) schedule()
   }
-  centrifuge.on('disconnected', disconnected)
-  centrifuge.on('connecting', disconnected)
-  centrifuge.on('subscribed', () => schedule())
-  centrifuge.on('publication', ({ data }) => {
-    schedule(Number.isSafeInteger(data?.seq) && data.seq > 0 ? data.seq : undefined)
-  })
+  function realtime() {
+    if (info.capabilities?.realtimeSse === true) {
+      const { request } = createClient(session.server, session.token, () => {
+        if (!native) return schedule() // Revalidate through the owner's API and its session expiry callback.
+        stop()
+        native.expire()
+      }, session.user.id)
+      return followEvents(signal => request('/api/realtime/events', {
+        signal, cache: 'no-store', headers: { Accept: 'text/event-stream' },
+      }), subscribed, schedule, disconnected)
+    }
+    const centrifuge = new Centrifuge(realtimeUrl(session.server, info), {
+      getToken: async () => (await api<{ token: string }>('/api/realtime/token', requestOptions())).token,
+      minReconnectDelay: 600,
+      maxReconnectDelay: 8000,
+    })
+    centrifuge.on('connected', () => subscribed())
+    centrifuge.on('disconnected', disconnected)
+    centrifuge.on('connecting', disconnected)
+    centrifuge.on('subscribed', () => schedule())
+    centrifuge.on('publication', ({ data }) => {
+      schedule(Number.isSafeInteger(data?.seq) && data.seq > 0 ? data.seq : undefined)
+    })
+    return centrifuge
+  }
+  const transport = realtime()
   const resume = (event?: Event) => {
     if (event?.type === 'offline') offline = true
     if (event?.type === 'online') offline = false
-    clearTimeout(check)
-    check = undefined
+    const hidden = document.hidden && backgroundNotifications && event?.type === 'visibilitychange'
+    if (!hidden || !failures) {
+      clearTimeout(check)
+      check = undefined
+    }
     if (!active()) {
       clearTimeout(pending)
       pending = undefined
-      centrifuge.disconnect()
+      connected = false
+      transport.disconnect()
       if (offline) onStatus('offline')
-    } else if (!document.hidden) {
-      centrifuge.connect()
-      schedule()
+    } else if (!hidden) {
+      transport.connect()
+      if (!document.hidden || event?.type === 'online') schedule()
     }
   }
-  resume()
-  window.addEventListener('offline', resume)
-  window.addEventListener('online', resume)
-  document.addEventListener('visibilitychange', resume)
-  return () => {
+  function stop() {
     lifetime.abort()
     window.removeEventListener('offline', resume)
     window.removeEventListener('online', resume)
     document.removeEventListener('visibilitychange', resume)
     clearTimeout(pending)
     clearTimeout(check)
-    centrifuge.disconnect()
+    transport.disconnect()
   }
+  resume()
+  window.addEventListener('offline', resume)
+  window.addEventListener('online', resume)
+  document.addEventListener('visibilitychange', resume)
+  return stop
 }

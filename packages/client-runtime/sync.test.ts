@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Api, Change, SyncPage } from '../contracts/index.ts'
 import type { NativeSyncPlugin } from '../contracts/native-sync.ts'
-import { follow, HttpError } from './index.ts'
+import { createClient, follow, HttpError } from './index.ts'
 
 const socket = new EventEmitter()
 vi.mock('centrifuge', () => ({
@@ -19,6 +19,7 @@ const session = {
   user: { id: 'alice', role: 'user' as const, name: 'Alice', email: '' },
 }
 const info = { id: 'server', name: 'local', version: 1, community: true, development: false, realtime: null, model: null }
+const streaming = { ...info, capabilities: { realtimeSse: true } }
 const storageKey = 'vb.sync:https://example.test:server:alice'
 const sync = vi.fn(async (_path: string, _init?: RequestInit): Promise<SyncPage> => ({ changes: [], cursor: 0, more: false }))
 const change = vi.fn()
@@ -34,21 +35,33 @@ function pendingPage() {
   return { promise, resolve }
 }
 
+function stream() {
+  let source!: ReadableStreamDefaultController<Uint8Array>
+  const cancel = vi.fn()
+  const body = new ReadableStream<Uint8Array>({ start(controller) { source = controller }, cancel })
+  return {
+    response: new Response(body, { headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } }),
+    send: (text: string) => source.enqueue(new TextEncoder().encode(text)),
+    close: () => source.close(),
+    cancel,
+  }
+}
+
 function start(native = false) {
   stop = follow(sync as Api, session, info, change, status, native)
   socket.emit('connected')
   socket.emit('subscribed')
 }
 
-function nativeSync(cursor: number) {
+function nativeSync(cursor: number, sse = false) {
   const host = {
     openSync: vi.fn<NativeSyncPlugin['openSync']>().mockResolvedValue({ cursor, generation: 'current' }),
     syncPage: vi.fn<NativeSyncPlugin['syncPage']>(),
     commitSync: vi.fn<NativeSyncPlugin['commitSync']>().mockResolvedValue({ committed: true }),
   }
   const expire = vi.fn()
-  stop = follow(sync as Api, session, info, change, status, true, { host, expire })
-  socket.emit('connected')
+  stop = follow(sync as Api, { ...session, token: 'installed' }, sse ? streaming : info, change, status, true, { host, expire })
+  if (!sse) socket.emit('connected')
   return { host, expire }
 }
 function visible(value: boolean) {
@@ -62,6 +75,7 @@ afterEach(() => {
   socket.removeAllListeners()
   localStorage.clear()
   vi.useRealTimers()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
   vi.resetAllMocks()
 })
@@ -212,4 +226,188 @@ test('outage retries back off despite publication bursts, then a successful pull
   publish(3)
   await tick()
   expect(sync.mock.calls.at(-1)?.[0]).toBe('/api/sync?after=2&compact=1')
+})
+
+test('SSE uses Web credentials, parses complete chunked frames and merges reordered hints', async () => {
+  const feed = stream()
+  const request = vi.fn<typeof fetch>().mockResolvedValue(feed.response)
+  vi.stubGlobal('fetch', request)
+  stop = follow(sync as Api, session, streaming, change, status)
+  feed.send('data: {"seq":0}\r\n\r')
+  feed.send('\n: 心跳\n\ndata: broken\n\ndata: {"seq":"2"}\n\ndata: {"seq":-1}\n\n')
+  await tick()
+  expect(socket.listenerCount('publication')).toBe(0)
+  expect(request).toHaveBeenCalledOnce()
+  const [url, init] = request.mock.calls[0]
+  expect(url).toBe(session.server + '/api/realtime/events')
+  expect(init).toMatchObject({ credentials: 'same-origin', redirect: 'error', cache: 'no-store' })
+  const headers = new Headers(init?.headers)
+  expect(headers.get('X-Expected-User')).toBe('alice')
+  expect(headers.get('Accept')).toBe('text/event-stream')
+  expect(headers.has('Authorization')).toBe(false)
+  expect(status).toHaveBeenLastCalledWith('online')
+  feed.send('data: {"se')
+  feed.send('q":4}\r\n')
+  await tick()
+  expect(sync).toHaveBeenCalledOnce()
+  const item = { seq: 8, kind: 'lightSpace', key: 'list' }
+  sync.mockResolvedValueOnce(page(item))
+  feed.send('\r\ndata:{"seq":\ndata:8}\n\ndata: {"seq":7}\n\n')
+  await tick()
+  feed.send('data: {"seq":8}\n\n: heartbeat\n\n')
+  await tick(5000)
+  expect(sync).toHaveBeenCalledTimes(2)
+  expect(change).toHaveBeenCalledExactlyOnceWith(new Set(['lightSpace']), new Map([['lightSpace', new Set(['list'])]]))
+  expect(localStorage.getItem(storageKey)).toBe('8')
+  stop()
+  expect(init?.signal?.aborted).toBe(true)
+  expect(feed.cancel).toHaveBeenCalledOnce()
+})
+
+test('SSE failures back off independently of fallback polling and reconcile after EOF and heartbeat timeout', async () => {
+  const first = stream()
+  const second = stream()
+  const request = vi.fn<typeof fetch>().mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(new Response(null))
+    .mockResolvedValueOnce(new Response('<html>proxy</html>'))
+    .mockResolvedValueOnce(first.response).mockResolvedValueOnce(second.response)
+  vi.stubGlobal('fetch', request)
+  stop = follow(sync as Api, session, streaming, change, status)
+  await tick(999)
+  expect(request).toHaveBeenCalledOnce()
+  await tick(2000)
+  expect(request).toHaveBeenCalledTimes(2)
+  await tick(4000)
+  expect(request).toHaveBeenCalledTimes(3)
+  expect(sync).toHaveBeenCalledTimes(2)
+  expect(status).toHaveBeenLastCalledWith('sync')
+  first.send('data: {"seq":0}\n\n: heartbeat\n\n')
+  await tick(121)
+  expect(status).toHaveBeenLastCalledWith('online')
+  expect(sync).toHaveBeenCalledTimes(3)
+  first.close()
+  await tick(999)
+  expect(request).toHaveBeenCalledTimes(4)
+  expect(status).toHaveBeenLastCalledWith('sync')
+  second.send('data: {"seq":0}\n\n')
+  await tick(121)
+  expect(sync).toHaveBeenCalledTimes(5)
+  expect(status).toHaveBeenLastCalledWith('online')
+  await tick(30_000)
+  second.send(': heartbeat\n\n')
+  await tick(44_999)
+  expect(second.cancel).not.toHaveBeenCalled()
+  await tick(121)
+  expect(second.cancel).toHaveBeenCalledOnce()
+  expect(status).toHaveBeenLastCalledWith('sync')
+  stop()
+  await tick(60_000)
+  expect(request).toHaveBeenCalledTimes(5)
+})
+
+test('a lagging last page keeps the hinted target and retries from the consumed cursor without another event', async () => {
+  const feed = stream()
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(feed.response))
+  localStorage.setItem(storageKey, '4')
+  sync.mockResolvedValueOnce(page({ seq: 6, kind: 'removed', key: 'past' }))
+    .mockResolvedValueOnce(page({ seq: 9, kind: 'lightSpace', key: 'current' }))
+  stop = follow(sync as Api, session, streaming, change, status, true)
+  feed.send('data: {"seq":9}\n\n')
+  await tick()
+  expect(localStorage.getItem(storageKey)).toBe('6')
+  visible(false)
+  await tick(4120)
+  expect(sync.mock.calls.map(([path]) => path)).toEqual(['/api/sync?after=4&compact=1', '/api/sync?after=6&compact=1'])
+  expect(localStorage.getItem(storageKey)).toBe('9')
+  expect(status).toHaveBeenLastCalledWith('online')
+})
+
+test('a host without streaming support uses foreground polling and skips the legacy socket', async () => {
+  vi.stubGlobal('ReadableStream', undefined)
+  const request = vi.fn<typeof fetch>()
+  vi.stubGlobal('fetch', request)
+  stop = follow(sync as Api, session, streaming, change, status)
+  await tick(4300)
+  expect(sync).toHaveBeenCalledTimes(2)
+  expect(status).toHaveBeenLastCalledWith('sync')
+  expect(request).not.toHaveBeenCalled()
+  expect(socket.listenerCount('publication')).toBe(0)
+})
+
+test('hidden Web and offline cancel streams, resume reconciles, a late 401 cannot sign out the next owner', async () => {
+  const first = stream()
+  const second = stream()
+  let finish!: () => void
+  const late = new Promise<Response>(resolve => { finish = () => resolve(Response.json({}, { status: 401 })) })
+  const request = vi.fn<typeof fetch>().mockResolvedValueOnce(first.response).mockResolvedValueOnce(second.response)
+    .mockReturnValueOnce(late)
+  vi.stubGlobal('fetch', request)
+  stop = follow(sync as Api, session, streaming, change, status)
+  first.send('data: {"seq":0}\n\n')
+  await tick()
+  visible(false)
+  await tick(60_000)
+  expect(first.cancel).toHaveBeenCalledOnce()
+  expect(sync).toHaveBeenCalledOnce()
+  visible(true)
+  second.send('data: {"seq":0}\n\n')
+  await tick()
+  expect(sync).toHaveBeenCalledTimes(2)
+  window.dispatchEvent(new Event('offline'))
+  await tick(60_000)
+  expect(second.cancel).toHaveBeenCalledOnce()
+  expect(status).toHaveBeenLastCalledWith('offline')
+  window.dispatchEvent(new Event('online'))
+  expect(request).toHaveBeenCalledTimes(3)
+  stop()
+  finish()
+  await tick(60_000)
+  expect(request).toHaveBeenCalledTimes(3)
+  expect(sync).toHaveBeenCalledTimes(2)
+})
+
+test('native SSE retries interrupted background pages from the committed cursor, then stays idle until revocation', async () => {
+  const feed = stream()
+  const request = vi.fn<typeof fetch>().mockResolvedValueOnce(feed.response).mockResolvedValueOnce(Response.json({}, { status: 401 }))
+  vi.stubGlobal('fetch', request)
+  const { host, expire } = nativeSync(5, true)
+  const first = { ...page({ seq: 6, kind: 'removed', key: 'room' }), more: true }
+  const last = page({ seq: 8, kind: 'lightSpace', key: 'space' })
+  host.syncPage.mockResolvedValueOnce({ status: 200, page: { cursor: 5, changes: [], more: false } })
+    .mockResolvedValueOnce({ status: 200, page: first }).mockResolvedValueOnce({ status: 503 })
+    .mockResolvedValueOnce({ status: 200, page: first }).mockResolvedValueOnce({ status: 200, page: last })
+  feed.send('data: {"seq":5}\n\n')
+  await tick()
+  expect(request.mock.calls[0][0]).toBe(session.server + '/api/realtime/events')
+  const headers = new Headers(request.mock.calls[0][1]?.headers)
+  expect(headers.get('Authorization')).toBe('Bearer installed')
+  expect(headers.get('X-Expected-User')).toBe('alice')
+  visible(false)
+  feed.send('data: {"seq":8}\n\n')
+  await tick()
+  expect(host.commitSync).not.toHaveBeenCalled()
+  expect(change).not.toHaveBeenCalled()
+  await tick(4120)
+  expect(host.openSync).toHaveBeenCalledOnce()
+  expect(host.syncPage.mock.calls.map(([args]) => args.after)).toEqual([5, 5, 6, 5, 6])
+  expect(host.commitSync).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ expected: 5, cursor: 8, generation: 'current' }))
+  expect(change).toHaveBeenCalledExactlyOnceWith(new Set(['removed', 'lightSpace']), expect.any(Map))
+  await tick(31_000)
+  expect(host.syncPage).toHaveBeenCalledTimes(5)
+  feed.close()
+  await tick(60_000)
+  expect(expire).toHaveBeenCalledOnce()
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(sync).not.toHaveBeenCalled()
+})
+
+test('a Web SSE 401 revalidates with the signed-in API and invokes its expiry callback', async () => {
+  const expire = vi.fn()
+  const client = createClient(session.server, session.token, expire, session.user.id)
+  const request = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({}, { status: 401 }))
+  vi.stubGlobal('fetch', request)
+  stop = follow(client.api, session, streaming, change, status)
+  await tick(60_000)
+  expect(expire).toHaveBeenCalledOnce()
+  expect(request.mock.calls.map(([url]) => url)).toEqual([session.server + '/api/realtime/events', session.server + '/api/sync?after=0&compact=1'])
 })
