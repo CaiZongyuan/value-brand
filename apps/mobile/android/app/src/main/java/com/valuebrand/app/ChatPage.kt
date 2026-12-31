@@ -49,13 +49,13 @@ private fun ChatFrame.merged(previous: List<ChatRow>): ChatFrame {
 private fun editorValue(text: String) = TextFieldValue(text, selection = TextRange(text.length))
 
 internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Unit) {
-    var frame by mutableStateOf(initial.merged(emptyList()))
+    var frame by mutableStateOf(initial.copy(ack = 0).merged(emptyList()))
         private set
     var editor by mutableStateOf(editorValue(initial.draft.text))
         private set
     var closing by mutableStateOf(false)
         private set
-    private var serial = initial.ack
+    private var serial = 0L
     private var lastRead = 0L
     private var lastEdit by mutableLongStateOf(0)
     private var submission by mutableLongStateOf(0)
@@ -73,10 +73,15 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
     fun update(next: ChatFrame): Boolean {
         if (next.pageId != frame.pageId || next.revision <= frame.revision) return false
         if (next.base != null && next.base != frame.revision) return true
-        frame = next.merged(frame.rows)
-        serial = maxOf(serial, next.ack)
-        if (editor.composition == null && next.ack >= lastEdit) {
-            committed = next.draft.text
+        // A delayed draft must not re-lock an acknowledged send or undo a later edit.
+        val accepted = when {
+            next.ack < frame.ack -> next.copy(ack = frame.ack, draft = frame.draft)
+            next.ack > serial -> next.copy(ack = serial)
+            else -> next
+        }
+        frame = accepted.merged(frame.rows)
+        if (editor.composition == null && frame.ack >= lastEdit) {
+            committed = frame.draft.text
             if (editor.text != committed) editor = editorValue(committed)
         }
         return false
@@ -119,13 +124,13 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
     fun reply(id: String?) {
         if (closing || sending) return
         if (id == null) emit(action("clearReply"))
-        else if (frame.rows.any { it.id == id }) emit(action("reply").put("id", id))
+        else if (frame.rows.any { it.id == id && it.status != "streaming" }) emit(action("reply").put("id", id))
     }
 
     fun control(id: String, stop: Boolean) {
         if (!canControl) return
         val row = frame.rows.find { it.id == id } ?: return
-        val allowed = if (stop) row.canStop else row.canRegenerate
+        val allowed = if (stop) row.stopAllowed else row.regenerateAllowed
         if (!allowed) return
         lastControl = serial + 1
         emit(action(if (stop) "stop" else "regenerate").put("id", id))

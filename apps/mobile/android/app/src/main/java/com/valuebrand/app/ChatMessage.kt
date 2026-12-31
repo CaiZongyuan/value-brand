@@ -33,6 +33,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.text.NumberFormat
+import java.util.Locale
 
 @Composable
 internal fun ChatMessage(page: ChatPage, row: ChatRow, quote: ChatRow?, reply: (String) -> Unit, locate: () -> Unit) {
@@ -56,8 +58,14 @@ internal fun ChatMessage(page: ChatPage, row: ChatRow, quote: ChatRow?, reply: (
                 }
                 for (file in row.attachments) {
                     TextButton(onClick = { page.close(full = true) }, enabled = !page.closing) {
-                        Text(frame.t("查看附件 · ", "View attachment · ") + file.name,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Column {
+                            Text(file.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            val size = remember(file.size, frame.locale) {
+                                NumberFormat.getIntegerInstance(Locale.forLanguageTag(frame.locale)).format(file.size)
+                            }
+                            Text(frame.t("在完整对话中查看附件 · ", "View attachment in full chat · ") + size +
+                                frame.t(" 字节", " bytes"), style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
                 for (step in row.toolSteps) {
@@ -66,7 +74,8 @@ internal fun ChatMessage(page: ChatPage, row: ChatRow, quote: ChatRow?, reply: (
                         "failed" -> frame.t("失败", "Failed")
                         else -> frame.t("已完成", "Done")
                     }
-                    Text(step.name + " · " + status, color = if (step.status == "failed") colors.error else colors.onSurfaceVariant,
+                    Text(step.name + " · " + status, Modifier.padding(vertical = 4.dp),
+                        color = if (step.status == "failed") colors.error else colors.onSurfaceVariant,
                         fontSize = 14.sp, lineHeight = 20.sp)
                 }
                 if (row.text.isNotEmpty()) {
@@ -105,7 +114,7 @@ private fun MessageActions(page: ChatPage, row: ChatRow, reply: (String) -> Unit
                 color = if (row.status == "failed") colors.error else colors.onSurfaceVariant,
                 fontSize = 13.sp, lineHeight = 18.sp)
         }
-        if (row.canStop) {
+        if (row.stopAllowed) {
             ChatButton(ChatIcon.Stop, frame.t("停止回复 · ", "Stop reply from ") + row.name, page.canControl) {
                 page.control(row.id, stop = true)
             }
@@ -121,7 +130,7 @@ private fun MessageActions(page: ChatPage, row: ChatRow, reply: (String) -> Unit
             }
             ChatButton(ChatIcon.Reply, frame.t("引用回复", "Reply"), !page.sending && !page.closing) { reply(row.id) }
         }
-        if (row.canRegenerate) {
+        if (row.regenerateAllowed) {
             ChatButton(ChatIcon.Refresh, frame.t("重新生成", "Regenerate"), page.canControl) {
                 page.control(row.id, stop = false)
             }

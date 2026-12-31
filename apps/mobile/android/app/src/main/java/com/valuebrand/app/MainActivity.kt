@@ -25,6 +25,7 @@ class MainActivity : BridgeActivity() {
             override fun onPageStarted(webView: WebView) = chat.invalidate()
         })
         registerPlugin(HostPlugin::class.java)
+        registerPlugin(FiolySessionPlugin::class.java)
         registerPlugin(CalendarPlugin::class.java)
         registerPlugin(HealthPlugin::class.java)
         registerPlugin(DocumentsPlugin::class.java)

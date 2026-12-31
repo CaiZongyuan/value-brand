@@ -12,6 +12,11 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 internal class SessionStore(context: Context) {
+    private companion object {
+        // Every plugin gets its own store. Session changes and local writes must share one lock.
+        val sessionLock = Any()
+    }
+
     private val prefs = context.getSharedPreferences("session", Context.MODE_PRIVATE)
     val generation: String? get() = prefs.getString("generation", null)
 
@@ -38,7 +43,11 @@ internal class SessionStore(context: Context) {
                 .putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
                 .putString("generation", UUID.randomUUID().toString())
         }
-        check(edit.commit())
+        synchronized(sessionLock) { check(edit.commit()) }
+    }
+
+    fun <T> withCurrentSession(block: (String) -> T): T = synchronized(sessionLock) {
+        block(checkNotNull(generation))
     }
 
     fun read(): String? {

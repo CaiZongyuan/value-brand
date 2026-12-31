@@ -155,6 +155,35 @@ class ChatPageTest {
         assertEquals("中文", actions.first().getString("text"))
     }
 
+    @Test fun regressingAckKeepsLatestDraftWhileApplyingRemovedRowsAndNewPermissions() {
+        page.edit(TextFieldValue(patch.draft.text, TextRange(2)))
+        page.read(2)
+        page.update(patch.copy(ack = 2))
+        val edited = page.editor
+        val denied = patch.rows.single().copy(canRegenerate = false)
+        page.update(patch.copy(revision = 3, base = 2, ack = 1, rows = listOf(denied), removed = setOf("q"),
+            draft = first.draft.copy(pending = true)))
+        assertEquals(edited, page.editor)
+        assertEquals(2L, page.frame.ack)
+        assertEquals(listOf(denied), page.frame.rows)
+        assertFalse(page.sending)
+        page.reply("q")
+        page.control("a", stop = false)
+        assertEquals(listOf("edit", "read"), actions.map { it.getString("kind") })
+    }
+
+    @Test fun newPageIgnoresOldAckAndCannotControlOwnOrIncompatibleRows() {
+        val own = first.rows.first().copy(canRegenerate = true)
+        val streaming = first.rows.last().copy(canRegenerate = true)
+        val fresh = pages.present(first.copy(pageId = "next", ack = 99, rows = listOf(own, streaming)))
+        fresh.control("q", stop = false)
+        fresh.control("a", stop = false)
+        fresh.reply("a")
+        fresh.control("a", stop = true)
+        assertEquals("stop", actions.single().getString("kind"))
+        assertEquals(1, actions.single().getInt("serial"))
+    }
+
     @Test fun retryDoesNotResubmitTextAndEditsStartANewSend() {
         page.update(patch.copy(ack = 0, draft = first.draft.copy(retry = true)))
         page.send()

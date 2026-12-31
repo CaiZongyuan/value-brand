@@ -30,6 +30,7 @@ class FiolyChatPlugin : Plugin() {
     private var webAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
     private var webFocusable = View.FOCUSABLE_AUTO
     private var webTouchFocus = false
+    private var webHadFocus = false
     internal val visible get() = overlay != null
 
     @PluginMethod
@@ -112,13 +113,17 @@ class FiolyChatPlugin : Plugin() {
         webAccessibility = web.importantForAccessibility
         webFocusable = web.focusable
         webTouchFocus = web.isFocusableInTouchMode
+        webHadFocus = web.hasFocus()
         val view = ComposeView(activity).apply {
             isClickable = true
+            isFocusableInTouchMode = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             isSaveEnabled = false
             setContent { ChatScreen(page, resumed) }
         }
         overlay = view
         web.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        web.clearFocus()
         web.isFocusable = false
         content.addView(view, MATCH_PARENT, MATCH_PARENT)
         view.requestFocus()
@@ -137,6 +142,7 @@ class FiolyChatPlugin : Plugin() {
             importantForAccessibility = webAccessibility
             focusable = webFocusable
             isFocusableInTouchMode = webTouchFocus
+            if (webHadFocus && !activity.isDestroyed) requestFocus()
         }
     }
 }
