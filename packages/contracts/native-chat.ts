@@ -2,6 +2,36 @@ import type { Message } from './index.ts'
 
 export type MobileTab = 'chat' | 'messages' | 'apps' | 'services' | 'me'
 
+export type GardenLight = 'morning' | 'golden' | 'dusk' | 'night'
+export type GardenMode = GardenLight | 'auto' | 'cycle'
+export type GardenFlower = 'cosmos' | 'flax' | 'chamomile' | 'tulips' | 'pink' | 'hydrangea' | 'none'
+
+// Asset names are keys in the signed bundle's fioly-garden.json. No URLs cross this interface.
+export type NativeGarden = {
+  date: string
+  greeting: string
+  phase: GardenLight
+  mode: GardenMode
+  sky: 'clear' | 'clouds' | 'cirrus' | 'stars'
+  views: ('alpine' | 'forest' | 'lake')[]
+  left: GardenFlower
+  right: GardenFlower
+  weather: 'fair' | 'mist' | 'rain' | 'snow'
+  pet?: 'bonbon' | 'dew' | 'iris' | 'coral'
+  petName?: string
+  hint?: string
+  notice?: string
+  resume?: string
+  moving: boolean
+  reduced: boolean
+  prompts: { label: string; text: string }[]
+}
+
+export type GardenAction =
+  | { kind: 'garden'; op: 'continue' | 'style' | 'profile' | 'follow' | 'topics' | 'newTopic' | 'pet' | 'wake' }
+  | { kind: 'garden'; op: 'light'; mode: GardenMode }
+  | { kind: 'garden'; op: 'prompt'; index: number }
+
 // Only the current device's copy is projected. The original Markdown stays in row.text.
 export type NativeChecklist =
   | { state: 'loading' | 'available' }
@@ -50,6 +80,7 @@ export type NativeChatFrame = {
   locale: 'zh-CN' | 'en'
   dark: boolean
   garden: boolean
+  home?: NativeGarden
   connection: string
   target: string
   earlier: boolean
@@ -62,6 +93,7 @@ export type NativeChatFrame = {
 // A close request waits for the owner to dismiss the page after committing the last draft.
 export type NativeChatAction = { pageId: string; serial: number } & (
   | NativeChecklistAction
+  | GardenAction
   | { kind: 'edit' | 'send'; text: string }
   | { kind: 'stop' | 'regenerate' | 'reply'; id: string }
   | { kind: 'read'; seq: number }
@@ -71,7 +103,7 @@ export type NativeChatAction = { pageId: string; serial: number } & (
 )
 
 export interface NativeChatPlugin {
-  capabilities?(): Promise<{ checklist?: number }>
+  capabilities?(): Promise<{ checklist?: number; garden?: number }>
   present(frame: NativeChatFrame): Promise<void>
   update(frame: NativeChatFrame): Promise<{ resync: boolean }>
   dismiss(options: { pageId: string }): Promise<void>

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { iconSetPath, product, webIconPath, webIdentity } from '../../products/config.ts'
 import { projectAssets } from './project-assets.ts'
 import { speechAssets } from './speechAssets.ts'
+import { nativeGardenAssets } from '../mobile/garden-assets.ts'
 
 const { name, wordmark, assistantName, defaultServerUrl, iconSet } = product
 const runtime = process.env.VALUE_BRAND_SPEECH_RUNTIME
@@ -40,7 +41,7 @@ export default defineConfig({
   base: './',
   define: { __VB_PRODUCT__: JSON.stringify({ name, wordmark, assistantName, defaultServerUrl, icon, iconSet }) },
   worker: { plugins: () => [projectAssets()] },
-  plugins: [tailwind(), projectAssets(), runtime ? speechAssets(runtime) : undefined, {
+  plugins: [tailwind(), projectAssets(), process.env.VITE_NATIVE_CHAT === '1' && nativeGardenAssets(), runtime ? speechAssets(runtime) : undefined, {
     name: 'client-product',
     transformIndexHtml: html => ({
       html: html.replace('%PRODUCT_NAME%', name),
