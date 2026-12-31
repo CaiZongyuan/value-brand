@@ -13,12 +13,18 @@ import type {
 } from '../contracts/device'
 
 export type HostStatus = 'connecting' | 'online' | 'running' | 'waiting' | 'offline' | 'other-tab'
-export type Approval = { job: DeviceJob; call: DeviceCall; resolve: (value: DeviceOutcome) => void }
+export type Approval = {
+  job: DeviceJob
+  call: DeviceCall
+  resolve: (value: DeviceOutcome) => void
+  authorizeExternal?: (read: AbortSignal) => Promise<AbortSignal>
+}
 export type HostState = { status: HostStatus; device?: DeviceInfo; job?: DeviceJob; approval?: Approval }
 
 type Options = {
   api: Api
   identity: string
+  isCurrent?: () => boolean
   registration: DeviceRegistration
   runner: DeviceRunner
   change: (state: HostState) => void
@@ -34,7 +40,7 @@ function claim(job: DeviceJob) {
 }
 
 // A host owns at most one lease. The registration and all credentials stay outside the runner.
-export function createDeviceHost({ api, identity, registration, runner, change, failed }: Options) {
+export function createDeviceHost({ api, identity, registration, runner, change, failed, isCurrent = () => true }: Options) {
   let device: DeviceInfo | undefined
   let active: { job: DeviceJob; controller: AbortController } | undefined
   let lifetime: AbortController | undefined
@@ -69,6 +75,7 @@ export function createDeviceHost({ api, identity, registration, runner, change, 
     polling = true
     requested = false
     try {
+      if (!isCurrent()) return
       const timeout = AbortSignal.any([signal, AbortSignal.timeout(12000)])
       if (!device) {
         const info = await api<DeviceInfo>('/api/devices/register', {
@@ -77,6 +84,7 @@ export function createDeviceHost({ api, identity, registration, runner, change, 
         })
         signal.throwIfAborted()
         device = info
+        if (!isCurrent()) return
       }
       const { job } = await api<{ job: DeviceJob | null }>(
         '/api/devices/' + encodeURIComponent(device.id) + '/claim',
@@ -86,6 +94,7 @@ export function createDeviceHost({ api, identity, registration, runner, change, 
         },
       )
       signal.throwIfAborted()
+      if (!isCurrent()) return
       if (!job) change({ device, status: 'online' })
       else if (job.deviceId === device.id) void run(job)
     } catch (error) {
@@ -106,18 +115,23 @@ export function createDeviceHost({ api, identity, registration, runner, change, 
     change({ status: 'running', device, job })
     let finished = false
     let heartbeat: ReturnType<typeof setTimeout>
-    async function ping() {
+    async function renew() {
       if (signal.aborted || finished) return
       try {
-        await api(route(job, 'ping'), {
+        if (!isCurrent()) return controller.abort()
+        const result = await api<{ ok: boolean }>(route(job, 'ping'), {
           ...jsonPost(claim(job)),
           signal: AbortSignal.any([signal, AbortSignal.timeout(6500)]),
         })
-        if (!signal.aborted && !finished) heartbeat = setTimeout(ping, 6000)
+        if (result?.ok !== true || !isCurrent()) controller.abort()
       } catch {
         // Reclaim over the authenticated channel before continuing after a lost lease.
         controller.abort()
       }
+    }
+    async function ping() {
+      await renew()
+      if (!signal.aborted && !finished) heartbeat = setTimeout(ping, 6000)
     }
     heartbeat = setTimeout(ping, 6000)
 
@@ -147,13 +161,23 @@ export function createDeviceHost({ api, identity, registration, runner, change, 
         return runLinux(identity, call, signal)
       }
       return new Promise<DeviceOutcome>((resolve, reject) => {
+        const pending = new AbortController()
         const abort = () => reject(signal.reason)
         signal.addEventListener('abort', abort, { once: true })
         const approval: Approval = {
           job,
           call,
+          async authorizeExternal(read) {
+            // A stop on another device may have invalidated the lease since the last heartbeat.
+            const active = AbortSignal.any([read, signal, pending.signal])
+            active.throwIfAborted()
+            await renew()
+            active.throwIfAborted()
+            return active
+          },
           resolve(value) {
-            if (signal.aborted || document.hidden) return
+            if (signal.aborted || pending.signal.aborted || document.hidden) return
+            pending.abort()
             signal.removeEventListener('abort', abort)
             change({ status: 'running', device, job })
             resolve(value)

@@ -25,12 +25,14 @@ export function registeredDevice(db: DatabaseSync, userId: string, deviceId: str
   return info(row as Registration)
 }
 
-export function requireOnlineDevice(db: DatabaseSync, userId: string, deviceId: string, sessionId?: string) {
+export type DeviceGrant = { deviceId: string; origin: 'local' | 'remote' }
+
+export function requireOnlineDevice(db: DatabaseSync, userId: string, deviceId: string, sessionId?: string): DeviceGrant {
   const device = registeredDevice(db, userId, deviceId)
-  if (device.localOnly && !db.prepare('SELECT 1 FROM device_registrations WHERE id=? AND sessionId=?').get(deviceId, sessionId ?? null)) {
-    throw new UserError('该设备只执行本机发起的任务', 403)
-  }
+  const local = db.prepare('SELECT 1 FROM device_registrations WHERE id=? AND sessionId=?').get(deviceId, sessionId ?? null)
+  if (device.localOnly && !local) throw new UserError('该设备只执行本机发起的任务', 403)
   if (!device.online) throw new UserError('目标设备已离线，请重新选择设备', 409)
+  return { deviceId, origin: local ? 'local' : 'remote' }
 }
 
 export function createRegistry(db: DatabaseSync) {

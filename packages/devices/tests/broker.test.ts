@@ -94,6 +94,51 @@ it('keeps automatic client registration private until the owner enables delegati
   expect(await other('devices')).toMatchObject([{ id: deviceId }])
 })
 
+it('withdraws queued remote requests when switching to local only while keeping local work', async () => {
+  const { request, start, messages, input, claim } = await setup()
+  const phone = client(await server.login())
+  const { job, step } = await start()
+  const topic = await phone<Conversation>('conversations', { kind: 'topic' })
+  const remote = 'conversations/' + topic.id + '/messages'
+  await phone(remote, input)
+  await request('devices/register', { ...registration, localOnly: true })
+  expect(await claim()).toEqual(job)
+  await step(finish)
+  expect(await claim()).toBeNull()
+  expect((await request<Message[]>(remote)).at(-1)?.status).toBe('failed')
+  expect((await request<Message[]>(messages)).at(-1)?.status).toBe('sent')
+})
+
+it('fences remote leases and retries across re-enabling and restart, with a fresh grant per retry', async () => {
+  const { request, start, messages, input, claim, deviceId } = await setup(true)
+  const phone = client(await server.login())
+  const { job, step } = await start()
+  await step(finish)
+  const retry = 'runs/' + job.runId + '/retry'
+  const remote = await phone<Message>(retry, { clientRequestId: 'remote' })
+  const claimed = (await claim())!
+  expect(claimed.runId).toBe(remote.runId)
+  const auth = { deviceId, lease: claimed.lease }
+  const url = 'device-runs/' + claimed.runId + '/'
+  await request(url + 'ping', auth)
+  const topic = await phone<Conversation>('conversations', { kind: 'topic' })
+  const queued = 'conversations/' + topic.id + '/messages'
+  await phone(queued, input)
+  await request('devices/register', { ...registration, localOnly: true })
+  await request('devices/register', registration)
+  await request(url + 'ping', auth, 409)
+  await request(url + 'step', { ...auth, step: finish }, 409)
+  await restart()
+  expect(await claim()).toBeNull()
+  expect((await request<Message[]>(queued)).at(-1)?.status).toBe('failed')
+  expect((await request<Message[]>(messages)).at(-1)?.status).toBe('failed')
+  await request('devices/register', { ...registration, localOnly: true })
+  await phone(retry, { clientRequestId: 'denied' }, 403)
+  const local = await request<Message>(retry, { clientRequestId: 'local' })
+  await restart()
+  expect(await claim()).toMatchObject({ deviceId, runId: local.runId })
+})
+
 it('binds registration and every RPC to one login, while another login can send to the same device', async () => {
   const { request, device, deviceId, messages, input, claim, login } = await setup()
   const phone = client(await server.login())
@@ -166,6 +211,7 @@ it('rejects other accounts, direct, group and ops targets and rolls back a faile
     BEGIN SELECT RAISE(ABORT, 'failed reply'); END`)
   expect(() => server.chat.send(login.user, server.chat.main(login.user), input)).toThrow('failed reply')
   expect(server.db.prepare('SELECT * FROM chat_execution').all()).toEqual([])
+  expect(server.db.prepare('SELECT * FROM device_dispatch').all()).toEqual([])
   expect(await request(messages)).toEqual([])
   expect(server.runs).toHaveLength(0)
 })
@@ -367,6 +413,32 @@ it('resumes the server side of an accepted handoff after restart even if the dev
   await old
   expect(await claim()).toBeNull()
   expect((await request<Message[]>(messages)).at(-1)).toMatchObject({ runId: job.runId, status: 'sent', text: 'handoff' })
+})
+
+it('upgrades old dispatches without replaying unproven work and keeps finished receipts', async () => {
+  const { request, start, messages, claim, input, deviceId } = await setup(true)
+  const { step } = await start()
+  await step(finish)
+  await request(messages, { ...input, clientMessageId: 'next' })
+  const pending = (await claim())!
+  await request(messages, { ...input, clientMessageId: 'queued' })
+  const body = { deviceId, lease: pending.lease, reason: 'background' }
+  await request('device-runs/' + pending.runId + '/release', body)
+  await request('devices/register', registration)
+  // Old versions only wrote a dispatch row after a release, handoff or finish.
+  server.db.exec(`DELETE FROM device_dispatch WHERE receipt IS NULL;
+    DROP TRIGGER device_restrict; ALTER TABLE device_dispatch DROP COLUMN origin`)
+  await restart()
+  await step(finish)
+  expect(await claim()).toBeNull()
+  const history = await request<Message[]>(messages)
+  expect(history[1]).toMatchObject({ status: 'sent', text: 'model', version: 2 })
+  for (const reply of [history[3], history[5]]) {
+    expect(reply).toMatchObject({ status: 'failed', text: expect.stringContaining('重新生成') })
+  }
+  await request('devices/register', { ...registration, localOnly: true })
+  const retry = await request<Message>('runs/' + pending.runId + '/retry', { clientRequestId: 'upgrade' })
+  expect(await claim()).toMatchObject({ runId: retry.runId, deviceId })
 })
 
 it('upgrades a database without device tables and replays legacy sends without a target', async () => {

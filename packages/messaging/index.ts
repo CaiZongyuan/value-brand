@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { ContextChange } from '../contracts/agent.ts'
 import type { Participant, User } from '../contracts/index.ts'
 import { UserError, type App, type Chat, type Services } from '../contracts/server.ts'
-import { requireOnlineDevice } from '../devices/registry.ts'
+import { requireOnlineDevice, type DeviceGrant } from '../devices/registry.ts'
 import { mountCommunityDeviceAdmin } from '../devices/community.ts'
 import { createProposals } from './proposals.ts'
 import { createRooms } from './rooms.ts'
@@ -102,12 +102,13 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
       const clientId = 'send:' + data.clientMessageId
       const existing = replay(roomId, current.id, clientId, hash, seat.startSeq)
       if (existing) return existing
+      let device: DeviceGrant | undefined
       if (data.execution) {
         if ((room.kind !== 'main' && room.kind !== 'topic') || room.ownerId !== current.id) {
           throw new UserError('只能在本人的主对话或话题中选择设备', 403)
         }
         if (!services.devices) throw new UserError('设备执行暂不可用，请选择服务端', 503)
-        requireOnlineDevice(db, current.id, data.execution.deviceId, sessionId)
+        device = requireOnlineDevice(db, current.id, data.execution.deviceId, sessionId)
       }
       const targets = new Set(data.mentions)
       if (data.replyTo) {
@@ -123,7 +124,7 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
       for (const member of members) {
         if (member.kind !== 'agent') continue
         if (room.kind === 'group' && !targets.has(member.participantId)) continue
-        runs.enqueue(room, source, store.available(member.participantId))
+        runs.enqueue(room, source, store.available(member.participantId), { device })
       }
       return source
     })
