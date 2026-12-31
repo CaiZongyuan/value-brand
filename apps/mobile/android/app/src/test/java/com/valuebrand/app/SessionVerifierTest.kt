@@ -56,6 +56,80 @@ class SessionVerifierTest {
         SessionVerifier.verify(caller, { login() }, timeout) { current.get() }
     }
 
+    private fun request(after: Any = 0): JSONObject = JSONObject().put("server", owner.server)
+        .put("serverId", owner.serverId).put("userId", owner.userId).put("generation", "login-1").put("after", after)
+
+    private fun sync(input: JSONObject) = runBlocking {
+        SessionVerifier.syncPage(input, { login() }) { if (current.get()) "login-1" else "login-2" }
+    }
+
+    @Test fun syncOnlyUsesTheStoredOriginAndProjectsVisibleChangeFields() {
+        answer = { 200 to """{"changes":[{"seq":9,"kind":"removed","key":"old","extra":"hidden"},
+            {"seq":14,"kind":"conversation","key":"new"}],"cursor":14,"more":true,"token":"hidden"}""" }
+        val response = sync(request(7).put("url", "https://other.test").put("path", "/api/me").put("token", "other"))
+        val sent = requests.single()
+        assertEquals("GET", sent.requestMethod)
+        assertEquals("/api/sync?after=7&compact=1", sent.requestURI.toString())
+        assertEquals("Bearer test-only", sent.requestHeaders.getFirst("Authorization"))
+        assertEquals("alice", sent.requestHeaders.getFirst("X-Expected-User"))
+        assertNull(sent.requestHeaders.getFirst("Cookie"))
+        assertTrue(sent.requestHeaders.getFirst("Cache-Control").contains("no-store"))
+        assertEquals(200, response.getInt("status"))
+        val page = response.getJSONObject("page")
+        assertEquals(14L, page.getLong("cursor"))
+        assertTrue(page.getBoolean("more"))
+        assertEquals(2, page.getJSONArray("changes").length())
+        assertEquals("removed", page.getJSONArray("changes").getJSONObject(0).getString("kind"))
+        assertEquals("new", page.getJSONArray("changes").getJSONObject(1).getString("key"))
+        assertFalse(response.toString().contains("hidden"))
+        assertFalse(response.toString().contains("test-only"))
+    }
+
+    @Test fun syncRejectsInvalidInputsBeforeAnyNetworkTraffic() {
+        for (field in listOf("server", "serverId", "userId", "generation")) {
+            assertEquals(503, sync(request().put(field, "wrong")).getInt("status"))
+        }
+        for (after in listOf(-1, 1.25, "0&other=1", 9007199254740992L)) {
+            assertEquals(503, sync(request(after)).getInt("status"))
+        }
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test fun syncPreservesRelevantHttpStatusesAndDiscardsLateLoginResponses() {
+        for (code in listOf(401, 403, 409, 302, 400, 500, 503)) {
+            answer = { code to """{"token":"hidden"}""" }
+            val response = sync(request())
+            assertEquals(if (code in listOf(401, 403, 409)) code else 503, response.getInt("status"))
+            assertEquals(1, response.length())
+        }
+        assertTrue(requests.all { it.requestURI.path == "/api/sync" })
+        for (code in listOf(200, 401)) {
+            current.set(true)
+            answer = {
+                current.set(false)
+                code to """{"changes":[],"cursor":0,"more":false}"""
+            }
+            val response = sync(request())
+            assertEquals(503, response.getInt("status"))
+            assertFalse(response.has("page"))
+        }
+    }
+
+    @Test fun malformedOrNonAdvancingSyncCannotAcknowledgeMissingData() {
+        for (body in listOf(
+            "{}", """{"changes":[],"cursor":4,"more":true}""", """{"changes":[],"cursor":3,"more":false}""",
+            """{"changes":[{"seq":4,"kind":"read","key":"x"}],"cursor":7,"more":true}""",
+            """{"changes":[{"seq":9,"kind":"read","key":"x"}],"cursor":7,"more":false}""",
+            """{"changes":[],"cursor":9007199254740992,"more":false}""",
+        )) {
+            answer = { 200 to body }
+            assertEquals(503, sync(request(4)).getInt("status"))
+        }
+        answer = { 200 to """{"changes":[],"cursor":9007199254740991,"more":false}""" }
+        assertEquals(200, sync(request(9007199254740991L)).getInt("status"))
+        assertEquals("after=9007199254740991&compact=1", requests.last().requestURI.query)
+    }
+
     @Test fun credentialsOnlyReachVerifiedInstanceWithNoCookieOrCache() {
         val result = verify()
         assertEquals("verified", result.getString("status"))

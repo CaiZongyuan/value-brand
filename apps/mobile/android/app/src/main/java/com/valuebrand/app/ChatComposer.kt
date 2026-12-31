@@ -1,8 +1,10 @@
 package com.valuebrand.app
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -13,10 +15,13 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,6 +37,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -40,6 +46,27 @@ import androidx.compose.ui.unit.sp
 internal fun ChatRow.excerpt(): String = name + " · " + text.ifBlank {
     attachments.joinToString { it.name }
 }.take(120).replace('\n', ' ')
+
+@Composable
+internal fun DestinationButton(page: ChatPage, modifier: Modifier = Modifier) {
+    val frame = page.frame
+    val label = frame.t("执行位置", "Run on")
+    TextButton(
+        onClick = { page.compose(ComposerTool.Destination) },
+        enabled = page.canCompose,
+        modifier = modifier.semantics {
+            contentDescription = label
+            if (frame.target.isNotBlank()) stateDescription = frame.target
+        },
+        contentPadding = PaddingValues(horizontal = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(frame.target.ifBlank { label }, Modifier.weight(1f, fill = false), fontSize = 13.sp,
+                lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(ChatIcon.ChevronDown, null, Modifier.size(16.dp))
+        }
+    }
+}
 
 @Composable
 internal fun ChatComposer(page: ChatPage, reply: ChatRow?, input: FocusRequester, compact: Boolean) {
@@ -62,19 +89,16 @@ internal fun ChatComposer(page: ChatPage, reply: ChatRow?, input: FocusRequester
                 }
             }
         }
-        if (!compact && frame.target.isNotBlank()) {
-            Text(frame.target, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.onSurfaceVariant,
-                fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+        if (!compact && frame.personal) DestinationButton(page)
         Surface(
             shape = RoundedCornerShape(if (frame.garden) 28.dp else 20.dp),
             color = colors.surface,
             border = if (focused) BorderStroke(2.dp, colors.primary) else BorderStroke(1.dp, colors.outline),
             shadowElevation = 4.dp,
         ) {
-            Column(Modifier.padding(start = 16.dp, top = 4.dp, end = 4.dp, bottom = 4.dp)) {
+            Column(Modifier.padding(4.dp)) {
                 if (frame.draft.replyTo != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(reply?.excerpt() ?: frame.t("原消息不可用，请取消引用", "Original unavailable. Remove this reply."),
                             Modifier.weight(1f), color = colors.primary, fontSize = 14.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -85,10 +109,20 @@ internal fun ChatComposer(page: ChatPage, reply: ChatRow?, input: FocusRequester
                     }
                 }
                 Row(verticalAlignment = Alignment.Bottom) {
+                    FilledTonalIconButton(
+                        onClick = { page.compose(ComposerTool.Add) },
+                        enabled = page.canCompose,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = colors.primaryContainer, contentColor = colors.primary,
+                        ),
+                    ) {
+                        val add = if (frame.personal) frame.t("添加到对话", "Add to conversation") else frame.t("添加附件", "Attach files")
+                        Icon(ChatIcon.Add, add, Modifier.size(22.dp))
+                    }
                     BasicTextField(
                         value = page.editor,
                         onValueChange = page::edit,
-                        modifier = Modifier.weight(1f).focusRequester(input).onFocusChanged { focused = it.isFocused }
+                        modifier = Modifier.weight(1f).padding(horizontal = 4.dp).focusRequester(input).onFocusChanged { focused = it.isFocused }
                             .semantics { contentDescription = frame.t("输入消息", "Message") },
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                         cursorBrush = SolidColor(colors.primary),
@@ -106,8 +140,18 @@ internal fun ChatComposer(page: ChatPage, reply: ChatRow?, input: FocusRequester
                             }
                         },
                     )
-                    FilledIconButton(onClick = page::send, enabled = page.canSend) {
+                    if (frame.personal) {
+                        ChatButton(ChatIcon.Microphone, frame.t("切换语音输入", "Switch to voice input"), page.canCompose) {
+                            page.compose(ComposerTool.Voice)
+                        }
+                    }
+                    val call = page.canCall
+                    FilledIconButton(
+                        onClick = { if (call) page.compose(ComposerTool.Call) else page.send() },
+                        enabled = call || page.canSend,
+                    ) {
                         when {
+                            call -> Icon(ChatIcon.Waveform, frame.t("开始实时对话", "Start voice conversation"))
                             page.sending -> CircularProgressIndicator(
                                 Modifier.size(20.dp).semantics { contentDescription = frame.t("正在发送", "Sending") },
                                 color = colors.primary, strokeWidth = 2.dp,

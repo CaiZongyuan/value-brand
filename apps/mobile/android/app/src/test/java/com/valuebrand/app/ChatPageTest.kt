@@ -231,6 +231,67 @@ class ChatPageTest {
         assertEquals(listOf("navigate", "edit"), actions.map { it.getString("kind") })
     }
 
+    @Test fun composerHandoffFinishesImeTextAndUsesOrderedPageActions() {
+        for (tool in listOf(ComposerTool.Add, ComposerTool.Voice, ComposerTool.Destination)) {
+            actions.clear()
+            val topic = pages.present(first.copy(pageId = tool.id, roomKind = "topic"))
+            topic.edit(TextFieldValue("下午三点", TextRange(4), TextRange(2, 4)))
+            topic.compose(tool)
+            topic.send()
+            topic.close()
+            assertEquals(listOf("edit", "compose"), actions.map { it.getString("kind") })
+            assertEquals("下午三点", actions.first().getString("text"))
+            assertEquals(tool.id, actions.last().getString("tool"))
+            assertEquals(tool.id, actions.last().getString("pageId"))
+            assertEquals(2, actions.last().getInt("serial"))
+            assertEquals(4, actions.last().length())
+            assertTrue(topic.closing)
+        }
+    }
+
+    @Test fun directAndGroupChatsOnlyOfferAttachmentHandoff() {
+        for (kind in listOf("direct", "group")) {
+            actions.clear()
+            val chat = pages.present(first.copy(pageId = kind, roomKind = kind, rows = emptyList(),
+                draft = first.draft.copy(text = "")))
+            assertFalse(chat.frame.personal)
+            assertFalse(chat.canCall)
+            chat.compose(ComposerTool.Voice)
+            chat.compose(ComposerTool.Destination)
+            chat.compose(ComposerTool.Call)
+            assertTrue(actions.isEmpty())
+            chat.compose(ComposerTool.Add)
+            assertEquals("add", actions.single().getString("tool"))
+        }
+    }
+
+    @Test fun callsRequireAnIdlePersonalRoomAndAnEmptyConfirmedDraft() {
+        val empty = first.draft.copy(text = "")
+        val busy = first.copy(pageId = "streaming", draft = empty)
+        val idle = busy.copy(pageId = "idle", rows = emptyList())
+        for (frame in listOf(first, busy, idle.copy(pageId = "reply", draft = empty.copy(replyTo = "q")),
+            idle.copy(pageId = "retry", draft = empty.copy(retry = true)),
+            idle.copy(pageId = "pending", draft = empty.copy(pending = true)))) {
+            val chat = pages.present(frame)
+            assertFalse(chat.canCall)
+            chat.compose(ComposerTool.Call)
+        }
+        assertTrue(actions.isEmpty())
+        val chat = pages.present(idle)
+        assertTrue(chat.canCall)
+        chat.edit(TextFieldValue("选", TextRange(1), TextRange(0, 1)))
+        assertFalse(chat.canCall)
+        assertFalse(chat.canSend)
+        chat.edit(TextFieldValue("选择"))
+        assertTrue(chat.canSend)
+        assertFalse(chat.canCall)
+        chat.edit(TextFieldValue(""))
+        assertTrue(chat.canCall)
+        chat.compose(ComposerTool.Call)
+        assertEquals("call", actions.last().getString("tool"))
+        assertEquals(3, actions.last().getInt("serial"))
+    }
+
     @Test fun retryDoesNotResubmitTextAndEditsStartANewSend() {
         page.update(patch.copy(ack = 0, draft = first.draft.copy(retry = true)))
         page.send()

@@ -121,6 +121,34 @@ internal object ChatIcon {
         moveTo(4f, 21f)
         curveTo(4f, 12f, 20f, 12f, 20f, 21f)
     }
+    val Add = line("Add") {
+        moveTo(5f, 12f)
+        horizontalLineTo(19f)
+        moveTo(12f, 5f)
+        verticalLineTo(19f)
+    }
+    val Microphone = line("Microphone") {
+        moveTo(8.5f, 6f)
+        arcTo(3.5f, 3.5f, 0f, false, true, 15.5f, 6f)
+        verticalLineTo(11f)
+        arcTo(3.5f, 3.5f, 0f, false, true, 8.5f, 11f)
+        close()
+        moveTo(5f, 11f)
+        arcTo(7f, 7f, 0f, false, false, 19f, 11f)
+        moveTo(12f, 18f)
+        verticalLineTo(22f)
+    }
+    val Waveform = line("Waveform") {
+        for ((index, halfHeight) in listOf(2f, 6f, 9f, 5f, 2f).withIndex()) {
+            moveTo(4f + index * 4f, 12f - halfHeight)
+            verticalLineTo(12f + halfHeight)
+        }
+    }
+    val ChevronDown = line("ChevronDown") {
+        moveTo(6f, 9f)
+        lineTo(12f, 15f)
+        lineTo(18f, 9f)
+    }
     val Back = line("Back") {
         moveTo(20f, 12f)
         horizontalLineTo(4f)
