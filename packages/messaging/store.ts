@@ -176,14 +176,18 @@ export class Store {
     return user
   }
 
+  accountParticipant(user: User, kind: Participant['kind']): Participant {
+    if (kind === 'human') return { id: user.id, kind, name: user.name }
+    return { id: 'agent:' + user.id, kind, name: this.services.personal.profile(user).assistant, ownerId: user.id }
+  }
+
   participant(id: string): Participant {
     if (id === 'agent:ops') return { id, kind: 'agent', name: '运营助手' }
     if (id === 'agent:events') return { id, kind: 'agent', name: '活动助手' }
     if (id.startsWith('agent:')) {
-      const user = this.user(id.slice('agent:'.length))
-      return { id, kind: 'agent', name: this.services.personal.profile(user).assistant, ownerId: user.id }
+      return this.accountParticipant(this.user(id.slice('agent:'.length)), 'agent')
     }
-    return { id, kind: 'human', name: this.user(id).name }
+    return this.accountParticipant(this.user(id), 'human')
   }
 
   available(id: string): Participant {

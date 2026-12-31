@@ -9,6 +9,14 @@ afterEach(() => {
   f.db.close()
 })
 
+it('lists each current member and assistant from a single account scan', async () => {
+  let scans = 0
+  f.services.users = () => { scans++; return f.users }
+  const members = await f.request<{ id: string }[]>(f.alice, 'participants')
+  expect(members.map(member => member.id)).toEqual([...f.users.flatMap(user => [user.id, 'agent:' + user.id]), 'agent:events'])
+  expect(scans).toBe(1)
+})
+
 it('requires the authenticated owner for delegated creation, adds the assistant and records both invitation identities', async () => {
   const { alice, bob, admin, create, request, messages, rooms, invites, decide, calls } = f
   const input = {

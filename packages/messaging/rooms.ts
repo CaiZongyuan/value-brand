@@ -32,9 +32,11 @@ export function createRooms(store: Store, audienceChanged: (roomId: string) => v
   const { db, services } = store
 
   function participants() {
-    const ids = services.users().flatMap(user => [user.id, 'agent:' + user.id])
-    if (services.community) ids.push('agent:events')
-    return ids.map(id => store.participant(id))
+    const roster = services.users().flatMap(user => [
+      store.accountParticipant(user, 'human'), store.accountParticipant(user, 'agent'),
+    ])
+    if (services.community) roster.push(store.participant('agent:events'))
+    return roster
   }
 
   function view(id: string, userId: string): Conversation {
