@@ -1,10 +1,13 @@
-import type { DeviceCall } from '../contracts/device'
+import { externalTools, type DeviceCall } from '../contracts/device'
+import { externalTarget, mcpConnection, runExternal } from '../device-client/external'
+import { imageCard } from '../contracts/image-card'
 import { getLocale, t } from '../ui/i18n'
 import type { DeviceAdapters, DeviceDataProps } from './index'
 import { readNotes, type Note } from './notes'
 
 type Health = Awaited<ReturnType<NonNullable<DeviceAdapters['readToday']>>>
 export type Reading =
+  | { kind: 'generated'; preview: string; content: string }
   | { kind: 'notes'; notes: Note[] }
   | { kind: 'health'; health: Health }
   | { kind: 'busy'; times: { start: string; end: string }[] }
@@ -15,7 +18,8 @@ type Request = {
   title: string
   detail: string
   folder?: boolean
-  read: () => Promise<Reading>
+  action?: string
+  read: (signal: AbortSignal) => Promise<Reading>
 }
 
 function validDate(value: unknown): value is string {
@@ -43,6 +47,58 @@ export function requestFor(call: DeviceCall, { adapters, storageKey, platform }:
   const only = (key?: string) => Object.keys(args).every(arg => arg === key)
   const { query, date, path } = args
   const { readToday, readBusy, listFolder, readFile } = adapters
+  if (externalTools.some(tool => tool === name)) {
+    const target = externalTarget(storageKey, name, args)
+    if (!target) return
+    const connection = mcpConnection(storageKey)
+    const detail = name === 'read_webpage' ? target : target + '\n' + JSON.stringify(args, null, 2)
+    return {
+      title: t('在本机访问外部服务', 'Contact a service from this device'),
+      detail: t('接收方和请求参数', 'Destination and input') + '\n' + detail,
+      action: t('允许本次查询', 'Allow this query'),
+      async read(signal) {
+        if (connection !== mcpConnection(storageKey) || target !== externalTarget(storageKey, name, args)) {
+          throw new Error('Connection changed')
+        }
+        return { kind: 'file', text: await runExternal(storageKey, name, args, signal) }
+      },
+    }
+  }
+  if (name === 'create_document' && Object.keys(args).length === 2 && typeof args.name === 'string' &&
+    /\.(md|txt|csv)$/i.test(args.name) && !/[/\\:\p{C}]/u.test(args.name) && !args.name.startsWith('.') &&
+    args.name.length <= 120 && typeof args.content === 'string' && args.content.length > 0 && args.content.length <= 12000) {
+    const { content } = args
+    return {
+      title: t('生成文档', 'Create a document'), detail: args.name,
+      action: t('在本机预览', 'Preview on this device'),
+      read: async () => ({ kind: 'generated', preview: content, content }),
+    }
+  }
+  if (name === 'create_image' && Object.keys(args).length === 2 && typeof args.title === 'string' &&
+    args.title.length > 0 && args.title.length <= 18 && Array.isArray(args.lines) && args.lines.length > 0 &&
+    args.lines.length <= 12 && args.lines.every(line => typeof line === 'string' && line.length > 0 && line.length <= 30)) {
+    const { title, lines } = args
+    return {
+      title: t('生成行程卡', 'Create an itinerary card'), detail: '生活卡片.svg',
+      action: t('在本机预览', 'Preview on this device'),
+      read: async () => ({ kind: 'generated', preview: [title, ...lines].join('\n'), content: imageCard(title, lines) }),
+    }
+  }
+  if (name === 'codemode' && only('code') && typeof args.code === 'string' && args.code.trim() &&
+    args.code.length <= 12000 && globalThis.Worker) {
+    const { code } = args
+    return {
+      title: t('本机计算', 'Run a local calculation'),
+      detail: t('在隔离环境中运行以下代码。网络、文件和其他工具均已关闭。',
+        'Run this code in isolation with network, file and tool access disabled.') + '\n' + code,
+      action: t('在本机运行', 'Run on this device'),
+      async read(signal) {
+        const { runLocalFunction } = await import('../light-apps/projects/functions')
+        const output = await runLocalFunction('function handle() {\n' + code + '\n}', null, {}, signal)
+        return { kind: 'file', text: JSON.stringify(output.result) }
+      },
+    }
+  }
   if (name === 'device_notes' && only('query') && (query === undefined || typeof query === 'string')) {
     const keyword = query?.trim().toLowerCase()
     return {
@@ -104,6 +160,8 @@ export function preview(reading: Reading, selected: string[]): Preview {
   let choices: Choice[]
   let empty: string
   switch (reading.kind) {
+    case 'generated':
+      return { choices: [], text: reading.preview }
     case 'file':
       return { choices: [], text: reading.text, empty: t('文件为空。', 'The file is empty.') }
     case 'busy': {

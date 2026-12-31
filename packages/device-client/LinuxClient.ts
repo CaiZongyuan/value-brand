@@ -71,7 +71,7 @@ export async function runLinux(storageKey: string, call: DeviceCall, signal: Abo
   try {
     const result = await native.run({ ...account, requestId, tool: call.name, ...args.data })
     signal.throwIfAborted()
-    if (document.hidden || typeof result.text !== 'string' || new TextEncoder().encode(result.text).length > 32768) return denied
+    if (document.hidden || typeof result.text !== 'string' || new TextEncoder().encode(result.text).length > 24000) return denied
     return { text: result.text }
   } catch {
     signal.throwIfAborted()

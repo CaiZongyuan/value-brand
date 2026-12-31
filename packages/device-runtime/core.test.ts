@@ -19,6 +19,18 @@ const groups = { id: 'server/second', name: 'groups', args: {} }
 const turn = (text: string, ...calls: DeviceCall[]): DeviceStepResult => ({ kind: 'turn', turn: { text, calls } })
 const result = (text: string, error = false): DeviceStepResult => ({ kind: 'result', result: { text, error } })
 
+it.each([true, false])('uses the negotiated execution location for a web tool (local=%s)', async onDevice => {
+  const call = { id: 'web', name: 'web_search', args: { query: 'Kyoto' } }
+  const spec = { name: call.name, description: 'search', parameters: { type: 'object' },
+    ...(onDevice && { local: true as const }) }
+  const local = vi.fn<DeviceHooks['local']>().mockResolvedValue({ text: 'approved result' })
+  const step = vi.fn<DeviceHooks['step']>().mockResolvedValueOnce(turn('', call))
+    .mockResolvedValueOnce(result('search results')).mockResolvedValueOnce(turn('done')).mockResolvedValueOnce({ kind: 'done' })
+  await runLoop(new MemoryStorage(), { ...job, tools: [spec] }, { local, step }, signal)
+  expect(local).toHaveBeenCalledTimes(onDevice ? 1 : 0)
+  expect(step.mock.calls[1][0]).toEqual({ kind: 'tool', callId: 'web', ...(onDevice && { local: { text: 'approved result' } }) })
+})
+
 it('persists actual Pi tool tasks and only the authoritative results in the SQLite transcript', async () => {
   using directory = mkdtempDisposableSync(join(import.meta.dirname, '.test-'))
   const path = join(directory.path, 'run.sqlite')

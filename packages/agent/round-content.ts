@@ -10,6 +10,7 @@ export type Thinking = Pick<ModelRound, 'thinkingText' | 'thinkingTruncated' | '
 const protectedTools = new Set([
   'device_notes', 'health_today', 'calendar_busy', 'folder_read', 'folder_list', 'read_attachment',
   'personal_memory', 'create_document', 'create_image', 'mcp_query', 'codemode',
+  'community_appointment', 'linux_shell', 'linux_python',
 ])
 const credential = /(?:\bbearer\s+\S+|\bsk-[\w-]{10,}|(?:\b(?:api[_-]?key|password|access[_-]?token|refresh[_-]?token|authorization|cookie|signature|secret|token)\b|密码|密钥|令牌)["']?\s*[:=：]\s*["']?\S+|https?:\/\/[^\s/?#]+@)/i
 const privateData = /(?:心率|血压|血氧|步数|血糖|heart rate|blood pressure|steps today).{0,15}\d|\d{2,6}\s*(?:步|bpm|mmHg)|(?:私人备注|私有备注|private note)\s*[:：]/iu

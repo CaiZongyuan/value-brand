@@ -1,8 +1,10 @@
-import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
 import { Radio, RadioGroup } from '@ui-sdk/react/radio'
 import type { DeviceAdapters } from '../device-ui'
+import type { ServerInfo } from '../client-runtime'
+import type { LinuxTool } from '../contracts/mobile-linux'
 import type { ViewProps } from '../contracts'
 import type {
   DeviceInfo,
@@ -16,10 +18,13 @@ import { Button, IconButton, Input, Modal } from '../ui/controls'
 import { t } from '../ui/i18n'
 import { Check, ChevronDown, ChevronRight, LoaderCircle, Monitor, RefreshCw, Server, Smartphone } from '../ui/icons'
 import { createDeviceHost, type HostState, type HostStatus } from './host'
+import { disconnectMcp, mcpConnection, subscribeMcp } from './external'
 import { createWatchClient, desktopSource } from './watch'
 import './device.css'
 
 const Approval = lazy(async () => ({ default: (await import('../device-ui')).DeviceApproval }))
+const AppointmentApproval = lazy(() => import('../../modules/community/AppointmentApproval'))
+const LinuxSettings = lazy(async () => ({ default: (await import('./LinuxSettings')).LinuxSettings }))
 const DataSettings = lazy(async () => ({ default: (await import('../device-ui')).DeviceDataSettings }))
 
 const desktop = () => import('../../apps/desktop/device-client')
@@ -49,10 +54,16 @@ const runner: DeviceRunner = async (...args) => {
   return run(...args)
 }
 
-function registration(name: string): DeviceRegistration {
+function registration(name: string, capabilities: ServerInfo['capabilities'], linux: LinuxTool[], mcp: boolean): DeviceRegistration {
   const tools: DeviceRegistration['tools'] = ['device_time', 'device_notes']
   if (mobile) tools.push('calendar_busy', 'health_today')
   if (platform === 'desktop') tools.push('folder_list', 'folder_read')
+  if (capabilities?.deviceTools) {
+    tools.push('web_search', 'read_webpage', 'create_document', 'create_image', ...linux)
+    if (mcp) tools.push('mcp_list', 'mcp_query')
+    if (globalThis.Worker) tools.push('codemode')
+  }
+  if (capabilities?.communityAppointments) tools.push('community_appointment')
   return { platform, name, tools }
 }
 
@@ -85,6 +96,7 @@ type Context = {
   choices: Map<string, Choice | null>
   choose: (room: string, choice?: Choice) => void
   wake: () => void
+  updateLinux?: (tools: LinuxTool[]) => void
 }
 const DeviceContext = createContext<Context | null>(null)
 
@@ -93,12 +105,14 @@ export function DeviceProvider({
   storageKey,
   signal,
   supportsLocalOnly,
+  capabilities,
   children,
 }: {
   view: ViewProps
   storageKey: string
   signal: number
   supportsLocalOnly: boolean
+  capabilities?: ServerInfo['capabilities']
   children: ReactNode
 }) {
   const key = 'vb-device:' + storageKey
@@ -116,7 +130,19 @@ export function DeviceProvider({
   const [choices, setChoices] = useState(new Map<string, Choice | null>())
   const host = useRef<ReturnType<typeof createDeviceHost> | undefined>(undefined)
   const watches = useRef<ReturnType<typeof createWatchClient> | undefined>(undefined)
+  const supportsLinux = mobile && !!capabilities?.deviceTools
+  const connection = useSyncExternalStore(subscribeMcp, () => mcpConnection(storageKey), () => undefined)
+  useEffect(() => () => disconnectMcp(storageKey), [storageKey])
+  const [linux, updateLinux] = useState<LinuxTool[]>([])
   const { api, toast } = view
+  useEffect(() => {
+    if (!supportsLinux) return
+    let active = true
+    void import('./LinuxClient').then(module => module.linuxCapabilities(storageKey)).then(tools => {
+      if (active && tools.length) updateLinux(tools)
+    }).catch(() => {})
+    return () => { active = false }
+  }, [supportsLinux, storageKey])
   useEffect(() => {
     if (!enabled) {
       change({ status: 'offline' })
@@ -127,7 +153,7 @@ export function DeviceProvider({
     const instance = createDeviceHost({
       api,
       identity: storageKey,
-      registration: { ...registration(name), ...(!acceptRemote && { localOnly: true }) },
+      registration: { ...registration(name, capabilities, linux, !!connection), ...(!acceptRemote && { localOnly: true }) },
       runner,
       change(state) {
         change(state)
@@ -144,7 +170,7 @@ export function DeviceProvider({
       client.pause()
       instance.close()
     }
-  }, [api, toast, enabled, acceptRemote, name, storageKey])
+  }, [api, toast, enabled, acceptRemote, name, storageKey, capabilities, linux, connection])
   useEffect(() => {
     if (signal) host.current?.wake()
   }, [signal])
@@ -180,6 +206,7 @@ export function DeviceProvider({
         state,
         enabled,
         supportsLocalOnly,
+        updateLinux: supportsLinux ? updateLinux : undefined,
         acceptRemote,
         name,
         update,
@@ -197,13 +224,15 @@ export function DeviceProvider({
             </div>
           }
         >
-          <Approval
-            {...approval}
-            key={approval.job.runId + ':' + approval.call.id}
-            platform={platform}
-            storageKey={storageKey}
-            adapters={adapters}
-          />
+          {approval.call.name === 'community_appointment' && capabilities?.communityAppointments
+            ? <AppointmentApproval {...approval} view={view} key={approval.job.runId + ':' + approval.call.id} />
+            : <Approval
+              {...approval}
+              key={approval.job.runId + ':' + approval.call.id}
+              platform={platform}
+              storageKey={storageKey}
+              adapters={adapters}
+            />}
         </Suspense>
       )}
     </DeviceContext.Provider>
@@ -379,6 +408,7 @@ export function DeviceSettings() {
             </p>
             <Suspense fallback={<LoaderCircle className="vb-spin" />}>
               <DataSettings storageKey={device.storageKey} platform={platform} adapters={adapters} />
+              {device.updateLinux && <LinuxSettings storageKey={device.storageKey} onChange={device.updateLinux} />}
             </Suspense>
           </div>
         </Modal>

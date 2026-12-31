@@ -64,9 +64,9 @@ export async function executeTool(spec: ToolSpec, input: Record<string, unknown>
 }
 
 export function createTools(specs: ToolSpec[], refresh: () => ToolSpec[], check: () => void,
-  record: Insight['tool']) {
+  record: Insight['tool'], location: 'instance' | 'standalone') {
   const registry = createRegistry()
-  const sandbox = new LimitedSandbox({ memoryLimitBytes: 16 * 1024 * 1024 })
+  const sandbox = location === 'standalone' ? new LimitedSandbox({ memoryLimitBytes: 16 * 1024 * 1024 }) : undefined
   const permitted = new Map<string, string>()
   for (const spec of specs) {
     if (spec.name === CODEMODE_TOOL_NAME || permitted.has(spec.name)) {
@@ -102,21 +102,21 @@ export function createTools(specs: ToolSpec[], refresh: () => ToolSpec[], check:
       }
     },
   }))
-  const code = createCodemodeExtension({ sandbox, models: false })
-  const scripts = (code.tools ?? []).map(tool => ({
+  const code = sandbox && createCodemodeExtension({ sandbox, models: false })
+  const scripts = (code?.tools ?? []).map(tool => ({
     ...tool,
     description: '在隔离的 QuickJS 中运行 JavaScript。code 是异步函数正文，使用 await tools.工具名(参数) 调用本次获准的工具，使用 text(值) 或 return 输出。限时 12 秒。',
     outputLimits: { maxBytes: maxOutputBytes },
   }))
   const tools: ToolRegistration[] = [...business, ...scripts]
-  registry.install({ ...code, tools: scripts })
+  if (code) registry.install({ ...code, tools: scripts })
   registry.install(defineExtension({
     name: 'value', tools: business,
     hooks: [hook(ToolTask, {
       beforeTool(call) {
         check()
         if (Buffer.byteLength(JSON.stringify(call.arguments)) > maxInputBytes) return { block: '工具输入过长' }
-        if (call.name === CODEMODE_TOOL_NAME) {
+        if (sandbox && call.name === CODEMODE_TOOL_NAME) {
           if (call.parent || typeof call.arguments.code !== 'string') return { block: '禁止脚本嵌套' }
           return { arguments: { code: boundedCode(call.arguments.code) } }
         }

@@ -66,7 +66,9 @@ export function createDispatch(services: Services) {
       .get(runId, deviceId)?.state as State | undefined
     if (previous === 'finished') return session.answer()
     if (previous === 'disabled' || previous === 'failed') throw deviceFailure(previous)
-    const tools = session.tools.map(({ name, description, parameters }) => ({ name, description, parameters }))
+    const tools = session.tools.map(({ name, description, parameters, local }) => ({
+      name, description, parameters, ...(local && { local }),
+    }))
     const required = localToolNames.filter(name => tools.some(tool => tool.name === name))
     const deadline = Date.now() + runLimit
     let waitUntil = Date.now() + claimWindow

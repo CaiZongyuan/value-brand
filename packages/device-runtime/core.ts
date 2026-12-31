@@ -8,11 +8,10 @@ import {
 import {
   createRegistry, defineExtension, defineTool, Harness, type Storage, type ToolExecutionResult,
 } from '@earendil-works/pi-durable'
-import { localToolNames, type DeviceCall, type DeviceHooks, type DeviceJob } from '../contracts/device.ts'
+import { builtInDeviceTools, localToolNames, type DeviceCall, type DeviceHooks, type DeviceJob } from '../contracts/device.ts'
 
 export type LoopJob = Pick<DeviceJob, 'runId' | 'prompt' | 'tools'>
 
-const localNames = new Set<string>(localToolNames)
 const maxPayloadBytes = 2 * 1024 * 1024
 const maxCalls = 64
 const maxTurns = 16
@@ -49,6 +48,11 @@ export async function runLoop(
   const stop = new AbortController()
   const cancelled = AbortSignal.any([signal, stop.signal])
   const context = withAbortSignal(cancelled, background)
+  // Older servers also offer web_search and document tools, but expect a server step for them.
+  const localNames = new Set<string>(builtInDeviceTools)
+  for (const tool of job.tools) {
+    if (tool.local && localToolNames.some(name => name === tool.name)) localNames.add(tool.name)
+  }
   const pending: DeviceCall[] = []
   const seen = new Set<string>()
   let remaining = maxPayloadBytes

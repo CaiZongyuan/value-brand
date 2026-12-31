@@ -37,7 +37,7 @@ export function fixture(db = new DatabaseSync(':memory:')) {
     await next()
   })
   const services = { db, dir, community: false, chat: { valid: () => true } }
-  const files = createFiles(app, services)
+  const files = createFiles(app, services, 'standalone')
   db.exec(`CREATE TABLE IF NOT EXISTS attachment_access(attachment_id TEXT, user_id TEXT, room_id TEXT,
     PRIMARY KEY(attachment_id,user_id,room_id))`)
 

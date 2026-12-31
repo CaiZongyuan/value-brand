@@ -1,10 +1,16 @@
-export const localToolNames = ['device_time', 'device_notes', 'health_today', 'calendar_busy', 'folder_list', 'folder_read'] as const
+import { linuxToolNames } from './mobile-linux.ts'
+
+export const builtInDeviceTools = ['device_time', 'device_notes', 'health_today', 'calendar_busy', 'folder_list', 'folder_read'] as const
+export const externalTools = ['web_search', 'read_webpage', 'mcp_list', 'mcp_query'] as const
+export const localToolNames = [
+  ...builtInDeviceTools, ...externalTools, ...linuxToolNames, 'create_document', 'create_image', 'codemode', 'community_appointment',
+] as const
 export type LocalToolName = typeof localToolNames[number]
 export type DevicePlatform = 'web' | 'android' | 'ios' | 'desktop'
 export type DeviceRegistration = { name: string; platform: DevicePlatform; tools: LocalToolName[]; localOnly?: boolean }
 export type DeviceInfo = DeviceRegistration & { id: string; online: boolean; lastSeen: number }
 export type ExecutionTarget = { deviceId: string; allowHandoff: boolean }
-export type DeviceToolSpec = { name: string; description: string; parameters: Record<string, unknown> }
+export type DeviceToolSpec = { name: string; description: string; parameters: Record<string, unknown>; local?: true }
 export type DeviceCall = { id: string; name: string; args: Record<string, unknown>; completed?: boolean }
 export type DeviceOutcome = { text: string; error?: boolean }
 export type DeviceTurn = { text: string; calls: DeviceCall[] }

@@ -250,6 +250,16 @@ test('the chosen folder is shared with the approval for this account only and ea
   expect(screen.queryByText('私人资料目录')).toBeNull()
 })
 
+test('a generated file stays on the device until the person approves the preview', async () => {
+  render(approval('create_document', {}, { name: '旅行.md', content: '京都行程' }))
+  await click('在本机预览')
+  expect(await screen.findByText('京都行程')).toBeTruthy()
+  expect(resolve).not.toHaveBeenCalled()
+  expect((await press('保存为对话附件')).ok).toBe(false)
+  await click('保存为对话附件')
+  expect(resolve).toHaveBeenCalledExactlyOnceWith({ text: '京都行程' })
+})
+
 test('folder paths, platform, completed calls and unsupported arguments are checked before reading', async () => {
   const adapters = desktop()
   const view = render(approval('folder_read', adapters, {}))

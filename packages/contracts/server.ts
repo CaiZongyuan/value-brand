@@ -63,6 +63,7 @@ export interface Community {
 }
 export interface Files {
   context: (run: Run) => AgentContext
+  publishDeviceFile?: (run: Run, name: string, content: string, image: boolean, signal: AbortSignal, check: () => void) => Promise<string>
   verify: (user: User, attachments: Attachment[]) => Attachment[]
   close: () => void
 }

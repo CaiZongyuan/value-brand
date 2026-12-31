@@ -25,7 +25,7 @@ import { mountProjectFunctions } from '../../packages/light-apps/projects/functi
 import { mountSpaces } from '../../packages/light-apps/spaces.ts'
 import { mountWidgetPlugins } from '../../packages/light-apps/widgets/plugin-routes.ts'
 import { mountWatches } from '../../packages/light-apps/watches/index.ts'
-import { createDeviceBroker } from '../../packages/devices/index.ts'
+import { createDeviceBroker, mountCommunityDeviceRoutes } from '../../packages/devices/index.ts'
 import { mountConversationInsights } from './insight-routes.ts'
 import { loadVoices, mountSpeech } from './speech.ts'
 import { product, webIdentity } from '../../products/config.ts'
@@ -100,8 +100,9 @@ export async function createApplication(dir: string, startWorkers = true) {
       capabilities: {
         polls: community, memberInvitations: true, membership: true, media: true, localOnly: true, listShares: true,
         messageReceipt: true, realtimeSse: true, inlineApps: true,
+        deviceTools: true, communityAppointments: community,
         ...(mobilePush.length && { mobilePush }),
-        lightSpaces: true, widgetModel: true, widgetPlugins: true, lightWatches: true, appProjects: true, projectFunctions: true,
+        lightSpaces: true, widgetModel: true, lightWatches: true, appProjects: true, projectFunctions: true,
         ...(voices && { neuTts: true }),
       },
       community,
@@ -112,6 +113,7 @@ export async function createApplication(dir: string, startWorkers = true) {
   )
   const base: Base = { db, dir, community, notify: createNotify(db), users: () => auth.users() }
   const auth = await createAuth(app, base)
+  if (community) mountCommunityDeviceRoutes(app, db)
   app.use('/api/*', auth.authenticate)
   app.use('/api/*', async (c, next) => {
     const expected = c.req.header('X-Expected-User')

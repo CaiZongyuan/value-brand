@@ -1,6 +1,7 @@
 import { contentText, type Message, type ToolCall } from '@earendil-works/pi-ai'
 import { z } from 'zod'
 import type { DeviceSession } from '../contracts/device-server.ts'
+import { imageCard } from '../contracts/image-card.ts'
 import { topicReply } from '../contracts/reply.ts'
 import type { DeviceOutcome, DeviceStep, DeviceStepResult, DeviceTurn } from '../contracts/device.ts'
 import { type Run, type Services, UserError } from '../contracts/server.ts'
@@ -132,6 +133,19 @@ export async function dispatchDevice(services: Services, run: Run, execution: Ex
     record(taskId, { name, status: !result ? 'running' : result.error ? 'failed' : 'done' },
       measureTool(name, args, result?.text, result?.error), round)
   }
+  function approvedFile(call: ToolCall, supplied: DeviceOutcome) {
+    if (supplied.error) return
+    const image = call.name === 'create_image'
+    if (!image && call.name !== 'create_document') return
+    const args = call.arguments
+    const name = image ? '生活卡片.svg' : String(args.name)
+    const expected = image ? imageCard(String(args.title), args.lines as string[]) : args.content
+    if (!services.files.publishDeviceFile || supplied.text !== expected) {
+      throw new UserError('设备交付的文件与已确认的内容不一致。', 409)
+    }
+    return { name, image, publish: services.files.publishDeviceFile }
+  }
+
   async function tool(callId: string, supplied?: DeviceOutcome) {
     const saved = receipts.get(callId)
     const localDigest = supplied && digest(supplied)
@@ -147,8 +161,17 @@ export async function dispatchDevice(services: Services, run: Run, execution: Ex
     if (local(name)) {
       if (!supplied) throw needsDevice()
       requireCapability(name)
+      const file = approvedFile(call, supplied)
       journal.begin('tool:' + callId)
-      result = supplied.error ? { text: '本人未分享或设备无法提供该资料。', error: true } : supplied
+      if (file) {
+        const link = await file.publish(run, file.name, supplied.text, file.image, signal, () => {
+          check()
+          requireCapability(name)
+        })
+        result = { text: link }
+      } else {
+        result = supplied.error ? { text: '本人未分享或设备无法提供该资料。', error: true } : supplied
+      }
     } else {
       if (supplied) throw new UserError('服务端工具不能由设备回填。', 403)
       const spec = refresh().find(item => item.name === name)

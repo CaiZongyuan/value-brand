@@ -123,7 +123,8 @@ export function createAgent(services: Services, app?: import('../contracts/serve
       if (journal) {
         return await dispatchDevice(services, run, { journal, provider, prompt, insight, usage, check, record, publish, signal: cancelled })
       }
-      server = createTools(prompt.tools, () => contextFor(services, run, insight.readAttachment).tools, check, record)
+      server = createTools(prompt.tools, () => contextFor(services, run, insight.readAttachment).tools, check, record,
+        services.devices ? 'instance' : 'standalone')
       const { registry, tools } = server
       // A Harness resumes every pending task in its storage. Open only this authorized request's database.
       const storage = await openNodeSqliteStorage(join(directory, digest(run.id) + '.sqlite'))
@@ -228,7 +229,7 @@ export function createAgent(services: Services, app?: import('../contracts/serve
         try {
           await harness?.close(background)
         } finally {
-          await server?.sandbox.close()
+          await server?.sandbox?.close()
         }
       }
     }

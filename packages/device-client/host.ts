@@ -1,4 +1,5 @@
 import { HttpError } from '../client-runtime'
+import { isLinuxTool } from '../contracts/mobile-linux'
 import { jsonPost, type Api } from '../contracts'
 import type {
   DeviceCall,
@@ -140,6 +141,10 @@ export function createDeviceHost({ api, identity, registration, runner, change, 
         return {
           text: JSON.stringify({ now: new Date().toISOString(), zone, local: new Date().toLocaleString() }),
         }
+      }
+      if (isLinuxTool(call.name)) {
+        const { runLinux } = await import('./LinuxClient')
+        return runLinux(identity, call, signal)
       }
       return new Promise<DeviceOutcome>((resolve, reject) => {
         const abort = () => reject(signal.reason)
