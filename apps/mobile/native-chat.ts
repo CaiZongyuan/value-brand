@@ -1,5 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import type { GardenAction, NativeChatAction, NativeChatFrame, NativeChatPlugin, NativeChatRow, NativeChecklistAction } from '../../packages/contracts/native-chat'
+import type { GardenAction, NativeChatAction, NativeChatFrame, NativeChatPlugin, NativeChatRow, NativeChecklistAction, NativeVoiceAction } from '../../packages/contracts/native-chat'
 import { listLimits } from '../../packages/light-apps/limits'
 import { platform } from './bridge'
 
@@ -36,7 +36,8 @@ export function chatFrames(pageId: string) {
       next.set(row.id, current)
       if (snapshot || !last || last.version !== current.version || last.name !== current.name ||
         last.text !== current.text || last.replyTo !== current.replyTo || last.canStop !== current.canStop ||
-        last.canRegenerate !== current.canRegenerate || last.checklist !== current.checklist || stepsChanged(last, current)) changed.push(current)
+        last.canRegenerate !== current.canRegenerate || last.checklist !== current.checklist ||
+        last.narration !== current.narration || stepsChanged(last, current)) changed.push(current)
     }
     const removed = snapshot ? [] : [...known.keys()].filter(id => !next.has(id))
     const key = JSON.stringify(controls)
@@ -70,10 +71,23 @@ function validGarden(action: GardenAction) {
   }
 }
 
+function validVoice(action: NativeVoiceAction) {
+  if (action.kind === 'automatic') return typeof action.enabled === 'boolean'
+  if (typeof action.id !== 'string' || !action.id.trim()) return false
+  switch (action.kind) {
+    case 'dictate':
+      if (action.op !== 'start') return ['send', 'edit', 'cancel'].includes(action.op)
+      return Number.isSafeInteger(action.start) && Number.isSafeInteger(action.end) && action.start >= 0 && action.end >= action.start
+    case 'call': return ['mute', 'unmute', 'stop', 'end'].includes(action.op)
+    case 'narrate': return ['start', 'pause', 'resume', 'stop'].includes(action.op)
+  }
+}
+
 function valid(action: NativeChatAction) {
   if (!Number.isSafeInteger(action.serial) || action.serial < 1) return false
   switch (action.kind) {
     case 'garden': return validGarden(action)
+    case 'dictate': case 'call': case 'narrate': case 'automatic': return validVoice(action)
     case 'checklist': return validChecklist(action)
     case 'send': case 'edit': return typeof action.text === 'string'
     case 'stop': case 'regenerate': case 'reply': return typeof action.id === 'string'
@@ -85,7 +99,8 @@ function valid(action: NativeChatAction) {
   }
 }
 
-export function openNativeChat(receive: (action: NativeChatAction) => void, fallback: () => void, plugin = chat) {
+export function openNativeChat(receive: (action: NativeChatAction) => void, fallback: () => void, plugin = chat,
+  voiceReady?: (enabled: boolean) => void) {
   const pageId = crypto.randomUUID()
   const frame = chatFrames(pageId)
   let listener: Awaited<ReturnType<NativeChatPlugin['addListener']>> | undefined
@@ -161,6 +176,11 @@ export function openNativeChat(receive: (action: NativeChatAction) => void, fall
     const subscription = await plugin.addListener('action', handle)
     if (!active) return subscription.remove()
     listener = subscription
+    if (voiceReady) {
+      try { capabilities = await plugin.capabilities?.() ?? {} } catch { capabilities = {} }
+      if (!active) return
+      voiceReady(capabilities.voice === 1)
+    }
     void write()
   }
   void listen().catch(failed)

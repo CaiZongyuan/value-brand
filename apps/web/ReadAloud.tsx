@@ -1,4 +1,4 @@
-import { useContext, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
+import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import Volume from 'kubai-icons-react/line/icons/volume-2'
 import Pause from 'kubai-icons-react/line/icons/pause'
 import Play from 'kubai-icons-react/line/icons/play'
@@ -7,6 +7,7 @@ import { Square } from '../../packages/ui/icons'
 import { getLocale, t } from '../../packages/ui/i18n'
 import { createReader, localVoice, SpeechService, subscribeVoices } from './localSpeech'
 import { useVoicePreferences } from './VoiceSettings'
+import { VoiceText } from './VoiceCall'
 
 type Props = {
   automatic?: boolean
@@ -14,6 +15,35 @@ type Props = {
   text: string
   seq: number
   toast: (message: string) => void
+}
+
+const unavailable = () => t('请安装匹配语言的朗读语音或启用 NeuTTS。', 'Install a matching local voice or enable NeuTTS.')
+const failedReading = () => t('朗读失败，请重试', 'Could not read aloud. Try again.')
+
+export function NativeReading({ text, paused, automatic, done }: {
+  text: string; paused: boolean; automatic: boolean; done(error?: string): void
+}) {
+  const service = useContext(SpeechService)
+  const speaker = useVoicePreferences()?.speaker
+  const body = useRef<HTMLDivElement>(null)
+  const reader = useRef<ReturnType<typeof createReader>>(null)
+  const finish = useEffectEvent(done)
+  useLayoutEffect(() => {
+    const spoken = body.current?.textContent?.trim()
+    if (!spoken || document.hidden) return finish()
+    if (!service && !localVoice(spoken)) return finish(automatic ? undefined : unavailable())
+    const output = createReader(() => {}, failed => {
+      if (reader.current === output) finish(failed ? failedReading() : undefined)
+    }, { service, speaker })
+    reader.current = output
+    output.update(spoken, true)
+    return () => {
+      reader.current = null
+      output.stop()
+    }
+  }, [text, service, speaker, automatic])
+  useLayoutEffect(() => { reader.current?.pause(paused) }, [paused])
+  return <div ref={body} hidden data-agent-hidden=""><VoiceText text={text} /></div>
 }
 
 export function ReadAloud({ answer, text, seq, toast, automatic }: Props) {
@@ -43,13 +73,13 @@ export function ReadAloud({ answer, text, seq, toast, automatic }: Props) {
     if (reader.current) return reader.current.stop()
     const body = answer.current
     const spoken = (body?.innerText ?? body?.textContent)?.trim()
-    if (!available) return toast(t('请安装匹配语言的朗读语音或启用 NeuTTS。', 'Install a matching local voice or enable NeuTTS.'))
+    if (!available) return toast(unavailable())
     if (!spoken) return
     const output = createReader(setReading, failed => {
       reader.current = null
       autoPlaying.current = false
       setPaused(false)
-      if (failed) toast(t('朗读失败，请重试', 'Could not read aloud. Try again.'))
+      if (failed) toast(failedReading())
     }, { service, speaker })
     reader.current = output
     output.update(spoken, true)

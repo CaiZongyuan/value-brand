@@ -17,7 +17,8 @@ import { identity } from '../../packages/directory/shared'
 import { Bloom } from './ui'
 import { draftKey, useChatDraft } from './ChatDraft'
 import { ChatComposer, chatPrompts } from './ChatComposer'
-import { canDictate, emptyDraft } from './VoiceChat'
+import { canDictate, emptyDraft, type VoiceOptions } from './VoiceChat'
+import type { NativeVoice } from '../../packages/contracts/native-chat'
 import type { ComposeTool } from '../mobile/native-chat'
 import { SpeechService } from './localSpeech'
 import { useVoicePreferences } from './VoiceSettings'
@@ -188,6 +189,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   const readReply = readSource && entries?.find(row => row.replyTo === readSource && row.runId && row.sender.kind === 'agent')
   const [handoff, setHandoff] = useState(false)
   const [tool, setTool] = useState<ComposeTool>()
+  const [voiceMode, setVoiceMode] = useState<NativeVoice['mode']>()
   const [contextHint, setContextHint] = useState(false)
   const [homeOpen, setHomeOpen] = useState(false)
   const [controlling, setControlling] = useState<string>()
@@ -215,7 +217,8 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   const working = entries?.find(row => row.status === 'streaming' && row.runId &&
     (room.kind !== 'group' || messages.get(row.replyTo ?? '')?.sender.id === user.id))
   const landing = room.kind === 'main' ? assistant?.garden : undefined
-  const resume = !!source || (!native?.returning && !!(working || error || room.unread || state.replyTo || state.clientMessageId))
+  const inCall = !!native && !native.full && voiceMode === 'live'
+  const resume = !!source || (!inCall && !native?.returning && !!(working || error || room.unread || state.replyTo || state.clientMessageId))
   const garden = resume ? undefined : landing
   const welcome = personal && !garden && !resume && entries?.length === 0
   const mobile = !!native
@@ -228,7 +231,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   const member = room.members.some(person => person.kind === 'human' && person.id === user.id)
   const permitted = personal ? room.ownerId === user.id : member && (group || room.kind === 'direct')
   const supported = permitted && !unsupported && !source && !homeOpen && !handoff && !context && !inspected && !approval &&
-    (garden ? !state.replyTo && !state.clientMessageId : !advanced) &&
+    (garden ? !state.replyTo && (inCall || !state.clientMessageId) : !advanced) &&
     !(group && state.text.includes('@')) && (personal || (!state.execution && !state.voiceCall)) &&
     !state.attachments.length && !state.mentions.length && !state.uploading && !state.uploadError &&
     !unavailable && !accessLost(error) && !accessLost(state.sendError) &&
@@ -252,6 +255,21 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     }
   }), [mobile, native?.landing, entries, supported, names, user.id, controlling, messages, group, personal, locale, checklists.rows])
   const visibleRows = garden && entries ? [] : rows
+  const voice: VoiceOptions | undefined = personal && entries && !error ? {
+    messages: entries,
+    approval,
+    assistant: view.profile.assistant,
+    modeChanged: setVoiceMode,
+    begin: clearAutoRead,
+    reduced: display?.motion === false,
+    stop: message => control(message, 'stop'),
+    send: async readReply => {
+      const read = !!readReply && automatic
+      const sent = await deliver(read)
+      if (sent && !read && !view.refreshMessages) retry()
+      return sent
+    },
+  } : undefined
   const { active: nativeOpen, canReopen, page } = useNativeChat(api, native, supported, native && visibleRows && !state.restoring ? {
     rows: visibleRows, title: room.kind === 'main' ? view.profile.assistant : room.title, locale, garden: native.garden,
     roomKind: native.roomKind, tabs: native.tabs, connection: native.connection,
@@ -260,7 +278,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     error: contextHint && state.text === '/context'
       ? t('请在「我的」开启高级控制后查看上下文。', 'Enable advanced controls in Profile to view context.')
       : state.sendError || error ? chatError(state.sendError || error) : undefined,
-  } : undefined, (action, showFull, close) => {
+  } : undefined, { draft, options: voice, automaticReply: readReply ? readReply.id : undefined }, (action, showFull, close) => {
     const current = draft.snapshot()
     if (group && (action.kind === 'edit' || action.kind === 'send') && action.text.includes('@')) {
       mentionCaret.current = action.text.lastIndexOf('@') + 1
@@ -410,7 +428,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     const generation = readGeneration.current
     if (read && speech?.onDevice) speech.prepare(voicePreferences?.speaker)
     if (!nativeOpen && !native?.landing) latest()
-    if (garden) {
+    if (garden && !inCall) {
       close?.()
       garden.continueChat()
     }
@@ -460,7 +478,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     },
   } : undefined
   const question = personal && onBuild && !garden && !nativeOpen && entries?.findLast(row => row.sender.id === user.id)
-  const history = useMemo(() => garden ? undefined : entries?.map(message => nativeOpen && readReply !== message ? null : (
+  const history = useMemo(() => garden || nativeOpen ? undefined : entries?.map(message => (
     <Fragment key={message.id}>
       {message.seq === firstLoaded && <Button variant="ghost" onClick={() => loadMore().catch(reason => toast(chatError(reason)))}>
         {t('加载更早的思考内容', 'Load earlier thinking')}
@@ -494,11 +512,11 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     <div className={'vb-chat' + (welcome ? ' vb-empty' : '')} ref={chat} data-garden={!!garden || undefined} data-reduced={display?.motion === false || undefined}
       inert={nativeOpen} data-agent-hidden={nativeOpen ? '' : undefined}>
       {page && !garden && <NativePage {...page} />}
-      {canReopen && native?.header && createPortal(
+      {canReopen && !voiceMode && native?.header && createPortal(
         <IconButton aria-label={t('打开原生对话', 'Open native chat')} onClick={native.reopen}><Smartphone /></IconButton>, native.header)}
       {personal && assistant && <AssistantHome slot={assistant} view={view} room={room} welcome={welcome} nativeOpen={nativeOpen}
-        garden={garden && { ...garden, native: nativeGarden }}
-        working={working} latest={entries?.at(-1)} typing={!!draft.state.text.trim() || !!draft.state.attachments.length}
+        garden={garden && { ...garden, native: nativeGarden, obscured: garden.obscured || inCall }}
+        working={working} latest={entries?.at(-1)} typing={!!voiceMode || !!draft.state.text.trim() || !!draft.state.attachments.length}
         open={homeOpen} onOpenChange={setHomeOpen} controlling={!!controlling}
         stop={() => working && control(working, 'stop')} />}
       <div className="vb-feed" ref={feed} hidden={!!garden} onScroll={onScroll} tabIndex={welcome ? -1 : 0}
@@ -557,20 +575,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
         )}
         <ChatComposer {...{ draft, view, room, welcome, personal, names, input, openGroup, working }}
           initialTool={supported && !native?.blocked ? tool : undefined}
-          voice={personal && entries && !error ? {
-            messages: entries,
-            approval,
-            assistant: view.profile.assistant,
-            begin: clearAutoRead,
-            reduced: display?.motion === false,
-            stop: message => control(message, 'stop'),
-            send: async readReply => {
-              const read = !!readReply && automatic
-              const sent = await deliver(read)
-              if (sent && !read && !view.refreshMessages) retry()
-              return sent
-            },
-          } : undefined}
+          voice={voice}
           garden={!!garden}
           hideCompanion={homeOpen}
           conversationBar={display && <ConversationBar latest={activity.runs[0]} error={activity.error}
