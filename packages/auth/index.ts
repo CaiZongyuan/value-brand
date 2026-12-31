@@ -62,13 +62,18 @@ export async function createAuth(app: App, base: Base) {
     return c.json({ user: publicUser(user), token })
   })
 
+  async function expectedSession(c: Context<AppEnv>, headers: Headers) {
+    const current = await auth.api.getSession({ headers, query: { disableRefresh: true } })
+    const expected = c.req.header('X-Expected-User')
+    if (current && expected && expected !== current.user.id) throw new UserError('当前账号已变更，请重新登录', 401)
+    return current
+  }
+
   app.on('POST', ['/api/logout', '/api/auth/sign-out'], async c => {
     const headers = sessionHeaders(c.req.raw)
     headers.delete('content-length')
     headers.delete('content-type')
-    const current = await auth.api.getSession({ headers, query: { disableRefresh: true } })
-    const expected = c.req.header('X-Expected-User')
-    if (current && expected && expected !== current.user.id) throw new UserError('当前账号已变更，请重新登录', 401)
+    const current = await expectedSession(c, headers)
     const response = await auth.handler(new Request(new URL('/api/auth/sign-out', c.req.url), {
       method: 'POST', headers,
     }))
@@ -86,9 +91,11 @@ export async function createAuth(app: App, base: Base) {
   })
 
   // Only expose the session endpoints used by the clients.
-  app.on(['GET', 'POST'], '/api/auth/*', c => {
+  app.on(['GET', 'POST'], '/api/auth/*', async c => {
     if (!['/api/auth/sign-in/email', '/api/auth/get-session'].includes(c.req.path)) return c.notFound()
-    return auth.handler(new Request(c.req.raw, { headers: sessionHeaders(c.req.raw) }))
+    const headers = sessionHeaders(c.req.raw)
+    if (c.req.path === '/api/auth/get-session' && c.req.header('X-Expected-User')) await expectedSession(c, headers)
+    return auth.handler(new Request(c.req.raw, { headers }))
   })
 
   const authenticate: MiddlewareHandler<AppEnv> = async (c, next) => {

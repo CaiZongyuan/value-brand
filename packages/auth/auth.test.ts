@@ -33,6 +33,22 @@ function temporaryDirectory() {
   return dir.path
 }
 
+test('an old page cannot read the replacement login from Better Auth', async () => {
+  const { app, login } = await server()
+  const alice = await login()
+  const bob = await login('user2@example.test')
+  const path = '/api/auth/get-session'
+  const headers = { cookie: bob.cookie, 'X-Expected-User': alice.user.id }
+  const denied = await app.request(path, { headers })
+  expect(denied.status).toBe(401)
+  expect(denied.headers.getSetCookie()).toEqual([])
+  expect(await denied.text()).not.toContain(bob.token)
+  const mixed = await app.request(path, { headers: { ...headers, ...alice.headers } })
+  expect(await mixed.json()).toMatchObject({ user: { id: alice.user.id } })
+  const legacy = await app.request(path, { headers: { cookie: bob.cookie } })
+  expect(await legacy.json()).toMatchObject({ user: { id: bob.user.id } })
+})
+
 test('开发账号按邮箱初始化，客户端不能注册、扮演其他人或授予管理权', async () => {
   const { app, auth, db, login } = await server()
   expect(auth.users().map(u => [u.name, u.role])).toEqual([
