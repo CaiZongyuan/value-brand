@@ -21,8 +21,13 @@ class MainActivity : BridgeActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         bridgeBuilder.addPluginInstance(chat)
+        val projectFrame = FiolyProjectFramePlugin()
+        bridgeBuilder.addPluginInstance(projectFrame)
         bridgeBuilder.addWebViewListener(object : WebViewListener() {
-            override fun onPageStarted(webView: WebView) = chat.invalidate()
+            override fun onPageStarted(webView: WebView) {
+                chat.invalidate()
+                projectFrame.invalidate()
+            }
         })
         registerPlugin(HostPlugin::class.java)
         registerPlugin(FiolySessionPlugin::class.java)
