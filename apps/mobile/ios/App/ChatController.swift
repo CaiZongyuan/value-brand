@@ -94,6 +94,7 @@ final class ChatController: UIViewController, UITableViewDelegate {
             self.composer.renderSubmit(self.page)
         }
         composer.onAction = { [weak self] action in self?.perform(action) }
+        composer.onCompose = { [weak self] tool in self?.perform(.compose, tool: tool) }
         let swipe = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(swipedBack))
         swipe.edges = .left
         view.addGestureRecognizer(swipe)
@@ -154,10 +155,12 @@ final class ChatController: UIViewController, UITableViewDelegate {
         return UIHostingConfiguration { bubble }.margins(.all, 0)
     }
 
-    private func perform(_ action: ChatAction, id: String? = nil, tab: ChatTab.ID? = nil) {
-        if action == .back || action == .full || action == .navigate { composer.commit() }
+    private func perform(_ action: ChatAction, id: String? = nil, tab: ChatTab.ID? = nil, tool: ComposeTool? = nil) {
+        if action == .back || action == .full || action == .navigate || action == .compose {
+            guard composer.commit() else { return }
+        }
         let kind: ChatAction = action == .send && page.retrying ? .retry : action
-        guard let payload = page.action(kind, id: id, tab: tab) else { return }
+        guard let payload = page.action(kind, id: id, tab: tab, tool: tool) else { return }
         emit?(payload)
         switch kind {
         case .reply, .clearReply:
@@ -166,7 +169,7 @@ final class ChatController: UIViewController, UITableViewDelegate {
         case .send, .retry, .stop, .regenerate:
             composer.render(page)
             renderMessages()
-        case .back, .full, .navigate:
+        case .back, .full, .navigate, .compose:
             view.endEditing(true)
             view.isUserInteractionEnabled = false
         default:
