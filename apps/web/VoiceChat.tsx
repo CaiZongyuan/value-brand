@@ -210,7 +210,7 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
     if (turn !== session.current) return
     if (signal.aborted) return setSending(false)
     if (!emptyDraft(draft.snapshot())) return fail(t('请先处理现有草稿。', 'Review the current draft first.'))
-    draft.edit({ text: pending })
+    draft.edit({ text: pending, voiceCall: true })
     const sent = await voice.send()
     if (turn !== session.current) return
     if (!sent) return close()

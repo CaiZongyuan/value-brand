@@ -289,7 +289,9 @@ jobs:
           unzip -tq "$apk" 'lib/arm64-v8a/libneutts.so' 'lib/arm64-v8a/libvivian_speech.so' \
             'assets/speech/katy.mtv' 'assets/speech/rick.mtv' 'assets/speech/transcript.txt' \
             'assets/speech/neutts-data/zh_g2p.bin' 'assets/speech/neutts-backbone-q8_0.gguf' \
-            'assets/speech/neutts-decoder-q8_0.gguf' 'assets/speech/neutts-voice-encoder-q8_0.gguf'
+            'assets/speech/neutts-decoder-q8_0.gguf' 'assets/speech/neutts-voice-encoder-q8_0.gguf' \
+            'assets/speech/MODIFICATIONS.md' 'assets/speech/model.json'
+          unzip -p "$apk" assets/speech/neutts-backbone-q8_0.gguf | sha256sum -c <(echo '518f43ae5dafd2a5b2cc0ecba40d364ff6bfc1c12bd587309d624ee716961a98  -')
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: client-${{ matrix.target }}

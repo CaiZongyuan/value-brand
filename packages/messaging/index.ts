@@ -28,6 +28,7 @@ const create = invite.partial().extend({
 })
 const draft = z.object({
   text: z.string().max(100000), clientMessageId: id, mentions: memberIds.default([]), replyTo: id.optional(),
+  voiceCall: z.literal(true).optional(),
   attachments: z.array(z.object({ id, name: z.string(), mime: z.string(), size: z.number().int().nonnegative() }))
     .max(64).default([]),
   execution: z.strictObject({ deviceId: id, allowHandoff: z.boolean() }).optional(),
@@ -76,6 +77,7 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
     if (!data.text.trim() && !data.attachments.length) throw new UserError('请输入消息或添加附件')
     return store.write(() => {
       const { room, members, seat, sharedFrom, user: current } = store.access(roomId, user.id)
+      if (data.voiceCall && room.kind !== 'main' && room.kind !== 'topic') throw new UserError('请在私人助手对话中发起通话')
       const hash = fingerprint(data)
       const clientId = 'send:' + data.clientMessageId
       const existing = replay(roomId, current.id, clientId, hash, seat.startSeq)

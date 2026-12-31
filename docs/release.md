@@ -99,6 +99,8 @@ Vivian 的发布和演练工作流从固定提交构建 Speech Runtime 的 WASM�
 
 本地打包时将工作流的 `android-neutts` 产物解到 `engine` 子目录，旁边放 `mini1.zip`。让 `VALUE_BRAND_ANDROID_SPEECH` 指向两者的父目录，`ANDROID_NDK` 指向 NDK，按常规执行 `pnpm build` 和 `pnpm android`。
 
+从 0.6.2 起，Android 构建和本地语音服务使用普通话与英语混读模型 plain750。构建脚本通过 curl 从固定的 Hugging Face 修订下载主干、模型清单和修改声明，核对 SHA-256 后复用。离线打包可提前将这三个文件放到 `VALUE_BRAND_ANDROID_SPEECH` 下的 `plain750` 目录。Android 首次使用时自动切换模型缓存。本地语音服务通过 Node.js 在数据目录准备独立的模型副本。[模型发布说明](https://huggingface.co/RickC1999/neutts-zh-experiments/tree/1f3927f14d5dae9616fdb732064d8d97e003c121) · [校验及缓存](../scripts/neutts-model.mjs)
+
 1. 更新根版本，运行 `node scripts/release/version.mjs` 查看对应标签、通道和 Android 版本码。提交后演练该提交。确认发布仓库允许工作流写入 Releases，客户端可匿名读取发行源。
 2. 在该提交上创建并推送同名版本标签。例如 `0.6.0` 对应 `v0.6.0`，公开为 GitHub 最新正式版，生成 `latest` 更新清单。手动触发工作流用于演练。
 3. 标签工作流先检查来源与版本，执行发版测试、类型检查、Vitest、Hono 冒烟测试，构建 Web 和 Worker。构建矩阵检查应用包版本、架构、更新器依赖和平台签名，Windows 另从 ASAR 运行 SQLite Worker，Android 执行 JVM 测试。

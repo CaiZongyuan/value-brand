@@ -104,7 +104,7 @@ Java_com_valuebrand_app_SpeechEngine_render(JNIEnv *env, jobject, jlong handle, 
     if (!sink.emit) return false;
     neutts_audio *rawAudio = nullptr;
     auto status = neutts_synthesize_stream(model, speaker, utf8(env, text).c_str(), utf8(env, language).c_str(),
-                                          0, sendAudio, &sink, &rawAudio);
+                                          42, sendAudio, &sink, &rawAudio);
     std::unique_ptr<neutts_audio, decltype(&neutts_audio_free)> audio(rawAudio, neutts_audio_free);
     return status == NEUTTS_OK && audio && !neutts_audio_cut_short(audio.get());
 }

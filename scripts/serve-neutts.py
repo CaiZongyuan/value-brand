@@ -2,12 +2,33 @@
 
 import io
 import os
+import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 import soundfile as sf
 from flask import Response, abort, request
+
+
+def load_mandarin(host, data: Path):
+    from neutts import NeuTTSMini
+
+    models = data / 'neutts-plain750-v1'
+    subprocess.run(['node', Path(__file__).with_name('neutts-model.mjs'), host.ROOT / 'models', models], check=True)
+    host.tts.close()
+    host.tts = NeuTTSMini(str(models), language='zh', seed=42, telemetry=False)
+    original_runs = host.language_runs
+
+    # Keep Mandarin and English in one inference, including for uploaded reference voices.
+    def runs(text):
+        if re.search(r'[一-鿿]', text):
+            yield 'zh', text
+        else:
+            yield from original_runs(text)
+
+    host.language_runs = runs
 
 
 def serve(host, folder: Path):
@@ -67,4 +88,5 @@ if __name__ == '__main__':
     import app
 
     data = Path(os.getenv('DATA_DIR', '.data'))
+    load_mandarin(app, data)
     serve(app, Path(os.getenv('VALUE_BRAND_VOICE_DIR', data / 'voices')))

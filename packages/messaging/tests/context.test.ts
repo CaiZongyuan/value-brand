@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it } from 'vitest'
+import { contextFor } from '../../agent/context.ts'
 import type { ContextChange, ContextPolicy } from '../../contracts/agent.ts'
 import { fixture } from './fixture.ts'
 
@@ -11,6 +12,32 @@ beforeEach(() => { f = fixture() })
 afterEach(() => {
   f.chat.close()
   f.db.close()
+})
+
+it('keeps spoken instructions on the individual voice turn across migration, replay and restart', async () => {
+  const { alice, db } = f
+  const room = f.chat.main(alice)
+  const messages = 'conversations/' + room + '/messages'
+  const original = { text: '之前的文字消息', clientMessageId: 'original' }
+  await f.request(alice, messages, original)
+  f.chat.close()
+  db.exec('ALTER TABLE chat_messages DROP COLUMN voiceCall')
+  f = fixture(db)
+  await f.request(alice, messages, original)
+  expect((await f.messages(room))[0].voiceCall).toBeUndefined()
+  f.hold()
+  const call = { text: '明天几点见', clientMessageId: 'voice', voiceCall: true }
+  await f.request(alice, messages, call)
+  await f.request(alice, messages, call)
+  expect(f.calls).toHaveLength(1)
+  f.chat.close()
+  f = fixture(db)
+  await expect.poll(() => f.calls.length).toBe(1)
+  expect(f.calls[0].source.text).toBe(call.text)
+  expect(contextFor(f.services, f.calls[0]).instructions).toContain('实时语音通话')
+  await f.request(alice, messages, { text: '请用表格列出来', clientMessageId: 'typed' })
+  await expect.poll(() => f.calls.length).toBe(2)
+  expect(contextFor(f.services, f.calls[1]).instructions).not.toContain('实时语音通话')
 })
 
 it('restricts policy changes to the owner of a private assistant conversation and serializes edits', async () => {

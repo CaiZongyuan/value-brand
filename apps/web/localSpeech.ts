@@ -2,6 +2,7 @@ import { createContext } from 'react'
 import { speechLanguage } from '../../packages/contracts'
 import type { VoiceService } from './speechService'
 import { PcmOutput, PcmPlayback } from './pcmPlayback'
+import { speechSegment, spokenText } from './speechText'
 
 export const SpeechService = createContext<VoiceService | undefined>(undefined)
 
@@ -214,13 +215,7 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
       else playing(false)
       return
     }
-    let segment = rest.match(/^[\s\S]{1,159}?(?:[。！？!?\n]|\.(?=\s))/u)?.[0]
-    if (!segment && audible && !final) {
-      segment = rest.match(/^[\s\S]{5,79}?(?:[，；：]|[,;:](?=\s))/u)?.[0]
-    }
-    if (!segment && (final || rest.length >= 160)) {
-      segment = rest.match(/^[\s\S]{1,159}(?:\s|$)|^[\s\S]{1,160}/u)?.[0]
-    }
+    const segment = speechSegment(rest, final, !!audible, spoken.length)
     if (!segment) {
       if (!player) playing(false)
       return
@@ -263,8 +258,8 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
       } else if (!paused) next()
     },
     update(text: string, complete: boolean) {
-      if (!text.startsWith(spoken)) return stop()
-      body = text
+      body = spokenText(text)
+      if (!body.startsWith(spoken)) return stop()
       final = complete
       next()
     },

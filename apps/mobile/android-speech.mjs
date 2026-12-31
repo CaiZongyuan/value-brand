@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, cpSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { stageMandarin } from '../../scripts/neutts-model.mjs'
 
 // Keep the model archive and native libraries outside the WebView's public asset tree.
 export function stageSpeech(input, project) {
@@ -20,6 +21,7 @@ export function stageSpeech(input, project) {
   mkdirSync(libs, { recursive: true })
   const jar = process.env.JAVA_HOME ? join(process.env.JAVA_HOME, 'bin/jar') : 'jar'
   execFileSync(jar, ['xf', archive], { cwd: assets, stdio: 'inherit' })
+  stageMandarin(join(root, 'plain750'), assets)
   cpSync(join(engine, 'neutts-data'), join(assets, 'neutts-data'), { recursive: true })
   for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'licenses']) {
     cpSync(join(engine, file), join(output, 'assets/neutts-licenses', file), { recursive: true })

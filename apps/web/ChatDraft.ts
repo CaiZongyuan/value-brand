@@ -6,6 +6,7 @@ import { t } from '../../packages/ui/i18n'
 
 type Contents = {
   text: string
+  voiceCall?: true
   mentions: string[]
   attachments: Attachment[]
   replyTo?: string
@@ -32,6 +33,7 @@ function restore(key: string): Snapshot {
       mentions: Array.isArray(draft.mentions) ? draft.mentions.filter(id => typeof id === 'string') : [],
       replyTo: draft.replyTo,
       clientMessageId: draft.clientMessageId,
+      voiceCall: draft.voiceCall === true ? true : undefined,
       execution: draft.execution,
     }
   } catch {
@@ -54,10 +56,10 @@ function createDraft(api: Api, key: string) {
     listeners.forEach(listener => listener())
   }
   function save(next: Snapshot) {
-    const { text, mentions, replyTo, attachments, clientMessageId, execution } = next
+    const { text, mentions, replyTo, attachments, clientMessageId, execution, voiceCall } = next
     try {
       if (text || mentions.length || replyTo || attachments.length) {
-        localStorage.setItem(key, JSON.stringify({ text, mentions, replyTo, attachments, clientMessageId, execution }))
+        localStorage.setItem(key, JSON.stringify({ text, mentions, replyTo, attachments, clientMessageId, execution, voiceCall }))
       } else if (!state.pending || restore(key).clientMessageId === state.clientMessageId) {
         localStorage.removeItem(key)
       }
@@ -68,7 +70,7 @@ function createDraft(api: Api, key: string) {
   }
   function edit(changes: Partial<Contents>) {
     if (state.pending) return
-    save({ ...state, ...changes, clientMessageId: undefined, execution: undefined, sendError: undefined })
+    save({ ...state, voiceCall: undefined, ...changes, clientMessageId: undefined, execution: undefined, sendError: undefined })
   }
   async function renewDraft(signal: AbortSignal) {
     for (const file of state.attachments.slice(0, fileLimit)) {
@@ -91,6 +93,7 @@ function createDraft(api: Api, key: string) {
     if ((!text.trim() && !attachments.length) || exceedsLimits(attachments)) return
     const draft = {
       text: text.trim(), mentions, attachments, replyTo,
+      voiceCall: state.voiceCall,
       clientMessageId: state.clientMessageId || crypto.randomUUID(),
       execution: state.clientMessageId ? state.execution : target,
     }

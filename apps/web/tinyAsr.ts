@@ -1,5 +1,6 @@
 import captureUrl from './voice-capture.js?url&no-inline'
 import type { Listening } from './localTranscription'
+import { NearSpeech } from './nearSpeech'
 
 declare const __VB_TINY_ASR__: string[]
 
@@ -84,7 +85,7 @@ export async function listenTiny(lang: string, { signal, update, finish, fail, l
   // Electron checks transient user activation before granting microphone access.
   if (window.vivianMicrophone && !window.vivianMicrophone.begin()) throw new Error()
   const permission = navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: !live },
   }).then(input => {
     stream = input
     if (signal.aborted) release()
@@ -105,12 +106,17 @@ export async function listenTiny(lang: string, { signal, update, finish, fail, l
   void model.catch(fail)
   let queued = 0
   let silence = 0
-  let heard = false
   let unfinished = false
   let prefix = ''
+  const near = live ? new NearSpeech() : undefined
   let tail = Promise.resolve()
-  node.port.onmessage = ({ data }: MessageEvent<Float32Array | null>) => {
+  node.port.onmessage = ({ data: input }: MessageEvent<Float32Array | null>) => {
     if (signal.aborted) return
+    const data = input && near ? near.filter(input) : input
+    if (data === undefined) {
+      level?.(0)
+      return
+    }
     if (queued >= 30) return fail()
     queued++
     let rms = 0
@@ -129,21 +135,21 @@ export async function listenTiny(lang: string, { signal, update, finish, fail, l
         const result = await session.push(data)
         if (signal.aborted) return
         if (live) {
-          if (rms > 0.012) heard = true
           if (rms > 0.005) unfinished = false
           silence = rms <= 0.005 ? silence + data.length : 0
           for (const event of result.events ?? []) {
             if (event.type === 'eou') unfinished = (event.p ?? 0) <= 0.5
           }
-          // A short pause can precede the recognizer's default 1.6 s endpoint. Flush for a final
-          // transcript before sending, and keep microphone blocks queued for the following turn.
-          if (heard && !unfinished && queued === 1 && silence >= 9600 && result.provisional.trim()) {
+          // Keep listening through an unfinished clause. Don't leave a provisional transcript
+          // stuck when the near-field gate stops delivering background silence.
+          const endpoint = unfinished ? 25600 : 8000
+          if (queued === 1 && silence >= endpoint && result.provisional.trim()) {
             const final = await session.finish()
             if (signal.aborted) return
             prefix += final.stable
             model = open(lang, signal)
             void model.catch(fail)
-            heard = false
+            unfinished = false
             update(prefix, '', true)
             queued--
             return

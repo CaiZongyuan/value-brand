@@ -18,7 +18,8 @@ export type Seat = { participantId: string; startSeq: number; readSeq: number; k
 
 export const defaultContext: ContextPolicy = { historyLimit: 48, memoryEnabled: true, afterSeq: 0, version: 0 }
 
-type StoredMessage = Omit<Message, 'sender' | 'attachments' | 'mentions' | 'runId' | 'replyTo' | 'toolSteps' | 'execution'> & {
+type StoredMessage = Omit<Message, 'sender' | 'attachments' | 'mentions' | 'runId' | 'replyTo' | 'toolSteps' | 'execution' | 'voiceCall'> & {
+  voiceCall: number
   sender: string
   attachments: string
   mentions: string
@@ -43,6 +44,7 @@ function decode(row: StoredMessage): Message {
     createdAt: row.createdAt, text: row.runId ? replyBody(row.text) : row.text, status: row.status,
     sender: JSON.parse(row.sender), mentions: JSON.parse(row.mentions),
     ...(row.runId && { runId: row.runId }),
+    ...(row.voiceCall && { voiceCall: true as const }),
     ...(row.deviceId && { execution: { deviceId: row.deviceId, allowHandoff: !!row.allowHandoff } }),
     ...(row.replyTo && { replyTo: row.replyTo }),
     ...(attachments.length && { attachments }),
@@ -89,7 +91,7 @@ export class Store {
         id TEXT PRIMARY KEY, conversationId TEXT NOT NULL REFERENCES chat_rooms, seq INTEGER NOT NULL,
         senderId TEXT NOT NULL, sender TEXT NOT NULL, createdAt INTEGER NOT NULL, version INTEGER NOT NULL DEFAULT 1,
         text TEXT NOT NULL, status TEXT NOT NULL, mentions TEXT NOT NULL, attachments TEXT NOT NULL,
-        replyTo TEXT REFERENCES chat_messages, runId TEXT UNIQUE, clientId TEXT, fingerprint TEXT,
+        replyTo TEXT REFERENCES chat_messages, runId TEXT UNIQUE, clientId TEXT, fingerprint TEXT, voiceCall INTEGER NOT NULL DEFAULT 0,
         UNIQUE(conversationId,seq), UNIQUE(conversationId,senderId,clientId)
       );
       CREATE TABLE IF NOT EXISTS chat_execution (
@@ -126,6 +128,9 @@ export class Store {
         resultId TEXT NOT NULL, PRIMARY KEY(actorId,action,requestId)
       );
     `)
+    if (!this.db.prepare("SELECT 1 FROM pragma_table_info('chat_messages') WHERE name='voiceCall'").get()) {
+      this.db.exec('ALTER TABLE chat_messages ADD COLUMN voiceCall INTEGER NOT NULL DEFAULT 0')
+    }
     if (!this.db.prepare("SELECT 1 FROM pragma_table_info('chat_runs') WHERE name='contextPolicy'").get()) {
       this.db.exec('ALTER TABLE chat_runs ADD COLUMN contextPolicy TEXT')
     }
@@ -262,11 +267,11 @@ export class Store {
       .get(now, roomId)!
     const id = randomUUID()
     this.db.prepare(`INSERT INTO chat_messages (id,conversationId,seq,senderId,sender,createdAt,text,status,
-      mentions,attachments,replyTo,runId,clientId,fingerprint) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      mentions,attachments,replyTo,runId,clientId,fingerprint,voiceCall) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(id, roomId, updated.lastSeq, sender.id, JSON.stringify(sender), now, draft.text,
         options.runId ? 'streaming' : 'sent', JSON.stringify(draft.mentions ?? []),
         JSON.stringify(draft.attachments ?? []), draft.replyTo ?? null, options.runId ?? null,
-        options.clientId ?? null, options.fingerprint ?? null)
+        options.clientId ?? null, options.fingerprint ?? null, Number(!!draft.voiceCall))
     if (draft.execution) {
       this.db.prepare('INSERT INTO chat_execution (sourceId,deviceId,allowHandoff) VALUES (?,?,?)')
         .run(id, draft.execution.deviceId, Number(draft.execution.allowHandoff))

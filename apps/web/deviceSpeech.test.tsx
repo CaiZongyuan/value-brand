@@ -62,6 +62,43 @@ function audioDevice() {
 
 const chunk = { pcm: btoa('a'.repeat(15360)) }
 
+test('通话先合成短停顿，流式正文中的表情和波浪号只在朗读副本清除', async () => {
+  const audio = audioDevice()
+  const reader = createReader(() => {}, vi.fn(), { service: voiceService('phone'), audible: vi.fn() })
+  try {
+    reader.update('可以～👩🏻‍💻，', false)
+    expect(plugin.stream.mock.calls[0]?.[0]).toMatchObject({ text: '可以，' })
+    const emit = plugin.stream.mock.calls[0][1]
+    emit(chunk)
+    emit({ done: true })
+    await waitFor(() => expect(audio.blocks()).toHaveLength(1))
+    reader.update('可以～👩🏻‍💻， ^_^ 下午3~5点试试 compression 🇨🇳。', true)
+    expect(plugin.stream.mock.calls[1]?.[0]).toMatchObject({ text: '下午3到5点试试 compression。' })
+  } finally {
+    reader.stop()
+  }
+})
+
+test('没有标点的长开场在回答结束前就触发合成，首段和续段完整拼回原文', async () => {
+  const audio = audioDevice()
+  const reader = createReader(() => {}, vi.fn(), { service: voiceService('phone'), audible: vi.fn() })
+  try {
+    const body = '我们可以先把手机上的实时对话打开然后试着说一句话'
+    reader.update(body, false)
+    expect(plugin.stream).toHaveBeenCalledOnce()
+    const [first, emit] = plugin.stream.mock.calls[0]
+    expect(first).toMatchObject({ text: expect.stringMatching(/^.{6,18}$/u) })
+    emit(chunk)
+    emit({ done: true })
+    await waitFor(() => expect(audio.blocks()).toHaveLength(1))
+    reader.update(body + '。', true)
+    const texts = plugin.stream.mock.calls.map(([input]) => (input as { text: string }).text)
+    expect(texts.join('')).toBe(body + '。')
+  } finally {
+    reader.stop()
+  }
+})
+
 test.each([false, true])('Android 有无实例合成能力都走本机，停止时取消合成 · %s', async enabled => {
   const audio = audioDevice()
   const request = vi.fn()

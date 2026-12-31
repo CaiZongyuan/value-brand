@@ -875,7 +875,8 @@ test('实时对话按稳定话轮发送，增量朗读当前正文，开口打�
   expect(drafts).toHaveLength(0)
   hear('明天', '几点')
   await waitFor(() => expect(f.controls).toHaveLength(1), { timeout: 2500 })
-  f.controls[0].partial('**上午**九点。还有')
+  expect(f.calls[0].source).toMatchObject({ voiceCall: true, text: '明天几点' })
+  f.controls[0].partial('**上午**九点～😊。还有')
   show()
   await waitFor(() => expect(speak).toHaveBeenCalledOnce(), { timeout: 2000 })
   const first = speak.mock.calls[0][0]

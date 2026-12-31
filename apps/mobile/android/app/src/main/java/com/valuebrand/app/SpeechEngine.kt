@@ -26,7 +26,7 @@ internal class SpeechEngine(private val context: Context) : AutoCloseable {
     private var model = 0L
     private var speaker = 0L
     private var prompt: Pair<DeviceVoice, String>? = null
-    private val directory = File(context.noBackupFilesDir, "neutts-mini1-v1")
+    private val directory = File(context.noBackupFilesDir, "neutts-plain750-v1")
     private val encoder = File(directory, "neutts-voice-encoder-q8_0.gguf")
 
     private external fun open(directory: ByteArray): Long
@@ -65,6 +65,8 @@ internal class SpeechEngine(private val context: Context) : AutoCloseable {
         }
         model = open(directory.path.toByteArray())
         check(model != 0L)
+        // Only retire the unpacked stock files after the upgraded model opens successfully.
+        File(context.noBackupFilesDir, "neutts-mini1-v1").deleteRecursively()
     }
 
     fun preset(speaker: String): DeviceVoice {

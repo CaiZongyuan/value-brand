@@ -23,6 +23,7 @@ export type Conversation = {
 }
 export type Attachment = { id: string; name: string; mime: string; size: number }
 export type Message = {
+  voiceCall?: true
   execution?: import('./device.ts').ExecutionTarget
   id: string
   conversationId: string
@@ -39,6 +40,7 @@ export type Message = {
   toolSteps?: { name: string; status: 'running' | 'done' | 'failed' }[]
 }
 export type Draft = {
+  voiceCall?: true
   execution?: import('./device.ts').ExecutionTarget
   text: string
   clientMessageId: string
