@@ -152,27 +152,28 @@ function Management({ session, host, record, close, error, report, home }: {
   </Modal>
 }
 
-function Published({ host, id, version }: { host: WidgetHost; id: string; version: ProjectVersion }) {
+export function Published({ host, id, version }: { host: WidgetHost; id: string; version: ProjectVersion }) {
   const approval = useApprovals()
   const [build, setBuild] = useState<BuildResult>()
-  const [issue, setIssue] = useState('')
+  const [failed, setFailed] = useState(false)
   const [attempt, retry] = useState(0)
   useEffect(() => {
     if (version.project.kind === 'plugin') return
     const task = new AbortController()
     const { signal } = task
     setBuild(undefined)
-    setIssue('')
+    setFailed(false)
     buildProject(version.project, version.lock, approval.approve, signal).then(output => {
       if (!signal.aborted) setBuild(output)
-    }).catch(reason => { if (!signal.aborted) setIssue(failureText(reason)) })
+    }).catch(() => { if (!signal.aborted) setFailed(true) })
     return () => task.abort()
   }, [version, attempt])
   if (version.project.kind === 'plugin') return <PluginConsole project={version.project} installed={{scope: host.scope, id, version}} />
   return <div className="project-installed">
-    {issue ? <div role="alert" className="vb-error">{issue}<Button onClick={() => retry(n => n + 1)}>
+    {failed ? <div role="alert" className="vb-error">{t('应用暂时打不开，请重新加载。', 'Could not open the app. Please reload.')}<Button onClick={() => retry(n => n + 1)}>
       <RefreshCcw />{t('重新加载', 'Reload')}</Button></div>
-      : build ? <Surface html={build.html} preview={false} requests={signal => applicationCalls(host, id, version, approval, signal)} />
+      : build ? <Surface html={build.html} preview={false} onFailure={() => setFailed(true)}
+          requests={signal => applicationCalls(host, id, version, approval, signal)} />
         : <p role="status">{t('正在本机准备应用…', 'Preparing the app on this device…')}</p>}
     {approval.modal}
   </div>
