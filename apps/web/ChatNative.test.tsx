@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Draft } from '../../packages/contracts'
-import type { MobileTab, NativeChatAction, NativeChatPlugin } from '../../packages/contracts/native-chat'
+import type { NativeChatAction, NativeChatPlugin } from '../../packages/contracts/native-chat'
 import { fixture } from '../../packages/messaging/tests/fixture'
 import * as runtime from '../../packages/client-runtime'
 import * as deviceHost from '../../packages/device-client/host'
@@ -13,6 +13,7 @@ import type { MobileSession } from '../mobile/session'
 import { draftKey } from './ChatDraft'
 import { setLocale } from '../../packages/ui/i18n'
 import { Workspace } from './Workspace'
+import * as transcription from './localTranscription'
 
 const plugin = vi.hoisted(() => ({
   addListener: vi.fn<NativeChatPlugin['addListener']>(),
@@ -42,6 +43,9 @@ vi.mock('@capacitor/core', async original => {
 Object.assign(globalThis, { __UI_SDK_STRICT__: true })
 HTMLElement.prototype.showPopover = () => {}
 HTMLElement.prototype.hidePopover = () => {}
+document.head.append(Object.assign(document.createElement('style'), {
+  textContent: '[popover] { display: block !important }',
+}))
 Element.prototype.getAnimations = () => []
 Element.prototype.scrollIntoView = () => {}
 Element.prototype.checkVisibility = () => true
@@ -59,12 +63,13 @@ function last() {
   const page = plugin.present.mock.calls.at(-1)![0]
   return plugin.update.mock.calls.findLast(([frame]) => frame.pageId === page.pageId)?.[0] ?? page
 }
+type Payload<T = NativeChatAction> = T extends NativeChatAction ? Omit<T, 'pageId' | 'serial'> : never
 function actions() {
   const { pageId } = plugin.present.mock.calls.at(-1)![0]
   const listener = plugin.addListener.mock.calls.at(-1)![1]
   let serial = 0
-  return (action: Omit<NativeChatAction, 'pageId' | 'serial'> & { text?: string; seq?: number; id?: string; tab?: MobileTab }) => {
-    listener({ ...action, pageId, serial: ++serial } as NativeChatAction)
+  return (action: Payload) => {
+    listener({ ...action, pageId, serial: ++serial })
   }
 }
 beforeEach(() => {
@@ -352,6 +357,222 @@ test('returning from a group via the assistant tab restores the garden and its o
   expect(plugin.dismiss).toHaveBeenCalledTimes(2)
 })
 
+test('compose add uses the existing English menu and keeps its draft on keyboard dismissal and re-entry', async () => {
+  setLocale('en')
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const { sent } = workspace()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  const old = actions()
+  await act(async () => {
+    old({ kind: 'edit', text: 'Travel budget' })
+    old({ kind: 'compose', tool: 'add' })
+    old({ kind: 'send', text: 'late' })
+  })
+  expect(await screen.findByRole('menuitem', { name: 'Attach files' })).toBeTruthy()
+  expect(screen.getByRole('menuitem', { name: 'Build an app' })).toBeTruthy()
+  expect(screen.getByLabelText('Message')).toHaveProperty('value', 'Travel budget')
+  expect(agent.snapshot().some(control => control.label === 'Add to conversation')).toBe(true)
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+  expect(screen.getByRole('button', { name: 'Add to conversation' }).getAttribute('aria-expanded')).toBe('false')
+  await user.click(await screen.findByRole('button', { name: 'Open native chat' }))
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledTimes(2))
+  await act(async () => old({ kind: 'compose', tool: 'destination' }))
+  expect(last().draft.text).toBe('Travel budget')
+  expect(plugin.dismiss).toHaveBeenCalledOnce()
+  expect(sent).toHaveLength(0)
+})
+
+test('compose voice switches to hold-to-talk with the draft and reply intact and waits for a gesture', async () => {
+  vi.spyOn(bridge, 'platform', 'get').mockReturnValue('android')
+  const listen = vi.spyOn(transcription, 'listen')
+  const original = post('周末')
+  const { sent } = workspace()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  const actOn = actions()
+  await act(async () => {
+    actOn({ kind: 'reply', id: original.id })
+    actOn({ kind: 'compose', tool: 'call' })
+    actOn({ kind: 'edit', text: '周六下午' })
+    actOn({ kind: 'compose', tool: 'call' })
+  })
+  expect(plugin.dismiss).not.toHaveBeenCalled()
+  await act(async () => actOn({ kind: 'compose', tool: 'voice' }))
+  expect(await screen.findByRole('button', { name: '按住说话' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: '编辑草稿' }).textContent).toBe('周六下午')
+  expect(screen.getByRole('button', { name: '取消引用' })).toBeTruthy()
+  expect((await agent.act({ steps: [{ ref: '按住说话', action: 'press' }] })).ok).toBe(false)
+  expect(listen).not.toHaveBeenCalled()
+  await userEvent.click(screen.getByRole('button', { name: '切换键盘输入' }))
+  expect(screen.getByLabelText('输入消息')).toHaveProperty('value', '周六下午')
+  await userEvent.click(screen.getByRole('button', { name: '打开原生对话' }))
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledTimes(2))
+  expect(last().draft).toMatchObject({ text: '周六下午', replyTo: original.id })
+  expect(sent).toHaveLength(0)
+})
+
+function voiceDevice() {
+  vi.stubGlobal('speechSynthesis', { speak: vi.fn(), cancel: vi.fn(),
+    getVoices: () => [{ localService: true, lang: 'en-US' }] })
+  vi.stubGlobal('SpeechSynthesisUtterance', class {})
+  return vi.spyOn(transcription, 'listen').mockResolvedValue(() => {})
+}
+
+test('an explicit call opens and ends one real conversation, ignoring replays from the old page', async () => {
+  setLocale('en')
+  const listen = voiceDevice()
+  const { sent } = workspace()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  const old = actions()
+  await act(async () => {
+    old({ kind: 'compose', tool: 'call' })
+    old({ kind: 'compose', tool: 'call' })
+  })
+  await screen.findByRole('dialog', { name: 'Vivian · Voice conversation' })
+  expect(listen).toHaveBeenCalledExactlyOnceWith('en-US', expect.objectContaining({ live: true }))
+  expect(screen.queryByRole('button', { name: 'Open native chat' })).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: 'End conversation' }))
+  expect(listen.mock.calls[0][1].signal.aborted).toBe(true)
+  await userEvent.click(await screen.findByRole('button', { name: 'Open native chat' }))
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledTimes(2))
+  await act(async () => old({ kind: 'compose', tool: 'call' }))
+  expect(listen).toHaveBeenCalledOnce()
+  expect(sent).toHaveLength(0)
+})
+
+test('microphone denial keeps the full editor usable and never submits a turn', async () => {
+  setLocale('en')
+  const listen = voiceDevice().mockRejectedValueOnce(new DOMException('denied', 'NotAllowedError'))
+  const { sent } = workspace()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  await act(async () => actions()({ kind: 'compose', tool: 'call' }))
+  await screen.findByText(/Check microphone permissions/)
+  expect(listen).toHaveBeenCalledOnce()
+  expect(listen.mock.calls[0][1].signal.aborted).toBe(true)
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.getByLabelText('Message')).toHaveProperty('readOnly', false)
+  expect(sent).toHaveLength(0)
+})
+
+test('compose destination reuses the existing picker and applies the choice to the next native send', async () => {
+  f.app.get('/api/devices', c => c.json([{ id: 'desktop', platform: 'desktop', name: '家里电脑', online: true }]))
+  const { requests, sent } = workspace()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  const chat = actions()
+  await act(async () => {
+    chat({ kind: 'edit', text: '给我资料' })
+    chat({ kind: 'compose', tool: 'destination' })
+  })
+  await screen.findByRole('dialog', { name: '执行位置' })
+  await userEvent.click(await screen.findByRole('radio', { name: /家里电脑/ }))
+  await userEvent.click(screen.getByRole('button', { name: '应用到后续消息' }))
+  expect(requests.filter(path => path === '/api/devices')).toHaveLength(1)
+  await userEvent.click(await screen.findByRole('button', { name: '打开原生对话' }))
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledTimes(2))
+  expect(last()).toMatchObject({ draft: { text: '给我资料' }, target: '家里电脑' })
+  await act(async () => actions()({ kind: 'send', text: '给我资料' }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0].execution).toEqual({ deviceId: 'desktop', allowHandoff: false })
+})
+
+test('personal composer actions cannot launch in a group or trigger the microphone', async () => {
+  await joinGroup()
+  const listen = vi.spyOn(transcription, 'listen')
+  const { requests } = workspace()
+  const chat = await openFromMessages(/看展群/)
+  await act(async () => {
+    for (const tool of ['voice', 'call', 'destination', 'add'] as const) chat({ kind: 'compose', tool })
+  })
+  expect(last().ack).toBe(4)
+  expect(plugin.dismiss).toHaveBeenCalledOnce()
+  expect(listen).not.toHaveBeenCalled()
+  expect(requests).not.toContain('/api/devices')
+})
+
+test('a running reply cannot start a call and remains stoppable after the add menu closes', async () => {
+  f.hold()
+  f.chat.send(f.alice, id, { text: '处理中', clientMessageId: 'working' })
+  const listen = vi.spyOn(transcription, 'listen')
+  const { requests } = workspace()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  const chat = actions()
+  await act(async () => chat({ kind: 'compose', tool: 'call' }))
+  expect(plugin.dismiss).not.toHaveBeenCalled()
+  expect(listen).not.toHaveBeenCalled()
+  await act(async () => chat({ kind: 'compose', tool: 'add' }))
+  await screen.findByRole('menuitem', { name: '添加附件' })
+  await userEvent.keyboard('{Escape}')
+  expect(await screen.findByRole('button', { name: '停止生成' })).toBeTruthy()
+  expect(requests.some(path => path.endsWith('/stop'))).toBe(false)
+  expect(f.controls[0].signal.aborted).toBe(false)
+})
+
+test('a pending send blocks handoff and the retry error survives opening the full composer', async () => {
+  const { sent, receipt } = workspace()
+  let reject!: (error: Error) => void
+  receipt.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  const chat = actions()
+  await act(async () => chat({ kind: 'send', text: '待回执' }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  await act(async () => {
+    for (const tool of ['voice', 'call', 'destination', 'add'] as const) chat({ kind: 'compose', tool })
+  })
+  expect(plugin.dismiss).not.toHaveBeenCalled()
+  await act(async () => reject(new Error('offline')))
+  await waitFor(() => expect(last().draft.retry).toBe(true))
+  await act(async () => chat({ kind: 'compose', tool: 'voice' }))
+  expect(plugin.dismiss).not.toHaveBeenCalled()
+  await act(async () => chat({ kind: 'compose', tool: 'add' }))
+  await screen.findByRole('menuitem', { name: '添加附件' })
+  await userEvent.keyboard('{Escape}')
+  expect(await screen.findByRole('button', { name: '重试发送' })).toBeTruthy()
+  expect(screen.getByLabelText('输入消息')).toHaveProperty('value', '待回执')
+  expect(screen.getByRole('alert').textContent).toContain('发送失败')
+  expect(sent).toHaveLength(1)
+})
+
+test('the native /app command hands its prompt to the app builder exactly once', async () => {
+  const { requests, sent } = workspace()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  const chat = actions()
+  await act(async () => {
+    chat({ kind: 'send', text: '/app 旅行计算器' })
+    chat({ kind: 'send', text: '迟到' })
+  })
+  await screen.findByRole('heading', { name: '制作轻应用' }, { timeout: 4000 })
+  expect(screen.getByLabelText('你想做什么？')).toHaveProperty('value', '旅行计算器')
+  expect(sent).toHaveLength(0)
+  expect(requests.some(path => path.includes('light-apps/model'))).toBe(false)
+  expect(plugin.dismiss).toHaveBeenCalledOnce()
+})
+
+test('only the exact /context command is retained and explained when advanced controls are off', async () => {
+  const { sent } = workspace()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  const chat = actions()
+  await act(async () => chat({ kind: 'send', text: '/context' }))
+  expect(last()).toMatchObject({ error: expect.stringContaining('高级控制'), draft: { text: '/context' } })
+  expect(sent).toHaveLength(0)
+  await act(async () => setLocale('en'))
+  expect(last().error).toContain('advanced controls')
+  await act(async () => chat({ kind: 'send', text: '/context notes' }))
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0].text).toBe('/context notes')
+  expect(last().error).toBeUndefined()
+})
+
+test('a question about an app shows the existing help and opens the builder without model generation', async () => {
+  const { sent, requests } = workspace()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  await act(async () => actions()({ kind: 'send', text: '如何制作轻应用？' }))
+  await userEvent.click(await screen.findByRole('button', { name: '打开制作页' }))
+  await screen.findByRole('heading', { name: '制作轻应用' }, { timeout: 4000 })
+  expect(plugin.dismiss).toHaveBeenCalledOnce()
+  expect(sent.map(draft => draft.text)).toEqual(['如何制作轻应用？'])
+  expect(requests.some(path => path.includes('light-apps/model'))).toBe(false)
+})
+
 test('app builder help stays reachable from the full assistant conversation', async () => {
   post('如何制作轻应用')
   workspace()
@@ -512,14 +733,18 @@ test('a device approval dismisses the page without releasing the running lease',
   localStorage.setItem('vb-device:' + identity, 'on')
   const close = vi.fn()
   const host = vi.spyOn(deviceHost, 'createDeviceHost').mockReturnValue({ close, wake: vi.fn() })
-  workspace()
+  const { requests } = workspace()
   await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  const old = actions()
   expect(last().target).toBe('本机')
   const job = { deviceId: 'phone', runId: 'r', roomId: id, lease: 'secret', tools: [], prompt: '查资料', allowHandoff: false }
   const approval = { job, call: { name: 'device_notes', id: 'notes', args: {} }, resolve: vi.fn() }
   await act(async () => host.mock.calls[0][0].change({ status: 'waiting', approval, job }))
   expect(plugin.dismiss).toHaveBeenCalledOnce()
   await screen.findByRole('dialog')
+  await act(async () => old({ kind: 'compose', tool: 'destination' }))
+  expect(requests).not.toContain('/api/devices')
+  expect(approval.resolve).not.toHaveBeenCalled()
   expect(close).not.toHaveBeenCalled()
   expect(JSON.stringify(plugin.update.mock.calls)).not.toContain(job.lease)
 })

@@ -223,7 +223,7 @@ export function useDestination(room: string, retry?: ExecutionTarget | null) {
   const pending = device?.enabled && !device.choices.has(room) && !choice
   return {
     target: choice?.target, pending, wake: device?.wake,
-    label: targetLabel(device, choice, room, retry), approval: !!device?.state.approval,
+    label: targetLabel(device, choice, room, retry), approval: !!device?.state.approval, available: !!device,
   }
 }
 
@@ -484,9 +484,9 @@ function Picker({ device, room, close }: { device: Context; room: string; close:
   )
 }
 
-export function Destination({ room }: { room: string }) {
+export function Destination({ room, defaultOpen = false }: { room: string; defaultOpen?: boolean }) {
   const device = useContext(DeviceContext)
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(defaultOpen && !device?.state.approval)
   if (!device) return null
   const choice = destination(device, room)
   const local = device.enabled && (!device.choices.has(room) || !!choice && choice.target.deviceId === device.state.device?.id)

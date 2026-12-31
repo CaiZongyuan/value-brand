@@ -17,6 +17,8 @@ import { identity } from '../../packages/directory/shared'
 import { Bloom } from './ui'
 import { draftKey, useChatDraft } from './ChatDraft'
 import { ChatComposer } from './ChatComposer'
+import { canDictate, emptyDraft } from './VoiceChat'
+import type { ComposeTool } from '../mobile/native-chat'
 import { SpeechService } from './localSpeech'
 import { useVoicePreferences } from './VoiceSettings'
 import { ChatMessage, chatError } from './ChatMessage'
@@ -156,7 +158,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   const personal = room.kind === 'main' || room.kind === 'topic'
   const draft = useChatDraft(api, draftKey)
   const state = draft.state
-  const { target, pending: awaitingDevice, wake, approval, label } = useDestination(room.id,
+  const { target, pending: awaitingDevice, wake, approval, label, available: hasDestination } = useDestination(room.id,
     state.clientMessageId ? state.execution ?? null : undefined)
   const path = '/api/conversations/' + encodeURIComponent(room.id) + '/messages'
   const paged = !!native && !native.full && !source && !state.replyTo
@@ -185,6 +187,8 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   }, [automatic, clearAutoRead])
   const readReply = readSource && entries?.find(row => row.replyTo === readSource && row.runId && row.sender.kind === 'agent')
   const [handoff, setHandoff] = useState(false)
+  const [tool, setTool] = useState<ComposeTool>()
+  const [contextHint, setContextHint] = useState(false)
   const [homeOpen, setHomeOpen] = useState(false)
   const [controlling, setControlling] = useState<string>()
   const busyRun = useRef(false)
@@ -247,7 +251,9 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     roomKind: native.roomKind, tabs: native.tabs, connection: native.connection,
     target: personal ? label : '', earlier: hasEarlier,
     draft: { text: state.nextText ?? state.text, replyTo: state.replyTo, pending: !!state.pending, retry: !!state.clientMessageId && !state.pending },
-    error: state.sendError || error ? chatError(state.sendError || error) : undefined,
+    error: contextHint && state.text === '/context'
+      ? t('请在「我的」开启高级控制后查看上下文。', 'Enable advanced controls in Profile to view context.')
+      : state.sendError || error ? chatError(state.sendError || error) : undefined,
   } : undefined, (action, showFull) => {
     const current = draft.snapshot()
     if (group && (action.kind === 'edit' || action.kind === 'send') && action.text.includes('@')) {
@@ -257,13 +263,26 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
       return
     }
     switch (action.kind) {
+      case 'compose':
+        if (!personal || document.hidden || current.pending || current.restoring || current.uploading || current.uploadError) return
+        if (action.tool === 'destination' && !hasDestination) return
+        if ((action.tool === 'voice' || action.tool === 'call') && (!entries || error || !canDictate(current))) return
+        if (action.tool === 'call' && (working || !emptyDraft(current))) return
+        setTool(action.tool)
+        showFull()
+        break
       case 'edit':
+        setContextHint(false)
         if (action.text !== (current.nextText ?? current.text)) draft.editText(action.text)
         break
       case 'send':
         if (current.pending || !action.text.trim()) break
         if (current.text !== action.text) draft.editText(action.text)
-        void submit()
+        if (personal && !advanced && action.text === '/context') {
+          setContextHint(true)
+          break
+        }
+        void submit(showFull)
         break
       case 'retry':
         if (current.clientMessageId && !current.pending) void submit()
@@ -292,6 +311,9 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
       }
     }
   })
+  useLayoutEffect(() => {
+    if (!nativeOpen && tool) setTool(undefined)
+  }, [nativeOpen, tool])
   const previousFailure = useRef(state.sendError)
   useLayoutEffect(() => {
     const rejected = previousFailure.current !== state.sendError && accessLost(state.sendError)
@@ -393,16 +415,18 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     }
     return sent
   }
-  async function submit() {
+  async function submit(showFull?: () => void) {
     const { text, attachments, replyTo, mentions, clientMessageId, pending } = draft.snapshot()
     if (pending || (replyTo && !messages.has(replyTo))) return
     if (personal && onBuild && !attachments.length && !mentions.length && !replyTo && !clientMessageId) {
       const goal = appRequest(text)
       if (goal !== undefined) {
+        showFull?.()
         onBuild(goal)
         draft.edit({ text: '' })
         return
       }
+      if (showFull && aboutApps(text)) showFull()
     }
     if (display && text.trim() === '/context' && !attachments.length && !mentions.length && !replyTo) {
       draft.edit({ text: '' })
@@ -506,8 +530,10 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
           </Button>
         )}
         <ChatComposer {...{ draft, view, room, welcome, personal, names, input, openGroup, working }}
+          initialTool={supported && !native?.blocked ? tool : undefined}
           voice={personal && entries && !error ? {
             messages: entries,
+            approval,
             assistant: view.profile.assistant,
             begin: clearAutoRead,
             reduced: display?.motion === false,

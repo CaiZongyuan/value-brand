@@ -8,6 +8,7 @@ export function supportsNativeChat() {
 }
 
 const chat = registerPlugin<NativeChatPlugin>('FiolyChat')
+export type ComposeTool = Extract<NativeChatAction, { kind: 'compose' }>['tool']
 export type ChatView = Omit<NativeChatFrame, 'protocol' | 'pageId' | 'revision' | 'base' | 'removed'>
 
 // A running tool can be updated before the next text revision arrives.
@@ -53,6 +54,7 @@ function valid(action: NativeChatAction) {
     case 'stop': case 'regenerate': case 'reply': return typeof action.id === 'string'
     case 'read': return Number.isSafeInteger(action.seq) && action.seq > 0
     case 'navigate': return typeof action.tab === 'string'
+    case 'compose': return ['add', 'voice', 'call', 'destination'].includes(action.tool)
     case 'back': case 'full': case 'earlier': case 'clearReply': case 'retry': case 'refresh': return true
     default: return false
   }

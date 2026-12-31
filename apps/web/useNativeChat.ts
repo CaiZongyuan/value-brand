@@ -23,6 +23,7 @@ export type NativeRoute = {
 // These views load independently of message history, including approvals rendered in portals.
 const overlays = [
   '.personal-pending', '.dir-proposal', '.cm-poll button', '.vb-toast', '.vb-update-notice', '[role="alertdialog"]',
+  '.vb-compose-menu[data-open]',
   '[role="dialog"]:not([data-ending-style])', '.vb-voice-row', '.vb-phone-feedback', '.vb-review-files',
 ].join(', ')
 
