@@ -1,10 +1,12 @@
+import { Hono } from 'hono'
+import { createCommunity } from '../../../modules/community/index.ts'
 import { testServer } from '../../auth/testing.ts'
 import type { DeviceSession } from '../../contracts/device-server.ts'
-import type { Run, Services } from '../../contracts/server.ts'
+import { UserError, type AppEnv, type Run, type Services } from '../../contracts/server.ts'
 import { createChat } from '../../messaging/index.ts'
-import { createDeviceBroker } from '../index.ts'
+import { createDeviceBroker, mountCommunityDeviceRoutes } from '../index.ts'
 
-export async function host(path?: string) {
+export async function host(path?: string, withCommunity = false) {
   const server = await testServer(path)
   const { app, db, notify } = server
   const runs: Run[] = []
@@ -34,14 +36,23 @@ export async function host(path?: string) {
     },
     get chat() { return chat },
   }
+  if (withCommunity) services.communityModule = createCommunity(app, services)
   const broker = createDeviceBroker(app, services)
   services.devices = broker
   const chat = createChat(app, services)
+  const routes = new Hono<AppEnv>()
+  routes.onError(error => {
+    if (error instanceof UserError) return Response.json({ error: error.message }, { status: error.status })
+    throw error
+  })
+  if (withCommunity) mountCommunityDeviceRoutes(routes, db)
+  routes.route('/', app)
   chat.pump()
   function close() {
     chat.close()
     broker.close()
+    services.communityModule?.close()
     server.close()
   }
-  return { ...server, broker, chat, session, services, runs, close }
+  return { ...server, app: routes, broker, chat, session, services, runs, close }
 }

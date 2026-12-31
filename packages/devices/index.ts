@@ -7,6 +7,8 @@ import { UserError, type App, type AppEnv, type Services } from '../contracts/se
 import { createDispatch } from './dispatch.ts'
 import { createRegistry } from './registry.ts'
 
+export { mountCommunityDeviceRoutes } from './community.ts'
+
 const id = z.string().min(1).max(256).refine(value => !!value.trim() && !value.includes('\0'))
 const registration = z.strictObject({
   localOnly: z.boolean().optional(),

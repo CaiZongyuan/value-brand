@@ -3,6 +3,7 @@ import type { ContextChange } from '../contracts/agent.ts'
 import type { Participant, User } from '../contracts/index.ts'
 import { UserError, type App, type Chat, type Services } from '../contracts/server.ts'
 import { requireOnlineDevice } from '../devices/registry.ts'
+import { mountCommunityDeviceAdmin } from '../devices/community.ts'
 import { createProposals } from './proposals.ts'
 import { createRooms } from './rooms.ts'
 import { createRuns } from './runs.ts'
@@ -62,6 +63,7 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
   const store = new Store(services)
   const { db } = store
   const runs = createRuns(store)
+  const closeDevices = runs.community && mountCommunityDeviceAdmin(app, runs.community)
   const rooms = createRooms(store, runs.audienceChanged)
   const proposals = createProposals(store, rooms, runs.valid)
 
@@ -219,6 +221,10 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
     direct: (user, peerId) => store.write(() => rooms.create(user.id, { kind: 'direct', peerId })),
     send: (user, roomId, input) => send(user, roomId, parse(draft, input)),
     context: proposals.context, recordToolStep: runs.recordToolStep,
-    post, valid: runs.valid, pump: runs.pump, close: runs.close,
+    post, valid: runs.valid, pump: runs.pump,
+    close() {
+      closeDevices?.()
+      runs.close()
+    },
   }
 }
