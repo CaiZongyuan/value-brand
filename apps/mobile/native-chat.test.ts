@@ -19,6 +19,18 @@ test('shared frames include only changed rows, preserve newer versions and remov
   expect(frame(view(second), true)).toEqual({ ...second, base: undefined, revision: 4 })
 })
 
+test('room kind, unread counts and speaker labels update independently of the message revision', () => {
+  const frame = chatFrames(first.pageId)
+  const group: ChatView = { ...view(first), roomKind: 'group', tabs: [
+    { id: 'chat', label: '助手', selected: false }, { id: 'messages', label: '消息', selected: true, unread: 1 },
+  ] }
+  expect(frame(group)).toMatchObject({ roomKind: 'group', tabs: group.tabs })
+  const tabs = group.tabs!.map(tab => ({ ...tab, unread: 0 }))
+  expect(frame({ ...group, tabs })).toMatchObject({ base: 1, revision: 2, tabs, rows: [] })
+  const renamed = { ...group.rows[1], name: 'Fio · bob的助手', text: '@林 你好' }
+  expect(frame({ ...group, tabs, rows: [group.rows[0], renamed] })).toMatchObject({ base: 2, revision: 3, rows: [renamed] })
+})
+
 test('a tool completion updates its row even without a new text version', () => {
   const frame = chatFrames(first.pageId)
   const running = { ...first.rows[1], toolSteps: [{ name: 'device_time', status: 'running' as const }] }

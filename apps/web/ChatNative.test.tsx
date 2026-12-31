@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Draft } from '../../packages/contracts'
-import type { NativeChatAction, NativeChatPlugin } from '../../packages/contracts/native-chat'
+import type { MobileTab, NativeChatAction, NativeChatPlugin } from '../../packages/contracts/native-chat'
 import { fixture } from '../../packages/messaging/tests/fixture'
 import * as runtime from '../../packages/client-runtime'
 import * as deviceHost from '../../packages/device-client/host'
@@ -55,12 +55,15 @@ globalThis.ResizeObserver ??= class {
 let f: ReturnType<typeof fixture>
 let id: string
 const agent = createAgent()
-const last = () => plugin.update.mock.calls.at(-1)?.[0] ?? plugin.present.mock.calls.at(-1)![0]
+function last() {
+  const page = plugin.present.mock.calls.at(-1)![0]
+  return plugin.update.mock.calls.findLast(([frame]) => frame.pageId === page.pageId)?.[0] ?? page
+}
 function actions() {
   const { pageId } = plugin.present.mock.calls.at(-1)![0]
   const listener = plugin.addListener.mock.calls.at(-1)![1]
   let serial = 0
-  return (action: Omit<NativeChatAction, 'pageId' | 'serial'> & { text?: string; seq?: number; id?: string }) => {
+  return (action: Omit<NativeChatAction, 'pageId' | 'serial'> & { text?: string; seq?: number; id?: string; tab?: MobileTab }) => {
     listener({ ...action, pageId, serial: ++serial } as NativeChatAction)
   }
 }
@@ -97,7 +100,7 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
-function workspace(garden = false, messageReceipt = false, token = 'test') {
+function workspace(garden = false, messageReceipt = false, token = 'test', community = false) {
   if (!garden) localStorage.setItem('vb-preset', 'classic')
   const requests: string[] = []
   const sent: Draft[] = []
@@ -106,11 +109,13 @@ function workspace(garden = false, messageReceipt = false, token = 'test') {
   const receipt = vi.fn(async () => {})
   const blocked = vi.fn(() => false)
   const approvals = vi.fn<() => unknown[]>(() => [])
+  const polls = vi.fn<() => unknown[]>(() => [])
   let user = f.alice
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const { pathname, search } = new URL(url)
     requests.push(pathname + search)
     if (pathname === '/api/me') return Response.json(user)
+    if (pathname === '/api/community/polls') return Response.json(polls())
     if (pathname === '/api/profile') return Response.json(f.services.personal.profile(user))
     if (pathname === '/api/personal/pending') return Response.json(approvals())
     if (pathname.startsWith('/api/personal/')) return Response.json([])
@@ -125,7 +130,7 @@ function workspace(garden = false, messageReceipt = false, token = 'test') {
     return response
   })
   const app = () => <Workspace session={{ server: 'http://localhost', serverId: 'demo', user, token }}
-    info={{ id: 'demo', version: 1, name: 'Test', community: false, development: true, realtime: null, model: null,
+    info={{ id: 'demo', version: 1, name: 'Test', community, development: true, realtime: null, model: null,
       capabilities: { messageReceipt } }}
     signOut={vi.fn()} onPersonal={vi.fn()} />
   const page = render(app())
@@ -134,12 +139,227 @@ function workspace(garden = false, messageReceipt = false, token = 'test') {
     page.rerender(app())
   }
   const refresh = () => follow.mock.calls[0][3](new Set(['conversation']))
-  return { ...page, requests, sent, receipt, blocked, refresh, notification, approvals, follow, switchAccount }
+  return { ...page, requests, sent, receipt, blocked, refresh, notification, approvals, follow, switchAccount, polls }
 }
 
 function post(text: string) {
   return f.chat.post(id, { id: 'alice', name: 'alice', kind: 'human' }, text, crypto.randomUUID())
 }
+
+async function openFromMessages(name: RegExp) {
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  await act(async () => actions()({ kind: 'navigate', tab: 'messages' }))
+  await userEvent.click(await screen.findByRole('button', { name }, { timeout: 4000 }))
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledTimes(2))
+  return actions()
+}
+
+async function joinGroup() {
+  const room = await f.create({ kind: 'group', title: '看展群', delegateId: 'agent:bob',
+    memberIds: ['alice', 'agent:alice'], firstMessage: '入群前内容' }, f.bob)
+  await f.decide(f.alice, 'alice')
+  await f.decide(f.alice, 'agent:alice')
+  return room.id
+}
+
+test('message tabs and human direct chat share the real inbox, badge and read path', async () => {
+  vi.spyOn(bridge, 'platform', 'get').mockReturnValue('android')
+  const direct = await f.create({ kind: 'direct', peerId: f.alice.id }, f.bob)
+  f.chat.send(f.bob, direct.id, { text: '未读内容', clientMessageId: 'bob-1' })
+  sessionHost.enabled = true
+  const { requests, sent } = workspace()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  expect(last().roomKind).toBe('main')
+  expect(last().tabs).toEqual([
+    { id: 'chat', label: '助手', selected: true, unread: 0 },
+    { id: 'messages', label: '消息', selected: false, unread: 1 },
+    { id: 'apps', label: '应用', selected: false, unread: 0 },
+    { id: 'me', label: '我的', selected: false, unread: 0 },
+  ])
+  const main = actions()
+  await act(async () => main({ kind: 'navigate', tab: 'services' }))
+  expect(plugin.dismiss).not.toHaveBeenCalled()
+  expect(last().ack).toBe(1)
+  await act(async () => {
+    main({ kind: 'navigate', tab: 'messages' })
+    main({ kind: 'send', text: '旧页面' })
+  })
+  await userEvent.click(await screen.findByRole('button', { name: /bob.*未读内容/ }, { timeout: 4000 }))
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledTimes(2))
+  expect(last()).toMatchObject({ title: 'bob', roomKind: 'direct', target: '', rows: [{ text: '未读内容', mine: false }] })
+  expect(last().tabs?.find(tab => tab.selected)?.id).toBe('messages')
+  expect(sessionHost.openDraft).toHaveBeenCalledOnce()
+  const chat = actions()
+  await act(async () => {
+    chat({ kind: 'read', seq: 1 })
+    chat({ kind: 'read', seq: 1 })
+    chat({ kind: 'send', text: '收到' })
+  })
+  await waitFor(() => expect(sent).toHaveLength(1))
+  expect(sent[0]).toMatchObject({ text: '收到', mentions: [] })
+  expect(sent[0].execution).toBeUndefined()
+  expect(f.calls).toHaveLength(0)
+  await waitFor(() => expect(last().tabs?.find(tab => tab.id === 'messages')?.unread).toBe(0), { timeout: 3000 })
+  expect(requests.filter(url => url.endsWith('/read'))).toHaveLength(1)
+  await act(async () => chat({ kind: 'full' }))
+  expect(screen.getByRole('button', { name: '返回消息' })).toBeTruthy()
+  await userEvent.click(screen.getByRole('button', { name: '打开原生对话' }))
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledTimes(3))
+  await act(async () => actions()({ kind: 'back' }))
+  await screen.findByRole('heading', { name: '消息' })
+  expect(plugin.dismiss).toHaveBeenCalledTimes(3)
+})
+
+test('group messages use membership history and named speakers, then @ opens the structured picker', async () => {
+  const group = await joinGroup()
+  f.chat.post(group, { id: 'agent:alice', kind: 'agent', name: 'Vivian' }, '本人的回复', 'mine')
+  f.chat.post(group, { id: 'agent:bob', kind: 'agent', name: 'Vivian' }, '另一位回复', 'other')
+  const { sent } = workspace()
+  const chat = await openFromMessages(/看展群/)
+  expect(last()).toMatchObject({ roomKind: 'group', title: '看展群', target: '', rows: [
+    { name: 'Vivian · 我的助手', text: '本人的回复' }, { name: 'Vivian · bob的助手', text: '另一位回复' },
+  ] })
+  await act(async () => chat({ kind: 'send', text: '普通消息' }))
+  await waitFor(() => expect(last().draft.pending).toBe(false))
+  expect(sent).toHaveLength(1)
+  expect(f.calls).toHaveLength(0)
+  await act(async () => {
+    chat({ kind: 'edit', text: '哪场有票？@' })
+    chat({ kind: 'send', text: '哪场有票？@' })
+  })
+  const choice = await screen.findByText('Vivian · bob的助手 · AI')
+  expect(sent).toHaveLength(1)
+  expect(screen.getByLabelText('输入消息', { selector: 'textarea' })).toBe(document.activeElement)
+  await userEvent.click(choice)
+  expect(screen.getByRole('button', { name: '移除提及 Vivian · bob的助手' })).toBeTruthy()
+  await userEvent.click(screen.getByRole('button', { name: '发送' }))
+  await waitFor(() => expect(sent).toHaveLength(2))
+  expect(sent[1]).toMatchObject({ text: '哪场有票？', mentions: ['agent:bob'] })
+  expect(f.calls.map(call => call.agent.id)).toEqual(['agent:bob'])
+  expect(screen.getByRole('button', { name: '协作' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: '群成员' })).toBeTruthy()
+})
+
+test('group controls reject other senders’ runs and revocation invalidates all old actions', async () => {
+  const group = await joinGroup()
+  f.hold()
+  f.chat.send(f.bob, group, { text: '他人的问题', mentions: ['agent:bob'], clientMessageId: 'bob' })
+  const { requests, sent, follow } = workspace()
+  const chat = await openFromMessages(/看展群/)
+  const answer = last().rows.at(-1)!
+  expect(answer).toMatchObject({ canStop: false, canRegenerate: false, status: 'streaming' })
+  await act(async () => chat({ kind: 'stop', id: answer.id }))
+  expect(requests.some(path => path.endsWith('/stop'))).toBe(false)
+  await f.request(f.alice, 'conversations/' + group + '/leave', {})
+  await act(async () => follow.mock.calls[0][3](new Set(['removed']), new Map([['removed', new Set([group])]])))
+  await screen.findByRole('heading', { name: '消息' })
+  expect(plugin.dismiss).toHaveBeenCalledTimes(2)
+  await act(async () => chat({ kind: 'send', text: '迟到' }))
+  expect(sent).toHaveLength(0)
+  expect(screen.queryByText('他人的问题')).toBeNull()
+})
+
+test('replying to an assistant in a group targets just that speaker and grants control of the resulting run', async () => {
+  const group = await joinGroup()
+  const original = f.chat.post(group, { id: 'agent:bob', kind: 'agent', name: 'Vivian' }, '资料', 'original')
+  f.hold()
+  const { sent } = workspace()
+  const chat = await openFromMessages(/看展群/)
+  await act(async () => {
+    chat({ kind: 'reply', id: original.id })
+    chat({ kind: 'send', text: '请继续' })
+  })
+  await waitFor(() => expect(plugin.update.mock.calls.some(([frame]) => frame.rows.some(row => row.canStop))).toBe(true))
+  expect(sent).toMatchObject([{ text: '请继续', replyTo: original.id, mentions: [] }])
+  expect(f.calls.map(run => run.agent.id)).toEqual(['agent:bob'])
+  const reply = (await f.messages(group)).at(-1)!
+  await act(async () => chat({ kind: 'stop', id: reply.id }))
+  expect(f.controls[0].signal.aborted).toBe(true)
+})
+
+test('revocation discovered while sending leaves the group and discards late commands', async () => {
+  const group = await joinGroup()
+  const { sent } = workspace()
+  const chat = await openFromMessages(/看展群/)
+  await f.request(f.alice, 'conversations/' + group + '/leave', {})
+  await act(async () => chat({ kind: 'send', text: '已撤权' }))
+  await screen.findByRole('heading', { name: '消息' })
+  await act(async () => chat({ kind: 'send', text: '迟到' }))
+  expect(plugin.dismiss).toHaveBeenCalledTimes(2)
+  expect(sent).toHaveLength(1)
+  expect((await f.messages(group, f.bob)).some(row => row.text === '已撤权')).toBe(false)
+})
+
+test('a community poll reveals the full page while voting is available', async () => {
+  const group = await joinGroup()
+  const message = f.chat.send(f.bob, group, { text: '群投票', clientMessageId: 'poll' })
+  const { polls, follow } = workspace(false, false, 'test', true)
+  await openFromMessages(/看展群/)
+  expect(last().tabs?.find(tab => tab.id === 'services')).toMatchObject({ label: '服务', selected: false })
+  polls.mockReturnValue([{ id: 'poll', messageId: message.id, roomId: group, creatorId: 'bob', question: '哪天？',
+    options: ['周六', '周日'], closesAt: Date.now() + 60000, closed: false, counts: [0, 0], myChoice: null,
+    myVersion: 0, canClose: false, eligible: true }])
+  await act(async () => follow.mock.calls[0][3](new Set(['poll'])))
+  await screen.findByRole('button', { name: '投给 周六 · 哪天？' }, { timeout: 4000 })
+  expect(plugin.dismiss).toHaveBeenCalledTimes(2)
+  expect(screen.getByLabelText('输入消息')).toBeTruthy()
+})
+
+test('an access denial removes cached group history and a rejoin starts at the new membership boundary', async () => {
+  const group = await joinGroup()
+  for (let i = 0; i < 4; i++) f.chat.send(f.bob, group, { text: '旧内容' + i, clientMessageId: 'prior-' + i })
+  const { refresh, follow, requests } = workspace()
+  const old = await openFromMessages(/看展群/)
+  const room = 'conversations/' + group
+  await f.request(f.alice, room + '/leave', {})
+  await act(async () => refresh())
+  await screen.findByRole('heading', { name: '消息' })
+  expect(plugin.dismiss).toHaveBeenCalledTimes(2)
+  f.chat.send(f.bob, group, { text: '退出期间', clientMessageId: 'outside' })
+  await f.request(f.bob, room + '/invite', { memberIds: ['alice'] })
+  await f.decide(f.alice, 'alice')
+  f.chat.send(f.bob, group, { text: '新内容', clientMessageId: 'now' })
+  await act(async () => follow.mock.calls[0][3](new Set()))
+  await userEvent.click(await screen.findByRole('button', { name: /看展群.*新内容/ }))
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledTimes(3))
+  const frame = plugin.present.mock.calls[2][0]
+  expect(frame.rows).toMatchObject([{ text: '新内容' }])
+  expect(requests.filter(url => url.includes(room + '/messages')).at(-1)).toBe('/api/' + room + '/messages?limit=50')
+  await act(async () => old({ kind: 'edit', text: '过期草稿' }))
+  expect(last().draft.text).toBe('')
+})
+
+test('returning from a group via the assistant tab restores the garden and its own draft', async () => {
+  await joinGroup()
+  post('主对话内容')
+  workspace(true)
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const resume = await screen.findByRole('button', { name: '继续主对话' }, { timeout: 4000 })
+  await user.type(screen.getByLabelText('输入消息'), '主草稿')
+  await user.click(resume)
+  const group = await openFromMessages(/看展群/)
+  await act(async () => {
+    group({ kind: 'edit', text: '群草稿' })
+    group({ kind: 'navigate', tab: 'chat' })
+  })
+  await screen.findByRole('button', { name: '继续主对话' })
+  expect(screen.getByLabelText('输入消息')).toHaveProperty('value', '主草稿')
+  expect(plugin.present).toHaveBeenCalledTimes(2)
+  await user.click(screen.getAllByRole('button', { name: '消息' })[0])
+  await user.click(await screen.findByRole('button', { name: /看展群/ }))
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledTimes(3))
+  expect(last()).toMatchObject({ roomKind: 'group', ack: 0, draft: { text: '群草稿' } })
+  expect(plugin.dismiss).toHaveBeenCalledTimes(2)
+})
+
+test('app builder help stays reachable from the full assistant conversation', async () => {
+  post('如何制作轻应用')
+  workspace()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  await act(async () => actions()({ kind: 'full' }))
+  expect(await screen.findByRole('button', { name: '打开制作页' })).toBeTruthy()
+  expect(agent.snapshot().some(item => item.label === '打开制作页')).toBe(true)
+})
 
 test('garden → native → full → native → garden shares the draft and detaches old pages', async () => {
   vi.spyOn(bridge, 'platform', 'get').mockReturnValue('android')
@@ -276,7 +496,8 @@ test('new topics follow the current appearance and yield to an approval', async 
     setLocale('en')
     document.documentElement.dataset.theme = 'dark'
   })
-  await waitFor(() => expect(last()).toMatchObject({ dark: true, garden: false, locale: 'en', target: 'Server' }))
+  await waitFor(() => expect(last()).toMatchObject({ roomKind: 'topic', dark: true, garden: false, locale: 'en', target: 'Server' }))
+  expect(last().tabs?.map(tab => tab.label)).toEqual(['Assistant', 'Messages', 'Apps', 'Profile'])
   approvals.mockReturnValue([{ kind: 'memory', id: 'private', text: '请确认', state: 'pending', expires: Date.now() + 60000 }])
   await act(async () => follow.mock.calls[0][3](new Set(['personal'])))
   await screen.findByRole('button', { name: 'Approve and save' })

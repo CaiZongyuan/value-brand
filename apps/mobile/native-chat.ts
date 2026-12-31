@@ -33,7 +33,8 @@ export function chatFrames(pageId: string) {
       const current = last && last.version > row.version ? last : row
       next.set(row.id, current)
       if (snapshot || !last || last.version !== current.version || last.name !== current.name ||
-        last.canStop !== current.canStop || last.canRegenerate !== current.canRegenerate || stepsChanged(last, current)) changed.push(current)
+        last.text !== current.text || last.replyTo !== current.replyTo || last.canStop !== current.canStop ||
+        last.canRegenerate !== current.canRegenerate || stepsChanged(last, current)) changed.push(current)
     }
     const removed = snapshot ? [] : [...known.keys()].filter(id => !next.has(id))
     const key = JSON.stringify(controls)
@@ -51,6 +52,7 @@ function valid(action: NativeChatAction) {
     case 'send': case 'edit': return typeof action.text === 'string'
     case 'stop': case 'regenerate': case 'reply': return typeof action.id === 'string'
     case 'read': return Number.isSafeInteger(action.seq) && action.seq > 0
+    case 'navigate': return typeof action.tab === 'string'
     case 'back': case 'full': case 'earlier': case 'clearReply': case 'retry': case 'refresh': return true
     default: return false
   }
