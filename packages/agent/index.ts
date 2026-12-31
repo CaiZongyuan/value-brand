@@ -15,7 +15,7 @@ import { deviceJournal } from './device-journal.ts'
 import { createInsights, type Insight } from './insights.ts'
 import { createRunContent } from './run-content.ts'
 import { createModel, modelFailure } from './model.ts'
-import { recoverModel } from './model-recovery.ts'
+import { pendingModelCleanup, recoverModel } from './model-recovery.ts'
 import { createTools, RunDoc } from './tools.ts'
 import { mountWidgetModel } from './widget-model.ts'
 
@@ -258,6 +258,8 @@ export function createAgent(services: Services, app?: import('../contracts/serve
   }
 
   const respond: Respond = async (run, onText, signal) => {
+    const cleanup = pendingModelCleanup(services.db, run, signal)
+    if (cleanup) await cleanup
     // Serialize duplicate deliveries before opening SQLite. Pi returns the original submission on replay.
     while (active.has(run.id) || active.size >= maxConcurrentRuns) {
       signal.throwIfAborted()
