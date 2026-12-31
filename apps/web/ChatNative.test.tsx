@@ -9,6 +9,8 @@ import { fixture } from '../../packages/messaging/tests/fixture'
 import * as runtime from '../../packages/client-runtime'
 import * as deviceHost from '../../packages/device-client/host'
 import * as bridge from '../mobile/bridge'
+import type { MobileSession } from '../mobile/session'
+import { draftKey } from './ChatDraft'
 import { setLocale } from '../../packages/ui/i18n'
 import { Workspace } from './Workspace'
 
@@ -18,12 +20,22 @@ const plugin = vi.hoisted(() => ({
   update: vi.fn<NativeChatPlugin['update']>(),
   dismiss: vi.fn<NativeChatPlugin['dismiss']>(),
 }))
+const sessionHost = vi.hoisted(() => ({
+  enabled: false,
+  openDraft: vi.fn<MobileSession['openDraft']>(),
+  saveDraft: vi.fn<MobileSession['saveDraft']>(),
+}))
 vi.mock('@capacitor/core', async original => {
   const core = await original<typeof import('@capacitor/core')>()
   return {
     ...core,
-    Capacitor: { ...core.Capacitor, getPlatform: () => 'ios', isPluginAvailable: (name: string) => name === 'FiolyChat' },
-    registerPlugin: (name: string) => name === 'FiolyChat' ? plugin : core.registerPlugin(name),
+    Capacitor: { ...core.Capacitor, getPlatform: () => 'ios',
+      isPluginAvailable: (name: string) => name === 'FiolyChat' || name === 'FiolySession' && sessionHost.enabled },
+    registerPlugin: (name: string) => {
+      if (name === 'FiolyChat') return plugin
+      if (name === 'FiolySession') return sessionHost
+      return core.registerPlugin(name)
+    },
   }
 })
 
@@ -64,6 +76,9 @@ beforeEach(() => {
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches: query.includes('coarse'), addEventListener() {}, removeEventListener() {},
   }))
+  sessionHost.enabled = false
+  sessionHost.openDraft.mockResolvedValue({ generation: 'login', revision: 0 })
+  sessionHost.saveDraft.mockImplementation(async ({ revision }) => ({ revision: revision + 1 }))
   plugin.addListener.mockResolvedValue({ remove: async () => {} })
   plugin.present.mockResolvedValue(undefined)
   plugin.update.mockResolvedValue({ resync: false })
@@ -82,7 +97,7 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
-function workspace(garden = false) {
+function workspace(garden = false, messageReceipt = false, token = 'test') {
   if (!garden) localStorage.setItem('vb-preset', 'classic')
   const requests: string[] = []
   const sent: Draft[] = []
@@ -109,8 +124,9 @@ function workspace(garden = false) {
     }
     return response
   })
-  const app = () => <Workspace session={{ server: 'http://localhost', serverId: 'demo', user, token: 'test' }}
-    info={{ id: 'demo', version: 1, name: 'Test', community: false, development: true, realtime: null, model: null }}
+  const app = () => <Workspace session={{ server: 'http://localhost', serverId: 'demo', user, token }}
+    info={{ id: 'demo', version: 1, name: 'Test', community: false, development: true, realtime: null, model: null,
+      capabilities: { messageReceipt } }}
     signOut={vi.fn()} onPersonal={vi.fn()} />
   const page = render(app())
   function switchAccount() {
@@ -326,11 +342,70 @@ test('the native history receives attachment metadata and can open the full conv
   expect(plugin.dismiss).toHaveBeenCalledOnce()
 })
 
+test('normal entry migrates once, saves before posting and looks up an interrupted send without reposting', async () => {
+  sessionHost.enabled = true
+  const key = draftKey('http://localhost', 'demo', f.alice.id, id)
+  localStorage.setItem(key, JSON.stringify({ text: '旧版草稿' }))
+  const { sent, requests, receipt } = workspace(false, true)
+  receipt.mockRejectedValueOnce(new Error('lost response'))
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  expect(last().draft.text).toBe('旧版草稿')
+  expect(sessionHost.openDraft).toHaveBeenCalledExactlyOnceWith({
+    server: 'http://localhost', serverId: 'demo', userId: 'alice', roomId: id,
+  })
+  await waitFor(() => expect(sessionHost.saveDraft).toHaveBeenCalledOnce())
+  expect(sessionHost.saveDraft.mock.calls[0][0]).toMatchObject({ revision: 0, generation: 'login' })
+  expect(JSON.parse(sessionHost.saveDraft.mock.calls[0][0].value!).text).toBe('旧版草稿')
+  const submit = actions()
+  let release!: () => void
+  sessionHost.saveDraft.mockImplementationOnce(({ revision }) => new Promise(resolve => {
+    release = () => resolve({ revision: revision + 1 })
+  }))
+  await act(async () => { submit({ kind: 'send', text: '旧版草稿' }) })
+  expect(sent).toHaveLength(0)
+  const queued = JSON.parse(sessionHost.saveDraft.mock.calls[1][0].value!)
+  expect(queued.clientMessageId).toBeTruthy()
+  await act(async () => release())
+  await waitFor(() => expect(last().draft).toEqual({ text: '', pending: false, retry: false }))
+  expect(sent).toEqual([queued])
+  expect(requests.filter(path => path.endsWith('/message-receipt'))).toHaveLength(1)
+  expect(sessionHost.saveDraft.mock.calls.at(-1)![0]).toMatchObject({ revision: 2, value: null })
+  expect(localStorage.getItem(key)).toBeNull()
+  expect(f.calls).toHaveLength(1)
+})
+
+test('the first displayed frame uses the native revision and the full editor shares the same writer', async () => {
+  sessionHost.enabled = true
+  const key = draftKey('http://localhost', 'demo', f.alice.id, id)
+  localStorage.setItem(key, JSON.stringify({ text: '过期' }))
+  sessionHost.openDraft.mockResolvedValueOnce({ revision: 9, generation: 'active', value: JSON.stringify({ text: '新版' }) })
+  workspace()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  expect(plugin.present.mock.calls[0][0].draft.text).toBe('新版')
+  await act(async () => { actions()({ kind: 'full' }) })
+  expect(screen.getByLabelText('输入消息')).toHaveProperty('value', '新版')
+  await userEvent.type(screen.getByLabelText('输入消息'), '好')
+  expect(sessionHost.openDraft).toHaveBeenCalledOnce()
+  expect(sessionHost.saveDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    revision: 9, generation: 'active', value: localStorage.getItem(key),
+  }))
+  expect(JSON.parse(localStorage.getItem(key)!).text).toBe('新版好')
+})
+
+test('a bearerless session stays on local draft storage', async () => {
+  sessionHost.enabled = true
+  workspace(false, true, '')
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  expect(sessionHost.openDraft).not.toHaveBeenCalled()
+})
+
 test('a build without the switch keeps the existing editor', async () => {
+  sessionHost.enabled = true
   vi.stubEnv('VITE_NATIVE_CHAT', '0')
   workspace()
   await screen.findByLabelText('输入消息')
   expect(plugin.addListener).not.toHaveBeenCalled()
+  expect(sessionHost.openDraft).not.toHaveBeenCalled()
 })
 
 test('failed presentation releases the Web editor and requires explicit re-entry', async () => {
