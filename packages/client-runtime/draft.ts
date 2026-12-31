@@ -87,6 +87,7 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
   let state: Snapshot = connect ? { ...empty(), restoring: true } : restore(key)
   let storage: DraftStorage | undefined
   let opening: Promise<void> | undefined
+  const confirmedKey = key + ':nativeRevision'
   let generation: string | undefined
   let revision = 0
   let queued: string | null | undefined
@@ -125,6 +126,7 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
           return pause()
         }
         revision = saved.revision
+        localStorage.setItem(confirmedKey, String(revision))
       }
     }).catch(() => {
       if (!owner.signal.aborted) pause()
@@ -152,10 +154,19 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
       restored = revision === 0 ? decode(original) : decode(opened.value)
       const value = encode(restored)
       if (queued === undefined) {
+        if (original === undefined) return pause(restored)
+        // An older build may have edited the rollback copy since both stores last agreed.
+        const sameBase = revision > 0 && localStorage.getItem(confirmedKey) === String(revision)
+        if (sameBase && original !== value) {
+          restored = decode(original)
+          queued = encode(restored)
+        } else if (!revision) {
+          queued = value
+        } else {
+          if (original !== value) mirror(value)
+          localStorage.setItem(confirmedKey, String(revision))
+        }
         update(restored)
-        if (original === undefined) return pause()
-        if (!revision) queued = value
-        else if (original !== value) mirror(value)
       } else {
         if (failed || (revision && value !== queued && value !== encode(decode(original)))) return pause()
         update({ ...state, restoring: false })

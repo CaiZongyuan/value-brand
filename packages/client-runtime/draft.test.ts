@@ -58,6 +58,25 @@ test('a login owns one writer and imports the complete old request only at revis
   expect(localStorage.getItem(key)).toBeNull()
 })
 
+test('edits in a rollback build are imported only when the original SQLite revision still matches', async () => {
+  const before = JSON.stringify({ text: '已保存', mentions: [], attachments: [] })
+  const first = setup(5, before)
+  await first.renew()
+  first.lifetime.abort()
+  const later = JSON.stringify({ text: '回退版本中的新文字', mentions: [], attachments: [] })
+  localStorage.setItem(key, later)
+  const reopened = setup(5, before)
+  await reopened.renew()
+  expect(reopened.store.snapshot().text).toBe('回退版本中的新文字')
+  expect(reopened.save).toHaveBeenCalledExactlyOnceWith('login', 5, later)
+  reopened.lifetime.abort()
+  const cleared = setup(7)
+  await cleared.renew()
+  expect(cleared.store.snapshot().text).toBe('')
+  expect(localStorage.getItem(key)).toBeNull()
+  expect(cleared.save).not.toHaveBeenCalled()
+})
+
 test('a native tombstone wins over the rollback copy and cannot resurrect an old retry', async () => {
   localStorage.setItem(key, JSON.stringify(original))
   const { store, renew, save, request } = setup(12)
