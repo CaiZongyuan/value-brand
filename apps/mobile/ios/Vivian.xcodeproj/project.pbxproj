@@ -33,6 +33,8 @@
 		A11000000000000000000030 /* NativeGarden.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000030; };
 		A11000000000000000000031 /* GardenHome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000031; };
 		A11000000000000000000032 /* GardenLandscape.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000032; };
+		A11000000000000000000033 /* NativeVoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000033; };
+		A11000000000000000000034 /* ChatVoiceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000034; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -67,6 +69,8 @@
 		A21000000000000000000030 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeGarden.swift; sourceTree = "<group>"; };
 		A21000000000000000000031 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GardenHome.swift; sourceTree = "<group>"; };
 		A21000000000000000000032 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GardenLandscape.swift; sourceTree = "<group>"; };
+		A21000000000000000000033 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeVoice.swift; sourceTree = "<group>"; };
+		A21000000000000000000034 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatVoiceViews.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXVariantGroup section */
@@ -105,6 +109,8 @@
 				A11000000000000000000030 /* NativeGarden.swift */,
 				A11000000000000000000031 /* GardenHome.swift */,
 				A11000000000000000000032 /* GardenLandscape.swift */,
+				A11000000000000000000033 /* NativeVoice.swift */,
+				A11000000000000000000034 /* ChatVoiceViews.swift */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -147,6 +153,7 @@
 				A21000000000000000000024, A21000000000000000000025, A21000000000000000000026,
 				A21000000000000000000027, A21000000000000000000028, A21000000000000000000029,
 				A21000000000000000000030, A21000000000000000000031, A21000000000000000000032,
+				A21000000000000000000033, A21000000000000000000034,
 			);
 			path = App;
 			sourceTree = "<group>";

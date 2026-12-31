@@ -128,6 +128,7 @@ struct ChatRow: Decodable, Equatable, Identifiable {
     let toolSteps: [ToolStep]?
     let canStop: Bool
     let canRegenerate: Bool
+    let narration: Narration?
     var checklist: NativeChecklist?
 
     var message: ChatRow {
@@ -174,10 +175,12 @@ struct ChatFrame: Decodable {
     let dark: Bool
     let garden: Bool
     let home: NativeGarden?
+    let voice: NativeVoice?
+    let automatic: Bool?
     let connection: String
     let target: String
     let earlier: Bool
-    let draft: Draft
+    var draft: Draft
     let ack: Int
     let error: String?
 
@@ -206,6 +209,7 @@ struct ChatPage {
     private(set) var ids: [String] = []
     private(set) var text: String
     private(set) var closing = false
+    private(set) var voice = ChatVoice()
     private var serial = 0
     private var editSerial = 0
     private var sendSerial = 0
@@ -219,13 +223,23 @@ struct ChatPage {
     var sending: Bool { frame.draft.pending || sendSerial > frame.ack }
     var retrying: Bool { frame.draft.retry && editSerial <= frame.ack }
     var canSubmit: Bool {
-        !closing && !sending && (retrying || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        !closing && !sending && !voice.busy && (retrying || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
     var canLoadEarlier: Bool { frame.home == nil && frame.earlier && historySerial <= frame.ack }
     var canPrompt: Bool {
-        frame.home != nil && !closing && !sending && !retrying && text.isEmpty && promptSerial <= frame.ack
+        frame.home != nil && !closing && !sending && !voice.busy && !retrying && text.isEmpty && promptSerial <= frame.ack
     }
     var controlling: Bool { controlSerial > frame.ack }
+    var automatic: Bool? { frame.personal ? frame.automatic : nil }
+    var canDictate: Bool { canCompose(.voice) && !retrying && promptSerial <= frame.ack }
+    var canSendDictation: Bool {
+        text.isEmpty && frame.draft.replyTo == nil && !sending && !retrying && editSerial <= frame.ack
+    }
+
+    func narration(for id: String) -> Narration? {
+        guard frame.personal, let row = rows[id], !row.mine, row.status == .sent, !row.text.isEmpty else { return nil }
+        return row.narration
+    }
 
     func checklist(for id: String) -> NativeChecklist? {
         guard frame.personal, let row = rows[id], !row.mine, row.status == .sent else { return nil }
@@ -239,12 +253,12 @@ struct ChatPage {
     }
 
     func canCompose(_ tool: ComposeTool) -> Bool {
-        guard !closing, !sending else { return false }
+        guard !closing, !sending, !voice.busy else { return false }
         switch tool {
         case .add: return true
         case .voice, .destination: return frame.personal
         case .call:
-            return frame.personal && text.isEmpty && frame.draft.replyTo == nil && !retrying && !controlling &&
+            return frame.personal && canSendDictation && promptSerial <= frame.ack && !controlling &&
                 !rows.values.contains { $0.status == .streaming || $0.canStop }
         }
     }
@@ -253,6 +267,7 @@ struct ChatPage {
         guard snapshot.supported, snapshot.base == nil, snapshot.ack == 0 else { return nil }
         frame = snapshot
         text = snapshot.draft.text
+        voice.update(snapshot, initial: true)
         merge(snapshot)
     }
 
@@ -261,7 +276,11 @@ struct ChatPage {
         guard next.supported, next.ack >= frame.ack,
               next.base == nil || next.base == frame.revision else { return .resync }
         merge(next)
-        frame = next
+        var accepted = next
+        // A delayed capture may share a page with a newer one. Still consume the frame revision and message patch.
+        let acceptDraft = voice.update(next)
+        if !acceptDraft { accepted.draft = frame.draft }
+        frame = accepted
         checklistDrafts = checklistDrafts.filter { id, edit in
             guard edit.serial > next.ack, rows[id]?.version == edit.version,
                   case .ready = checklist(for: id) else { return false }
@@ -270,7 +289,7 @@ struct ChatPage {
         checklistRequests = checklistRequests.filter { $0.value > next.ack && checklist(for: $0.key) != nil }
         // A successful handoff dismisses the page. An acknowledged refusal leaves the editor here.
         if closing && next.ack == serial { closing = false }
-        if next.ack >= editSerial { text = next.draft.text }
+        if acceptDraft && next.ack >= editSerial { text = frame.draft.text }
         return .applied
     }
 
@@ -295,7 +314,7 @@ struct ChatPage {
     }
 
     mutating func edit(_ value: String, composing: Bool) -> [String: Any]? {
-        guard !composing, !closing, !sending, value != text else { return nil }
+        guard !composing, !closing, !sending, !voice.busy, value != text else { return nil }
         text = value
         editSerial = serial + 1
         return action(.edit)
@@ -304,7 +323,7 @@ struct ChatPage {
     mutating func action(_ kind: ChatAction, id: String? = nil, seq: Int? = nil,
                          tab: ChatTab.ID? = nil, tool: ComposeTool? = nil,
                          operation: NativeChecklistAction? = nil, garden: GardenAction? = nil) -> [String: Any]? {
-        guard !closing else { return nil }
+        guard !closing, !voice.busy else { return nil }
         let number = serial + 1
         var payload: [String: Any] = ["pageId": frame.pageId, "serial": number, "kind": kind.rawValue]
         switch kind {
@@ -364,11 +383,43 @@ struct ChatPage {
         case .compose:
             guard let tool, canCompose(tool) else { return nil }
             payload["tool"] = tool.rawValue
-            closing = true
+            if tool == .call { voice.requestingCall(serial: number) }
+            else { closing = true }
         case .refresh:
             break
         }
         serial = number
         return payload
+    }
+
+    mutating func voiceAction(_ action: NativeVoiceAction) -> [String: Any]? {
+        guard !closing, frame.personal else { return nil }
+        let number = serial + 1
+        var fields: [String: Any]?
+        switch action {
+        case .start(let selection):
+            guard canDictate else { return nil }
+            fields = voice.start(selection: selection, text: text, canSend: canSendDictation, serial: number)
+        case .dictate(let id, let choice):
+            fields = voice.finish(id: id, choice: choice, canSend: canSendDictation, serial: number)
+        case .call(let id, let operation):
+            fields = voice.call(id: id, operation: operation, serial: number)
+        case .automatic(let enabled):
+            guard !voice.busy, let automatic, enabled != automatic else { return nil }
+            fields = ["kind": "automatic", "enabled": enabled]
+        case .narrate(let id, let operation):
+            guard !voice.busy, narration(for: id)?.allows(operation) == true else { return nil }
+            fields = ["kind": "narrate", "id": id, "op": operation.rawValue]
+        }
+        guard var payload = fields else { return nil }
+        serial = number
+        payload["pageId"] = frame.pageId
+        payload["serial"] = serial
+        return payload
+    }
+
+    mutating func interruptVoice() -> [String: Any]? {
+        guard let action = voice.interruption() else { return nil }
+        return voiceAction(action)
     }
 }

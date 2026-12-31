@@ -43,7 +43,7 @@ test('the host registers FiolyChat and exposes the native conversation contract'
     expect(plugin).toContain('CAPPluginMethod(name: "' + method + '", returnType: CAPPluginReturnPromise)')
     expect(plugin).toContain('@objc func ' + method + '(_ call: CAPPluginCall)')
   }
-  expect(plugin).toContain('call.resolve(["checklist": 1, "garden": 1])')
+  expect(plugin).toContain('call.resolve(["checklist": 1, "garden": 1, "voice": 1])')
   expect(plugin).toContain('notifyListeners("action", data:')
   expect(plugin).toContain('call.resolve(["resync":')
   expect(plugin).toContain('guard let owner = SessionStore.current?.generation')
@@ -71,6 +71,29 @@ test('the native garden uses accessible actions, the shared dock and only bundle
   expect(landscape).toContain('kCGImageSourceThumbnailMaxPixelSize')
   expect(landscape).toContain('paused: !motion.running')
   expect(home + landscape).not.toMatch(/URLSession|UserDefaults|AsyncImage|URL\(string:|WKWebView/)
+})
+
+test('native voice gestures, accessible playback and lifecycle use the chat bridge', () => {
+  const controller = readFileSync(join(app, 'ChatController.swift'), 'utf8')
+  const composer = readFileSync(join(app, 'ChatComposer.swift'), 'utf8')
+  const screen = readFileSync(join(app, 'ChatVoiceViews.swift'), 'utf8')
+  const plugin = readFileSync(join(app, 'FiolyChat.swift'), 'utf8')
+  expect(composer).toContain('gesture.minimumPressDuration = 0.28')
+  expect(composer).toContain('selection ?? editor.selectedRange')
+  expect(composer).toContain('case .cancelled, .failed:')
+  expect(controller).toContain('page.voiceAction(action)')
+  expect(controller).toContain('AVAudioSession.interruptionNotification')
+  expect(plugin).toMatch(/controller\.interruptVoice\(\)[\s\S]+controller\.emit = nil/)
+  expect(controller).toContain('controller.view.accessibilityViewIsModal = true')
+  for (const control of ['chat.automatic', 'chat.narrate.', 'voice.captions', 'voice.elapsed', 'voice.preview', 'voice.cancel', 'voice.edit']) {
+    expect(screen).toContain('accessibilityIdentifier("' + control + '"')
+  }
+  expect(screen).toContain('.accessibilityIdentifier("voice." + operation.rawValue).accessibilityLabel(label)')
+  expect(screen).not.toMatch(/URLSession|AVAudioRecorder|SFSpeechRecognizer|AVSpeechSynthesizer|UserDefaults/)
+  for (const locale of ['en', 'zh-Hans']) {
+    const usage = readFileSync(join(app, locale + '.lproj/InfoPlist.strings'), 'utf8')
+    expect(usage).toMatch(/"NSMicrophoneUsageDescription" = "[^"\n]*(实时语音|voice conversations)/)
+  }
 })
 
 test('the native checklist is wired to the chat page and exposes accessible item actions', () => {
@@ -141,7 +164,8 @@ function runSwift(sources: string[], suite: string, args: string[] = []) {
 }
 
 test.runIf(process.platform === 'darwin')('Swift replays shared chat frames and guards late edits and actions', () => {
-  runSwift(['NativeChat.swift', 'NativeGarden.swift', 'ChatMarkdown.swift'], 'ChatPageTests', [join(ios, '../../../tests/native-chat-frames.json')])
+  runSwift(['NativeChat.swift', 'NativeGarden.swift', 'NativeVoice.swift', 'ChatMarkdown.swift'], 'ChatPageTests',
+    [join(ios, '../../../tests/native-chat-frames.json')])
 }, 60000)
 
 test.runIf(process.platform === 'darwin')('Swift checks instance identity, request isolation and SQLite revisions', () => {
