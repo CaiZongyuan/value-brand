@@ -44,13 +44,14 @@ export function createStore(app: App, { db, dir }: Pick<Base, 'db' | 'dir'>, shu
   app.post('/api/files', c => {
     const user = c.get('user')
     if (!user) throw new UserError('请登录。', 401)
+    const sessionId = c.get('authSession')?.id
     return upload(user.id, async charge => {
       const signal = AbortSignal.any([shutdown, c.req.raw.signal, AbortSignal.timeout(120000)])
       const id = randomUUID()
       const path = files.stage(id)
       try {
         const { name, data, checksum } = await receive(c.req.raw, path, charge, signal)
-        return c.json(await files.save(user.id, name, detectType(name, data), data, { id, signal, checksum }))
+        return c.json(await files.save(user.id, name, detectType(name, data), data, { id, signal, checksum, sessionId }))
       } finally {
         await rm(path, { force: true }).catch(() => console.warn('Attachment staging cleanup deferred', id))
       }
@@ -61,8 +62,9 @@ export function createStore(app: App, { db, dir }: Pick<Base, 'db' | 'dir'>, shu
   app.get('/api/files/:id', c => {
     const user = c.get('user')
     if (!user) throw new UserError('请登录。', 401)
+    const sessionId = c.get('authSession')?.id
     return download(user.id, async charge => {
-      const file = files.authorize(c.req.param('id'), user, true)
+      const file = files.authorize(c.req.param('id'), user, true, sessionId)
       const head = c.req.method === 'HEAD'
       const etag = `"${file.digest || file.id}"`
       const requested = c.req.header('Range')
@@ -79,7 +81,7 @@ export function createStore(app: App, { db, dir }: Pick<Base, 'db' | 'dir'>, shu
       const signal = AbortSignal.any([shutdown, c.req.raw.signal, AbortSignal.timeout(60000)])
       const data = await files.read(file, signal, range, head)
       signal.throwIfAborted()
-      files.authorize(file.id, user, true)
+      files.authorize(file.id, user, true, sessionId)
       const disposition = /^(image\/(png|jpeg|gif|webp)|audio\/\w+)$/.test(file.mime) ? 'inline' : 'attachment'
       const encoded = encodeURIComponent(file.name).replace(/['()]/g, char => '%' + char.charCodeAt(0).toString(16))
       return new Response(data, { status: range ? 206 : 200, headers: {

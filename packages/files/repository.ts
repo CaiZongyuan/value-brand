@@ -11,7 +11,7 @@ const retryDelay = 5 * 60000
 const unavailable = () => new UserError('附件不存在、已过期或无权读取，请重新选择附件。', 404)
 type FileRow = Attachment & ObjectInfo & { owner_id: string; due_at: number | null; backup: number }
 type PendingFile = ObjectInfo & { state: string; due_at: number }
-type Source = { id: string; checksum: string; signal: AbortSignal } | { generation: string; access: Access }
+type Source = { id: string; checksum: string; signal: AbortSignal; sessionId?: string } | { generation: string; access: Access }
 
 function install(db: DatabaseSync) {
   db.exec(`
@@ -71,8 +71,16 @@ export function repository(db: DatabaseSync, dir: string, shutdown: AbortSignal)
     return files
   }
 
-  function authorize(id: string, user: User, shared = false) {
+  function checkSession(userId: string, sessionId: string | undefined) {
+    if (sessionId === undefined) return
+    const live = db.prepare(`SELECT 1 FROM auth_session
+      WHERE id = ? AND userId = ? AND julianday(expiresAt) > julianday('now')`)
+    if (!live.get(sessionId, userId)) throw new UserError('请重新登录', 401)
+  }
+
+  function authorize(id: string, user: User, shared = false, sessionId?: string) {
     const file = metadata.get(id) as FileRow | undefined
+    checkSession(user.id, sessionId)
     if (!file) throw unavailable()
     if (file.owner_id !== user.id) {
       if (!shared || !hasGrants.get()) throw unavailable()
@@ -117,26 +125,32 @@ export function repository(db: DatabaseSync, dir: string, shutdown: AbortSignal)
       .run(due, file.id, file.storage, file.state, file.due_at)
   }
 
-  async function discard(file: PendingFile) {
-    // Serialize the grant check and tombstone with message sends. Release the lock before storage I/O.
-    const retryAt = Date.now() + retryDelay
-    let claimed = false
+  function transaction<T>(write: () => T) {
     db.exec('BEGIN IMMEDIATE')
     try {
-      if (file.state === 'ready' && hasGrants.get()
-        && db.prepare('SELECT 1 FROM attachment_access WHERE attachment_id = ?').get(file.id)) {
-        reschedule(file, null)
-      } else {
-        const result = db.prepare(`UPDATE files_attachments SET state = 'deleting', generation = NULL, due_at = ?
-          WHERE id = ? AND storage = ? AND state = ? AND due_at = ?`)
-          .run(retryAt, file.id, file.storage, file.state, file.due_at)
-        claimed = result.changes === 1
-      }
+      const result = write()
       db.exec('COMMIT')
+      return result
     } catch (error) {
       db.exec('ROLLBACK')
       throw error
     }
+  }
+
+  async function discard(file: PendingFile) {
+    // Serialize the grant check and tombstone with message sends. Release the lock before storage I/O.
+    const retryAt = Date.now() + retryDelay
+    const claimed = transaction(() => {
+      if (file.state === 'ready' && hasGrants.get()
+        && db.prepare('SELECT 1 FROM attachment_access WHERE attachment_id = ?').get(file.id)) {
+        reschedule(file, null)
+        return false
+      }
+      const result = db.prepare(`UPDATE files_attachments SET state = 'deleting', generation = NULL, due_at = ?
+        WHERE id = ? AND storage = ? AND state = ? AND due_at = ?`)
+        .run(retryAt, file.id, file.storage, file.state, file.due_at)
+      return result.changes === 1
+    })
     if (!claimed) return
     await objects.remove(file, AbortSignal.any([shutdown, AbortSignal.timeout(60000)]))
     shutdown.throwIfAborted()
@@ -147,6 +161,15 @@ export function repository(db: DatabaseSync, dir: string, shutdown: AbortSignal)
   async function save(owner: string, name: string, mime: string, data: Buffer, source: Source) {
     const generated = 'generation' in source
     const signal = generated ? source.access.signal : source.signal
+    const sessionId = generated ? undefined : source.sessionId
+    // Logout may commit during either multipart receipt or object storage.
+    function writeWithSession<T>(operation: () => T) {
+      if (sessionId === undefined) return operation()
+      return transaction(() => {
+        checkSession(owner, sessionId)
+        return operation()
+      })
+    }
     signal.throwIfAborted()
     const id = generated ? randomUUID() : source.id
     const size = data.length
@@ -155,16 +178,16 @@ export function repository(db: DatabaseSync, dir: string, shutdown: AbortSignal)
       id, size, storage: objects.storage, digest: generated ? digest(data) : source.checksum,
       state: 'writing', due_at: now + retryDelay,
     }
-    const result = reserve.run(id, owner, name, mime, size, now, file.storage, file.digest,
-      file.due_at, owner, size, 256 * 1024 * 1024)
+    const result = writeWithSession(() => reserve.run(id, owner, name, mime, size, now, file.storage, file.digest,
+      file.due_at, owner, size, 256 * 1024 * 1024))
     if (!result.changes) throw new UserError('附件存储空间已满，每个账号最多 256 MiB。', 413)
     try {
       await objects.put(file, data, signal, !generated)
       signal.throwIfAborted()
       if (generated) source.access.check()
-      const published = db.prepare(`UPDATE files_attachments SET state = 'ready', generation = ?, due_at = ?
-        WHERE id = ? AND state = 'writing'`)
-        .run(generated ? source.generation : null, generated ? null : Date.now() + draftLifetime, id)
+      const published = writeWithSession(() => db.prepare(`UPDATE files_attachments
+        SET state = 'ready', generation = ?, due_at = ? WHERE id = ? AND owner_id = ? AND state = 'writing'`)
+        .run(generated ? source.generation : null, generated ? null : Date.now() + draftLifetime, id, owner))
       if (!published.changes) throw failure()
       return { id, name, mime, size }
     } catch (error) {
