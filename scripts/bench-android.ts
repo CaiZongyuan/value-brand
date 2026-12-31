@@ -15,7 +15,7 @@ if (!values.serial || !Number.isInteger(duration) || duration < 1 || duration > 
   throw new Error('Usage: pnpm bench:android --serial emulator-5554 [--seconds 10]')
 }
 const pkg = values.package
-if (!/^com[.]valuebrand[.][a-z0-9_.]+$/i.test(pkg)) throw new Error('Expected a Vivian package ID')
+if (!/^com[.]valuebrand[.][a-z0-9_.]+$/i.test(pkg)) throw new Error('Expected an Android package ID starting with com.valuebrand.')
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
 const adb = sdk ? join(sdk, 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb') : 'adb'
 function shell(...args: string[]) {

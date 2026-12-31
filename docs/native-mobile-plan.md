@@ -99,7 +99,7 @@ flowchart TB
 | --- | --- |
 | [Android 安全存储](../apps/mobile/android/app/src/main/java/com/valuebrand/app/SessionStore.kt)、[iOS Keychain](../apps/mobile/ios/App/SessionStore.swift) | 沿用包名、签名、访问组、存储项和既有序列化格式。核对 `/api/server-info`、协议和 `/api/me`。离线只开放符合原有规则的本机内容。换号关闭旧连接、撤销通知登记、清除临时导出并锁定原分区 |
 | `vb.sync`、内存消息和已读 | 原生库初次建立时先取可见快照，旧游标缺少对应持久消息，单独复制会跳过历史。重建时把待刷新对话、移除记录和新游标在同一事务内写入，受保护正文在线复核后再显示 |
-| `vb:…:draft`、待发和附件 | 按旧键从受信 Web 环境导出，保留引用、提及、附件 ID、语音标志、原执行位置和客户端编号。已过期附件需要重选。待回执记录和本机唯一附件独立于可清理的 [附件缓存](../apps/web/AttachmentCache.ts) |
+| `vb:…:draft`、待发和附件 | 按旧键从受信 Web 环境导出，保留引用、提及、附件 ID、语音标志、原执行位置和客户端编号。已过期附件需要重选。待回执记录和本机唯一附件独立于可清理的 [附件缓存](../apps/web/attachmentCache.ts) |
 | `vb-light-apps`、`vb-light-widgets` | [清单](../packages/light-apps/store.ts) 和 [轻应用](../packages/light-apps/widgets/store.ts) 各自可能使用 IndexedDB 或 localStorage。按原存储选择读取，逐份核对来源、ID、版本、已删除标记和内容。先做断网重开、备份恢复和插件隔离，再移交写入 |
 | 个人模式、设备备注、偏好、音色 | 保留 [个人历史键](../packages/client-runtime/personal.ts)、本机身份、设备委派开关、主题语言、花园装扮和音色作用域。实例与个人模式分开验证。录音、模型密钥和本机应用正文排除在诊断与服务器日志之外 |
 | 日历和设备回执 | 复用 [Android 回执](../apps/mobile/android/app/src/main/java/com/valuebrand/app/CalendarStore.kt) 和 [iOS 回执](../apps/mobile/ios/App/CalendarPlugin.swift)。中断恢复按原操作与事件引用回查，状态不明交给本人核对。撤权、参数变化或过期后终止旧写入 |

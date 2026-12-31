@@ -19,7 +19,7 @@ Push-Location (Join-Path $PSScriptRoot '../..')
 try {
   $repo = & gh repo view --json nameWithOwner --jq '.nameWithOwner'
   if ($LASTEXITCODE -ne 0 -or $repo -ne 'CaiZongyuan/value-brand' -or ($env:VALUE_BRAND_PRODUCT -and $env:VALUE_BRAND_PRODUCT -ne 'vivian')) {
-    throw 'Run in the Vivian repository with GitHub CLI authenticated.'
+    throw 'Run in the Fioly repository with GitHub CLI authenticated.'
   }
   $vars = & gh variable list --repo $repo --json name --jq '.[].name'
   if ($LASTEXITCODE -ne 0) { throw 'Cannot check the existing signing identities.' }
