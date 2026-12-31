@@ -30,7 +30,9 @@ services:
         - |
           (async () => {
             const base = 'http://127.0.0.1:4310'
-            const health = await fetch(base + '/api/health')
+            let health = await fetch(base + '/api/ready')
+            // Pre-readiness releases route an unknown API through login or a 404.
+            if ([401, 404].includes(health.status)) health = await fetch(base + '/api/health')
             const web = await fetch(base + '/')
             if (!health.ok || !(await health.json()).ok || !web.ok ||
                 !web.headers.get('content-type')?.includes('text/html')) process.exit(1)

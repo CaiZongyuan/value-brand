@@ -66,7 +66,11 @@ VIVIAN_CONFIG="$HOME/vivian.env" bash deploy/vivian.sh install
 
 ### 协作写入与回切
 
-从本仓库 [Dockerfile](../Dockerfile) 构建的镜像默认运行 `value-brand-control --instance`。Axum 监听 4310，处理认证、邀请、注册、协作空间、本地附件、同步、消息回执和 SSE。容器内的 Node 子进程使用随机回环端口，负责初始化、Web、助手、完整聊天和其他业务。它退出时，Rust 继续处理已登录用户与新登录用户的真人消息、同步和清单，同时自动重启进程。`/api/health` 的 `ok` 表示核心服务就绪，`assistant` 表示应用进程正在服务。模型接入状态由账号配置决定。
+从本仓库 [Dockerfile](../Dockerfile) 构建的镜像默认运行 `value-brand-control --instance`。Axum 监听 4310，处理认证、邀请、注册、协作空间、本地附件、同步、消息回执和 SSE。容器内的 Node 子进程使用随机回环端口，负责初始化、Web、助手、完整聊天和其他业务。它退出时，Rust 继续处理已登录用户与新登录用户的真人消息、同步和清单，同时自动重启进程。
+
+- `GET /api/health` 检查 HTTP 进程是否存活。Axum 返回的 `assistant` 指示私有工作进程是否在线。模型可用性另受账号和渠道配置约束。
+- `GET /api/ready` 在初始化后核对业务库中的实例 ID 和连接的 `query_only` 状态，成功返回 200，失配或查询失败返回 503。它不写测试记录。磁盘容量、附件卷权限和真实写入另通过预检及双端消息验证。
+- 安装包的 Compose 同时核对 Web 入口。旧镜像在未知接口返回 401 或 404 时沿用 `/api/health`。排查 503 时先核对卷、实例身份及原密钥，再恢复对应版本的备份。
 
 本机开发命令 `pnpm dev` 默认使用 `hono`。启用 Rust 时，在仓库根目录用 [huacnlee/cargo](https://huacnlee.github.io/cargo/) 执行 `cargo -Vv` 和 `cargo build --locked -p value-brand-control`，在启动环境中设置 `VALUE_BRAND_SPACE_WRITER=rust`，再运行 `pnpm dev`。开发模式默认查找 `target/debug`，生产模式查找 `target/release`。运行其他路径下的构建时，用 `VALUE_BRAND_SPACE_BINARY` 指向可执行文件。
 

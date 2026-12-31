@@ -13,7 +13,7 @@ services:
     networks: [default, gateway]
     stop_grace_period: 60s
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4310/api/health').then(r=>process.exit(r.ok ? 0 : 1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4310/api/ready').then(r=>process.exit(r.ok ? 0 : 1))"]
       interval: 15s
       timeout: 5s
       retries: 4
