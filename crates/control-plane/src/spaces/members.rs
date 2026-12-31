@@ -10,12 +10,12 @@ const NO_INVITE: ApiError = ApiError(StatusCode::NOT_FOUND, "邀请不存在或�
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Invite {
-    space_id: String,
-    request_id: String,
-    recipient_id: String,
-    role: String,
-    invite_id: String,
-    bytes: i64,
+    pub(super) space_id: String,
+    pub(super) request_id: String,
+    pub(super) recipient_id: String,
+    pub(super) role: String,
+    pub(super) invite_id: String,
+    pub(super) bytes: i64,
 }
 
 pub(super) fn invite(
@@ -29,6 +29,14 @@ pub(super) fn invite(
     if !matches!(invite.role.as_str(), "viewer" | "editor") || invite.bytes <= 0 {
         return Err(INVALID);
     }
+    // The instance directory consists of auth_user rows other than the caller.
+    if actor == recipient
+        || !tx
+            .prepare("SELECT 1 FROM auth_user WHERE id=?")?
+            .exists([recipient])?
+    {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "请选择本实例的联系人"));
+    }
     let prior = tx
         .query_row(
             "SELECT userId IS ? AND role IS ? AND status IN ('pending','active')
@@ -39,14 +47,6 @@ pub(super) fn invite(
         .optional()?;
     if let Some(matches) = prior {
         return matches.then_some(invite.space_id).ok_or(CONFLICT);
-    }
-    // Hono checked visibility. The recipient may have disappeared before we acquired the lock.
-    if actor == recipient
-        || !tx
-            .prepare("SELECT 1 FROM auth_user WHERE id=?")?
-            .exists([recipient])?
-    {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "请选择本实例的联系人"));
     }
     let occupied = tx
         .prepare(
