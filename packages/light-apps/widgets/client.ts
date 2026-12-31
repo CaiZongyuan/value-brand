@@ -3,7 +3,7 @@ import { createClient, HttpError, type ServerInfo, type Session } from '../../cl
 import { modelLines, personalReply, type PersonalSession } from '../../client-runtime/personal'
 import { localizeError } from '../../ui/errors'
 import { t } from '../../ui/i18n'
-import { explicitProjectKind } from '../projects/protocol'
+import { appIntent } from '../guidance'
 import { newId } from './store'
 import { widgetLimits, type WidgetHost, type WidgetModel } from './types'
 
@@ -155,12 +155,5 @@ export function personalHost(scope: string, session?: PersonalSession): WidgetHo
 
 export function appRequest(text: string): string | undefined {
   const prompt = text.trim()
-  if (/^\/app(?:\s|$)/i.test(prompt)) return prompt.slice(4).trim()
-  if (/^\/(?:web|react|plugin)(?:\s|$)/i.test(prompt)) return prompt
-  if (/不要|不用|不想|不必|如何|怎样|怎么|为什么|为何|哪里|在哪|没法|不能|不可用|只有示例|只有.{0,4}示例|尚未提供|介绍|讲解|解释|how (?:can|do|to)|do not|don't/i.test(prompt)) return
-  const create = /(?:做|创[建作]|设计|生成|制作|写|搭建|开发)(?:出)?(?:一个|个|一款|一份)?[^。？\n]{0,45}(?:轻应用|小应用|小工具|小程序|计算器|记账本|计时器|打卡器|交互图表|交互表单)/
-  const namedApp = /(?:做|创建|设计|生成|制作|写|搭建|开发)(?:一个|个|一款|款)[^，。？\n]{0,28}(?:应用(?!题)|app\b)/i
-  const english = /\b(?:build|create|make|design)\b.{0,60}\b(?:app|widget|calculator|interactive (?:chart|form))\b/i
-  const project = /制作|做|搭建|创建|写|开发|生成|设计|\b(?:build|create|make|design)\b/i.test(prompt) && explicitProjectKind(prompt)
-  if (create.test(prompt) || namedApp.test(prompt) || english.test(prompt) || project) return prompt
+  if (appIntent(prompt, false) === 'create') return prompt.replace(/^\/app(?:\s+|$)/i, '')
 }
