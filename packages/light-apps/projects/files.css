@@ -1,0 +1,169 @@
+.project-files {
+  container: project-files / inline-size;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  color: var(--fg);
+  font-size: var(--text-sm);
+}
+.project-file-layout {
+  display: grid;
+  grid-template-columns: clamp(190px, 28%, 252px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  background: var(--panel);
+}
+.project-file-browser, .project-file-editor {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.project-file-browser {
+  border-inline-end: 1px solid var(--line);
+  background: radial-gradient(ellipse at 95% 0, var(--peach), transparent 65%),
+    color-mix(in srgb, var(--sidebar) 62%, var(--panel));
+}
+.project-file-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  min-height: calc(var(--control) + var(--s2));
+  padding-inline: var(--s2);
+}
+.project-file-actions > :first-child { margin-inline-end: auto }
+.project-file-actions [data-ui-button]:not([data-ui-icon]) { flex: none; padding-inline: var(--s2) }
+.project-file-actions bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-inline-start: var(--s2);
+  font-weight: 600;
+}
+.project-file-actions [data-slot='alert-dialog-trigger']:enabled:hover { color: var(--danger) }
+.project-file-browser [data-slot='listbox'] {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--s1) var(--s2);
+}
+.project-file-browser [data-slot='listbox-item'] {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: var(--hit);
+  padding: var(--s2);
+  border-radius: var(--r-sm);
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.project-file-browser [data-slot='listbox-item'] svg { flex: none; color: var(--muted) }
+.project-file-browser [data-selected] {
+  background: var(--panel);
+  box-shadow: inset 3px 0 var(--accent), var(--shadow);
+  font-weight: 600;
+}
+.project-file-browser [data-selected]:dir(rtl) { box-shadow: inset -3px 0 var(--accent), var(--shadow) }
+.project-file-browser [data-selected] svg { color: var(--accent) }
+.project-file-browser small { flex: none; margin-inline-start: auto; font-size: var(--text-xs); color: var(--accent) }
+.project-file-browser > small { padding: var(--s1) var(--s3) }
+.project-file-editor .project-file-source {
+  flex: 1;
+  min-height: 0;
+  background: transparent;
+  border: 0;
+  border-block-start: 1px solid var(--line);
+  border-radius: 0;
+  padding: var(--s3) var(--s4);
+  resize: none;
+  tab-size: 2;
+  font: 400 var(--text-sm)/1.65 ui-monospace, 'SFMono-Regular', Consolas, monospace;
+  overscroll-behavior: contain;
+}
+.project-file-editor .project-file-source:focus { box-shadow: inset 0 0 0 2px var(--accent) }
+.project-file-editor .vb-error { padding: var(--s2) var(--s4) }
+@container project-files (max-width: 559px) {
+  .project-file-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: fit-content(36%) minmax(155px, 1fr);
+    overflow: auto;
+  }
+  .project-file-browser {
+    min-height: calc(var(--control) + var(--hit) + var(--s4));
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--line);
+  }
+  .project-file-browser [data-slot='listbox'] { max-height: calc(3 * var(--hit) + var(--s2)) }
+  .project-file-editor .project-file-source { font-size: var(--text-base); padding: var(--s3) }
+}
+
+.project-file-delete, .project-file-settings { overflow-wrap: anywhere }
+.project-file-delete [data-slot='alert-dialog-title'] { font: 600 var(--text-lg)/1.4 var(--sans) }
+.project-file-delete [data-slot='alert-dialog-description'] { margin-block-start: var(--s2) }
+.project-file-settings {
+  container: file-settings / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+}
+.project-file-settings :is(input, button) { scroll-margin-block-end: var(--s16) }
+.project-file-field, .project-file-group { display: grid; gap: var(--s1); min-width: 0; font-size: var(--text-sm) }
+.project-file-group { border-block-start: 1px solid var(--line); padding-block-start: var(--s2); gap: var(--s2) }
+.project-file-group > :first-child, .project-file-settings [data-slot='select-trigger'] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+.project-file-group h3, .project-file-field [data-slot='field-label'] { font-size: var(--text-sm); font-weight: 600 }
+.project-file-group small, .project-file-field [data-slot='field-description'] { color: var(--muted); font-size: var(--text-sm) }
+.project-file-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  gap: var(--s2);
+  align-items: center;
+}
+.project-file-row [data-ui-icon] { grid-column: 3; grid-row: 1 }
+.project-file-row .project-file-value { grid-column: 1 / 3 }
+.project-file-row .vb-error { grid-column: 1 / -1 }
+.project-file-settings [data-slot='select-value'] { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.project-file-settings .vb-actions {
+  position: sticky;
+  bottom: 0;
+  margin: 0;
+  background: var(--panel);
+  border-block-start: 1px solid var(--line);
+  padding-block-start: var(--s3);
+  align-items: center;
+}
+@container file-settings (max-width: 360px) {
+  .project-file-row { grid-template-columns: minmax(0, 1fr) auto }
+  .project-file-row [data-ui-icon] { grid-column: 2 }
+  .project-file-row :is(input, [data-slot='select-trigger']) { grid-column: 1 }
+  .project-file-settings .vb-actions [data-ui-button] { padding-inline: var(--s2) }
+}
+.project-file-options {
+  min-width: max(var(--anchor-width), 9rem);
+  max-width: calc(100vw - var(--s8));
+  max-height: min(20rem, var(--available-height));
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  color: var(--fg);
+  background: var(--panel);
+  padding: var(--s1);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-lg);
+}
+.project-file-options [data-slot='select-item'] {
+  cursor: pointer;
+  min-height: var(--control);
+  padding: var(--s2) var(--s3);
+  border-radius: var(--r-sm);
+}
+.project-file-options [data-selected] { color: var(--accent); font-weight: 600 }
+.project-file-options [data-highlighted], .project-file-browser [data-highlighted]:not([data-selected]) { background: var(--wash) }
