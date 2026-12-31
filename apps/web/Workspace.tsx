@@ -50,7 +50,7 @@ import { brandName, clientProduct } from '../../products/client'
 import { AssistantSettings } from './AssistantSettings'
 import { AutoReadButton, VoicePreferences } from './VoiceSettings'
 import { DeviceProvider } from '../../packages/device-client'
-import { draftKey } from './ChatDraft'
+import { draftKey, SessionDrafts } from './ChatDraft'
 import { writeCalendar, onNotification, platform, showNotification } from '../mobile/bridge'
 import { supportsNativeChat } from '../mobile/native-chat'
 import { Preferences } from './Preferences'
@@ -598,6 +598,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   )
   const clientKey = JSON.stringify([session.server, info.id, user.id])
   return (
+    <SessionDrafts api={api} session={session} info={info} rooms={rooms}>
     <VoicePreferences key={clientKey} storageKey={'vb-voice:' + clientKey} service={info.capabilities?.neuTts ? client.request : undefined}>
     <CompanionProvider storageKey={'vb-companion:' + clientKey}>
       <AgentControlsProvider view={view} storageKey={'vb-controls:' + clientKey}>
@@ -939,5 +940,6 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
       </AgentControlsProvider>
     </CompanionProvider>
     </VoicePreferences>
+    </SessionDrafts>
   )
 }

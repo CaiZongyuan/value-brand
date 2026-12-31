@@ -1,4 +1,5 @@
 import { HttpError } from './index.ts'
+import { acceptedMessage } from './receipt.ts'
 import { jsonPost, type Api, type Attachment, type Draft, type Message } from '../contracts/index.ts'
 import { t } from '../ui/i18n.ts'
 
@@ -12,6 +13,7 @@ type Contents = {
 type Snapshot = Contents & {
   execution?: Draft['execution']
   clientMessageId?: string
+  restoring?: boolean
   pending?: boolean
   nextText?: string
   sendError?: unknown
@@ -23,22 +25,47 @@ function empty(): Contents {
   return { text: '', mentions: [], attachments: [] }
 }
 
-function restore(key: string): Snapshot {
-  try {
-    const draft: Partial<Snapshot> = JSON.parse(localStorage.getItem(key) || '{}')
-    return {
-      text: typeof draft.text === 'string' ? draft.text : '',
-      attachments: Array.isArray(draft.attachments) ? draft.attachments.filter(file => file?.id && file.name) : [],
-      mentions: Array.isArray(draft.mentions) ? draft.mentions.filter(id => typeof id === 'string') : [],
-      replyTo: draft.replyTo,
-      clientMessageId: draft.clientMessageId,
-      nextText: typeof draft.nextText === 'string' ? draft.nextText : undefined,
-      voiceCall: draft.voiceCall === true ? true : undefined,
-      execution: draft.execution,
-    }
-  } catch {
-    return empty()
+export type DraftStorage = {
+  roomId: string
+  userId: string
+  signal: AbortSignal
+  messageReceipt: boolean
+  open(): Promise<{ generation: string; value?: string; revision: number }>
+  save(generation: string, revision: number, value: string | null): Promise<{ revision: number }>
+}
+
+function decode(value: string | null | undefined): Snapshot {
+  if (value == null) return empty()
+  const draft: Partial<Snapshot> = JSON.parse(value)
+  if (!draft || typeof draft !== 'object' || Array.isArray(draft) ||
+      (draft.text !== undefined && typeof draft.text !== 'string') ||
+      (draft.clientMessageId !== undefined && typeof draft.clientMessageId !== 'string')) throw new Error('Invalid draft')
+  return {
+    text: typeof draft.text === 'string' ? draft.text : '',
+    attachments: Array.isArray(draft.attachments) ? draft.attachments.filter(file => file?.id && file.name) : [],
+    mentions: Array.isArray(draft.mentions) ? draft.mentions.filter(id => typeof id === 'string') : [],
+    replyTo: draft.replyTo,
+    clientMessageId: draft.clientMessageId,
+    nextText: typeof draft.nextText === 'string' ? draft.nextText : undefined,
+    voiceCall: draft.voiceCall === true ? true : undefined,
+    execution: draft.execution,
   }
+}
+
+function restore(key: string): Snapshot {
+  try { return decode(localStorage.getItem(key)) }
+  catch { return empty() }
+}
+
+function encode(snapshot: Snapshot) {
+  const { text, mentions, replyTo, attachments, clientMessageId, execution, voiceCall, nextText } = snapshot
+  if (!text && !mentions.length && !replyTo && !attachments.length && !clientMessageId && !nextText) return null
+  return JSON.stringify({ text, mentions, replyTo, attachments, clientMessageId, execution, voiceCall, nextText })
+}
+
+function storageError() {
+  return new Error(t('草稿保存失败，已暂停发送。请复制当前内容，重开应用后核对草稿。',
+    'Draft save failed. Sending paused. Copy your text and check the draft after reopening the app.'))
 }
 
 // An upload or receipt can arrive after switching away from this room and back.
@@ -55,24 +82,106 @@ type FilePolicy = {
   exceedsLimits(files: Attachment[]): boolean
 }
 
-function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exceedsLimits }: FilePolicy) {
-  let state = restore(key)
+function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exceedsLimits }: FilePolicy,
+  connect?: () => DraftStorage) {
+  let state: Snapshot = connect ? { ...empty(), restoring: true } : restore(key)
+  let storage: DraftStorage | undefined
+  let opening: Promise<void> | undefined
+  let generation: string | undefined
+  let revision = 0
+  let queued: string | null | undefined
+  let writing: Promise<void> | undefined
+  let failed = false
+  let delivering = false
+  let checking: AbortSignal | undefined
   const listeners = new Set<() => void>()
   function update(next: Snapshot) {
+    if (storage?.signal.aborted) return
     state = next
     listeners.forEach(listener => listener())
   }
-  function save(next: Snapshot) {
-    const { text, mentions, replyTo, attachments, clientMessageId, execution, voiceCall, nextText } = next
-    try {
-      if (state.pending && restore(key).clientMessageId !== state.clientMessageId) return update(next)
-      if (text || mentions.length || replyTo || attachments.length) {
-        localStorage.setItem(key, JSON.stringify({ text, mentions, replyTo, attachments, clientMessageId, execution, voiceCall, nextText }))
-      } else {
-        localStorage.removeItem(key)
+  function mirror(value: string | null) {
+    if (value === null) localStorage.removeItem(key)
+    else localStorage.setItem(key, value)
+  }
+  function pause(current = state) {
+    failed = true
+    update({ ...current, restoring: false, pending: delivering, sendError: storageError() })
+  }
+
+  // One outstanding native write per room. Edits replace the queued value, never the in-flight request.
+  function schedule() {
+    const owner = storage
+    const token = generation
+    if (!owner || owner.signal.aborted || !token || writing || failed || queued === undefined) return
+    writing = Promise.resolve().then(async () => {
+      while (!owner.signal.aborted && queued !== undefined && !failed) {
+        const value = queued
+        queued = undefined
+        const saved = await owner.save(token, revision, value)
+        if (owner.signal.aborted) return
+        if (saved.revision !== revision + 1) {
+          generation = undefined
+          return pause()
+        }
+        revision = saved.revision
       }
+    }).catch(() => {
+      if (!owner.signal.aborted) pause()
+    }).finally(() => {
+      if (owner.signal.aborted) return
+      writing = undefined
+      schedule()
+    })
+  }
+  async function durable() {
+    await opening
+    while (writing && !storage?.signal.aborted) await writing
+    return !!generation && queued === undefined && !failed && !storage?.signal.aborted
+  }
+  async function initialize(owner: DraftStorage) {
+    let restored: Snapshot | undefined
+    let original: string | null | undefined
+    try { original = localStorage.getItem(key) }
+    catch { original = undefined }
+    try {
+      const opened = await owner.open()
+      if (owner.signal.aborted) return
+      if (!opened.generation || !Number.isSafeInteger(opened.revision) || opened.revision < 0) throw storageError()
+      revision = opened.revision
+      restored = revision === 0 ? decode(original) : decode(opened.value)
+      const value = encode(restored)
+      if (queued === undefined) {
+        update(restored)
+        if (original === undefined) return pause()
+        if (!revision) queued = value
+        else if (original !== value) mirror(value)
+      } else {
+        if (failed || (revision && value !== queued && value !== encode(decode(original)))) return pause()
+        update({ ...state, restoring: false })
+      }
+      generation = opened.generation
+      schedule()
     } catch {
-      // Storage can be blocked or full. Keep the draft in this session.
+      if (owner.signal.aborted) return
+      if (queued === undefined) update(restored ?? restore(key))
+      pause()
+    }
+  }
+  function save(next: Snapshot) {
+    if (storage?.signal.aborted) return
+    const value = encode(next)
+    if (connect) queued = value
+    try {
+      if (!connect && state.pending && restore(key).clientMessageId !== state.clientMessageId) return update(next)
+      mirror(value)
+    } catch {
+      if (connect) return pause(next)
+    }
+    if (connect) {
+      if (failed && !generation) return pause(next)
+      failed = false
+      schedule()
     }
     update(next)
   }
@@ -86,9 +195,38 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
     if (state.pending) save({ ...state, nextText: text })
     else edit({ text })
   }
+  async function reconcile(signal: AbortSignal) {
+    const owner = storage
+    const current = state
+    const { clientMessageId } = current
+    if (!owner?.messageReceipt || !clientMessageId || current.pending || current.restoring || failed ||
+      owner.signal.aborted || signal.aborted || (checking && !checking.aborted)) return
+    const request = AbortSignal.any([signal, owner.signal])
+    checking = request
+    try {
+      const message = await acceptedMessage(api, owner.roomId, owner.userId, { ...current, clientMessageId }, request)
+      if (!message || request.aborted || state !== current) return
+      save({ ...empty(), text: current.nextText ?? '' })
+      return message
+    } catch {
+      // A missing or inconclusive receipt keeps the original request available for manual retry.
+    } finally {
+      if (checking === request) checking = undefined
+    }
+  }
   async function renewDraft(signal: AbortSignal) {
+    if (connect) {
+      if (!storage || storage.signal.aborted) {
+        storage = connect()
+        generation = undefined
+        writing = undefined
+        opening = initialize(storage)
+      }
+      if (!await durable() || signal.aborted) return
+      await reconcile(signal)
+    }
     for (const file of state.attachments.slice(0, fileLimit)) {
-      if (signal.aborted || state.pending || state.clientMessageId) return
+      if (signal.aborted || storage?.signal.aborted || state.pending || state.clientMessageId) return
       try {
         await api('/api/files/' + encodeURIComponent(file.id), { method: 'HEAD', signal })
       } catch (error) {
@@ -102,7 +240,7 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
     }
   }
   async function send(path: string, target?: Draft['execution']) {
-    if (state.pending || state.uploading || state.uploadError) return
+    if (state.pending || state.uploading || state.uploadError || storage?.signal.aborted) return
     const { text, mentions, attachments, replyTo } = state
     if ((!text.trim() && !attachments.length) || exceedsLimits(attachments)) return
     const draft = {
@@ -111,20 +249,35 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
       clientMessageId: state.clientMessageId || crypto.randomUUID(),
       execution: state.clientMessageId ? state.execution : target,
     }
-    save({ ...draft, pending: true, nextText: state.nextText })
+    const owner = storage
+    save({ ...draft, pending: true, nextText: state.nextText, restoring: state.restoring })
+    if (connect) {
+      const persisted = await durable()
+      if (!persisted || owner !== storage || !state.pending || state.clientMessageId !== draft.clientMessageId) return
+    }
+    delivering = true
     try {
       const message = await api<Message>(path, jsonPost(draft))
+      delivering = false
+      if (owner?.signal.aborted || state.clientMessageId !== draft.clientMessageId) return
       save({ ...empty(), text: state.nextText ?? '' })
       return message
     } catch (sendError) {
+      delivering = false
+      if (owner?.signal.aborted || state.clientMessageId !== draft.clientMessageId) return
       // A rejected target was never enqueued. A lost receipt must retry the exact original destination.
       if (draft.execution && sendError instanceof HttpError && [403, 409].includes(sendError.status)) {
         save({ ...state, pending: false, clientMessageId: undefined, execution: undefined, sendError })
-      } else update({ ...state, pending: false, sendError })
+      } else {
+        update({ ...state, pending: false, sendError })
+        if (storage && (!(sendError instanceof HttpError) || !sendError.status || sendError.status >= 500)) {
+          return reconcile(storage.signal)
+        }
+      }
     }
   }
   async function upload(files: File[]) {
-    if (state.pending || state.uploading) return
+    if (state.pending || state.uploading || storage?.signal.aborted) return
     for (const [index, item] of files.entries()) {
       update({ ...state, uploading: item.name, uploadError: undefined })
       try {
@@ -132,6 +285,7 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
         const body = new FormData()
         body.append('file', item)
         const file = await api<Attachment>('/api/files', { method: 'POST', body })
+        if (storage?.signal.aborted) return
         edit({ attachments: [...state.attachments, file] })
       } catch (reason) {
         update({ ...state, uploading: undefined, uploadError: { files: files.slice(index), reason } })
@@ -141,7 +295,7 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
     update({ ...state, uploading: undefined })
   }
   return {
-    edit, editText, send, upload, renewDraft,
+    edit, editText, send, upload, renewDraft, reconcile,
     dismissUpload() {
       const remaining = state.uploadError?.files.slice(1)
       update({ ...state, uploadError: undefined })
@@ -155,7 +309,7 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
   }
 }
 
-export function chatDraft(api: Api, key: string, files: FilePolicy) {
+export function chatDraft(api: Api, key: string, files: FilePolicy, connect?: () => DraftStorage) {
   let drafts = sessions.get(api)
   if (!drafts) {
     drafts = new Map()
@@ -163,7 +317,7 @@ export function chatDraft(api: Api, key: string, files: FilePolicy) {
   }
   let store = drafts.get(key)
   if (!store) {
-    store = createDraft(api, key, files)
+    store = createDraft(api, key, files, connect)
     drafts.set(key, store)
   }
   return store

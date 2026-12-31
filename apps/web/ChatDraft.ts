@@ -1,18 +1,57 @@
-import { useEffect, useSyncExternalStore } from 'react'
-import type { Api } from '../../packages/contracts'
-import { chatDraft } from '../../packages/client-runtime/draft'
+import { createContext, createElement, useContext, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react'
+import type { Api, Conversation } from '../../packages/contracts'
+import type { ServerInfo, Session } from '../../packages/client-runtime'
+import { chatDraft, draftKey, type DraftStorage } from '../../packages/client-runtime/draft'
+import { mobileDrafts } from '../mobile/draft'
 import * as files from './attachmentFiles'
 
-export { draftKey } from '../../packages/client-runtime/draft'
+export { draftKey }
+
+const Storage = createContext<Map<string, () => DraftStorage> | undefined>(undefined)
+
+export function SessionDrafts({ api, session, info, rooms, children }: {
+  api: Api; session: Session; info: ServerInfo; rooms: Conversation[]; children: ReactNode
+}) {
+  const lifetime = useRef<AbortController>(null)
+  useLayoutEffect(() => {
+    const active = new AbortController()
+    lifetime.current = active
+    return () => active.abort()
+  }, [api])
+  const drafts = useMemo(() => {
+    const mobile = mobileDrafts(session, info)
+    if (!mobile) return
+    const stores = new Map<string, () => DraftStorage>()
+    for (const room of rooms) {
+      if (room.ownerId !== session.user.id || (room.kind !== 'main' && room.kind !== 'topic')) continue
+      const key = draftKey(session.server, info.id, session.user.id, room.id)
+      stores.set(key, () => mobile(room.id, lifetime.current!.signal))
+    }
+    return stores
+  }, [session, info, rooms])
+  return createElement(Storage, { value: drafts }, children)
+}
 
 export function useChatDraft(api: Api, key: string) {
-  const store = chatDraft(api, key, files)
+  const storage = useContext(Storage)?.get(key)
+  const store = chatDraft(api, key, files, storage)
   const state = useSyncExternalStore(store.subscribe, store.snapshot)
-  const { renewDraft } = store
   useEffect(() => {
     const controller = new AbortController()
-    void renewDraft(controller.signal)
-    return () => controller.abort()
-  }, [renewDraft])
+    const { signal } = controller
+    const recover = () => {
+      if (!document.hidden) void store.reconcile(signal)
+    }
+    void store.renewDraft(signal)
+    if (storage) {
+      window.addEventListener('online', recover)
+      document.addEventListener('visibilitychange', recover)
+    }
+    return () => {
+      controller.abort()
+      window.removeEventListener('online', recover)
+      document.removeEventListener('visibilitychange', recover)
+    }
+  }, [store])
   return { ...store, state }
 }

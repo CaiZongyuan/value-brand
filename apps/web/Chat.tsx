@@ -229,7 +229,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
       canStop: allowed && status === 'streaming', canRegenerate: allowed && status !== 'streaming',
     }
   }), [mobile, entries, supported, names, user.id, controlling])
-  const { active: nativeOpen, canReopen } = useNativeChat(api, native, supported, native && rows ? {
+  const { active: nativeOpen, canReopen } = useNativeChat(api, native, supported, native && rows && !state.restoring ? {
     rows, title: room.kind === 'topic' ? room.title : view.profile.assistant, locale, garden: native.garden,
     connection: assistant && assistant.connection !== 'online' ? assistant.connectionLabel : '',
     target: label, earlier: hasEarlier,
