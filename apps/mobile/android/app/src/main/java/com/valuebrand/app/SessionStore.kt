@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.core.content.edit
 import java.security.KeyStore
 import java.util.UUID
 import javax.crypto.Cipher
@@ -48,6 +49,13 @@ internal class SessionStore(context: Context) {
 
     fun <T> withCurrentSession(block: (String) -> T): T = synchronized(sessionLock) {
         block(checkNotNull(generation))
+    }
+
+    fun receivePush(wakeup: PushWakeup, notify: () -> Boolean) = synchronized(sessionLock) {
+        val key = "push." + wakeup.roomId
+        if (wakeup.isNew(generation, prefs.getLong(key, 0L)) && notify()) {
+            prefs.edit(commit = true) { putLong(key, wakeup.seq) }
+        }
     }
 
     fun read(): String? {

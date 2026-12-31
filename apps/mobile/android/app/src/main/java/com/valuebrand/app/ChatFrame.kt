@@ -7,6 +7,12 @@ internal data class ChatDraft(val text: String, val pending: Boolean, val retry:
 internal data class ChatStep(val name: String, val status: String)
 internal data class ChatAttachment(val id: String, val name: String, val mime: String, val size: Long)
 
+internal enum class MobileTab(val id: String) {
+    Chat("chat"), Messages("messages"), Apps("apps"), Services("services"), Me("me"),
+}
+
+internal data class ChatTab(val destination: MobileTab, val label: String, val selected: Boolean, val unread: Long)
+
 internal data class ChatRow(
     val id: String,
     val seq: Long,
@@ -32,6 +38,8 @@ internal data class ChatFrame(
     val rows: List<ChatRow>,
     val removed: Set<String>,
     val title: String,
+    val roomKind: String,
+    val tabs: List<ChatTab>,
     val locale: String,
     val dark: Boolean,
     val garden: Boolean,
@@ -47,6 +55,16 @@ internal data class ChatFrame(
             require(number("protocol") == 1L)
             val draft = getJSONObject("draft")
             val removed = getJSONArray("removed")
+            val roomKind = optionalString("roomKind") ?: "main"
+            require(roomKind in listOf("main", "topic", "direct", "group"))
+            val tabs = optionalArray("tabs").objects { tab ->
+                val id = tab.string("id")
+                ChatTab(
+                    MobileTab.entries.first { it.id == id }, tab.requiredString("label"),
+                    tab.get("selected") as Boolean, if (tab.has("unread")) tab.number("unread") else 0,
+                )
+            }
+            require(tabs.distinctBy { it.destination }.size == tabs.size)
             ChatFrame(
                 pageId = string("pageId").also { require(it.isNotBlank()) },
                 revision = number("revision"),
@@ -54,6 +72,8 @@ internal data class ChatFrame(
                 rows = getJSONArray("rows").objects(::decodeRow),
                 removed = (0 until removed.length()).mapTo(mutableSetOf()) { removed.get(it) as String },
                 title = string("title"),
+                roomKind = roomKind,
+                tabs = tabs,
                 locale = string("locale").also { require(it == "zh-CN" || it == "en") },
                 dark = get("dark") as Boolean,
                 garden = get("garden") as Boolean,

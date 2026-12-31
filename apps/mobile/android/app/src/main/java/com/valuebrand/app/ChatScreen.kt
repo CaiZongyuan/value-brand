@@ -27,8 +27,14 @@ import androidx.compose.ui.unit.sp
 
 internal fun ChatFrame.t(chinese: String, english: String) = if (locale == "en") english else chinese
 
+internal val ChatFrame.backLabel get() = when {
+    roomKind == "direct" || roomKind == "group" -> t("返回消息", "Back to messages")
+    roomKind == "main" && garden -> t("返回花园", "Back to garden")
+    else -> t("返回", "Back")
+}
+
 @Composable
-internal fun ChatScreen(page: ChatPage, resumed: Boolean) {
+internal fun ChatScreen(page: ChatPage, resumed: Boolean, keyboardVisible: Boolean) {
     val frame = page.frame
     val input = remember { FocusRequester() }
     val rows = remember(frame.rows) { frame.rows.associateBy { it.id } }
@@ -43,6 +49,7 @@ internal fun ChatScreen(page: ChatPage, resumed: Boolean) {
                     input.requestFocus()
                 }
                 ChatComposer(page, rows[frame.draft.replyTo], input, compact)
+                if (!keyboardVisible && frame.tabs.isNotEmpty()) ChatNavigation(page)
             }
         }
     }
@@ -57,8 +64,7 @@ private fun ChatHeader(page: ChatPage, compact: Boolean) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        val back = if (frame.garden) frame.t("返回花园", "Back to garden") else frame.t("返回", "Back")
-        ChatButton(ChatIcon.Back, back, enabled = !page.closing) {
+        ChatButton(ChatIcon.Back, frame.backLabel, enabled = !page.closing) {
             page.close()
         }
         Column(Modifier.weight(1f)) {

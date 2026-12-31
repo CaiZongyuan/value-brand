@@ -27,6 +27,7 @@ class FiolyChatPlugin : Plugin() {
     }
     private var overlay: ComposeView? = null
     private var resumed by mutableStateOf(false)
+    internal var keyboardVisible by mutableStateOf(false)
     private var webAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
     private var webFocusable = View.FOCUSABLE_AUTO
     private var webTouchFocus = false
@@ -119,7 +120,7 @@ class FiolyChatPlugin : Plugin() {
             isFocusableInTouchMode = true
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             isSaveEnabled = false
-            setContent { ChatScreen(page, resumed) }
+            setContent { ChatScreen(page, resumed, keyboardVisible) }
         }
         overlay = view
         web.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS

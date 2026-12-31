@@ -62,6 +62,7 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
     private var lastControl by mutableLongStateOf(0)
     private var pagination by mutableLongStateOf(0)
     private var committed = initial.draft.text
+    private var pendingTab: MobileTab? = null
 
     val sending get() = frame.draft.pending || submission > frame.ack
     val retryingDraft get() = frame.draft.retry && lastEdit <= frame.ack
@@ -80,6 +81,10 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
             else -> next
         }
         frame = accepted.merged(frame.rows)
+        if (pendingTab != null && frame.ack == serial && frame.tabs.none { it.destination == pendingTab }) {
+            pendingTab = null
+            closing = false
+        }
         if (editor.composition == null && frame.ack >= lastEdit) {
             committed = frame.draft.text
             if (editor.text != committed) editor = editorValue(committed)
@@ -136,14 +141,25 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
         emit(action(if (stop) "stop" else "regenerate").put("id", id))
     }
 
-    fun close(full: Boolean = false) {
+    fun navigate(tab: MobileTab) {
+        if (frame.tabs.none { it.destination == tab }) return
+        leave("navigate", tab)
+    }
+
+    fun close(full: Boolean = false) = leave(if (full) "full" else "back")
+
+    private fun leave(kind: String, tab: MobileTab? = null) {
         if (closing) return
         if (editor.composition != null) edit(editor.copy(composition = null))
         closing = true
-        emit(action(if (full) "full" else "back"))
+        pendingTab = tab
+        val request = action(kind)
+        if (tab != null) request.put("tab", tab.id)
+        emit(request)
     }
 
     fun retire() {
+        pendingTab = null
         closing = true
     }
 }

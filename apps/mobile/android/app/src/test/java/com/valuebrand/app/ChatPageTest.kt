@@ -184,6 +184,53 @@ class ChatPageTest {
         assertEquals(1, actions.single().getInt("serial"))
     }
 
+    @Test fun destinationsFollowCurrentFrameAndCommitCompositionBeforeLeaving() {
+        assertTrue(first.tabs.isEmpty())
+        assertEquals("返回花园", first.backLabel)
+        val tabs = JSONArray("""[
+            {"id":"chat","label":"助手","selected":false},
+            {"id":"messages","label":"消息","selected":true,"unread":111},
+            {"id":"me","label":"我的","selected":false}
+        ]""")
+        val source = frames.getJSONObject(1).put("roomKind", "group").put("tabs", tabs)
+        page.update(ChatFrame.decode(source))
+        assertEquals("返回消息", page.frame.backLabel)
+        assertEquals("Back to messages", page.frame.copy(roomKind = "direct", locale = "en").backLabel)
+        assertEquals("返回", page.frame.copy(roomKind = "topic").backLabel)
+        assertEquals(ChatTab(MobileTab.Messages, "消息", true, 111), page.frame.tabs[1])
+        page.navigate(MobileTab.Services)
+        assertTrue(actions.isEmpty())
+        page.edit(TextFieldValue("草稿", TextRange(2), TextRange(0, 2)))
+        page.navigate(MobileTab.Me)
+        page.navigate(MobileTab.Chat)
+        assertEquals(listOf("edit", "navigate"), actions.map { it.getString("kind") })
+        assertEquals("me", actions.last().getString("tab"))
+        assertEquals(2, actions.last().getInt("serial"))
+        assertTrue(page.closing)
+    }
+
+    @Test fun removedTabsAndRetiredPagesCannotNavigate() {
+        val tabs = listOf(ChatTab(MobileTab.Services, "Services", true, 0))
+        val room = pages.present(first.copy(pageId = "group", roomKind = "group", tabs = tabs))
+        room.update(patch.copy(pageId = "group", roomKind = "group"))
+        room.navigate(MobileTab.Services)
+        val direct = pages.present(first.copy(pageId = "direct", roomKind = "direct", tabs = tabs))
+        pages.dismiss("direct")
+        direct.navigate(MobileTab.Services)
+        assertTrue(actions.isEmpty())
+    }
+
+    @Test fun revokedDestinationWhileNavigatingDoesNotLeaveTheEditorLocked() {
+        val service = ChatTab(MobileTab.Services, "Services", false, 0)
+        val room = pages.present(first.copy(pageId = "topic", tabs = listOf(service)))
+        room.navigate(MobileTab.Services)
+        assertTrue(room.closing)
+        room.update(patch.copy(pageId = "topic"))
+        assertFalse(room.closing)
+        room.edit(TextFieldValue("继续编辑"))
+        assertEquals(listOf("navigate", "edit"), actions.map { it.getString("kind") })
+    }
+
     @Test fun retryDoesNotResubmitTextAndEditsStartANewSend() {
         page.update(patch.copy(ack = 0, draft = first.draft.copy(retry = true)))
         page.send()

@@ -1,10 +1,6 @@
 package com.valuebrand.app
 
 import android.Manifest
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -20,15 +16,13 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
-import java.util.UUID
 
 @CapacitorPlugin(name = "ValueBrand", permissions = [
     Permission(alias = "notifications", strings = [Manifest.permission.POST_NOTIFICATIONS])
 ])
 class HostPlugin : Plugin() {
     private val session by lazy { SessionStore(context) }
-    private val manager by lazy { context.getSystemService(NotificationManager::class.java) }
-    private val channelId = "updates"
+    private val notifications by lazy { MessageNotifications(context) }
     private var pendingRoom: String? = null
     private var requesting = false
 
@@ -71,7 +65,7 @@ class HostPlugin : Plugin() {
         try {
             session.save(call.getString("value"))
             pendingRoom = null
-            manager.cancelAll()
+            notifications.cancelAll()
             activity.runOnUiThread {
                 (activity as MainActivity).chat.invalidate()
                 call.resolve()
@@ -100,36 +94,11 @@ class HostPlugin : Plugin() {
 
     @PluginMethod
     fun showNotification(call: PluginCall) {
-        val generation = session.generation ?: return result(call, false)
-        val room = call.getString("roomId") ?: return result(call, false)
+        val room = call.getString("roomId") ?: return call.resolve(JSObject().put("shown", false))
         val english = call.getString("locale") == "en"
-        val channel = NotificationChannel(channelId, if (english) "Messages" else context.getString(R.string.notifications), NotificationManager.IMPORTANCE_DEFAULT)
-        manager.createNotificationChannel(channel)
-        if (!manager.areNotificationsEnabled() || manager.getNotificationChannel(channelId).importance == NotificationManager.IMPORTANCE_NONE) {
-            return result(call, false)
-        }
-        val target = Intent(context, MainActivity::class.java)
-            .setAction(UUID.randomUUID().toString())
-            .putExtra("generation", generation)
-            .putExtra("room", room)
-        val intent = PendingIntent.getActivity(context, 0, target, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
-        val notification = Notification.Builder(context, channelId)
-            .setSmallIcon(BuildConfig.NOTIFICATION_ICON)
-            .setContentTitle(context.getString(R.string.app_name))
-            .setContentText(if (english) "You have a new message." else context.getString(R.string.notification_body))
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setContentIntent(intent)
-            .setAutoCancel(true)
-            .build()
-        try {
-            manager.notify(room, 1, notification)
-            result(call, true)
-        } catch (_: SecurityException) {
-            result(call, false)
-        }
-    }
-
-    private fun result(call: PluginCall, shown: Boolean) {
+        val shown = runCatching {
+            session.withCurrentSession { generation -> notifications.show(generation, room, english) }
+        }.getOrDefault(false)
         call.resolve(JSObject().put("shown", shown))
     }
 
