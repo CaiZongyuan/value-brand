@@ -1,0 +1,17 @@
+[package]
+name = "value-brand-control"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["json"] }
+form_urlencoded = "1"
+rusqlite = { version = "0.44", features = ["bundled", "serde_json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt"] }
+tower = { version = "0.5", features = ["util"] }
+
+[dev-dependencies]
+tempfile = { version = "3", default-features = false }
