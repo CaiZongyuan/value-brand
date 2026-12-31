@@ -71,6 +71,12 @@ function encode(snapshot: Snapshot) {
   return JSON.stringify({ text, mentions, replyTo, attachments, clientMessageId, execution, voiceCall, nextText, localApp: snapshot.localApp })
 }
 
+// Identify the exact native write without persisting a second copy of the message.
+async function writeStamp(revision: number, value: string) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
+  return revision + ':' + btoa(String.fromCharCode(...new Uint8Array(hash)))
+}
+
 function storageError() {
   return new Error(t('草稿保存失败，已暂停发送。请复制当前内容，重开应用后核对草稿。',
     'Draft save failed. Sending paused. Copy your text and check the draft after reopening the app.'))
@@ -96,6 +102,7 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
   let storage: DraftStorage | undefined
   let opening: Promise<void> | undefined
   const confirmedKey = key + ':nativeRevision'
+  const pendingKey = key + ':nativeWrite'
   let generation: string | undefined
   let revision = 0
   let queued: string | null | undefined
@@ -113,6 +120,10 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
     if (value === null) localStorage.removeItem(key)
     else localStorage.setItem(key, value)
   }
+  function confirmRevision() {
+    localStorage.setItem(confirmedKey, String(revision))
+    localStorage.removeItem(pendingKey)
+  }
   function pause(current = state) {
     failed = true
     update({ ...current, restoring: false, pending: delivering, sendError: storageError() })
@@ -127,6 +138,11 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
       while (!owner.signal.aborted && queued !== undefined && !failed) {
         const value = queued
         queued = undefined
+        if (value !== null) {
+          const stamp = await writeStamp(revision + 1, value)
+          if (owner.signal.aborted || failed) return
+          localStorage.setItem(pendingKey, stamp)
+        }
         const saved = await owner.save(token, revision, value)
         if (owner.signal.aborted) return
         if (saved.revision !== revision + 1) {
@@ -134,7 +150,7 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
           return pause()
         }
         revision = saved.revision
-        localStorage.setItem(confirmedKey, String(revision))
+        confirmRevision()
       }
     }).catch(() => {
       if (!owner.signal.aborted) pause()
@@ -161,24 +177,27 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
       revision = opened.revision
       restored = revision === 0 ? decode(original) : decode(opened.value)
       const value = encode(restored)
+      // SQLite may have committed before the reply reached us. Only the submitted bytes can confirm that write.
+      const pending = localStorage.getItem(pendingKey)
+      const committed = revision > 0 && opened.value != null && pending?.startsWith(revision + ':') &&
+        pending === await writeStamp(revision, opened.value)
+      if (owner.signal.aborted) return
       if (queued === undefined) {
         if (original === undefined) return pause(restored)
         // An older build may have edited the rollback copy since both stores last agreed.
-        const sameBase = revision > 0 && localStorage.getItem(confirmedKey) === String(revision)
+        const sameBase = committed || (revision > 0 && localStorage.getItem(confirmedKey) === String(revision))
         if (sameBase && original !== value) {
           restored = decode(original)
           queued = encode(restored)
         } else if (!revision) {
           queued = value
-        } else {
-          if (original !== value) mirror(value)
-          localStorage.setItem(confirmedKey, String(revision))
-        }
-        update(restored)
+        } else if (original !== value) mirror(value)
       } else {
-        if (failed || (revision && value !== queued && value !== encode(decode(original)))) return pause()
-        update({ ...state, restoring: false })
+        if (failed || (revision && !committed && value !== queued && value !== encode(decode(original)))) return pause()
+        restored = { ...state, restoring: false }
       }
+      if (revision) confirmRevision()
+      update(restored)
       generation = opened.generation
       schedule()
     } catch {
@@ -243,7 +262,7 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
         opening = initialize(storage)
       }
       if (!await durable() || signal.aborted) return
-      await reconcile(signal, onAppReceipt)
+      if (await reconcile(signal, onAppReceipt)) await durable()
     }
     for (const file of state.attachments.slice(0, fileLimit)) {
       if (signal.aborted || storage?.signal.aborted || state.pending || state.clientMessageId) return

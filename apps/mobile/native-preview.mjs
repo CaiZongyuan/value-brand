@@ -3,9 +3,11 @@ import { copyFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { build } from 'vite'
 import { product } from '../../products/config.ts'
+import { verifyIosTarget } from './ios.mjs'
 
 const [platform, ...options] = process.argv.slice(2)
 if (platform !== 'android' && platform !== 'ios') throw new Error('Expected android or ios')
+if (platform === 'ios') verifyIosTarget()
 
 const mobile = import.meta.dirname
 const output = resolve(mobile, '../../.artifacts/native', platform)
