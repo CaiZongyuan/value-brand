@@ -76,7 +76,7 @@ final class FiolyNavigation: CAPPlugin, CAPBridgedPlugin {
                 }
             }
         }
-        controller.overrideUserInterfaceStyle = frame.dark ? .dark : .light
+        controller.overrideUserInterfaceStyle = content.style.dark ? .dark : .light
         let safeArea = root.view.safeAreaLayoutGuide.layoutFrame
         let width = max(0, safeArea.width - 2 * NavigationLayout.margin)
         let size = controller.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude))
@@ -94,7 +94,7 @@ final class FiolyNavigation: CAPPlugin, CAPBridgedPlugin {
     @MainActor private func select(_ tab: ChatTab.ID, from frame: MobileNavigation) {
         guard bar?.view.isHidden == false else { return }
         layoutBar()
-        guard let bar, !bar.view.isHidden,
+        guard let bar, !bar.view.isHidden, bar.view.isUserInteractionEnabled,
               let event = state.navigate(from: frame, to: tab, owner: SessionStore.current?.generation,
                                          now: ProcessInfo.processInfo.systemUptime) else { return }
         notifyListeners("navigate", data: event)
@@ -113,8 +113,10 @@ final class FiolyNavigation: CAPPlugin, CAPBridgedPlugin {
         let covered = host.subviews.contains { child in
             child is WKWebView && !child.isHidden && child.convert(child.bounds, to: root.view).intersects(rect)
         }
-        let hidden = covered || !root.canUseNavigation
+        let hidden = covered || !root.canDisplayNavigation
         if bar.view.isHidden != hidden { bar.view.isHidden = hidden }
+        bar.view.isUserInteractionEnabled = !root.chatCoversNavigation
+        bar.view.accessibilityElementsHidden = root.chatCoversNavigation
     }
 
     @MainActor func suspend() { bar?.view.isHidden = true }

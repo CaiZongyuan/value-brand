@@ -174,6 +174,7 @@ struct ChatFrame: Decodable {
     let locale: Language
     let dark: Bool
     let garden: Bool
+    let light: NativeGarden.Phase?
     let home: NativeGarden?
     let voice: NativeVoice?
     let automatic: Bool?
@@ -185,6 +186,10 @@ struct ChatFrame: Decodable {
     let error: String?
 
     var personal: Bool { roomKind == .main || roomKind == .topic }
+
+    var gardenPhase: NativeGarden.Phase? {
+        home?.phase ?? NativeGarden.Phase.resolve(garden: garden, light: light, dark: dark)
+    }
 
     var supported: Bool {
         let tabs = tabs ?? []

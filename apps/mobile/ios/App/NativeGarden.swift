@@ -41,6 +41,35 @@ struct NativeGarden: Decodable, Equatable {
     }
 }
 
+extension NativeGarden.Phase {
+    static func resolve(garden: Bool, light: Self?, dark: Bool) -> Self? {
+        guard garden else { return nil }
+        return light ?? (dark ? .night : .morning)
+    }
+
+    struct Palette {
+        let sky, haze, meadow: Int
+        let background, paper, secondary, accent: Int
+    }
+
+    var palette: Palette {
+        switch self {
+        case .morning:
+            return Palette(sky: 0xa4c9e8, haze: 0xc7b9df, meadow: 0xafc699,
+                           background: 0xf7f9f8, paper: 0xfefffa, secondary: 0x435b60, accent: 0x245953)
+        case .golden:
+            return Palette(sky: 0xedc888, haze: 0xf3d8b6, meadow: 0xb0b66f,
+                           background: 0xfcf9f2, paper: 0xfffbed, secondary: 0x594b32, accent: 0x675021)
+        case .dusk:
+            return Palette(sky: 0xeeb4ac, haze: 0xc3a4d9, meadow: 0xa59abd,
+                           background: 0xfbf7fa, paper: 0xfff7fc, secondary: 0x57435c, accent: 0x704260)
+        case .night:
+            return Palette(sky: 0x8a99dc, haze: 0xa58acf, meadow: 0x7574b7,
+                           background: 0x111626, paper: 0x202639, secondary: 0xc4c6db, accent: 0xc7c8ff)
+        }
+    }
+}
+
 enum GardenAction {
     case resume, style, profile, follow, topics, newTopic, pet, wake
     case light(NativeGarden.Mode), prompt(Int)

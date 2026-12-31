@@ -151,6 +151,10 @@ final class ChatComposer: UIStackView, UITextViewDelegate, UIGestureRecognizerDe
         layer.borderWidth = page.frame.home == nil ? 0 : 1
         layer.borderColor = UIColor.white.withAlphaComponent(style.dark ? 0.24 : 0.68).cgColor
         tintColor = UIColor(style.accent)
+        if speechStyle != style {
+            editor.textColor = UIColor(style.ink)
+            quote.textColor = UIColor(style.ink)
+        }
         layer.cornerRadius = style.garden ? 26 : 16
         var destination = UIButton.Configuration.plain()
         destination.title = page.frame.target.isEmpty ? t("执行位置", "Run on") : page.frame.target

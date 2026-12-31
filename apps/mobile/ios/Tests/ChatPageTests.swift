@@ -13,6 +13,19 @@ enum ChatPageTests {
 
         let snapshot = frame(0)
         let patch = frame(1)
+        precondition(snapshot.gardenPhase == .morning && frame(0, ["dark": true]).gardenPhase == .night)
+        precondition(frame(0, ["garden": false, "dark": true]).gardenPhase == nil)
+        var themed = ChatPage(snapshot)!
+        let lights: [NativeGarden.Phase] = [.morning, .golden, .dusk, .night]
+        for (index, light) in lights.enumerated() {
+            let change = frame(1, ["revision": index + 2, "base": index + 1, "rows": [], "ack": 0,
+                                   "light": light.rawValue, "dark": light == .night, "draft": samples[0]["draft"]!])
+            precondition(themed.update(change) == .applied && themed.frame.gardenPhase == light)
+            precondition(themed.frame.home == nil && themed.ids == ["q", "a"] && themed.text == snapshot.draft.text)
+        }
+        precondition(lights.map { $0.palette.accent } == [0x245953, 0x675021, 0x704260, 0xc7c8ff])
+        precondition(Set(lights.map { $0.palette.paper }).count == lights.count)
+        precondition(Set(lights.map { $0.palette.sky }).count == lights.count)
         precondition(snapshot.rows.allSatisfy { $0.checklist == nil })
         try testChecklists(samples, frame: frame)
         try testGarden(frame: frame)
@@ -303,6 +316,7 @@ enum ChatPageTests {
         }
         var page = ChatPage(first)!
         let garden = first.home!
+        precondition(frame(0, ["home": home, "roomKind": "main", "light": "dusk"]).gardenPhase == garden.phase)
         precondition(garden.phase == .morning && garden.mode == .auto && garden.weather == .mist)
         precondition(garden.sky == .cirrus && garden.landscapes == [.alpine, .lake])
         precondition(garden.left == .cosmos && garden.right == .hydrangea && garden.pet == .bonbon)

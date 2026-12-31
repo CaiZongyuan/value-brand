@@ -48,7 +48,6 @@ struct ChatVoiceScreen: View {
     let voice: NativeVoice?
     let title: String
     let style: ChatStyle
-    let phase: NativeGarden.Phase?
     let started: Date
     let choice: DictationEnd
     let canSend: Bool
@@ -61,7 +60,7 @@ struct ChatVoiceScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var still: Bool { reduceMotion || voice?.reduced != false }
-    private var ink: Color { phase?.ink ?? .primary }
+    private var ink: Color { style.ink }
     private var level: Double { min(1, max(0, voice?.level ?? 0)) }
 
     var body: some View {
@@ -183,10 +182,9 @@ struct ChatVoiceScreen: View {
         }
         .padding(.horizontal, 20).foregroundStyle(ink).buttonStyle(.plain)
         .background {
-            let light = phase ?? (style.dark ? .night : .morning)
             ZStack {
                 style.paper
-                if style.garden { GardenLayer(key: light.rawValue, pixels: 600).opacity(0.54) }
+                if let phase = style.phase { GardenLayer(key: phase.rawValue, pixels: 600).opacity(0.54) }
                 LinearGradient(colors: [style.paper.opacity(0.55), .clear, style.paper.opacity(0.86)],
                                startPoint: .top, endPoint: .bottom)
             }.ignoresSafeArea()

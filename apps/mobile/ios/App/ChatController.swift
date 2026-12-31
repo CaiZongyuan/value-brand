@@ -88,11 +88,12 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
         header.sizingOptions = .intrinsicContentSize
         header.view.backgroundColor = .clear
         addChild(navigation)
+        navigation.safeAreaRegions = []
         navigation.sizingOptions = .intrinsicContentSize
         navigation.view.backgroundColor = .clear
         let dock = UIStackView(arrangedSubviews: [composer, navigation.view])
         dock.axis = .vertical
-        dock.spacing = 8
+        dock.spacing = NavigationLayout.spacing
         table.backgroundColor = .clear
         table.separatorStyle = .none
         table.contentInsetAdjustmentBehavior = .never
@@ -120,9 +121,9 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
             table.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
             table.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
             table.bottomAnchor.constraint(equalTo: dock.topAnchor, constant: -8),
-            dock.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
-            dock.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
-            dock.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -8),
+            dock.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: NavigationLayout.margin),
+            dock.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -NavigationLayout.margin),
+            dock.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -NavigationLayout.spacing),
             latest.centerXAnchor.constraint(equalTo: table.centerXAnchor),
             latest.bottomAnchor.constraint(equalTo: table.bottomAnchor, constant: -8),
             latest.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
@@ -373,7 +374,7 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
         }
     }
 
-    private func beginHandoff() {
+    func beginHandoff() {
         motion.setRunning(false)
         view.endEditing(true)
         view.isUserInteractionEnabled = false
@@ -410,7 +411,7 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
         }
         guard let id else { return }
         let content = ChatVoiceScreen(id: id, voice: session.current, title: page.frame.title, style: style,
-                                      phase: page.frame.home?.phase, started: voiceScreen?.rootView.started ?? Date(),
+                                      started: voiceScreen?.rootView.started ?? Date(),
                                       choice: releaseChoice, canSend: session.capture?.canSend == true && page.canSendDictation,
                                       released: session.capture?.released == true,
                                       perform: { [weak self] in self?.performVoice($0) })
