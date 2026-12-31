@@ -14,7 +14,7 @@ M3 在同账号的终端中增加 Pi 执行器。Web 与 Capacitor 采用 Worker
 
 通道配置通过 Hono 的管理员接口调用服务端固定的 New API 源。独立控制台使用单独的 HTTPS 域名。控制台链接和内部网关地址分别配置。同步器将当前可用聊天模型映射为实例模型目录，持久化上次成功快照与同步偏好，原子更新选择与授权查询，按账号发送设置变更提示。仅在配置渠道权限时开放渠道管理操作。渠道写入与用户、额度管理使用独立的限权令牌。
 
-一个独立 Server 管理实例账号、托管数据、授权和 Agent 调度。私人轻应用默认由创建端保存和运行，服务器按需承担分享、同步或指定任务。Hono 承载应用和 SSE。镜像内由一个 Rust 子进程处理整套协作空间写入。一个人的助手由状态和配置定义，空闲时释放执行资源。实例模型由 Server 调用外部提供方。
+应用镜像以 `value-brand-control --instance` 启动。Rust 进程负责公网 HTTP 入口、登录、邀请、注册、同步、消息回执、SSE、本地附件与协作空间。在启动时先让 Node 工作进程完成数据库初始化，取得随机回环端口后才监听公网端口。完整聊天、社群、模型、计划、对象存储和 Web 静态资源仍由该进程服务。旧版客户端的 Centrifugo 连接按部署配置启用。[入口](../crates/control-plane/src/server.rs) · [生命周期](../crates/control-plane/src/worker.rs)
 
 ~~~mermaid
 flowchart TB
@@ -22,26 +22,25 @@ flowchart TB
     Desktop[Electron] --> Client
     Mobile[Capacitor Android 与 iOS] --> Client
     Mobile --- Device[Kotlin 与 Swift 设备工具]
-    Client -->|HTTPS 命令与同步| Hono
-    Realtime -->|SSE 变更序号| Client
+    Client -->|HTTPS 命令与同步| Core
+    Client --> Tools[本机工具与隔离沙箱]
+    Tools --> External[网页、查价和只读 MCP]
+    Core -->|SSE 变更序号| Client
     Legacy -->|旧版 WSS| Client
     subgraph Instance[独立 Server]
-        Hono[Hono 5 与 Better Auth] --> Domain[业务模块与授权]
-        Domain --> DB[(SQLite 业务数据)]
-        Domain -->|私有管道| Writer[Rust 协作写入]
-        Writer --> DB
+        Core[Rust 与 Axum] --> DB[(SQLite 业务数据)]
+        Core -->|本机回环| Hono[Hono 业务模块]
+        Hono --> DB
         DB --> Dispatch[待发事件与调度]
-        Dispatch --> Realtime[内置通知流]
-        Dispatch --> Legacy[Centrifugo]
+        Dispatch --> Legacy[可选 Centrifugo]
         Dispatch --> Runner[Pi Durable]
         Runner --> State[(SQLite 执行状态)]
-        Runner -->|受控工具与结果| Domain
-        Runner --> VM[按需 QuickJS]
+        Runner -->|业务授权与结果| Hono
     end
     Runner -->|Pi AI| Model[外部模型]
 ~~~
 
-- **部署**。pnpm workspace 管理 TypeScript 工程。应用镜像包含 Node.js 24 和 Rust 可执行文件。持久卷保存实例标识、数据库和附件。HTTPS 站点把 Web、业务请求和 SSE 交给应用。现有 Compose 为旧客户端启动单节点 Centrifugo，`/connection/websocket` 指向该服务，发布接口只给 Server 使用。[启动与回切](self-hosting.md#协作写入与回切)
+- **部署**。pnpm workspace 管理 TypeScript 工程。应用镜像包含 Node.js 24 和 Rust 可执行文件。持久卷保存实例标识、数据库和附件。新装默认使用内置 SSE。旧版兼容模式把 `/connection/websocket` 指向 Centrifugo，发布接口只给 Server 使用。[启动与回切](self-hosting.md#协作写入与回切)
 - **配置**。每一套实例独立持有 Better Auth、实时连接签名、发布及模型凭据。公开配置只有实例标识、展示名、协议版本、登录方式和品牌。客户端使用固定或手填地址连接，Web 默认同源。切换实例时停止旧订阅并撤下旧视图。
 - **恢复**。应用启动先执行数据库迁移，再恢复待发事件、未结束的执行和到期计划，最后开放就绪检查。停机前停止领取新任务并关闭 Harness。备份时协调业务库、执行库和附件的同一恢复点。重启后的跨库一致性依赖稳定请求 ID 与对账。
 
@@ -66,7 +65,7 @@ flowchart TB
 | `packages/contracts` | 定义运行时可验证的请求、事件、返回值与错误类型。各端从此处消费协议，协议变更附兼容性用例 |
 | `packages/client-runtime` | 连接、登录态、草稿、待发队列、变更游标、重连和本机缓存。页面调用界面行为，连接状态统一维护 |
 | `apps/server` | Hono 入口、Better Auth 挂载、模块装配、SQLite 迁移、生命周期与健康检查 |
-| `crates/control-plane` | 同一可执行文件提供 Axum 只读对照和独立的协作写入模式。写入模式通过标准输入输出与 Hono 通信 |
+| `crates/control-plane` | `--instance` 为完整实例入口，`--serve` 在已初始化的数据库上独立运行核心服务。保留只读对照及 `--space-writer` 私有管道模式 |
 | `packages/messaging` | 接收消息、确认成员资格、记录变更、解析唤醒目标、取得可见历史和投递结果 |
 | `packages/agent` | 组织获准上下文、模型准入和运行记录。迁移时将现有服务端工具分派移交给执行设备 |
 | `packages/device-runtime`、`packages/device-client` | 在客户端驱动 Pi 循环，按设备权限调用工具、请求本人确认并提交回执 |
@@ -107,9 +106,9 @@ flowchart TB
 
 开发话题按本机身份和应用标识写入 localStorage，发布时沿用草稿标识。界面切换期间保留正在执行的请求，离开该账号时中止。新客户端通过 NDJSON 获取字符计数和最终结果，兼容原 JSON 返回。编辑优先请求精确文本替换，逐条核对唯一匹配，完整结果通过启动与交互检查后才替换预览。宿主绘制卡片、指标和最多八张图表，每张限 32 个数据点。[话题](../packages/light-apps/widgets/topics.ts) · [增量编辑](../packages/light-apps/widgets/patch.ts) · [图表](../packages/light-apps/widgets/WidgetChart.tsx)
 
-**现有服务接口。** 支持第二批功能的实例分别声明 widgetModel、lightSpaces、widgetPlugins 和 lightWatches。开发请求与普通聊天分离，模型调用复用账号权限、并发和用量账本，实例跳过正文、工具日志和模型轮次存档。协作按账号和成员角色授权，按空间版本和操作编号写入，使用 lightSpace 事件通知客户端补拉。共享状态与分享链接共用容量计数。网页和 MCP 插件的授权票据绑定会话、应用和参数，30 秒内仅可消费一次。查价使用独立的持久记录和一个最近唤醒点。[模型](../packages/agent/widget-model.ts) · [协作](../packages/light-apps/spaces.ts) · [插件](../packages/light-apps/widgets/plugin-routes.ts) · [查价](../packages/light-apps/watches/worker.ts)
+**现有服务接口。** `inlineApps` 与 `widgetModel` 同时可用时，客户端可在本人的主对话和话题中发送 `POST /api/conversations/:id/messages?localApp=1`。消息和回执记录 `localApp` 标志并按原消息编号去重，单独的模型调用负责生成。操作、源码、授权和本机数据由客户端保存。`lightSpaces`、`lightWatches`、`deviceTools`、`communityAppointments` 分别控制协作、查价、设备工具和预约入口。网页和只读 MCP 通过设备宿主执行，旧代办接口返回 410。[消息](../packages/messaging/index.ts) · [模型](../packages/agent/widget-model.ts) · [外部请求](../packages/device-client/external.ts) · [查价授权](../packages/light-apps/watches/devices.ts)
 
-**协作写入。** 实例启动时选择 Rust 或 Hono 作为唯一写入方，覆盖创建、编辑、邀请、接受、拒绝、撤邀、移除成员和删除空间。Hono 校验会话、限定输入、生成规范状态和请求摘要。Rust 模式通过私有管道传递实例、账号、会话编号和命令。子进程在 SQLite `BEGIN IMMEDIATE` 内复核实例、会话、操作权限、版本与容量，将状态、回执、账号变更及触发器生成的待发记录一并提交。提交后 Hono 按当前权限重读详情。每个实例最多 32 条在途命令，超时或管道中断返回 `503`，后续请求重新建立管道。提交结果未知时由客户端用原编号和原载荷重试。[协议](../packages/contracts/spaces.ts) · [进程管理](../apps/server/space-writer.ts) · [事务](../crates/control-plane/src/spaces.rs)
+**协作写入。** 实例启动时选择唯一写入方，覆盖创建、编辑、邀请、接受、拒绝、撤邀、移除成员和删除空间。默认镜像由 Axum 验证输入并执行事务。源码调试可用 Hono 直接写入，或通过私有管道向 Rust 传递已核验的身份和命令。两条 Rust 入口共用 SQLite `BEGIN IMMEDIATE` 事务，复核实例、会话、操作权限、版本与容量，将状态、回执、账号变更及触发器生成的待发记录一并提交。原编号和原载荷用于核对提交结果未知的请求。[协议](../packages/contracts/spaces.ts) · [HTTP](../crates/control-plane/src/spaces/http.rs) · [事务](../crates/control-plane/src/spaces.rs)
 
 共享清单详情中的 `itemGrant` 标识本次成员资格，所有者使用空间编号，受邀成员使用本次邀请编号。移除成员会提升空间版本并清理该成员的编辑回执。重新加入产生新的邀请编号。每个空间保留最近 64 个编辑版本的回执，命中后返回当前可见详情。过期回执由版本检查阻止重放。旧实例的详情缺少该字段时，客户端沿用整份 `PUT`。[清单接口](../packages/light-apps/spaces.ts) · [客户端合并](../packages/light-apps/space-edit.ts)
 
@@ -127,7 +126,7 @@ Web 和 React 工程通过独立 Worker 按需加载 esbuild WASM。构建器只
 
 网页的脚本只在不透明来源的沙箱中运行。Web 和 Electron 用受限 iframe 承载中继页，手机将中继页放在无 Capacitor 桥的独立 WebView。中继页与子帧用专用端口传递有限操作。宿主校验调用方和参数，再请求使用者逐次确认外部能力。浏览器内执行的同步 JS 受所在渲染进程的调度限制。[沙箱页](../apps/web/public/fioly-sandbox.html) · [宿主通道](../packages/light-apps/projects/frameTransport.ts) · [授权调度](../packages/light-apps/projects/operations.ts)
 
-支持工程生成的实例声明 appProjects，沿用独立模型接口。支持按需函数的实例声明 projectFunctions。插件及服务器函数均为独立的同步 JavaScript 入口 handle(input, db)，执行于有内存和时限的 QuickJS。每次远程调用只发送选定的函数代码、输入和请求标识，按账号、工程和函数隔离状态。服务端持久化状态和有限回执，任务结束释放 Worker。[函数接口](../packages/light-apps/projects/function-routes.ts) · [执行限制](../packages/light-apps/projects/function-engine.ts)
+支持工程生成的实例声明 `appProjects`。插件和自定义函数的同步 JavaScript 入口 `handle(input, db)` 在执行设备的受限 QuickJS Worker 里运行。旧函数数据经本人确认后移交本机，实例继续核对历史回执。`projectSync` 提供本人按范围启停同步和清除副本的接口。应用、使用数据与开发记录各自维护版本和操作编号，更新前复核账号会话、预期版本、摘要与共享存储额度。[旧函数](../packages/light-apps/projects/function-routes.ts) · [执行限制](../packages/light-apps/projects/function-engine.ts) · [个人同步](../packages/light-apps/projects/sync-routes.ts)
 
 #### 服务器资源预算
 
@@ -179,7 +178,7 @@ Web、Electron 和 Capacitor 共用语音会话。构建时可指定 Speech Runt
 
 操作身份来自服务端登录态。按当前实例和主体记录策略版本、修改操作及用量。个人、社群和运营分账。原始 Token 计数独立于网关 Quota。切换开发模式仅改变本地呈现。
 
-**身份移交。** 迁移期由 Hono 与 Better Auth 校验一次登录会话，向 Axum 传递受信身份和续签响应。存量凭据、会话、邀请与会员登记由同一写入方维护。成熟的 Rust 认证组件通过已有账号双端接续、单设备撤销、升级和回退验证后接手，再移除 Better Auth。[登录与会话](agent-platform-plan.md#登录与会话)
+**身份移交。** Axum 对既有账号使用兼容的 scrypt 密码格式和签名 Cookie，按 Bearer 优先的规则查验会话。注册和邀请领取沿用原表，保留同一登录、撤销和会员登记记录。私有工作进程从原始凭据复核本人身份。原始令牌仅随必要的受信回环请求传递。进程中断后保持核心路由可用，真人消息交给 Rust。启动替代进程后切回完整聊天入口。切换只影响新请求，已发出的请求沿原路径核对回执。[会话](../crates/control-plane/src/auth.rs) · [注册](../crates/control-plane/src/registration.rs) · [转发边界](../crates/control-plane/src/compat.rs)
 
 业务模块接收服务端从已验证会话解析的账号、实例和角色。Agent 作为发言者拥有独立参与者 ID，调用工具时另带委托来源、会话、受众与任务。模型提供的参数不能授予身份或权限。
 
@@ -217,7 +216,7 @@ Web、Electron 和 Capacitor 共用语音会话。构建时可指定 Speech Runt
 | 接口 | 契约 |
 | --- | --- |
 | `GET /api/health`、`GET /api/server-info` | 检查就绪状态与公开配置。明确提示不可达、实例变化和协议版本不兼容 |
-| `/api/auth/*`、`GET /api/me` | Better Auth 处理登录与撤销。返回当前身份、角色和可见模块 |
+| `/api/auth/*`、`GET /api/me` | Axum 和兼容模式使用同一套账号与会话。登录、续签与单设备撤销按当前实例核验 |
 | `GET /api/realtime/events` | Cookie 或 Bearer 鉴权，核对 `X-Expected-User`。首帧和后续变更仅含本账号 `{seq}`，空账号从 0 开始。约 15 秒一次心跳，撤销会话时关闭相应连接 |
 | `GET /api/realtime/token` | 兼容旧客户端。校验登录后签发短期连接 JWT。`sub` 取本实例的用户 ID，响应禁止缓存 |
 | `POST /api/light-apps/spaces/:id/items` | 提交 `requestId`、空间 `version`、`itemGrant` 和一次 `change`，支持 `add`、`check`、`rename`、`remove`。只读成员返回 403，失去访问权返回 404，版本或授权编号冲突返回 409 |
