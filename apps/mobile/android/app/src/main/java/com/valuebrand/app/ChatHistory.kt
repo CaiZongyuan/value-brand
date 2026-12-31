@@ -40,6 +40,7 @@ internal fun ChatHistory(
 ) {
     val frame = page.frame
     val latest = frame.rows.lastOrNull()
+    val editingChecklist = page.editingChecklist
     val headerCount = if (frame.earlier) 1 else 0
     val lastIndex = frame.rows.lastIndex + headerCount
     val list = rememberLazyListState(initialFirstVisibleItemIndex = lastIndex.coerceAtLeast(0))
@@ -72,8 +73,8 @@ internal fun ChatHistory(
             currentRows[visible?.key as? String]?.seq
         }.collect { seq -> if (seq != null) page.read(seq) }
     }
-    LaunchedEffect(active, pausedAt, latest?.id, lastIndex) {
-        if (!active || pausedAt != null || latest == null) return@LaunchedEffect
+    LaunchedEffect(active, pausedAt, latest?.id, lastIndex, editingChecklist) {
+        if (!active || pausedAt != null || latest == null || editingChecklist) return@LaunchedEffect
         // Streaming text and IME resizing can change the last row after composition.
         snapshotFlow {
             val layout = list.layoutInfo
@@ -122,7 +123,7 @@ internal fun ChatHistory(
             Text(frame.t("今天想聊什么？", "What’s on your mind?"), Modifier.align(Alignment.Center),
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.titleMedium)
         }
-        if (pausedAt != null && latest != null) {
+        if (pausedAt != null && latest != null && !editingChecklist) {
             val changed = pausedAt != (latest.id to latest.version)
             ElevatedButton(onClick = { pausedAt = null }, modifier = Modifier.align(Alignment.BottomCenter)) {
                 Icon(ChatIcon.Up, null, Modifier.size(16.dp).rotate(180f))

@@ -35,6 +35,11 @@ class FiolyChatPlugin : Plugin() {
     internal val visible get() = overlay != null
 
     @PluginMethod
+    fun capabilities(call: PluginCall) {
+        call.resolve(JSObject().put("checklist", 1))
+    }
+
+    @PluginMethod
     fun present(call: PluginCall) = withFrame(call) { frame, generation ->
         val current = pages.current
         val page = pages.present(frame)

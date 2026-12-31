@@ -79,15 +79,21 @@ internal fun ChatMessage(page: ChatPage, row: ChatRow, quote: ChatRow?, reply: (
                         color = if (step.status == "failed") colors.error else colors.onSurfaceVariant,
                         fontSize = 14.sp, lineHeight = 20.sp)
                 }
-                if (row.text.isNotEmpty()) {
-                    SelectionContainer {
-                        if (row.mine) Text(row.text, color = colors.onSurface, fontSize = 16.sp, lineHeight = 25.sp)
-                        else Column { ChatMarkdown(row.text) }
-                    }
-                }
+                val checklist = page.checklist(row.id)
+                if (checklist == null) MessageText(row)
+                else ChecklistMessage(frame, checklist) { MessageText(row) }
             }
         }
         MessageActions(page, row, reply)
+    }
+}
+
+@Composable
+private fun MessageText(row: ChatRow) {
+    if (row.text.isEmpty()) return
+    SelectionContainer {
+        if (row.mine) Text(row.text, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, lineHeight = 25.sp)
+        else Column { ChatMarkdown(row.text) }
     }
 }
 

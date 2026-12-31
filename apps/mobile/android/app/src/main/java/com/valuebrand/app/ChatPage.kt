@@ -34,13 +34,30 @@ internal class ChatPages(private val emit: (JSONObject) -> Unit) {
     }
 }
 
-private fun ChatFrame.merged(previous: List<ChatRow>): ChatFrame {
-    if (base != null && rows.isEmpty() && removed.isEmpty()) return copy(rows = previous)
+private fun ChatFrame.merged(previous: ChatFrame? = null): ChatFrame {
+    val delayed = previous != null && ack < previous.ack
+    val beforeSnapshot = if (base == null && delayed) previous?.rows?.associateBy { it.id } else null
     val byId = mutableMapOf<String, ChatRow>()
-    if (base != null) previous.associateByTo(byId) { it.id }
+    if (base != null && previous != null) {
+        if (rows.isEmpty() && removed.isEmpty() && personal == previous.personal) return copy(rows = previous.rows)
+        for (row in previous.rows) {
+            byId[row.id] = if (!personal && row.checklist != null) row.copy(checklist = null) else row
+        }
+    }
     for (row in rows) {
         val existing = byId[row.id]
-        if (existing == null || row.version >= existing.version) byId[row.id] = row
+        if (existing != null && row.version < existing.version) continue
+        val prior = existing ?: beforeSnapshot?.get(row.id)
+        val current = prior?.checklist as? ChatChecklist.Ready
+        val incoming = row.checklist
+        // A checklist write can finish without advancing the message version.
+        byId[row.id] = when {
+            incoming == null -> row
+            !personal || row.mine || row.status != "sent" -> row.copy(checklist = null)
+            current != null && incoming is ChatChecklist.Ready && row.version == prior.version &&
+                (incoming.revision < current.revision || delayed) -> row.copy(checklist = current)
+            else -> row
+        }
     }
     for (id in removed) byId.remove(id)
     return copy(rows = byId.values.sortedBy { it.seq })
@@ -49,7 +66,7 @@ private fun ChatFrame.merged(previous: List<ChatRow>): ChatFrame {
 private fun editorValue(text: String) = TextFieldValue(text, selection = TextRange(text.length))
 
 internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Unit) {
-    var frame by mutableStateOf(initial.copy(ack = 0).merged(emptyList()))
+    var frame by mutableStateOf(initial.copy(ack = 0).merged())
         private set
     var editor by mutableStateOf(editorValue(initial.draft.text))
         private set
@@ -63,6 +80,7 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
     private var pagination by mutableLongStateOf(0)
     private var committed = initial.draft.text
     private var awaitingHandoff = false
+    private var checklists = bindChecklists(emptyMap())
 
     val sending get() = frame.draft.pending || submission > frame.ack
     val retryingDraft get() = frame.draft.retry && lastEdit <= frame.ack
@@ -72,18 +90,21 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
         editor.text.isEmpty() && editor.composition == null && frame.rows.none { it.status == "streaming" }
     val canControl get() = !closing && lastControl <= frame.ack
     val canLoadEarlier get() = !closing && frame.earlier && pagination <= frame.ack
+    val editingChecklist get() = checklists.values.any { it.focused }
 
     // Only a gap on the active page needs a replacement snapshot.
     fun update(next: ChatFrame): Boolean {
         if (next.pageId != frame.pageId || next.revision <= frame.revision) return false
         if (next.base != null && next.base != frame.revision) return true
+        val previous = frame
+        val merged = next.merged(previous)
         // A delayed draft must not re-lock an acknowledged send or undo a later edit.
-        val accepted = when {
-            next.ack < frame.ack -> next.copy(ack = frame.ack, draft = frame.draft)
-            next.ack > serial -> next.copy(ack = serial)
-            else -> next
+        frame = when {
+            next.ack < previous.ack -> merged.copy(ack = previous.ack, draft = previous.draft)
+            next.ack > serial -> merged.copy(ack = serial)
+            else -> merged
         }
-        frame = accepted.merged(frame.rows)
+        if (previous.rows !== frame.rows) checklists = bindChecklists(checklists)
         // A successful handoff dismisses this page. An acknowledgement here means it was declined.
         if (awaitingHandoff && frame.ack == serial) {
             awaitingHandoff = false
@@ -98,6 +119,125 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
 
     private fun action(kind: String): JSONObject = JSONObject()
         .put("pageId", frame.pageId).put("serial", ++serial).put("kind", kind)
+
+    fun checklist(id: String) = checklists[id]
+
+    private fun bindChecklists(previous: Map<String, ChecklistEditor>): Map<String, ChecklistEditor> = buildMap {
+        for (row in frame.rows) {
+            val state = row.checklist ?: continue
+            val current = previous[row.id]?.takeIf { it.version == row.version && it.state::class == state::class }
+            current?.update(state)
+            put(row.id, current ?: ChecklistEditor(row.id, row.version, state))
+        }
+    }
+
+    inner class ChecklistEditor(val id: String, val version: Long, initial: ChatChecklist) {
+        var state by mutableStateOf(initial)
+            private set
+        private val ready get() = state as? ChatChecklist.Ready
+        private var committed = ready?.draft.orEmpty()
+        var value by mutableStateOf(editorValue(committed))
+            private set
+        var tooLong by mutableStateOf(false)
+            private set
+        var focused by mutableStateOf(false)
+        private var lastEdit = 0L
+        private var lastAdd by mutableLongStateOf(0)
+        private var lastCommand by mutableLongStateOf(0)
+        private val itemActions = mutableMapOf<String, Long>()
+
+        private val active get() = !closing && checklists[id] === this
+        val canAct get() = active && frame.ack >= lastCommand
+        val canChange get() = active && ready != null && ready?.error == null
+        val canEdit get() = canChange && ready?.full == false
+        val canAdd get() = canEdit && frame.ack >= lastAdd && value.composition == null && value.text.isNotBlank()
+        val canSave get() = canAct && canChange && ready?.saved == false && ready?.pending == false && value.composition == null
+
+        internal fun update(next: ChatChecklist) {
+            if (next == state) return
+            val prior = ready
+            state = next
+            itemActions.entries.removeAll { it.value <= frame.ack }
+            if (next !is ChatChecklist.Ready || frame.ack < lastEdit || value.composition != null) return
+            // The ack and a pending indicator may both precede the new draft.
+            if (prior?.draft == next.draft && prior.revision == next.revision && prior.error == next.error) return
+            committed = next.draft
+            if (value.text != committed) {
+                value = editorValue(committed)
+                tooLong = false
+            }
+        }
+
+        private fun request(op: String): JSONObject {
+            val event = action("checklist").put("id", id).put("op", op)
+            ready?.let { event.put("revision", it.revision) }
+            return event
+        }
+
+        fun edit(next: TextFieldValue) {
+            if (!canEdit) return
+            // A pinyin composition can be longer than the characters it will commit.
+            tooLong = next.text.length - (next.composition?.length ?: 0) > CHECKLIST_ITEM_LENGTH
+            if (tooLong) {
+                if (value.composition != null) value = editorValue(committed)
+                return
+            }
+            value = next
+            if (next.composition != null || committed == next.text) return
+            committed = next.text
+            lastEdit = serial + 1
+            emit(request("draft").put("text", committed))
+        }
+
+        fun add() {
+            if (!canAdd) return
+            val text = value.text
+            committed = ""
+            value = editorValue("")
+            tooLong = false
+            lastEdit = serial + 1
+            lastAdd = lastEdit
+            emit(request("add").put("text", text))
+        }
+
+        fun check(itemId: String, checked: Boolean) = changeItem(itemId, checked)
+        fun remove(itemId: String) = changeItem(itemId, null)
+
+        private fun changeItem(itemId: String, checked: Boolean?) {
+            if (!canChange || (itemActions[itemId] ?: 0) > frame.ack) return
+            val item = ready?.items?.find { it.id == itemId } ?: return
+            if (item.checked == checked) return
+            itemActions[itemId] = serial + 1
+            val event = request(if (checked == null) "remove" else "check").put("itemId", itemId)
+            if (checked != null) event.put("checked", checked)
+            emit(event)
+        }
+
+        fun use() {
+            if (state == ChatChecklist.Available) command("use")
+        }
+
+        fun save() {
+            if (canSave) command("save")
+        }
+
+        fun retry() {
+            if (ready?.error == "save") command("retry")
+        }
+
+        fun reload() {
+            if (ready?.error == null || !canAct) return
+            value = editorValue(committed)
+            tooLong = false
+            command("reload")
+        }
+
+        private fun command(op: String) {
+            if (!canAct) return
+            lastCommand = serial + 1
+            emit(request(op))
+        }
+    }
 
     fun edit(value: TextFieldValue) {
         if (closing || sending) return
@@ -160,6 +300,9 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
 
     private fun leave(kind: String, tab: MobileTab? = null, tool: ComposerTool? = null) {
         if (closing) return
+        for (input in checklists.values) {
+            if (input.value.composition != null) input.edit(input.value.copy(composition = null))
+        }
         if (editor.composition != null) edit(editor.copy(composition = null))
         closing = true
         awaitingHandoff = tab != null || tool != null

@@ -17,6 +17,27 @@ internal enum class ComposerTool(val id: String) {
 
 internal data class ChatTab(val destination: MobileTab, val label: String, val selected: Boolean, val unread: Long)
 
+internal const val CHECKLIST_ITEM_LENGTH = 240
+internal const val CHECKLIST_CAPACITY = 100
+
+internal data class ChecklistItem(val id: String, val text: String, val checked: Boolean)
+
+internal sealed interface ChatChecklist {
+    data object Loading : ChatChecklist
+    data object Available : ChatChecklist
+    data class Ready(
+        val revision: Long,
+        val title: String,
+        val items: List<ChecklistItem>,
+        val draft: String,
+        val saved: Boolean,
+        val pending: Boolean,
+        val error: String?,
+    ) : ChatChecklist {
+        val full get() = items.size >= CHECKLIST_CAPACITY
+    }
+}
+
 internal data class ChatRow(
     val id: String,
     val seq: Long,
@@ -30,6 +51,7 @@ internal data class ChatRow(
     val toolSteps: List<ChatStep>,
     val canStop: Boolean,
     val canRegenerate: Boolean,
+    val checklist: ChatChecklist? = null,
 ) {
     val stopAllowed get() = canStop && !mine && status == "streaming"
     val regenerateAllowed get() = canRegenerate && !mine && status != "streaming"
@@ -75,7 +97,7 @@ internal data class ChatFrame(
                 pageId = string("pageId").also { require(it.isNotBlank()) },
                 revision = number("revision"),
                 base = if (has("base")) number("base") else null,
-                rows = getJSONArray("rows").objects(::decodeRow),
+                rows = getJSONArray("rows").objects { decodeRow(it, roomKind == "main" || roomKind == "topic") },
                 removed = (0 until removed.length()).mapTo(mutableSetOf()) { removed.get(it) as String },
                 title = string("title"),
                 roomKind = roomKind,
@@ -95,15 +117,17 @@ internal data class ChatFrame(
     }
 }
 
-private fun decodeRow(json: JSONObject): ChatRow = with(json) {
+private fun decodeRow(json: JSONObject, personal: Boolean): ChatRow = with(json) {
+    val mine = get("mine") as Boolean
+    val status = string("status").also { require(it in listOf("sent", "streaming", "stopped", "failed")) }
     ChatRow(
         id = string("id").also { require(it.isNotBlank()) },
         seq = number("seq"),
         version = number("version"),
-        mine = get("mine") as Boolean,
+        mine = mine,
         name = string("name"),
         text = string("text"),
-        status = string("status").also { require(it in listOf("sent", "streaming", "stopped", "failed")) },
+        status = status,
         replyTo = optionalString("replyTo"),
         attachments = optionalArray("attachments").objects {
             ChatAttachment(it.string("id"), it.string("name"), it.string("mime"), it.number("size"))
@@ -115,7 +139,35 @@ private fun decodeRow(json: JSONObject): ChatRow = with(json) {
         },
         canStop = get("canStop") as Boolean,
         canRegenerate = get("canRegenerate") as Boolean,
+        checklist = if (personal && !mine && status == "sent" && has("checklist")) {
+            decodeChecklist(getJSONObject("checklist"))
+        } else null,
     )
+}
+
+private fun decodeChecklist(json: JSONObject): ChatChecklist = with(json) {
+    when (string("state")) {
+        "loading" -> ChatChecklist.Loading
+        "available" -> ChatChecklist.Available
+        "ready" -> {
+            val entries = getJSONArray("items")
+            require(entries.length() <= CHECKLIST_CAPACITY)
+            val items = entries.objects {
+                ChecklistItem(it.requiredString("id"), it.requiredString("text"), it.get("checked") as Boolean)
+            }
+            require(items.all { it.text.length <= CHECKLIST_ITEM_LENGTH } && items.distinctBy { it.id }.size == items.size)
+            ChatChecklist.Ready(
+                revision = number("revision").also { require(it > 0) },
+                title = requiredString("title"),
+                items = items,
+                draft = string("draft").also { require(it.length <= CHECKLIST_ITEM_LENGTH) },
+                saved = get("saved") as Boolean,
+                pending = get("pending") as Boolean,
+                error = optionalString("error").also { require(it == null || it == "save" || it == "conflict") },
+            )
+        }
+        else -> throw IllegalArgumentException("Unsupported checklist state")
+    }
 }
 
 private fun JSONObject.string(key: String) = get(key) as String
