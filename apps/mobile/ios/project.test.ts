@@ -43,10 +43,34 @@ test('the host registers FiolyChat and exposes the native conversation contract'
     expect(plugin).toContain('CAPPluginMethod(name: "' + method + '", returnType: CAPPluginReturnPromise)')
     expect(plugin).toContain('@objc func ' + method + '(_ call: CAPPluginCall)')
   }
-  expect(plugin).toContain('call.resolve(["checklist": 1])')
+  expect(plugin).toContain('call.resolve(["checklist": 1, "garden": 1])')
   expect(plugin).toContain('notifyListeners("action", data:')
   expect(plugin).toContain('call.resolve(["resync":')
   expect(plugin).toContain('guard let owner = SessionStore.current?.generation')
+})
+
+test('the native garden uses accessible actions, the shared dock and only bundled scenery', () => {
+  const controller = readFileSync(join(app, 'ChatController.swift'), 'utf8')
+  const home = readFileSync(join(app, 'GardenHome.swift'), 'utf8')
+  const landscape = readFileSync(join(app, 'GardenLandscape.swift'), 'utf8')
+  for (const id of ['topics', 'profile', 'follow', 'newTopic', 'style', 'light', 'notice', 'continue', 'pet', 'prompt.']) {
+    expect(home).toContain('"garden.' + id)
+  }
+  expect(home).toContain('.accessibilityLabel(prompt.label)')
+  expect(home).toContain('perform(.prompt(index))')
+  expect(home).toContain('Picker(label, selection: selection)')
+  expect(controller).toContain('page.action(.garden, garden: action)')
+  expect(controller).toContain('page.action(.garden, garden: .wake)')
+  expect(controller).toContain('UIStackView(arrangedSubviews: [composer, navigation.view])')
+  expect(controller).toContain('guard self.page.frame.home == nil, let window')
+  expect(controller).toContain('UIWindow.didResignKeyNotification')
+  expect(controller).toContain('UIScene.willDeactivateNotification')
+  expect(controller).toContain('UIAccessibility.reduceMotionStatusDidChangeNotification')
+  expect(landscape).toContain('Bundle.main.resourceURL')
+  expect(landscape).toContain('fioly-garden.json')
+  expect(landscape).toContain('kCGImageSourceThumbnailMaxPixelSize')
+  expect(landscape).toContain('paused: !motion.running')
+  expect(home + landscape).not.toMatch(/URLSession|UserDefaults|AsyncImage|URL\(string:|WKWebView/)
 })
 
 test('the native checklist is wired to the chat page and exposes accessible item actions', () => {
@@ -117,7 +141,7 @@ function runSwift(sources: string[], suite: string, args: string[] = []) {
 }
 
 test.runIf(process.platform === 'darwin')('Swift replays shared chat frames and guards late edits and actions', () => {
-  runSwift(['NativeChat.swift', 'ChatMarkdown.swift'], 'ChatPageTests', [join(ios, '../../../tests/native-chat-frames.json')])
+  runSwift(['NativeChat.swift', 'NativeGarden.swift', 'ChatMarkdown.swift'], 'ChatPageTests', [join(ios, '../../../tests/native-chat-frames.json')])
 }, 60000)
 
 test.runIf(process.platform === 'darwin')('Swift checks instance identity, request isolation and SQLite revisions', () => {

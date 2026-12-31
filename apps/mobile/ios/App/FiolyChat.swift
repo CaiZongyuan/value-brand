@@ -19,7 +19,7 @@ final class FiolyChat: CAPPlugin, CAPBridgedPlugin {
     @MainActor private var navigation: NSKeyValueObservation?
 
     @objc func capabilities(_ call: CAPPluginCall) {
-        call.resolve(["checklist": 1])
+        call.resolve(["checklist": 1, "garden": 1])
     }
 
     @objc func present(_ call: CAPPluginCall) {

@@ -33,12 +33,15 @@ private final class ChatCell: UITableViewCell {
     }
 }
 
-final class ChatController: UIViewController, UITableViewDelegate {
+final class ChatController: UIViewController, UITableViewDelegate, UIGestureRecognizerDelegate {
     private var page: ChatPage
     var pageId: String { page.frame.pageId }
     var emit: (([String: Any]) -> Void)?
     private var style: ChatStyle { ChatStyle(page.frame) }
-    private lazy var background = UIHostingController(rootView: ChatBackdrop(style: style))
+    private let motion = GardenMotion()
+    private var garden: UIHostingController<GardenHome>?
+    private var backdrop: ChatBackdrop { ChatBackdrop(style: style, home: page.frame.home, motion: motion) }
+    private lazy var background = UIHostingController(rootView: backdrop)
     private lazy var header = UIHostingController(rootView: topBar)
     private lazy var navigation = UIHostingController(rootView: tabBar)
     private let composer = ChatComposer(frame: .zero)
@@ -123,7 +126,10 @@ final class ChatController: UIViewController, UITableViewDelegate {
         ])
         composer.onEdit = { [weak self] text, composing in
             guard let self else { return }
+            let couldPrompt = self.page.canPrompt
             if let data = self.page.edit(text, composing: composing) { self.emit?(data) }
+            self.interact()
+            if couldPrompt != self.page.canPrompt { self.renderGarden() }
             self.composer.renderSubmit(self.page)
         }
         composer.onAction = { [weak self] action in self?.perform(action) }
@@ -131,8 +137,7 @@ final class ChatController: UIViewController, UITableViewDelegate {
         let swipe = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(swipedBack))
         swipe.edges = .left
         view.addGestureRecognizer(swipe)
-        NotificationCenter.default.addObserver(self, selector: #selector(sceneActivated(_:)),
-                                               name: UIScene.didActivateNotification, object: nil)
+        observeGardenActivity()
         renderControls()
         renderMessages()
     }
@@ -140,7 +145,9 @@ final class ChatController: UIViewController, UITableViewDelegate {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         updateTabVisibility()
-        guard table.bounds.size != viewport else { return }
+        let available = view.keyboardLayoutGuide.layoutFrame.minY - view.safeAreaLayoutGuide.layoutFrame.minY - 16
+        composer.availableHeight = page.frame.home == nil ? nil : available
+        guard page.frame.home == nil, table.bounds.size != viewport else { return }
         viewport = table.bounds.size
         if let editor = checklistEditor, editor.active {
             reveal(editor)
@@ -148,6 +155,80 @@ final class ChatController: UIViewController, UITableViewDelegate {
             scrollToEnd()
         }
         scheduleRead()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        updateMotion()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        motion.setRunning(false)
+    }
+
+    override func didMove(toParent parent: UIViewController?) {
+        super.didMove(toParent: parent)
+        updateMotion()
+    }
+
+    private func observeGardenActivity() {
+        let touch = UILongPressGestureRecognizer(target: self, action: #selector(interacted(_:)))
+        touch.minimumPressDuration = 0
+        touch.cancelsTouchesInView = false
+        touch.delaysTouchesEnded = false
+        touch.delegate = self
+        view.addGestureRecognizer(touch)
+        view.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(interacted(_:))))
+        for name in [UIScene.didActivateNotification, UIScene.willDeactivateNotification,
+                     UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification,
+                     UIAccessibility.reduceMotionStatusDidChangeNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(activityChanged(_:)), name: name, object: nil)
+        }
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        page.frame.home != nil
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
+
+    @objc private func interacted(_ gesture: UIGestureRecognizer) {
+        if gesture.state == .began || gesture.state == .changed { interact(at: gesture.location(in: view)) }
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        interact()
+        super.pressesBegan(presses, with: event)
+    }
+
+    private var gardenActive: Bool {
+        guard let home = page.frame.home, !home.reduced, !UIAccessibility.isReduceMotionEnabled,
+              !page.closing, let window = viewIfLoaded?.window, window.isKeyWindow else { return false }
+        return window.windowScene?.activationState == .foregroundActive && parent?.presentedViewController == nil
+    }
+
+    private func updateMotion() {
+        motion.setRunning(gardenActive && page.frame.home?.moving == true)
+    }
+
+    @objc private func activityChanged(_ notification: Notification) {
+        guard let window = viewIfLoaded?.window else { return }
+        if let scene = notification.object as? UIScene, scene !== window.windowScene { return }
+        if let changed = notification.object as? UIWindow, changed !== window { return }
+        if notification.name == UIScene.willDeactivateNotification || notification.name == UIWindow.didResignKeyNotification {
+            motion.setRunning(false)
+        } else {
+            updateMotion()
+            scheduleRead()
+        }
+    }
+
+    private func interact(at point: CGPoint? = nil) {
+        guard gardenActive, motion.interact(at: point, in: view.bounds.size),
+              let payload = page.action(.garden, garden: .wake) else { return }
+        emit?(payload)
     }
 
     override var keyCommands: [UIKeyCommand]? {
@@ -187,6 +268,76 @@ final class ChatController: UIViewController, UITableViewDelegate {
         let keyboard = view.keyboardLayoutGuide.layoutFrame.minY < view.safeAreaLayoutGuide.layoutFrame.maxY - 1
         let hidden = keyboard || page.frame.tabs?.isEmpty != false
         if navigation.view.isHidden != hidden { navigation.view.isHidden = hidden }
+    }
+
+    private func renderGarden() {
+        updateMotion()
+        guard let home = page.frame.home else {
+            guard let garden else { return }
+            garden.willMove(toParent: nil)
+            garden.view.removeFromSuperview()
+            garden.removeFromParent()
+            self.garden = nil
+            header.view.isHidden = false
+            table.isHidden = false
+            return
+        }
+        if let current = garden?.rootView, current.home == home, current.style == style,
+           current.title == page.frame.title, current.connection == page.frame.connection,
+           current.error == page.frame.error, current.canPrompt == page.canPrompt { return }
+        let content = GardenHome(home: home, style: style, title: page.frame.title, connection: page.frame.connection,
+                                 error: page.frame.error, canPrompt: page.canPrompt, motion: motion,
+                                 perform: { [weak self] action in self?.performGarden(action) },
+                                 reload: { [weak self] in self?.perform(.refresh) })
+        if let garden {
+            garden.rootView = content
+            return
+        }
+        checklistEditor?.endEditing(true)
+        checklistEditor = nil
+        following = true
+        hasNewMessages = false
+        header.view.isHidden = true
+        table.isHidden = true
+        latest.isHidden = true
+        table.tableHeaderView = nil
+        source.applySnapshotUsingReloadData(NSDiffableDataSourceSnapshot<Int, String>())
+        let controller = UIHostingController(rootView: content)
+        garden = controller
+        addChild(controller)
+        controller.safeAreaRegions = []
+        controller.view.backgroundColor = .clear
+        controller.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(controller.view)
+        let safe = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            controller.view.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+            controller.view.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+            controller.view.topAnchor.constraint(equalTo: safe.topAnchor),
+            controller.view.bottomAnchor.constraint(equalTo: table.bottomAnchor)
+        ])
+        controller.didMove(toParent: self)
+    }
+
+    private func performGarden(_ action: GardenAction) {
+        guard page.frame.home != nil else { return }
+        interact()
+        if action.opensPage && !composer.commit() { return }
+        if case .prompt = action, !composer.commit() { return }
+        guard let payload = page.action(.garden, garden: action) else { return }
+        emit?(payload)
+        if case .prompt = action {
+            renderGarden()
+            composer.focus()
+        } else if page.closing {
+            beginHandoff()
+        }
+    }
+
+    private func beginHandoff() {
+        motion.setRunning(false)
+        view.endEditing(true)
+        view.isUserInteractionEnabled = false
     }
 
     private func reveal(_ editor: ChecklistEditor) {
@@ -244,8 +395,7 @@ final class ChatController: UIViewController, UITableViewDelegate {
             composer.render(page)
             renderMessages()
         case .back, .full, .navigate, .compose:
-            view.endEditing(true)
-            view.isUserInteractionEnabled = false
+            beginHandoff()
         default:
             break
         }
@@ -253,7 +403,9 @@ final class ChatController: UIViewController, UITableViewDelegate {
 
     func update(_ frame: ChatFrame) -> ChatPage.Update {
         let oldStyle = style
+        let oldHome = page.frame.home
         let oldTabs = page.frame.tabs
+        let wasClosing = page.closing
         let sending = page.sending
         let controlling = page.controlling
         let last = page.ids.last.flatMap { page.rows[$0]?.message }
@@ -265,13 +417,22 @@ final class ChatController: UIViewController, UITableViewDelegate {
         let result = page.update(frame)
         guard result == .applied else { return result }
         view.isUserInteractionEnabled = !page.closing
+        if wasClosing && !page.closing { scheduleRead() }
         if oldStyle != style || oldTabs != frame.tabs {
             navigation.rootView = tabBar
             updateTabVisibility()
         }
-        if oldStyle != style {
-            background.rootView = ChatBackdrop(style: style)
+        if oldStyle != style || oldHome != frame.home {
+            background.rootView = backdrop
             parent?.setNeedsStatusBarAppearanceUpdate()
+        }
+        if oldHome != nil || frame.home != nil {
+            renderControls()
+            if frame.home == nil { renderMessages() }
+            if (oldHome == nil) != (frame.home == nil) {
+                UIAccessibility.post(notification: .screenChanged, argument: nil)
+            }
+            return result
         }
         if !following, last != page.ids.last.flatMap({ page.rows[$0]?.message }) { hasNewMessages = true }
         let refresh = oldStyle != style || personal != frame.personal || sending != page.sending || controlling != page.controlling
@@ -288,8 +449,10 @@ final class ChatController: UIViewController, UITableViewDelegate {
     private func renderControls() {
         overrideUserInterfaceStyle = style.dark ? .dark : .light
         updateTabVisibility()
-        header.rootView = topBar
         composer.render(page)
+        renderGarden()
+        guard page.frame.home == nil else { return }
+        header.rootView = topBar
         earlier.setTitle(style.t("加载更早的消息", "Load earlier messages"), for: .normal)
         earlier.tintColor = UIColor(style.accent)
         earlier.isEnabled = page.canLoadEarlier
@@ -310,6 +473,7 @@ final class ChatController: UIViewController, UITableViewDelegate {
     }
 
     private func renderMessages(changed: Set<String>? = nil) {
+        guard page.frame.home == nil else { return }
         let visible = table.indexPathsForVisibleRows ?? []
         let anchor = visible.first { index in
             guard let id = source.itemIdentifier(for: index) else { return false }
@@ -388,15 +552,13 @@ final class ChatController: UIViewController, UITableViewDelegate {
         scheduleRead()
     }
 
-    @objc private func sceneActivated(_ notification: Notification) { scheduleRead() }
-
     private func scheduleRead() {
-        guard !scheduledRead else { return }
+        guard page.frame.home == nil, !scheduledRead else { return }
         scheduledRead = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.scheduledRead = false
-            guard let window = self.view.window, window.isKeyWindow, self.table.bounds.height > 0,
+            guard self.page.frame.home == nil, let window = self.view.window, window.isKeyWindow, self.table.bounds.height > 0,
                   window.windowScene?.activationState == .foregroundActive,
                   self.parent?.presentedViewController == nil else { return }
             let visible = self.table.indexPathsForVisibleRows ?? []
