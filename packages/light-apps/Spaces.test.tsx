@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { Api } from '../contracts/index.ts'
+import type { SpaceItemCommand } from '../contracts/spaces.ts'
 import { setLocale } from '../ui/i18n.ts'
 import { CreateSpace, Spaces, type SpaceProps } from './Spaces.tsx'
 import type { Detail } from './space-shared.tsx'
@@ -46,6 +47,8 @@ const detail: Detail = {
   id: 'home', kind: 'list', version: 1, role: 'owner', title: '全家出行', updatedAt: 1, state: { items: list.items },
   members: [{ id: 'me', name: '小满', role: 'owner' }, { id: 'other', name: '小夏', role: 'editor' }],
 }
+const family = { ...detail, itemGrant: detail.id, state: { items: list.items } }
+const itemsPath = space + '/items'
 
 afterEach(() => {
   cleanup()
@@ -90,6 +93,7 @@ test('预览只复制所选清单项，替换来源 ID，批准上传后断线�
   await screen.findByRole('dialog')
   expect(screen.getByText(create.server)).toBeTruthy()
   expect(screen.getByText(/只有你能访问/)).toBeTruthy()
+  expect(screen.getByText(/本机清单与空间副本各自保存/)).toBeTruthy()
   expect(screen.queryByText(list.draft)).toBeNull()
   names('创建数据空间', '复制第 1 · 护照', '复制第 2 · 钥匙', '取消全选', '确认创建')
   await user.click(button('取消全选'))
@@ -114,6 +118,8 @@ test('预览只复制所选清单项，替换来源 ID，批准上传后断线�
   await user.click(button('确认创建'))
   expect(request.mock.calls[1]).toEqual(request.mock.calls[0])
   expect(create.onCreated).toHaveBeenCalledExactlyOnceWith('home')
+  expect(list.items.map(item => item.id)).toEqual(['old', 'hidden'])
+  expect(list.draft).toBe('私人草稿')
 })
 
 test('发布版源码按文本核对，默认空状态，选择后只上传当前数据，取消时不发请求', async () => {
@@ -466,4 +472,342 @@ test('切换同名账号所在的实例时卸载旧控件，忽略迟到的创�
   expect(screen.queryByText('护照')).toBeNull()
   expect(screen.getByText('https://new.test')).toBeTruthy()
   expect(screen.getByRole('checkbox', { name: '发送当前数据' }).getAttribute('aria-checked')).toBe('false')
+})
+
+test('条目改名支持键盘取消、输入法、代理确认和改名期间来自另一端的勾选', async () => {
+  const user = userEvent.setup()
+  let current = family
+  const { props, request } = setup((url, method) => {
+    if (method === 'POST') current = { ...current, version: 3,
+      state: { items: [{ ...current.state.items[0], text: '新护照' }, list.items[1]] } }
+    return current
+  })
+  const page = (revision: number) => <Spaces {...props} initialId="home" revision={revision} />
+  const view = render(page(0))
+  const trigger = await screen.findByRole('button', { name: '改名「护照」' })
+  trigger.focus()
+  await user.keyboard('{Enter}')
+  expect(document.activeElement).toBe(screen.getByRole('textbox', { name: '条目名称' }))
+  await user.keyboard('临时名称{Escape}')
+  expect(document.activeElement).toBe(button('改名「护照」'))
+  await user.keyboard(' ')
+  systemBack()
+  expect(document.activeElement).toBe(button('改名「护照」'))
+  const rename = await agent.act({ steps: [{ ref: '改名「护照」', action: 'press' }] })
+  expect(rename.ok, rename.error?.message).toBe(true)
+  names('条目名称', '取消改名', '确认改名', '刷新空间')
+  const input = screen.getByRole('textbox', { name: '条目名称' })
+  await user.clear(input)
+  expect(button('确认改名').hasAttribute('disabled')).toBe(true)
+  fireEvent.compositionStart(input)
+  fireEvent.input(input, { target: { value: '新' } })
+  fireEvent.submit(input.closest('form')!)
+  fireEvent.compositionEnd(input)
+  expect(request).toHaveBeenCalledTimes(1)
+  const type = await agent.act({ steps: [{ ref: '条目名称', action: 'setValue', args: [' 新护照 '] }] })
+  expect(type.ok, type.error?.message).toBe(true)
+  current = { ...family, version: 2, state: { items: [{ ...list.items[0], checked: false }, list.items[1]] } }
+  view.rerender(page(1))
+  await screen.findByText('已完成 0/2')
+  expect(screen.getByRole('textbox', { name: '条目名称' })).toBe(input)
+  expect(input).toHaveProperty('value', ' 新护照 ')
+  const press = { steps: [{ ref: '确认改名', action: 'press' }] }
+  expect((await agent.act(press)).ok).toBe(false)
+  expect(request).toHaveBeenCalledTimes(2)
+  approved = true
+  const save = await agent.act(press)
+  expect(save.ok, save.error?.message).toBe(true)
+  const renamed = await screen.findByRole('checkbox', { name: '勾选「新护照」' })
+  expect(renamed.getAttribute('aria-checked')).toBe('false')
+  expect(request).toHaveBeenLastCalledWith(itemsPath, 'POST', {
+    requestId: uuid, itemGrant: 'home', version: 2, change: { op: 'rename', itemId: 'old', text: '新护照' },
+  })
+  expect(request).toHaveBeenCalledTimes(3)
+})
+
+test('编辑者勾选遇到 409，保留同一项的新名称与另一项进度，换版本只自动提交一次', async () => {
+  const user = userEvent.setup()
+  const editor = { ...family, role: 'editor', itemGrant: 'invitation' }
+  const items = [{ ...list.items[0], text: '证件' }, { ...list.items[1], checked: true }]
+  let current = editor
+  const { props, request } = setup((url, method) => {
+    if (method === 'POST' && current.version === 1) {
+      current = { ...editor, version: 2, state: { items } }
+      return fail(409)
+    }
+    if (method === 'POST') current = { ...current, version: 3, state: { items: [{ ...items[0], checked: false }, items[1]] } }
+    return current
+  })
+  render(<Spaces {...props} initialId="home" />)
+  const box = await screen.findByRole('checkbox', { name: /护照/ })
+  box.focus()
+  await user.keyboard(' ')
+  await screen.findByText('证件')
+  const command = { requestId: uuid, itemGrant: 'invitation', change: { op: 'check', itemId: 'old', checked: false } }
+  await waitFor(() => expect(request.mock.calls).toEqual([
+    [space, 'GET', undefined], [itemsPath, 'POST', { ...command, version: 1 }],
+    [space, 'GET', undefined], [itemsPath, 'POST', { ...command, version: 2 }],
+  ]))
+  const commands = request.mock.calls.map(call => call[2] as SpaceItemCommand)
+  expect(commands[1].requestId).not.toBe(commands[3].requestId)
+  expect(screen.getAllByRole('checkbox').map(item => item.getAttribute('aria-checked'))).toEqual(['false', 'true'])
+  expect(screen.queryByText('我的更改')).toBeNull()
+})
+
+test('同字段冲突显示双方，英文界面明确采用我的改名，保留空间勾选', async () => {
+  setLocale('en')
+  const user = userEvent.setup()
+  let current = family
+  const { props, request } = setup((url, method) => {
+    if (method === 'POST' && current.version === 1) {
+      current = { ...family, version: 2, state: { items: [{ ...list.items[0], text: 'ID card', checked: false }] } }
+      return fail(409)
+    }
+    if (method === 'POST') current = { ...current, version: 3, state: { items: [{ ...current.state.items[0], text: 'Passport' }] } }
+    return current
+  })
+  render(<Spaces {...props} initialId="home" />)
+  await user.click(await screen.findByRole('button', { name: 'Rename “护照”' }))
+  await user.keyboard('Passport{Enter}')
+  const review = (await screen.findByText('Latest in the space')).closest('.space-notice')!
+  expect(review.textContent).toContain('Rename “护照” to “Passport”')
+  expect(review.textContent).toContain('ID card · Not done')
+  expect(request.mock.calls.filter(([, method]) => method === 'POST')).toHaveLength(1)
+  names('Apply my change', 'Discard my change')
+  const apply = { steps: [{ ref: 'Apply my change', action: 'press' }] }
+  expect((await agent.act(apply)).ok).toBe(false)
+  approved = true
+  expect((await agent.act(apply)).ok).toBe(true)
+  expect(request).toHaveBeenLastCalledWith(itemsPath, 'POST', {
+    version: 2, itemGrant: 'home', requestId: uuid, change: { op: 'rename', itemId: 'old', text: 'Passport' },
+  })
+  expect(screen.queryByText('My change')).toBeNull()
+  expect(screen.getByRole('checkbox', { name: 'Check “Passport”' }).getAttribute('aria-checked')).toBe('false')
+})
+
+test('改名草稿遇到远端删除，重连后仍可核对，明确恢复才重建条目', async () => {
+  const user = userEvent.setup()
+  let current = family
+  const { props, request } = setup((url, method) => {
+    if (method === 'POST') current = { ...family, version: 3, state: { items: [{ ...list.items[0], text: '签证' }] } }
+    return current
+  })
+  render(<Spaces {...props} initialId="home" />)
+  await user.click(await screen.findByRole('button', { name: '改名「护照」' }))
+  await user.keyboard('签证')
+  current = { ...family, version: 2, state: { items: [] } }
+  act(() => { window.dispatchEvent(new Event('online')) })
+  await screen.findByText(/此项已被移除，保存前请核对/)
+  expect(screen.getByDisplayValue('签证')).toBe(document.activeElement)
+  await user.keyboard('{Enter}')
+  await screen.findByText('此项已被移除')
+  expect(screen.getByText('将「护照」改为「签证」')).toBeTruthy()
+  expect(request).toHaveBeenCalledTimes(2)
+  await user.click(button('恢复此项并应用更改'))
+  expect(request).toHaveBeenLastCalledWith(itemsPath, 'POST', {
+    version: 2, itemGrant: 'home', requestId: uuid, change: { op: 'add', item: { ...list.items[0], text: '签证' } },
+  })
+  await screen.findByText('签证')
+})
+
+test('移除遇到另一端修改后须人工核对，后续通知不能自动移除，放弃后仍保留下一项草稿', async () => {
+  const user = userEvent.setup()
+  let current = family
+  const { props, request } = setup((url, method) => {
+    if (method === 'POST') {
+      current = { ...family, version: 2, state: { items: [{ ...list.items[1], checked: true }] } }
+      return fail(409)
+    }
+    return current
+  })
+  render(<Spaces {...props} initialId="home" />)
+  await user.type(await screen.findByRole('textbox'), '下一项')
+  await user.click(button('移除「钥匙」'))
+  const review = (await screen.findByText('空间最新版本')).closest('.space-notice')!
+  expect(review.textContent).toContain('移除「钥匙」')
+  expect(review.textContent).toContain('钥匙 · 已完成')
+  current = { ...family, version: 3, state: { items: [list.items[1]] } }
+  await user.click(button('刷新空间'))
+  await screen.findByText('已完成 0/1')
+  expect(review.textContent).toContain('钥匙 · 未完成')
+  await user.click(button('放弃我的更改'))
+  expect(screen.getByRole('checkbox').getAttribute('aria-checked')).toBe('false')
+  expect(screen.getByDisplayValue('下一项')).toBeTruthy()
+  expect(request.mock.calls.filter(([, method]) => method !== 'GET')).toEqual([
+    [itemsPath, 'POST', { version: 1, requestId: uuid, itemGrant: 'home', change: { op: 'remove', itemId: 'hidden' } }],
+  ])
+})
+
+test('丢失新增回执后另一个设备已删除该项，重连只核对原编号，保留下一项输入', async () => {
+  const user = userEvent.setup()
+  let current = family
+  let receipt: SpaceItemCommand | undefined
+  let offline = false
+  const { props, request } = setup((url, method, body) => {
+    if (offline) return fail(0)
+    if (method === 'POST' && !receipt) {
+      receipt = body as SpaceItemCommand
+      offline = true
+      return fail(0)
+    }
+    return current
+  })
+  render(<Spaces {...props} initialId="home" />)
+  const input = await screen.findByRole('textbox')
+  await user.type(input, '伞{Enter}')
+  await screen.findByText('添加「伞」')
+  expect(receipt).toEqual({ version: 1, requestId: uuid, itemGrant: 'home',
+    change: { op: 'add', item: { id: uuid, text: '伞', checked: false } } })
+  await user.type(input, '未发送')
+  await user.click(button('刷新空间'))
+  expect(screen.getByDisplayValue('未发送')).toBe(input)
+  offline = false
+  current = { ...family, version: 3, state: { items: [{ ...list.items[0], text: '相机' }] } }
+  act(() => { window.dispatchEvent(new Event('online')) })
+  await screen.findByText('相机')
+  expect(screen.getByDisplayValue('未发送')).toBe(input)
+  await user.click(button('重试保存'))
+  expect(request.mock.calls.filter(([, method]) => method !== 'GET')).toEqual([
+    [itemsPath, 'POST', receipt], [itemsPath, 'POST', receipt],
+  ])
+  expect(screen.queryByText('伞')).toBeNull()
+  expect(screen.getByDisplayValue('未发送')).toBe(input)
+})
+
+test('持续冲突只自动合并一次，拉新失败期间保留待提交修改并等待重新核实权限', async () => {
+  const user = userEvent.setup()
+  let version = 1
+  let offline = false
+  const { props, request } = setup((url, method) => {
+    if (method === 'POST') {
+      version++
+      offline = version === 2
+      return fail(409)
+    }
+    if (offline) return fail(0)
+    return { ...family, version, state: { items: [list.items[0], { ...list.items[1], text: '钥匙' + version }] } }
+  })
+  render(<Spaces {...props} initialId="home" />)
+  await user.click(await screen.findByRole('checkbox', { name: /护照/ }))
+  await screen.findByText(/连接中断/)
+  expect(screen.getByText('取消勾选「护照」')).toBeTruthy()
+  expect(request.mock.calls.filter(([, method]) => method === 'POST')).toHaveLength(1)
+  offline = false
+  await user.click(button('获取最新版本'))
+  await screen.findByText('钥匙3')
+  expect(screen.getByText('取消勾选「护照」')).toBeTruthy()
+  expect(button('应用我的更改')).toBeTruthy()
+  expect(request.mock.calls.filter(([, method]) => method === 'POST')).toHaveLength(2)
+})
+
+test('清单重新邀请时即使角色相同也清除待提交修改、草稿和旧视图，旧请求不再发出', async () => {
+  const user = userEvent.setup()
+  let current = { ...family, role: 'editor', itemGrant: 'original' }
+  const { props, request } = setup((url, method) => {
+    if (method === 'POST' && current.itemGrant === 'original') {
+      current = { ...current, version: 2, itemGrant: 'rejoined', state: { items: [list.items[1]] } }
+      return fail(409)
+    }
+    if (method === 'POST') current = { ...current, version: 3, state: { items: [{ ...list.items[1], checked: true }] } }
+    return current
+  })
+  render(<Spaces {...props} initialId="home" />)
+  const input = await screen.findByRole('textbox')
+  await user.type(input, '旧草稿')
+  await user.click(button('改名「护照」'))
+  await user.keyboard('旧改名{Enter}')
+  await waitFor(() => expect(screen.getByRole('textbox')).not.toBe(input))
+  expect(screen.queryByText(/旧改名|护照/)).toBeNull()
+  expect(screen.queryByDisplayValue('旧草稿')).toBeNull()
+  expect(screen.queryByText('我的更改')).toBeNull()
+  expect(request.mock.calls.filter(([, method]) => method === 'POST')).toHaveLength(1)
+  await user.click(screen.getByRole('checkbox'))
+  expect(request).toHaveBeenLastCalledWith(itemsPath, 'POST', {
+    version: 2, requestId: uuid, itemGrant: 'rejoined', change: { op: 'check', itemId: 'hidden', checked: true },
+  })
+})
+
+test('只读或换号后忽略迟到的写入及旧读取，撤权后不显示任何清单内容', async () => {
+  const user = userEvent.setup()
+  let current: Detail = { ...family, role: 'editor', itemGrant: 'edit' }
+  let release!: (value: Detail) => void
+  const delayed = new Promise<Detail>(resolve => { release = resolve })
+  let delayRead = false
+  const { props, request } = setup((url, method) => {
+    if (method === 'POST' || delayRead) return delayed
+    return current
+  })
+  const page = (revision: number, userId = 'me') => <Spaces {...props} initialId="home" revision={revision} userId={userId} />
+  const view = render(page(0))
+  await user.type(await screen.findByRole('textbox'), '个人输入')
+  await user.click(screen.getByRole('checkbox', { name: /护照/ }))
+  delayRead = true
+  view.rerender(page(1))
+  delayRead = false
+  current = { ...current, role: 'viewer', version: 2, state: { items: [list.items[1]] } }
+  view.rerender(page(2))
+  await screen.findByText('只读')
+  await act(async () => { release({ ...family, version: 5 }) })
+  expect(screen.queryByRole('textbox')).toBeNull()
+  expect(screen.queryByRole('button', { name: /改名|移除/ })).toBeNull()
+  expect(screen.queryByText('护照')).toBeNull()
+  await user.click(screen.getByRole('checkbox'))
+  expect(request.mock.calls.filter(([, method]) => method === 'POST')).toHaveLength(1)
+  current = { ...family, title: '新账号的空间' }
+  view.rerender(page(2, 'new'))
+  await screen.findByText('新账号的空间')
+  expect(screen.queryByDisplayValue('个人输入')).toBeNull()
+  await user.type(screen.getByRole('textbox'), '未提交')
+  request.mockImplementationOnce(() => fail(403))
+  await user.click(button('移除「钥匙」'))
+  await screen.findByText(/失去访问权限/)
+  expect(screen.queryByRole('textbox')).toBeNull()
+  expect(screen.queryByText('新账号的空间')).toBeNull()
+  expect(screen.queryByRole('checkbox')).toBeNull()
+})
+
+test('选中条目创建副本，本人的第二台设备能接续成员修改，私人条目和草稿各自保留', async () => {
+  const user = userEvent.setup()
+  let items: LocalList['items'] = []
+  let version = 1
+  function client(owner: boolean) {
+    return setup((url, method, body) => {
+      if (url === path && method === 'POST') items = (body as { state: typeof family.state }).state.items
+      if (url === itemsPath && method === 'POST') {
+        const { change } = body as SpaceItemCommand
+        if (change.op === 'check') {
+          items = items.map(item => item.id === change.itemId ? { ...item, checked: change.checked } : item)
+          version++
+        }
+      }
+      return { ...family, version, role: owner ? 'owner' : 'editor', itemGrant: owner ? 'home' : 'invite', state: { items } }
+    })
+  }
+  const first = client(true)
+  const preview = render(<CreateSpace {...first.create} source={list} />)
+  await user.click(await screen.findByRole('checkbox', { name: /钥匙/ }))
+  await user.click(button('确认创建'))
+  expect(first.create.onCreated).toHaveBeenCalledWith('home')
+  expect(items).toEqual([{ id: uuid, text: '护照', checked: true }])
+  preview.unmount()
+  const second = client(true)
+  const member = client(false)
+  const editor = render(<Spaces {...member.props} userId="other" initialId="home" />)
+  const box = await screen.findByRole('checkbox')
+  expect(screen.queryByText('钥匙')).toBeNull()
+  await user.type(screen.getByRole('textbox'), '成员草稿')
+  box.focus()
+  await user.keyboard(' ')
+  expect(member.request).toHaveBeenLastCalledWith(itemsPath, 'POST', {
+    version: 1, itemGrant: 'invite', requestId: uuid, change: { op: 'check', itemId: items[0].id, checked: false },
+  })
+  expect(screen.getByDisplayValue('成员草稿')).toBeTruthy()
+  editor.unmount()
+  render(<Spaces {...second.props} initialId="home" />)
+  await screen.findByText('已完成 0/1')
+  expect(screen.getByRole('checkbox').getAttribute('aria-checked')).toBe('false')
+  expect(screen.getByRole('textbox')).toHaveProperty('value', '')
+  expect(screen.queryByText('钥匙')).toBeNull()
+  expect(list.items).toEqual([{ id: 'old', text: '护照', checked: true }, { id: 'hidden', text: '钥匙', checked: false }])
+  expect(list.draft).toBe('私人草稿')
 })

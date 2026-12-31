@@ -64,7 +64,8 @@ function Preview({ api, server, source, onCreated, onClose }: CreateProps) {
   const count = selected.size.toLocaleString(getLocale())
   const description = published
     ? t('将标题和当前发布版 HTML 上传到实例。', 'Upload the title and published HTML to the server.')
-    : t('将标题、所选条目和勾选进度复制到实例。', 'Copy the title, selected items and their progress to the server.')
+    : t('将标题、所选条目和勾选进度复制到实例。本机清单与空间副本各自保存。',
+      'Copy the title, selected items and their progress to the server. Your local checklist stays separate.')
   const scope = published
     ? includeState ? t('发布版 HTML 和当前数据', 'published HTML and current data') : t('发布版 HTML', 'published HTML')
     : t(count + ' 项及进度', count + ' items and their progress')
