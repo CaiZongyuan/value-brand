@@ -206,11 +206,25 @@ function destination(device: Context, room: string) {
   return { target: { deviceId: device.state.device.id, allowHandoff: false }, label: device.name }
 }
 
-export function useDestination(room: string) {
+function targetLabel(device: Context | null, choice: Choice | null, room: string, retry?: ExecutionTarget | null) {
+  if (retry === null) return t('服务器', 'Server')
+  const route = retry ?? choice?.target
+  const defaultLocal = !retry && device?.enabled && !device.choices.has(room)
+  if (defaultLocal || (route && route.deviceId === device?.state.device?.id)) {
+    return t('本机', 'This device')
+  }
+  if (retry && retry.deviceId !== choice?.target.deviceId) return t('原设备', 'Original device')
+  return choice?.label ?? t('服务器', 'Server')
+}
+
+export function useDestination(room: string, retry?: ExecutionTarget | null) {
   const device = useContext(DeviceContext)
   const choice = device && destination(device, room)
   const pending = device?.enabled && !device.choices.has(room) && !choice
-  return { target: choice?.target, pending, wake: device?.wake }
+  return {
+    target: choice?.target, pending, wake: device?.wake,
+    label: targetLabel(device, choice, room, retry), approval: !!device?.state.approval,
+  }
 }
 
 export function ExecutionNote({
@@ -476,9 +490,7 @@ export function Destination({ room }: { room: string }) {
   if (!device) return null
   const choice = destination(device, room)
   const local = device.enabled && (!device.choices.has(room) || !!choice && choice.target.deviceId === device.state.device?.id)
-  const label = local
-    ? t('本机', 'This device')
-    : choice?.label ?? t('服务器', 'Server')
+  const label = targetLabel(device, choice, room)
   return (
     <>
       <Button

@@ -1,0 +1,340 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { createAgent } from '@ui-sdk/react/agent'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import type { Draft } from '../../packages/contracts'
+import type { NativeChatAction, NativeChatPlugin } from '../../packages/contracts/native-chat'
+import { fixture } from '../../packages/messaging/tests/fixture'
+import * as runtime from '../../packages/client-runtime'
+import * as deviceHost from '../../packages/device-client/host'
+import * as bridge from '../mobile/bridge'
+import { setLocale } from '../../packages/ui/i18n'
+import { Workspace } from './Workspace'
+
+const plugin = vi.hoisted(() => ({
+  addListener: vi.fn<NativeChatPlugin['addListener']>(),
+  present: vi.fn<NativeChatPlugin['present']>(),
+  update: vi.fn<NativeChatPlugin['update']>(),
+  dismiss: vi.fn<NativeChatPlugin['dismiss']>(),
+}))
+vi.mock('@capacitor/core', async original => {
+  const core = await original<typeof import('@capacitor/core')>()
+  return {
+    ...core,
+    Capacitor: { ...core.Capacitor, getPlatform: () => 'ios', isPluginAvailable: (name: string) => name === 'FiolyChat' },
+    registerPlugin: (name: string) => name === 'FiolyChat' ? plugin : core.registerPlugin(name),
+  }
+})
+
+Object.assign(globalThis, { __UI_SDK_STRICT__: true })
+HTMLElement.prototype.showPopover = () => {}
+HTMLElement.prototype.hidePopover = () => {}
+Element.prototype.getAnimations = () => []
+Element.prototype.scrollIntoView = () => {}
+Element.prototype.checkVisibility = () => true
+document.elementFromPoint = () => null
+document.elementsFromPoint = () => []
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+let f: ReturnType<typeof fixture>
+let id: string
+const agent = createAgent()
+const last = () => plugin.update.mock.calls.at(-1)?.[0] ?? plugin.present.mock.calls.at(-1)![0]
+function actions() {
+  const { pageId } = plugin.present.mock.calls.at(-1)![0]
+  const listener = plugin.addListener.mock.calls.at(-1)![1]
+  let serial = 0
+  return (action: Omit<NativeChatAction, 'pageId' | 'serial'> & { text?: string; seq?: number; id?: string }) => {
+    listener({ ...action, pageId, serial: ++serial } as NativeChatAction)
+  }
+}
+beforeEach(() => {
+  f = fixture()
+  id = f.chat.main(f.alice)
+  vi.stubEnv('VITE_NATIVE_CHAT', '1')
+  vi.stubGlobal('IntersectionObserver', class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  })
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.includes('coarse'), addEventListener() {}, removeEventListener() {},
+  }))
+  plugin.addListener.mockResolvedValue({ remove: async () => {} })
+  plugin.present.mockResolvedValue(undefined)
+  plugin.update.mockResolvedValue({ resync: false })
+  plugin.dismiss.mockResolvedValue(undefined)
+})
+afterEach(() => {
+  cleanup()
+  f.chat.close()
+  f.db.close()
+  setLocale('zh-CN')
+  localStorage.clear()
+  delete document.documentElement.dataset.theme
+  vi.restoreAllMocks()
+  vi.clearAllMocks()
+  vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
+})
+
+function workspace(garden = false) {
+  if (!garden) localStorage.setItem('vb-preset', 'classic')
+  const requests: string[] = []
+  const sent: Draft[] = []
+  const follow = vi.spyOn(runtime, 'follow').mockReturnValue(() => {})
+  const notification = vi.spyOn(bridge, 'onNotification').mockReturnValue(() => {})
+  const receipt = vi.fn(async () => {})
+  const blocked = vi.fn(() => false)
+  const approvals = vi.fn<() => unknown[]>(() => [])
+  let user = f.alice
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const { pathname, search } = new URL(url)
+    requests.push(pathname + search)
+    if (pathname === '/api/me') return Response.json(user)
+    if (pathname === '/api/profile') return Response.json(f.services.personal.profile(user))
+    if (pathname === '/api/personal/pending') return Response.json(approvals())
+    if (pathname.startsWith('/api/personal/')) return Response.json([])
+    if (pathname.endsWith('/messages') && blocked()) return Response.json({}, { status: 403 })
+    const headers = new Headers(init.headers)
+    headers.set('x-user', user.id)
+    const response = await f.app.request(pathname + search, { ...init, headers })
+    if (pathname.endsWith('/messages') && init.method === 'POST') {
+      sent.push(JSON.parse(String(init.body)))
+      await receipt()
+    }
+    return response
+  })
+  const app = () => <Workspace session={{ server: 'http://localhost', serverId: 'demo', user, token: 'test' }}
+    info={{ id: 'demo', version: 1, name: 'Test', community: false, development: true, realtime: null, model: null }}
+    signOut={vi.fn()} onPersonal={vi.fn()} />
+  const page = render(app())
+  function switchAccount() {
+    user = f.bob
+    page.rerender(app())
+  }
+  const refresh = () => follow.mock.calls[0][3](new Set(['conversation']))
+  return { ...page, requests, sent, receipt, blocked, refresh, notification, approvals, follow, switchAccount }
+}
+
+function post(text: string) {
+  return f.chat.post(id, { id: 'alice', name: 'alice', kind: 'human' }, text, crypto.randomUUID())
+}
+
+test('garden → native → full → native → garden shares the draft and detaches old pages', async () => {
+  vi.spyOn(bridge, 'platform', 'get').mockReturnValue('android')
+  post('已有对话')
+  const { requests, sent, unmount } = workspace(true)
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const resume = await screen.findByRole('button', { name: '继续主对话' })
+  expect(plugin.present).not.toHaveBeenCalled()
+  await user.type(screen.getByLabelText('输入消息'), '周六')
+  await user.click(resume)
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  expect(plugin.addListener.mock.calls[0][0]).toBe('action')
+  const first = plugin.present.mock.calls[0][0]
+  expect(first).toMatchObject({ protocol: 1, ack: 0, revision: 1, garden: true, target: '服务器', draft: { text: '周六' } })
+  expect(screen.queryByLabelText('输入消息')).toBeNull()
+  const old = actions()
+  await act(async () => {
+    old({ kind: 'edit', text: '周六看展' })
+    old({ kind: 'full' })
+  })
+  expect(plugin.dismiss).toHaveBeenCalledWith({ pageId: first.pageId })
+  expect(screen.getByLabelText('输入消息')).toHaveProperty('value', '周六看展')
+  expect(agent.snapshot().some(control => control.label === '打开原生对话')).toBe(true)
+  const reopen = screen.getByRole('button', { name: '打开原生对话' })
+  reopen.focus()
+  await user.keyboard('{Enter}')
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledTimes(2))
+  expect(plugin.present.mock.calls[1][0].pageId).not.toBe(first.pageId)
+  expect(plugin.present.mock.calls[1][0].ack).toBe(0)
+  const current = actions()
+  await act(async () => {
+    old({ kind: 'send', text: '过期' })
+    current({ kind: 'edit', text: '周日下午' })
+    current({ kind: 'back' })
+  })
+  await screen.findByRole('button', { name: '继续主对话' })
+  expect(screen.getByLabelText('输入消息')).toHaveProperty('value', '周日下午')
+  expect(requests.filter(path => path.includes('/messages'))).toHaveLength(1)
+  expect(sent).toHaveLength(0)
+  await user.click(screen.getByRole('button', { name: '继续主对话' }))
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledTimes(3))
+  unmount()
+  expect(plugin.dismiss).toHaveBeenCalledTimes(3)
+})
+
+test('native read, paging, stream, stop, regenerate and notification use one workspace', async () => {
+  for (let n = 1; n <= 51; n++) post(String(n))
+  f.hold()
+  f.chat.send(f.alice, id, { text: '提问', clientMessageId: 'question' })
+  const { requests, refresh, notification } = workspace()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  const first = plugin.present.mock.calls[0][0]
+  expect(first.rows).toHaveLength(50)
+  expect(first.earlier).toBe(true)
+  const answer = first.rows.at(-1)!
+  expect(answer.canStop).toBe(true)
+  expect(requests.some(path => path.endsWith('/read'))).toBe(false)
+  const actOn = actions()
+  await act(async () => {
+    actOn({ kind: 'read', seq: 9999 })
+    actOn({ kind: 'read', seq: answer.seq })
+    actOn({ kind: 'read', seq: answer.seq })
+    actOn({ kind: 'earlier' })
+  })
+  await waitFor(() => expect(last()).toMatchObject({ ack: 4, earlier: false }))
+  expect(requests.filter(path => path.endsWith('/read'))).toHaveLength(1)
+  expect(requests.filter(path => path.includes('?before='))).toHaveLength(1)
+  await act(async () => { f.controls[0].partial('回答中'); refresh() })
+  await waitFor(() => expect(last().rows).toMatchObject([{ id: answer.id, text: '回答中' }]))
+  await act(async () => {
+    actOn({ kind: 'stop', id: answer.id })
+    actOn({ kind: 'stop', id: answer.id })
+  })
+  await waitFor(() => expect(plugin.update.mock.calls.some(([change]) => change.rows.some(row => row.status === 'stopped' && row.canRegenerate))).toBe(true))
+  await act(async () => { actOn({ kind: 'regenerate', id: answer.id }) })
+  expect(requests.filter(path => path.endsWith('/stop'))).toHaveLength(1)
+  expect(requests.filter(path => path.endsWith('/retry'))).toHaveLength(1)
+  await act(async () => notification.mock.calls[0][0](id))
+  await screen.findByLabelText('输入消息')
+  expect(plugin.dismiss).toHaveBeenCalledOnce()
+  expect(plugin.present).toHaveBeenCalledOnce()
+})
+
+test('lost receipt can be retried with the same ID, newer edits survive a slow send', async () => {
+  const original = post('引用')
+  const { sent, receipt } = workspace()
+  receipt.mockRejectedValueOnce(new Error('offline'))
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  const actOn = actions()
+  await act(async () => {
+    actOn({ kind: 'reply', id: original.id })
+    actOn({ kind: 'send', text: '确认文字' })
+    actOn({ kind: 'send', text: '确认文字' })
+  })
+  await waitFor(() => expect(last().draft.retry).toBe(true))
+  expect(sent).toHaveLength(1)
+  expect(sent[0]).toMatchObject({ replyTo: original.id, text: '确认文字' })
+  let accept!: () => void
+  receipt.mockImplementationOnce(() => new Promise(resolve => { accept = resolve }))
+  await act(async () => { actOn({ kind: 'retry' }) })
+  await waitFor(() => expect(sent).toHaveLength(2))
+  expect(sent[0]).toEqual(sent[1])
+  await act(async () => { actOn({ kind: 'edit', text: '下一条' }) })
+  expect(last()).toMatchObject({ ack: 5, draft: { pending: true, text: '下一条' } })
+  await act(async () => accept())
+  await waitFor(() => expect(last().draft).toMatchObject({ pending: false, text: '下一条' }))
+  expect(f.calls).toHaveLength(1)
+  await act(async () => { actOn({ kind: 'send', text: '确认文字' }) })
+  await waitFor(() => expect(sent).toHaveLength(3))
+  expect(sent[2].clientMessageId).not.toBe(sent[0].clientMessageId)
+})
+
+test('permission loss dismisses native content and ignores late input', async () => {
+  post('私人消息')
+  const { blocked, refresh, sent } = workspace()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  const old = actions()
+  blocked.mockReturnValue(true)
+  await act(async () => refresh())
+  await waitFor(() => expect(plugin.dismiss).toHaveBeenCalledOnce())
+  expect(screen.queryByText('私人消息')).toBeNull()
+  await act(async () => { old({ kind: 'send', text: '旧账号' }) })
+  expect(sent).toHaveLength(0)
+})
+
+test('new topics follow the current appearance and yield to an approval', async () => {
+  const { approvals, follow } = workspace()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  await act(async () => { actions()({ kind: 'full' }) })
+  await userEvent.click(screen.getByRole('button', { name: '创建独立话题' }))
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledTimes(2))
+  expect(screen.queryByLabelText('输入消息')).toBeNull()
+  await act(async () => {
+    setLocale('en')
+    document.documentElement.dataset.theme = 'dark'
+  })
+  await waitFor(() => expect(last()).toMatchObject({ dark: true, garden: false, locale: 'en', target: 'Server' }))
+  approvals.mockReturnValue([{ kind: 'memory', id: 'private', text: '请确认', state: 'pending', expires: Date.now() + 60000 }])
+  await act(async () => follow.mock.calls[0][3](new Set(['personal'])))
+  await screen.findByRole('button', { name: 'Approve and save' })
+  expect(plugin.dismiss).toHaveBeenCalledTimes(2)
+  approvals.mockReturnValue([])
+  await act(async () => follow.mock.calls[0][3](new Set(['personal'])))
+  expect(plugin.present).toHaveBeenCalledTimes(2)
+})
+
+test('a device approval dismisses the page without releasing the running lease', async () => {
+  const identity = JSON.stringify(['http://localhost', 'demo', 'alice'])
+  localStorage.setItem('vb-device:' + identity, 'on')
+  const close = vi.fn()
+  const host = vi.spyOn(deviceHost, 'createDeviceHost').mockReturnValue({ close, wake: vi.fn() })
+  workspace()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  expect(last().target).toBe('本机')
+  const job = { deviceId: 'phone', runId: 'r', roomId: id, lease: 'secret', tools: [], prompt: '查资料', allowHandoff: false }
+  const approval = { job, call: { name: 'device_notes', id: 'notes', args: {} }, resolve: vi.fn() }
+  await act(async () => host.mock.calls[0][0].change({ status: 'waiting', approval, job }))
+  expect(plugin.dismiss).toHaveBeenCalledOnce()
+  await screen.findByRole('dialog')
+  expect(close).not.toHaveBeenCalled()
+  expect(JSON.stringify(plugin.update.mock.calls)).not.toContain(job.lease)
+})
+
+test('offline refreshes coalesce and a new session rejects the previous page', async () => {
+  const first = workspace()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  const old = actions()
+  await act(async () => {
+    window.dispatchEvent(new Event('offline'))
+    post('离线期间')
+    old({ kind: 'refresh' })
+    old({ kind: 'refresh' })
+  })
+  expect(first.requests.filter(path => path.includes('/messages'))).toHaveLength(1)
+  await act(async () => { window.dispatchEvent(new Event('online')) })
+  await waitFor(() => expect(last().rows).toMatchObject([{ text: '离线期间' }]))
+  expect(first.requests.filter(path => path.includes('/messages'))).toHaveLength(2)
+  await act(async () => { old({ kind: 'edit', text: '旧草稿' }) })
+  first.switchAccount()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledTimes(2))
+  expect(plugin.dismiss).toHaveBeenCalledOnce()
+  expect(plugin.present.mock.calls[1][0]).toMatchObject({ ack: 0, rows: [], draft: { text: '' } })
+  await act(async () => { old({ kind: 'send', text: '上一页' }) })
+  expect(first.sent).toHaveLength(0)
+})
+
+test('attachments are handled on the full page before delivery', async () => {
+  const { refresh } = workspace()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  await act(async () => {
+    f.chat.send(f.alice, id, { text: '查看文件', clientMessageId: 'file',
+      attachments: [{ id: 'owned', name: 'gallery.txt', size: 10, mime: 'text/plain' }] })
+    refresh()
+  })
+  await screen.findByLabelText('输入消息')
+  expect(plugin.dismiss).toHaveBeenCalledOnce()
+  expect(JSON.stringify(plugin.update.mock.calls)).not.toContain('gallery.txt')
+})
+
+test('a build without the switch keeps the existing editor', async () => {
+  vi.stubEnv('VITE_NATIVE_CHAT', '0')
+  workspace()
+  await screen.findByLabelText('输入消息')
+  expect(plugin.addListener).not.toHaveBeenCalled()
+})
+
+test('failed presentation releases the Web editor and requires explicit re-entry', async () => {
+  plugin.present.mockRejectedValueOnce(new Error('unavailable'))
+  const { refresh } = workspace()
+  await screen.findByLabelText('输入消息')
+  await act(async () => refresh())
+  expect(plugin.present).toHaveBeenCalledOnce()
+  expect(plugin.dismiss).toHaveBeenCalledOnce()
+})
