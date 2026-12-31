@@ -1,6 +1,10 @@
 use std::{error::Error, io, process::Stdio, time::Duration};
 
-use axum::{Router, extract::Request, http::Method};
+use axum::{
+    Router,
+    extract::Request,
+    http::{Method, Uri},
+};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::{Child, Command},
@@ -16,8 +20,8 @@ pub(crate) type Endpoint = watch::Receiver<Option<Router>>;
 
 // Keep the complete assistant wake-up transaction on the worker. The selected handler
 // rechecks membership and the room audience inside its transaction.
-fn core_message(request: &Request, state: &Snapshot) -> bool {
-    let Some(path) = request.uri().path().strip_prefix("/api/conversations/") else {
+async fn core_message(method: &Method, uri: &Uri, state: Snapshot) -> bool {
+    let Some(path) = uri.path().strip_prefix("/api/conversations/") else {
         return false;
     };
     let Some((room, action)) = path.split_once('/') else {
@@ -29,16 +33,23 @@ fn core_message(request: &Request, state: &Snapshot) -> bool {
     if action != "messages" {
         return false;
     }
-    if request.method() != Method::POST {
+    if method != Method::POST {
         return true;
     }
-    let query = request.uri().query().unwrap_or_default();
+    let query = uri.query().unwrap_or_default();
     if form_urlencoded::parse(query.as_bytes()).any(|(key, _)| key == "localApp") {
         return true;
     }
     let Ok(room) = percent_encoding::percent_decode_str(room).decode_utf8() else {
         return true;
     };
+    let room = room.into_owned();
+    tokio::task::spawn_blocking(move || human_only(&state, &room))
+        .await
+        .unwrap_or(true)
+}
+
+fn human_only(state: &Snapshot, room: &str) -> bool {
     let Ok(db) = state.connection() else {
         return true;
     };
@@ -47,7 +58,7 @@ fn core_message(request: &Request, state: &Snapshot) -> bool {
          AND NOT EXISTS (SELECT 1 FROM chat_members m WHERE m.roomId=r.id
             AND m.kind='agent' AND m.endSeq IS NULL)",
     )
-    .and_then(|mut statement| statement.exists([room.as_ref()]))
+    .and_then(|mut statement| statement.exists([room]))
     .unwrap_or(true)
 }
 
@@ -57,11 +68,16 @@ pub(crate) fn fallback(endpoint: Option<Endpoint>, standby: Router, state: Snaps
         return standby;
     };
     Router::new().fallback(move |request: Request| {
-        let target = match endpoint.borrow().as_ref() {
-            Some(proxy) if !core_message(&request, &state) => proxy.clone(),
-            _ => standby.clone(),
-        };
-        target.oneshot(request)
+        let proxy = endpoint.borrow().clone();
+        let standby = standby.clone();
+        let state = state.clone();
+        async move {
+            let target = match proxy {
+                Some(proxy) if !core_message(request.method(), request.uri(), state).await => proxy,
+                _ => standby,
+            };
+            target.oneshot(request).await
+        }
     })
 }
 
@@ -185,4 +201,47 @@ pub(crate) async fn shutdown() {
         }
     }
     let _ = tokio::signal::ctrl_c().await;
+}
+
+#[tokio::test]
+async fn dispatch_keeps_the_selected_worker_and_recovers_on_the_next_request() {
+    use axum::{body::Body, http::StatusCode};
+
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE instance(id TEXT);
+         INSERT INTO instance VALUES('here');
+         CREATE TABLE chat_rooms(id TEXT,kind TEXT);
+         INSERT INTO chat_rooms VALUES('trip','group');
+         CREATE TABLE chat_members(roomId TEXT,kind TEXT,endSeq INTEGER);
+         INSERT INTO chat_members VALUES('trip','agent',NULL);",
+    )
+    .unwrap();
+    let state = Snapshot::from_connection(db, false).unwrap();
+    let handler = |status: StatusCode| Router::new().fallback(move || async move { status });
+    let (publish, endpoint) = watch::channel(Some(handler(StatusCode::SERVICE_UNAVAILABLE)));
+    let app = fallback(Some(endpoint), handler(StatusCode::CREATED), state.clone());
+    let send = || {
+        app.clone().oneshot(
+            Request::post("/api/conversations/trip/messages")
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+
+    // A failed worker response must never cause a second dispatch to the standby.
+    assert_eq!(
+        send().await.unwrap().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    publish.send_replace(None);
+    assert_eq!(send().await.unwrap().status(), StatusCode::CREATED);
+    publish.send_replace(Some(handler(StatusCode::ACCEPTED)));
+    assert_eq!(send().await.unwrap().status(), StatusCode::ACCEPTED);
+    state
+        .connection()
+        .unwrap()
+        .execute_batch("UPDATE chat_members SET endSeq=1")
+        .unwrap();
+    assert_eq!(send().await.unwrap().status(), StatusCode::CREATED);
 }

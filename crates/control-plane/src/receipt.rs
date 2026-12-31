@@ -93,6 +93,17 @@ pub(super) async fn lookup(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let client_id = client_message_id(&body)?;
+    tokio::task::spawn_blocking(move || read_receipt(&state, &user, room, client_id))
+        .await
+        .map_err(|_| crate::INTERNAL_ERROR)?
+}
+
+fn read_receipt(
+    state: &Snapshot,
+    user: &User,
+    room: String,
+    client_id: String,
+) -> Result<Response, ApiError> {
     let db = state.connection()?;
     let (kind, owner, start) = db
         .query_row(
