@@ -13,6 +13,8 @@ enum ChatPageTests {
 
         let snapshot = frame(0)
         let patch = frame(1)
+        precondition(snapshot.rows.allSatisfy { $0.checklist == nil })
+        try testChecklists(samples, frame: frame)
         precondition(ChatPage(patch) == nil)
         precondition(ChatPage(frame(0, ["protocol": 2])) == nil)
         var page = ChatPage(snapshot)!
@@ -157,5 +159,145 @@ enum ChatPageTests {
         }
         #endif
         print("ChatPage fixtures passed")
+    }
+
+    private static func testChecklists(_ samples: [[String: Any]], frame: (Int, [String: Any]) -> ChatFrame) throws {
+        let source = (samples[2]["rows"] as! [[String: Any]])[1]
+        let ready = source["checklist"] as! [String: Any]
+        func row(_ fields: [String: Any]) -> [String: Any] {
+            var copy = source
+            copy["checklist"] = ready.merging(fields) { _, value in value }
+            return copy
+        }
+        func list(_ page: ChatPage, _ id: String = "pack") -> NativeChecklist.List {
+            guard case .ready(let value) = page.checklist(for: id) else { fatalError("Expected checklist") }
+            return value
+        }
+
+        let snapshot = frame(2, [:])
+        let patch = frame(3, [:])
+        var page = ChatPage(snapshot)!
+        let original = page.rows["pack"]!.message
+        precondition(list(page).title == "京都行李" && list(page).draft == "充电器")
+        precondition(list(page).items.map(\.id) == ["pass", "rain"] && list(page).revision == 1)
+        precondition(page.action(.checklist, id: "ask", operation: .use) == nil)
+        precondition(page.action(.checklist, id: "pack", operation: .use) == nil)
+        precondition(page.action(.checklist, id: "pack", operation: .check(itemId: "pass", checked: false)) == nil)
+        precondition(page.action(.checklist, id: "pack", operation: .remove(itemId: "other")) == nil)
+        let check = page.action(.checklist, id: "pack", operation: .check(itemId: "pass", checked: true))!
+        precondition(check["kind"] as? String == "checklist" && check["op"] as? String == "check")
+        precondition(check["id"] as? String == "pack" && check["pageId"] as? String == "kyoto")
+        precondition(check["serial"] as? Int == 1 && check["revision"] as? Int == 1)
+        precondition(check["itemId"] as? String == "pass" && check["checked"] as? Bool == true && check.count == 8)
+        precondition(page.update(patch) == .applied && page.rows["pack"]?.message == original)
+        precondition(list(page).revision == 2 && list(page).items.map(\.checked) == [true, false])
+        precondition(page.update(snapshot) == .ignored && list(page).items[0].checked)
+        let remove = page.action(.checklist, id: "pack", operation: .remove(itemId: "rain"))!
+        precondition(remove["revision"] as? Int == 2 && remove["serial"] as? Int == 2)
+        precondition(remove["op"] as? String == "remove" && remove["itemId"] as? String == "rain" && remove.count == 7)
+
+        var alternate = source
+        alternate["checklist"] = ["state": "loading"]
+        var loading = ChatPage(frame(2, ["rows": [alternate]]))!
+        precondition(loading.checklist(for: "pack") == .loading)
+        precondition(loading.action(.checklist, id: "pack", operation: .use) == nil)
+        alternate["checklist"] = ["state": "available"]
+        precondition(loading.update(frame(3, ["rows": [alternate], "ack": 0])) == .applied)
+        precondition(loading.action(.checklist, id: "pack", operation: .save) == nil)
+        let use = loading.action(.checklist, id: "pack", operation: .use)!
+        precondition(use["op"] as? String == "use" && use["id"] as? String == "pack" && use["revision"] == nil)
+        precondition(use["serial"] as? Int == 1 && use.count == 5)
+        precondition(loading.action(.checklist, id: "pack", operation: .use) == nil)
+        precondition(loading.update(frame(3, ["revision": 3, "base": 2])) == .applied && list(loading).revision == 2)
+
+        for room in ["group", "direct", NSNull()] as [Any] {
+            var denied = ChatPage(frame(2, ["roomKind": room]))!
+            precondition(denied.checklist(for: "pack") == nil)
+            precondition(denied.action(.checklist, id: "pack", operation: .save) == nil)
+        }
+        for fields in [["mine": true], ["status": "streaming"], ["status": "stopped"], ["status": "failed"]] as [[String: Any]] {
+            let denied = source.merging(fields) { _, new in new }
+            var other = ChatPage(frame(2, ["rows": [denied]]))!
+            precondition(other.checklist(for: "pack") == nil)
+            precondition(other.action(.checklist, id: "pack", operation: .draft("秘密")) == nil)
+        }
+
+        var editing = ChatPage(frame(2, ["roomKind": "topic", "locale": "en", "dark": true]))!
+        precondition(NativeChecklist.committedDraft("yao", caret: 3, composing: true) == nil)
+        let draft = editing.action(.checklist, id: "pack", operation: .draft("药"))!
+        precondition(draft["text"] as? String == "药" && draft["op"] as? String == "draft" && draft["serial"] as? Int == 1)
+        precondition(editing.edit("聊天草稿", composing: false)?["serial"] as? Int == 2)
+        precondition(editing.action(.checklist, id: "pack", operation: .draft("药袋"))?["serial"] as? Int == 3)
+        let echo = row(["revision": 7, "draft": "药", "pending": true])
+        precondition(editing.update(frame(3, ["rows": [echo]])) == .applied)
+        precondition(editing.text == "聊天草稿" && list(editing).draft == "药袋" && list(editing).pending)
+        precondition(editing.action(.checklist, id: "pack", operation: .draft("药袋")) == nil)
+        precondition(editing.action(.checklist, id: "pack", operation: .add("药")) == nil)
+        let add = editing.action(.checklist, id: "pack", operation: .add("药袋"))!
+        precondition(add["op"] as? String == "add" && add["text"] as? String == "药袋" && add["serial"] as? Int == 4)
+        precondition(add["revision"] as? Int == 7 && list(editing).draft.isEmpty && editing.text == "聊天草稿")
+        precondition(editing.action(.checklist, id: "pack", operation: .add("药袋")) == nil)
+        precondition(editing.action(.checklist, id: "pack", operation: .draft("眼镜"))?["serial"] as? Int == 5)
+        precondition(editing.update(frame(3, ["base": 2, "revision": 3, "ack": 4, "rows": [row(["draft": ""])]])) == .applied)
+        precondition(list(editing).draft == "眼镜" && editing.acknowledgedChecklists(through: 5) == ["pack"])
+        precondition(editing.update(frame(3, ["base": 3, "revision": 4, "ack": 5, "rows": []])) == .applied)
+        precondition(list(editing).draft.isEmpty)
+        let save = editing.action(.checklist, id: "pack", operation: .save)!
+        precondition(save["op"] as? String == "save" && save["serial"] as? Int == 6 && save.count == 6)
+        precondition(editing.action(.checklist, id: "pack", operation: .save) == nil)
+        let saved = row(["saved": true, "draft": "眼镜", "revision": 8])
+        precondition(editing.update(frame(3, ["base": 4, "revision": 5, "ack": 6, "rows": [saved]])) == .applied)
+        precondition(list(editing).saved && list(editing).draft == "眼镜")
+        precondition(editing.action(.checklist, id: "pack", operation: .save) == nil)
+        precondition(editing.action(.checklist, id: "pack", operation: .retry) == nil)
+        precondition(editing.action(.back)?["serial"] as? Int == 7)
+        precondition(editing.action(.checklist, id: "pack", operation: .draft("晚到")) == nil)
+
+        for failure in ["save", "conflict"] {
+            let failed = row(["error": failure, "revision": 10])
+            var recovery = ChatPage(frame(2, ["rows": [failed]]))!
+            precondition(recovery.action(.checklist, id: "pack", operation: .save) == nil)
+            let retry = recovery.action(.checklist, id: "pack", operation: .retry)
+            if failure == "save" {
+                precondition(retry?["op"] as? String == "retry" && retry?["revision"] as? Int == 10)
+                precondition(recovery.update(frame(3, ["rows": [failed]])) == .applied)
+            } else {
+                precondition(retry == nil)
+            }
+            let reload = recovery.action(.checklist, id: "pack", operation: .reload)!
+            precondition(reload["op"] as? String == "reload" && reload["revision"] as? Int == 10)
+        }
+
+        var limits = ChatPage(snapshot)!
+        let emoji = String(repeating: "🧳", count: 120)
+        precondition(NativeChecklist.committedDraft(emoji + "🧳尾", caret: 242, composing: false) == String(emoji.dropLast()) + "尾")
+        precondition(NativeChecklist.committedDraft(emoji + "a", caret: 241, composing: false) == emoji)
+        precondition(limits.action(.checklist, id: "pack", operation: .draft(emoji + "a")) == nil)
+        precondition(limits.action(.checklist, id: "pack", operation: .draft(emoji)) != nil)
+        precondition(limits.action(.checklist, id: "pack", operation: .draft("  \n")) != nil)
+        precondition(limits.action(.checklist, id: "pack", operation: .add("  \n")) == nil)
+        let items: [[String: Any]] = (0..<100).map { ["id": String($0), "text": "行李", "checked": false] }
+        var full = ChatPage(frame(2, ["rows": [row(["items": items])]]))!
+        precondition(list(full).full && full.action(.checklist, id: "pack", operation: .add("充电器")) == nil)
+        precondition(full.action(.checklist, id: "pack", operation: .draft("新项目")) == nil)
+        precondition(full.action(.checklist, id: "pack", operation: .remove(itemId: "99")) != nil)
+        for invalid in [["items": items + [items[0]]], ["items": [items[0], items[0]]], ["draft": emoji + "!" ]] as [[String: Any]] {
+            let data = try JSONSerialization.data(withJSONObject: row(invalid))
+            precondition((try? JSONDecoder().decode(ChatRow.self, from: data)) == nil)
+        }
+
+        var second = source
+        second["id"] = "other"
+        var multiple = ChatPage(frame(2, ["rows": [source, second]]))!
+        precondition(multiple.action(.checklist, id: "pack", operation: .draft("私人草稿")) != nil)
+        precondition(multiple.action(.checklist, id: "other", operation: .draft("另一份")) != nil)
+        precondition(multiple.update(frame(3, ["pageId": "late"])) == .ignored)
+        precondition(list(multiple).draft == "私人草稿" && list(multiple, "other").draft == "另一份")
+        precondition(multiple.update(frame(3, ["removed": ["other"], "ack": 0])) == .applied)
+        precondition(multiple.action(.checklist, id: "other", operation: .draft("晚到")) == nil)
+        var replacement = source
+        replacement["version"] = 5
+        precondition(multiple.update(frame(2, ["revision": 3, "rows": [replacement, second]])) == .applied)
+        precondition(list(multiple).draft == "充电器" && list(multiple, "other").draft == "充电器")
     }
 }

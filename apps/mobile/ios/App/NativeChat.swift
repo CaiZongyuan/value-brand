@@ -1,5 +1,105 @@
 import Foundation
 
+enum NativeChecklist: Decodable, Equatable {
+    static let itemLimit = 100
+    static let textLimit = 240
+
+    static func committedDraft(_ text: String, caret: Int, composing: Bool) -> String? {
+        guard !composing else { return nil }
+        guard text.utf16.count > textLimit else { return text }
+        // Retain the text after a mid-field paste and never split a composed character.
+        let offset = min(text.utf16.count, max(0, caret))
+        let range = NSRange(location: offset, length: text.utf16.count - offset)
+        let end = Range(range, in: text)?.lowerBound ?? text.endIndex
+        let suffix = range.length <= textLimit ? text[end...] : text[text.endIndex...]
+        var remaining = textLimit - suffix.utf16.count
+        let prefix = text.prefix { character in
+            remaining -= character.utf16.count
+            return remaining >= 0
+        }
+        return String(prefix) + suffix
+    }
+
+    struct Item: Decodable, Equatable, Identifiable {
+        let id: String
+        let text: String
+        let checked: Bool
+    }
+
+    struct List: Decodable, Equatable {
+        enum Failure: String, Decodable { case save, conflict }
+
+        let revision: Int
+        let title: String
+        let items: [Item]
+        var draft: String
+        let saved: Bool
+        let pending: Bool
+        let error: Failure?
+
+        var full: Bool { items.count >= NativeChecklist.itemLimit }
+        var canSave: Bool { !saved && !pending && error == nil }
+    }
+
+    case loading, available, ready(List)
+
+    private enum Keys: CodingKey { case state }
+    private enum State: String, Decodable { case loading, available, ready }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: Keys.self)
+        switch try fields.decode(State.self, forKey: .state) {
+        case .loading: self = .loading
+        case .available: self = .available
+        case .ready:
+            let list = try List(from: decoder)
+            guard list.revision > 0, list.items.count <= Self.itemLimit,
+                  list.draft.utf16.count <= Self.textLimit,
+                  list.items.allSatisfy({ !$0.id.isEmpty && $0.text.utf16.count <= Self.textLimit }),
+                  Set(list.items.map(\.id)).count == list.items.count else {
+                throw DecodingError.dataCorruptedError(forKey: .state, in: fields, debugDescription: "Invalid checklist")
+            }
+            self = .ready(list)
+        }
+    }
+}
+
+enum NativeChecklistAction {
+    case use, check(itemId: String, checked: Bool), remove(itemId: String)
+    case draft(String), add(String), save, retry, reload
+
+    func fields(for checklist: NativeChecklist) -> [String: Any]? {
+        if case .use = self { return checklist == .available ? ["op": "use"] : nil }
+        guard case .ready(let list) = checklist else { return nil }
+        var fields: [String: Any] = ["revision": list.revision]
+        switch self {
+        case .check(let id, let checked):
+            guard list.error == nil, list.items.contains(where: { $0.id == id && $0.checked != checked }) else { return nil }
+            fields["op"] = "check"
+            fields["itemId"] = id
+            fields["checked"] = checked
+        case .remove(let id):
+            guard list.error == nil, list.items.contains(where: { $0.id == id }) else { return nil }
+            fields["op"] = "remove"
+            fields["itemId"] = id
+        case .draft(let text):
+            guard list.error == nil, !list.full, text != list.draft, text.utf16.count <= NativeChecklist.textLimit else { return nil }
+            fields["op"] = "draft"
+            fields["text"] = text
+        case .add(let text):
+            guard list.error == nil, !list.full, text == list.draft,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            fields["op"] = "add"
+            fields["text"] = text
+        case .save where list.canSave: fields["op"] = "save"
+        case .retry where list.error == .save: fields["op"] = "retry"
+        case .reload where list.error != nil: fields["op"] = "reload"
+        default: return nil
+        }
+        return fields
+    }
+}
+
 struct ChatRow: Decodable, Equatable, Identifiable {
     enum Status: String, Decodable { case sent, streaming, stopped, failed }
 
@@ -28,6 +128,13 @@ struct ChatRow: Decodable, Equatable, Identifiable {
     let toolSteps: [ToolStep]?
     let canStop: Bool
     let canRegenerate: Bool
+    var checklist: NativeChecklist?
+
+    var message: ChatRow {
+        var copy = self
+        copy.checklist = nil
+        return copy
+    }
 }
 
 struct ChatTab: Decodable, Identifiable, Equatable {
@@ -84,7 +191,7 @@ struct ChatFrame: Decodable {
 
 enum ChatAction: String {
     case edit, send, retry, reply, clearReply, stop, regenerate, read, earlier, refresh, back, full
-    case navigate, compose
+    case navigate, compose, checklist
 }
 
 enum ComposeTool: String, CaseIterable { case add, voice, call, destination }
@@ -103,6 +210,8 @@ struct ChatPage {
     private var controlSerial = 0
     private var historySerial = 0
     private var readThrough = 0
+    private var checklistDrafts: [String: (version: Int, serial: Int, text: String)] = [:]
+    private var checklistRequests: [String: Int] = [:]
 
     var sending: Bool { frame.draft.pending || sendSerial > frame.ack }
     var retrying: Bool { frame.draft.retry && editSerial <= frame.ack }
@@ -111,6 +220,17 @@ struct ChatPage {
     }
     var canLoadEarlier: Bool { frame.earlier && historySerial <= frame.ack }
     var controlling: Bool { controlSerial > frame.ack }
+
+    func checklist(for id: String) -> NativeChecklist? {
+        guard frame.personal, let row = rows[id], !row.mine, row.status == .sent else { return nil }
+        guard case .ready(var list) = row.checklist, let edit = checklistDrafts[id] else { return row.checklist }
+        list.draft = edit.text
+        return .ready(list)
+    }
+
+    func acknowledgedChecklists(through ack: Int) -> [String] {
+        checklistDrafts.compactMap { id, edit in edit.serial <= ack ? id : nil }
+    }
 
     func canCompose(_ tool: ComposeTool) -> Bool {
         guard !closing, !sending else { return false }
@@ -136,6 +256,12 @@ struct ChatPage {
               next.base == nil || next.base == frame.revision else { return .resync }
         merge(next)
         frame = next
+        checklistDrafts = checklistDrafts.filter { id, edit in
+            guard edit.serial > next.ack, rows[id]?.version == edit.version,
+                  case .ready = checklist(for: id) else { return false }
+            return true
+        }
+        checklistRequests = checklistRequests.filter { $0.value > next.ack && checklist(for: $0.key) != nil }
         // A successful handoff dismisses the page. An acknowledged refusal leaves the editor here.
         if closing && next.ack == serial { closing = false }
         if next.ack >= editSerial { text = next.draft.text }
@@ -165,11 +291,25 @@ struct ChatPage {
     }
 
     mutating func action(_ kind: ChatAction, id: String? = nil, seq: Int? = nil,
-                         tab: ChatTab.ID? = nil, tool: ComposeTool? = nil) -> [String: Any]? {
+                         tab: ChatTab.ID? = nil, tool: ComposeTool? = nil,
+                         operation: NativeChecklistAction? = nil) -> [String: Any]? {
         guard !closing else { return nil }
         let number = serial + 1
         var payload: [String: Any] = ["pageId": frame.pageId, "serial": number, "kind": kind.rawValue]
         switch kind {
+        case .checklist:
+            guard let id, let operation, let list = checklist(for: id), let row = rows[id],
+                  let fields = operation.fields(for: list) else { return nil }
+            switch operation {
+            case .draft(let text): checklistDrafts[id] = (row.version, number, text)
+            case .add: checklistDrafts[id] = (row.version, number, "")
+            case .use, .save, .retry, .reload:
+                guard checklistRequests[id] == nil else { return nil }
+                checklistRequests[id] = number
+            case .check, .remove: break
+            }
+            payload["id"] = id
+            payload.merge(fields) { _, value in value }
         case .edit:
             payload["text"] = text
         case .send, .retry:
