@@ -52,6 +52,7 @@ import { AutoReadButton, VoicePreferences } from './VoiceSettings'
 import { DeviceProvider } from '../../packages/device-client'
 import { draftKey } from './ChatDraft'
 import { writeCalendar, onNotification, platform, showNotification } from '../mobile/bridge'
+import { supportsNativeChat } from '../mobile/native-chat'
 import { Preferences } from './Preferences'
 import { Bloom, errorMessage } from './ui'
 import { Chat } from './Chat'
@@ -110,17 +111,20 @@ function pageNames() {
   }
 }
 
-export function Workspace({
-  session,
-  info,
-  signOut,
-  onPersonal,
-}: {
+type WorkspaceProps = {
   session: Session
   info: ServerInfo
   signOut: () => void
   onPersonal: () => void
-}) {
+}
+
+export function Workspace(props: WorkspaceProps) {
+  const { session, info } = props
+  const identity = JSON.stringify([session.server, info.id, session.user.id])
+  return <SessionWorkspace key={identity} {...props} />
+}
+
+function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps) {
   const titles = pageNames()
   const statusText = {
     online: t('已连接', 'Connected'),
@@ -138,6 +142,8 @@ export function Workspace({
     autoMemory: true,
   })
   const [roomId, setRoomId] = useState('')
+  const [fullChat, setFullChat] = useState(false)
+  const [returning, setReturning] = useState(false)
   const [source, setSource] = useState<{ roomId: string; messageId: string }>()
   const [assistantHeader, setAssistantHeader] = useState<HTMLDivElement | null>(null)
   const [page, setPage] = useState<Page>(() =>
@@ -235,6 +241,8 @@ export function Workspace({
   const toast = useCallback((message: string) => setNote(localizeError(message)), [])
   const navigate = useCallback((next: Page) => {
     setSource(undefined)
+    setFullChat(false)
+    setReturning(false)
     setAppPrompt(undefined)
     setPage(next)
     drawer(false)
@@ -257,8 +265,10 @@ export function Workspace({
     return () => window.removeEventListener('hashchange', openLink)
   }, [sharing, session.server, info.id, navigate, toast])
   const openRoom = useCallback(
-    (id: string, messageId?: string) => {
+    (id: string, messageId?: string, notification = false) => {
       setSource(messageId ? { roomId: id, messageId } : undefined)
+      setFullChat(!!messageId || notification)
+      setReturning(false)
       setRoomId(id)
       setPage('chat')
       setPanel(null)
@@ -311,7 +321,7 @@ export function Workspace({
       window.removeEventListener('online', resume)
     }
   }, [api, revision])
-  useEffect(() => onNotification(openRoom), [openRoom])
+  useEffect(() => onNotification(id => openRoom(id, undefined, true)), [openRoom])
   useEffect(() => {
     let active = true
     api<Conversation[]>('/api/conversations')
@@ -750,11 +760,22 @@ export function Workspace({
                         onBuild={request => { navigate('apps'); setAppPrompt(request) }}
                         server={session.server}
                         instanceId={info.id}
+                        native={privateChat && supportsNativeChat() ? {
+                          garden: !!garden, landing: !!garden && !roomId, returning, full: fullChat,
+                          blocked: !!(share || panel || openDrawer || source || note || roomId && roomId !== current.id),
+                          showFull: () => setFullChat(true),
+                          reopen: () => openRoom(current.id),
+                          back: () => {
+                            navigate('chat')
+                            if (garden) setReturning(true)
+                            else if (current.kind === 'main') setFullChat(true)
+                          },
+                        } : undefined}
                         assistant={privateChat && assistantHeader ? {
                           header: assistantHeader, rooms, revision: revision + personalRevision,
                           connection: status, connectionLabel: statusText[status],
                           garden: garden && current.kind === 'main' && !roomId ? {
-                            ...garden, storageKey: clientKey, continueChat: () => setRoomId(current.id),
+                            ...garden, storageKey: clientKey, continueChat: () => openRoom(current.id),
                           } : undefined,
                         } : undefined}
                         source={source?.roomId === current.id ? source : undefined}

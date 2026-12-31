@@ -1,10 +1,13 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown } from '../../packages/ui/icons'
-import { Button } from '../../packages/ui/controls'
-import { getLocale, t } from '../../packages/ui/i18n'
+import { createPortal } from 'react-dom'
+import { ArrowDown, Smartphone } from '../../packages/ui/icons'
+import { Button, IconButton } from '../../packages/ui/controls'
+import { t, useLocale } from '../../packages/ui/i18n'
 import { jsonPost, type Conversation, type Message, type ViewProps } from '../../packages/contracts'
-import { HttpError, type createClient } from '../../packages/client-runtime'
-import { messageReader, type ChatSyncView } from '../../packages/client-runtime/messages'
+import type { createClient } from '../../packages/client-runtime'
+import { accessLost, conversationHistory, type ChatSyncView } from '../../packages/client-runtime/messages'
+import { useNativeChat, type NativeRoute } from './useNativeChat'
+import { extractChecklist } from '../../packages/light-apps/seed'
 import { conversationRuns, RunHistory, useConversationDisplay } from '../../packages/agent-ui'
 import { useConversationInsights } from '../../packages/agent-ui/conversation-insights'
 import { ConversationBar } from '../../packages/agent-ui/ConversationBar'
@@ -35,6 +38,7 @@ type Props = {
   openGroup: () => void
   onBuild?: (prompt: string) => void
   assistant?: AssistantSlot
+  native?: NativeRoute
   source?: { roomId: string; messageId: string }
   onLocated?: () => void
 }
@@ -47,98 +51,46 @@ function memberLabels(room: Conversation, { profile, user }: ViewProps) {
   ]))
 }
 
-function useMessages(view: ChatSyncView, path: string) {
+function useMessages(view: ChatSyncView, roomId: string, paged: boolean) {
   const { api, messageRevision = view.revision } = view
   const [entries, setEntries] = useState<Message[]>()
   const [error, setError] = useState<unknown>()
-  const load = useRef(() => {})
-  const lastReceipt = useRef(0)
-  useEffect(() => {
-    const reader = messageReader(api, path)
-    const controller = new AbortController()
-    const { signal } = controller
-    let fetching = false
-    let queued = false
-    let streaming = false
-    let offline = navigator.onLine === false
-    let failed = false
-    let stalled: ReturnType<typeof setTimeout> | undefined
-    async function refetch() {
-      clearTimeout(stalled)
-      if (fetching || document.hidden || offline) {
-        queued = true
-        return
-      }
-      queued = false
-      fetching = true
-      const receipt = lastReceipt.current
-      try {
-        const rows = await reader.read(signal, () => setEntries(undefined))
-        if (signal.aborted) return
-        if (receipt !== lastReceipt.current) {
-          queued = true
-          return
-        }
-        reader.remember(rows)
-        failed = false
-        streaming = rows.some(message => message.status === 'streaming')
-        setEntries(rows)
-        setError(undefined)
-      } catch (reason) {
-        if (signal.aborted) return
-        failed = true
-        if (reason instanceof HttpError && [401, 403, 404, 410].includes(reason.status)) {
-          reader.remember([])
-          streaming = false
-          setEntries(undefined)
-        }
-        setError(reason)
-      } finally {
-        fetching = false
-        if (!signal.aborted && !document.hidden && !offline) {
-          if (queued) void refetch()
-          else if (streaming) stalled = setTimeout(refetch, failed ? 4000 : 1000)
-        }
-      }
-    }
-    function resume(event: Event) {
-      if (event.type === 'offline') offline = true
-      if (event.type === 'online') offline = false
-      if (document.hidden || offline) clearTimeout(stalled)
-      else if (queued || streaming || failed) void refetch()
-    }
-    load.current = refetch
-    document.addEventListener('visibilitychange', resume)
-    window.addEventListener('online', resume)
-    window.addEventListener('offline', resume)
-    return () => {
-      controller.abort()
-      clearTimeout(stalled)
-      document.removeEventListener('visibilitychange', resume)
-      window.removeEventListener('online', resume)
-      window.removeEventListener('offline', resume)
-    }
-  }, [api, path])
-  useEffect(() => { load.current() }, [messageRevision, api, path])
-  function received(sent: Message) {
-    lastReceipt.current++
-    setEntries(rows => {
-      if (rows?.some(row => row.id === sent.id)) return rows
-      return [...(rows ?? []), sent].sort((a, b) => a.seq - b.seq)
+  const [hasEarlier, setHasEarlier] = useState(false)
+  const history = useRef<ReturnType<typeof conversationHistory>>(null)
+  const [startPaged] = useState(paged)
+  useLayoutEffect(() => {
+    const stream = conversationHistory(api, roomId, startPaged, (rows, reason, earlier) => {
+      setEntries(rows)
+      setError(reason)
+      setHasEarlier(!!earlier)
     })
+    history.current = stream
+    return () => {
+      history.current = null
+      stream.close()
+    }
+  }, [api, roomId, startPaged])
+  useEffect(() => { void history.current?.refetch() }, [messageRevision, api, roomId])
+  const read = useCallback((seq: number) => {
+    void history.current?.read(seq, view.refreshRooms ?? view.refresh)
+  }, [view.refreshRooms, view.refresh])
+  function received(sent: Message) {
+    if (!history.current) return
+    history.current.received(sent)
     const refresh = view.refreshMessages ?? view.refresh
     refresh()
   }
-  return { entries, error, received, retry: () => load.current() }
+  return { entries, error, received, read, hasEarlier, retry: () => history.current?.refetch(),
+    earlier: () => history.current?.earlier(), loadAll: () => history.current?.earlier(true) }
 }
 
-function useFeed(entries: Message[] | undefined, room: Conversation, view: ChatSyncView) {
-  const { api, refreshRooms = view.refresh } = view
+function useFeed(entries: Message[] | undefined, room: Conversation, read: (seq: number) => void, visible: boolean) {
   const feed = useRef<HTMLDivElement>(null)
   const [paused, pause] = useState<Map<string, number>>()
   const seq = entries?.at(-1)?.seq
   const changed = paused && entries?.some(row => paused.get(row.id) !== row.version)
   function onScroll() {
+    if (!visible) return
     const list = feed.current!
     if (list.scrollHeight - list.scrollTop - list.clientHeight <= 24) pause(undefined)
     else if (!paused) pause(new Map(entries?.map(row => [row.id, row.version])))
@@ -169,26 +121,21 @@ function useFeed(entries: Message[] | undefined, room: Conversation, view: ChatS
   }
   useLayoutEffect(() => {
     const list = feed.current
-    if (!list || !list.firstElementChild || paused) return
+    if (!visible || !list || !list.firstElementChild || paused) return
     const scroll = () => { list.scrollTop = list.scrollHeight }
     scroll()
     const observer = new ResizeObserver(scroll)
     observer.observe(list.firstElementChild)
     observer.observe(list)
     return () => observer.disconnect()
-  }, [paused])
+  }, [paused, visible])
   useEffect(() => {
-    if (paused || !room.unread || !seq) return
-    function markRead() {
-      if (document.hidden) return
-      void api('/api/conversations/' + encodeURIComponent(room.id) + '/read', jsonPost({ seq }))
-        .then(refreshRooms)
-        .catch(() => {})
-    }
+    if (!visible || paused || !room.unread || !seq) return
+    const markRead = () => read(seq)
     markRead()
     document.addEventListener('visibilitychange', markRead)
     return () => document.removeEventListener('visibilitychange', markRead)
-  }, [api, refreshRooms, room.id, room.unread, seq, paused])
+  }, [visible, read, room.unread, seq, paused])
   return { feed, onScroll, latest, locate, holdPosition, paused, changed }
 }
 
@@ -201,15 +148,17 @@ export function Chat(props: Props) {
   </SpeechService>
 }
 
-function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey, assistant, source, onLocated, onBuild }: Props & { draftKey: string }) {
+function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey, assistant, source, onLocated, onBuild, native }: Props & { draftKey: string }) {
   const { api, user, refresh, toast } = view
   const attachmentScope = JSON.stringify([server, instanceId, user.id])
   const personal = room.kind === 'main' || room.kind === 'topic'
-  const { target, pending: awaitingDevice, wake } = useDestination(room.id)
-  const path = '/api/conversations/' + encodeURIComponent(room.id) + '/messages'
-  const { entries, error, received, retry } = useMessages(view, path)
-  const { feed, onScroll, latest, locate, holdPosition, paused, changed } = useFeed(entries, room, view)
   const draft = useChatDraft(api, draftKey)
+  const state = draft.state
+  const { target, pending: awaitingDevice, wake, approval, label } = useDestination(room.id,
+    state.clientMessageId ? state.execution ?? null : undefined)
+  const path = '/api/conversations/' + encodeURIComponent(room.id) + '/messages'
+  const paged = !!native && !native.full && !source && !state.replyTo
+  const { entries, error, received, retry, read, earlier, loadAll, hasEarlier } = useMessages(view, room.id, paged)
   const [localRequest, setLocalRequest] = useState<string>()
   const voicePreferences = useVoicePreferences()
   const automatic = !!voicePreferences?.automatic && personal
@@ -236,6 +185,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   const [handoff, setHandoff] = useState(false)
   const [homeOpen, setHomeOpen] = useState(false)
   const [controlling, setControlling] = useState<string>()
+  const busyRun = useRef(false)
   const [inspected, inspect] = useState<string>()
   const preferences = useConversationDisplay()
   const display = room.kind === 'direct' && !room.members.some(member => member.kind === 'agent') ? undefined : preferences
@@ -244,7 +194,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   const enabled = !!display && (display.context || display.thinking !== 'hidden' || display.tools !== 'hidden' || !!context)
   const input = useRef<HTMLTextAreaElement>(null)
   const chat = useRef<HTMLDivElement>(null)
-  const locale = getLocale()
+  const locale = useLocale()
   const names = useMemo(() => memberLabels(room, view), [room.members, room.kind, user.id, view.profile.assistant, locale])
   const messages = useMemo(() => new Map(entries?.map(row => [row.id, row])), [entries])
   const insights = useMemo(() => advanced ? conversationRuns(messages, user.id, room.kind === 'group') : null,
@@ -258,26 +208,95 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   const working = entries?.find(row => row.status === 'streaming' && row.runId &&
     (room.kind !== 'group' || messages.get(row.replyTo ?? '')?.sender.id === user.id))
   const landing = room.kind === 'main' ? assistant?.garden : undefined
-  const resume = !!(working || error || source || room.unread || draft.state.replyTo || draft.state.clientMessageId)
+  const resume = !native?.returning && !!(working || error || source || room.unread || state.replyTo || state.clientMessageId)
   const garden = resume ? undefined : landing
   const welcome = personal && !garden && !resume && entries?.length === 0
+  const mobile = !!native
+  const unsupported = useMemo(() => mobile && entries?.some(row =>
+    row.conversationId !== room.id || row.attachments?.length || row.toolSteps?.length ||
+    row.sender.kind === 'agent' && (row.text.includes('/api/files/') || row.status === 'sent' && extractChecklist(row.text))),
+  [mobile, entries, room.id])
+  const unavailable = !entries && (!!error || navigator.onLine === false)
+  const supported = personal && room.ownerId === user.id && !source && !homeOpen && !handoff && !advanced && !approval &&
+    !unsupported && !state.attachments.length && !state.mentions.length && !state.uploading && !state.uploadError &&
+    !unavailable && !accessLost(error) && !accessLost(state.sendError) &&
+    !(state.replyTo && entries && !messages.has(state.replyTo))
+  const rows = useMemo(() => mobile && supported && entries?.map(message => {
+    const { id, seq, version, status, text, replyTo, sender } = message
+    const allowed = !!message.runId && sender.kind === 'agent' && !controlling
+    return {
+      id, seq, version, status, text, replyTo, mine: sender.id === user.id, name: names.get(sender.id) ?? sender.name,
+      canStop: allowed && status === 'streaming', canRegenerate: allowed && status !== 'streaming',
+    }
+  }), [mobile, entries, supported, names, user.id, controlling])
+  const { active: nativeOpen, canReopen } = useNativeChat(api, native, supported, native && rows ? {
+    rows, title: room.kind === 'topic' ? room.title : view.profile.assistant, locale, garden: native.garden,
+    connection: assistant && assistant.connection !== 'online' ? assistant.connectionLabel : '',
+    target: label, earlier: hasEarlier,
+    draft: { text: state.nextText ?? state.text, replyTo: state.replyTo, pending: !!state.pending, retry: !!state.clientMessageId && !state.pending },
+    error: state.sendError || error ? chatError(state.sendError || error) : undefined,
+  } : undefined, action => {
+    const current = draft.snapshot()
+    switch (action.kind) {
+      case 'edit':
+        if (action.text !== (current.nextText ?? current.text)) draft.editText(action.text)
+        break
+      case 'send':
+        if (current.pending || !action.text.trim()) break
+        if (current.text !== action.text) draft.editText(action.text)
+        void submit()
+        break
+      case 'retry':
+        if (current.clientMessageId && !current.pending) void submit()
+        break
+      case 'reply':
+        if (messages.has(action.id) && messages.get(action.id)?.status !== 'streaming') reply(action.id)
+        break
+      case 'clearReply':
+        if (current.replyTo) draft.edit({ replyTo: undefined })
+        break
+      case 'read':
+        read(action.seq)
+        break
+      case 'earlier':
+        earlier()
+        break
+      case 'refresh':
+        void retry()
+        break
+      case 'stop': case 'regenerate': {
+        const message = messages.get(action.id)
+        if (message?.sender.kind === 'agent' && (message.status === 'streaming') === (action.kind === 'stop')) {
+          void control(message, action.kind === 'stop' ? 'stop' : 'retry')
+        }
+      }
+    }
+  })
+  const { feed, onScroll, latest, locate, holdPosition, paused, changed } = useFeed(entries, room, read,
+    !nativeOpen && !native?.landing && !garden)
+  useEffect(() => {
+    if (native && !nativeOpen && !native.landing && hasEarlier && !error) loadAll()
+  }, [nativeOpen, native?.landing, hasEarlier, entries, error])
 
   useLayoutEffect(() => {
     if (resume && landing) landing.continueChat()
   }, [resume, landing])
+  useLayoutEffect(() => {
+    if (native?.landing) clearAutoRead()
+  }, [native?.landing, clearAutoRead])
 
   useEffect(() => {
-    if (!source || source.roomId !== room.id || !entries) return
+    if (!source || source.roomId !== room.id || !entries || (native && hasEarlier && !error)) return
     const original = messages.get(source.messageId)
     if (original) locate(original.seq)
     else toast(t('原消息已不可用', 'The original message is unavailable'))
     onLocated?.()
-  }, [source, entries, room.id, messages, onLocated, toast])
+  }, [source, entries, room.id, messages, onLocated, toast, mobile, hasEarlier, error])
 
   useLayoutEffect(() => {
     const viewport = window.visualViewport
     const panel = chat.current
-    if (!viewport || !panel) return
+    if (!viewport || !panel || nativeOpen) return
     // Some mobile browsers shrink only the visual viewport when the keyboard opens.
     const fitKeyboard = () => {
       const available = viewport.height + viewport.offsetTop - panel.getBoundingClientRect().top
@@ -289,11 +308,13 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     return () => {
       viewport.removeEventListener('resize', fitKeyboard)
       viewport.removeEventListener('scroll', fitKeyboard)
+      panel.style.maxHeight = ''
     }
-  }, [])
+  }, [nativeOpen])
 
   const control = useCallback(async (message: Message, action: 'stop' | 'retry') => {
-    if (!message.runId || controlling) return
+    if (!message.runId || busyRun.current) return
+    busyRun.current = true
     setControlling(message.runId)
     try {
       await api('/api/runs/' + encodeURIComponent(message.runId) + '/' + action,
@@ -302,9 +323,10 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     } catch (reason) {
       toast(chatError(reason))
     } finally {
+      busyRun.current = false
       setControlling(undefined)
     }
-  }, [api, toast, refresh, controlling])
+  }, [api, toast, refresh])
   const reply = useCallback((id: string) => {
     draft.edit({ replyTo: id })
     input.current?.focus()
@@ -318,7 +340,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     clearAutoRead()
     const generation = readGeneration.current
     if (read && speech?.onDevice) speech.prepare(voicePreferences?.speaker)
-    latest()
+    if (!nativeOpen && !native?.landing) latest()
     garden?.continueChat()
     const sent = await draft.send(path, personal ? target : undefined)
     if (sent && personal) {
@@ -334,7 +356,25 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     }
     return sent
   }
-  const history = useMemo(() => garden ? undefined : entries?.map(message => (
+  async function submit() {
+    const { text, attachments, replyTo, mentions, clientMessageId, pending } = draft.snapshot()
+    if (pending || (replyTo && !messages.has(replyTo))) return
+    if (personal && onBuild && !attachments.length && !mentions.length && !replyTo && !clientMessageId) {
+      const goal = appRequest(text)
+      if (goal !== undefined) {
+        onBuild(goal)
+        draft.edit({ text: '' })
+        return
+      }
+    }
+    if (display && text.trim() === '/context' && !attachments.length && !mentions.length && !replyTo) {
+      draft.edit({ text: '' })
+      setContext({})
+      return
+    }
+    await deliver(automatic)
+  }
+  const history = useMemo(() => garden ? undefined : entries?.map(message => nativeOpen && readReply !== message ? null : (
     <Fragment key={message.id}>
       {message.seq === firstLoaded && <Button variant="ghost" onClick={() => loadMore().catch(reason => toast(chatError(reason)))}>
         {t('加载更早的思考内容', 'Load earlier thinking')}
@@ -361,11 +401,14 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
         inspect={insights?.runs.has(message.id) ? () => inspect(message.runId) : undefined}
       />
     </Fragment>
-  )), [garden, entries, messages, names, user.id, room.kind, personal, localRequest, client, attachmentScope, toast, draft.state.pending, reply, control, controlling, locale,
+  )), [garden, nativeOpen, entries, messages, names, user.id, room.kind, personal, localRequest, client, attachmentScope, toast, draft.state.pending, reply, control, controlling, locale,
     insights, display, byRun, firstLoaded, loadMore, readReply])
 
   return (
-    <div className={'vb-chat' + (welcome ? ' vb-empty' : '')} ref={chat} data-garden={!!garden || undefined} data-reduced={display?.motion === false || undefined}>
+    <div className={'vb-chat' + (welcome ? ' vb-empty' : '')} ref={chat} data-garden={!!garden || undefined} data-reduced={display?.motion === false || undefined}
+      inert={nativeOpen} data-agent-hidden={nativeOpen ? '' : undefined}>
+      {canReopen && assistant && native && createPortal(
+        <IconButton aria-label={t('打开原生对话', 'Open native chat')} onClick={native.reopen}><Smartphone /></IconButton>, assistant.header)}
       {personal && assistant && <AssistantHome slot={assistant} view={view} room={room} welcome={welcome} garden={garden}
         working={working} latest={entries?.at(-1)} typing={!!draft.state.text.trim() || !!draft.state.attachments.length}
         open={homeOpen} onOpenChange={setHomeOpen} controlling={!!controlling}
@@ -411,7 +454,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
           {personal && !garden && <PendingCards {...view} roomId={room.id} />}
         </div>
       </div>
-      <div className="vb-dock">
+      {!nativeOpen && <div className="vb-dock">
         {paused && !welcome && !garden && (
           <Button className="vb-latest" data-ui-round="" onClick={latest}>
             <ArrowDown size={16} />{changed ? t('有新消息', 'New messages') : t('回到最新', 'Jump to latest')}
@@ -442,25 +485,9 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
           openHandoff={() => setHandoff(true)}
           stop={() => working && control(working, 'stop')}
           controlling={!!controlling}
-          send={async () => {
-            const { text, attachments, replyTo, mentions } = draft.state
-            if (personal && onBuild && !attachments.length && !mentions.length && !replyTo && !draft.state.clientMessageId) {
-              const goal = appRequest(text)
-              if (goal !== undefined) {
-                onBuild(goal)
-                draft.edit({ text: '' })
-                return
-              }
-            }
-            if (display && text.trim() === '/context' && !attachments.length && !mentions.length && !replyTo) {
-              draft.edit({ text: '' })
-              setContext({})
-              return
-            }
-            await deliver(automatic)
-          }}
+          send={submit}
         />
-      </div>
+      </div>}
       {insights && inspected && (
         <RunHistory api={api} runs={replies} selected={inspected} select={inspect} />
       )}
