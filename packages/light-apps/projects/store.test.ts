@@ -2,7 +2,8 @@
 import { BroadcastChannel, locks } from 'node:worker_threads'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { projectLimits, type Project, type ProjectRecord } from './contract.ts'
-import { createProjectData } from './data.ts'
+import { createProjectData, emptyData } from './data.ts'
+import { openSession } from './session.ts'
 import {
   deleteProject, exportProject, getProject, importProject, listProjects, ProjectConflict, saveProject, subscribeProjects,
 } from './store.ts'
@@ -145,6 +146,36 @@ describe.each(['IndexedDB', 'localStorage'])('%s', backend => {
     expect(notify).toHaveBeenCalledTimes(3)
   })
 
+  test('试用独立于同名工程和其他身份，同号重建拒绝旧窗口，首次保存保留已有的业务数据', async () => {
+    const unsaved = { ...initial, versions: [], turns: [] }
+    const record = await saveProject(scope, unsaved)
+    const other = await saveProject(scope, { ...unsaved, id: 'same-title' })
+    const session = openSession(scope, record)
+    const trial = { ...emptyData(), state: { n: 7 }, files: { 'memo.txt': '本机试用' } }
+    session.saveTrial(trial)
+    await session.flush()
+    expect(await openSession(scope, record).restoreTrial()).toEqual(trial)
+    expect(await openSession(scope, other).restoreTrial()).toBeUndefined()
+    for (const account of [personal, JSON.stringify(['https://example.test', '实例', 'bob']), JSON.stringify(['https://example.test', '另一个实例', 'alice'])]) {
+      const separate = await saveProject(account, unsaved)
+      expect(await openSession(account, separate).restoreTrial()).toBeUndefined()
+    }
+    expect(await sdk()('state.get')).toEqual({})
+    await sdk()('db.put', 'cost', 'old', 25)
+    const published = await saveProject(scope, { ...record, versions: initial.versions })
+    expect(JSON.parse(await exportProject(scope, published)).data).toEqual({ ...emptyData(), tables: { cost: { old: 25 } } })
+    const pending = openSession(scope, other)
+    pending.saveTrial(trial)
+    await pending.flush()
+    await deleteProject(scope, other)
+    const replacement = await saveProject(scope, { ...unsaved, id: other.id })
+    pending.saveTrial(trial)
+    await pending.flush()
+    expect(pending.read().storageError).toBeTruthy()
+    expect(await openSession(scope, replacement).restoreTrial()).toBeUndefined()
+    expect(Object.values(localStorage).join()).not.toContain('本机试用')
+  })
+
   test('数据库、状态和文件按工程隔离，多个实例并发写入保留各自结果，发布沿用数据，删除后拒绝旧调用', async () => {
     const first = await saveProject(scope, initial)
     const one = sdk()
@@ -274,6 +305,33 @@ test('IndexedDB 提交中止时整份回滚，重试后通知，后端丢失时�
     await expect(saveProject(scope, initial)).rejects.toThrow('本机工程')
     expect(Object.values(localStorage).join()).not.toContain(draft.title)
   } finally { stop() }
+})
+
+test('IndexedDB 首次发布与移除试用在同一事务，崩溃后从原草稿重试', async () => {
+  const db = indexedStore()
+  const draft = await saveProject(scope, { ...initial, versions: [], turns: [] })
+  const session = openSession(scope, draft)
+  const trial = { ...emptyData(), state: { amount: 9 } }
+  session.saveTrial(trial)
+  await session.flush()
+  const key = JSON.stringify([scope, 'trial', draft.id])
+  expect(db.rows.get(key)).toMatchObject({ value: trial })
+  const publish = () => saveProject(scope, { ...draft, versions: initial.versions })
+  db.abortNextWrite()
+  await expect(publish()).rejects.toThrow('本机工程')
+  expect(await getProject(scope, draft.id)).toEqual(draft)
+  expect(await sdk()('state.get')).toEqual({})
+  expect(await openSession(scope, draft).restoreTrial()).toEqual(trial)
+  const saved = await publish()
+  expect(db.rows.has(key)).toBe(false)
+  expect(await sdk()('state.get')).toEqual(trial.state)
+  await deleteProject(scope, saved)
+  const reused = await saveProject(scope, { ...initial, versions: [], turns: [] })
+  const next = openSession(scope, reused)
+  next.saveTrial(trial)
+  await next.flush()
+  await deleteProject(scope, reused)
+  expect([...db.rows.values()]).toEqual([reused.revision])
 })
 
 test('回退存储固定后端，空间不足和损坏记录都保留原件', async () => {

@@ -1,6 +1,6 @@
 import { t } from '../../ui/i18n'
 import type { AppFrame, BuildResult, FrameOptions, PackageLock, Project, ProjectCall, ProjectData, ProjectRecord } from './contract'
-import { createProjectData } from './data'
+import { createPreviewData } from './data'
 import { loadPackages, type PackageSource } from './npm'
 import { compileProject } from './compiler'
 import { runLocalFunction } from './functions'
@@ -73,17 +73,17 @@ export async function buildProject(project: Project, lock: PackageLock | undefin
   return built
 }
 
-export function isolatedCalls(project: Project, signal: AbortSignal, onWrite?: (data: ProjectData) => void) {
-  const data = createProjectData('preview', 'preview', true, onWrite)
-  const states = new Map<string, Record<string, unknown>>()
+export function isolatedCalls(project: Project, signal: AbortSignal, onWrite?: (data: ProjectData) => void, initial?: ProjectData) {
+  const data = createPreviewData(onWrite, initial)
   return async (call: ProjectCall) => {
     signal.throwIfAborted()
     const [name, input] = call.args
     if (call.op === 'plugin') return t('预览模拟结果', 'Simulated preview result')
-    if (call.op !== 'server') return data(call)
+    if (call.op !== 'server') return data.call(call)
     if (typeof name !== 'string') throw new Error('Invalid function name')
-    const output = await runLocalFunction(projectFunction(project, name), input ?? null, states.get(name) ?? {}, signal)
-    states.set(name, output.db)
+    const output = await runLocalFunction(projectFunction(project, name), input ?? null, data.functionState(name), signal)
+    signal.throwIfAborted()
+    data.saveFunction(name, output.db)
     return output.result
   }
 }

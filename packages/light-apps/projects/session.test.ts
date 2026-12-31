@@ -2,9 +2,10 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { appointmentPath, appointmentPlugin } from '../../contracts/appointment'
 import type { Project, ProjectCall } from './contract'
-import { createProjectData } from './data'
+import { createProjectData, emptyData } from './data'
 import * as functions from './functions'
 import { applicationCalls } from './operations'
+import { isolatedCalls } from './runner'
 import { emptyProject, openSession, stopProjectJobs } from './session'
 import { getProject, saveProject, exportProject } from './store'
 
@@ -85,6 +86,131 @@ test('reopening a local draft restores preview without a new message, first save
   await restored.run(approve, { model: async () => source.replace('Demo', 'Fitness') })
   expect((await restored.publish(trial))?.versions).toHaveLength(2)
   expect(await data({op:'state.get', args:[]})).toEqual({ minutes: 45 })
+})
+
+test('interactive writes survive reopening and questions, stay out of synthetic checks and publish once', async () => {
+  const editor = openSession(scope, emptyProject('web', 'Build a demo'))
+  await editor.run(approve, { model: async () => source })
+  const record = editor.read().record
+  const signal = new AbortController().signal
+  const first = isolatedCalls(record.draft, signal, editor.saveTrial, await editor.restoreTrial())
+  await first({ op: 'state.set', args: [{ memo: 'personal input' }] })
+  await first({ op: 'db.put', args: ['entries', '1', { amount: 17 }] })
+  await first({ op: 'files.write', args: ['a.txt', 'private note'] })
+  await editor.flush()
+  expect(await getProject(scope, record.id)).toEqual(record)
+  expect(JSON.parse(await exportProject(scope, record)).data).toEqual(emptyData())
+  const synthetic = isolatedCalls(record.draft, signal)
+  expect(await synthetic({ op: 'state.get', args: [] })).toEqual({})
+  await synthetic({ op: 'db.put', args: ['entries', 'check', 'synthetic'] })
+
+  const resumed = openSession(scope, (await getProject(scope, record.id))!)
+  await resumed.reopenPreview(approve, signal)
+  const initial = await resumed.restoreTrial()
+  const second = isolatedCalls(record.draft, signal, resumed.saveTrial, initial)
+  initial!.state.memo = 'changed externally'
+  expect(await second({ op: 'state.get', args: [] })).toEqual({ memo: 'personal input' })
+  expect(await second({ op: 'db.list', args: ['entries'] })).toEqual([{ key: '1', value: { amount: 17 } }])
+  await second({ op: 'db.put', args: ['entries', '2', { amount: 23 }] })
+  resumed.write('这个应用怎么用？')
+  const ask = vi.fn(async (_message: string) => '先填写数字。')
+  await resumed.run(approve, { model: vi.fn(), ask })
+  expect(ask.mock.calls[0][0]).not.toMatch(/personal input|private note|amount/)
+  const saved = await resumed.publish()
+  expect(await resumed.publish()).toEqual(saved)
+  expect(saved?.versions).toHaveLength(1)
+  expect(await resumed.restoreTrial()).toBeUndefined()
+  expect(JSON.parse(await exportProject(scope, saved!)).data).toEqual({
+    state: { memo: 'personal input' }, tables: { entries: { 1: { amount: 17 }, 2: { amount: 23 } } }, files: { 'a.txt': 'private note' },
+  })
+  resumed.saveTrial({ ...emptyData(), state: { memo: 'late preview' } })
+  await resumed.flush()
+  expect(Object.values(localStorage).join()).not.toMatch(/late preview|synthetic/)
+})
+
+test('function state and concurrent page edits share the interactive trial, aborted workers cannot write back', async () => {
+  const record = emptyProject('web', 'Functions')
+  record.draft.files['index.html'] = source
+  record.draft.files['counter.js'] = 'function handle() {}'
+  record.draft.functions = { count: 'counter.js' }
+  const session = openSession(scope, record)
+  await session.run(approve)
+  const controller = new AbortController()
+  const run = vi.spyOn(functions, 'runLocalFunction').mockImplementation(async (_, _input, db) => {
+    const n = Number(db.n ?? 0) + 1
+    return { result: n, db: { n } }
+  })
+  const request = { op: 'server', args: ['count'] }
+  const call = isolatedCalls(record.draft, controller.signal, session.saveTrial)
+  await Promise.all([call(request), call({ op: 'state.set', args: [{ price: 9 }] })])
+  const next = isolatedCalls(record.draft, controller.signal, session.saveTrial, await session.restoreTrial())
+  expect(await next(request)).toBe(2)
+  expect(await isolatedCalls(record.draft, controller.signal)(request)).toBe(1)
+  run.mockImplementationOnce(async () => {
+    controller.abort()
+    return { result: 42, db: { n: 42 } }
+  })
+  await expect(next(request)).rejects.toThrow()
+  const saved = await session.publish()
+  expect(JSON.parse(await exportProject(scope, saved!)).data).toMatchObject({ state: { price: 9 }, functions: { count: { n: 2 } } })
+})
+
+test('failed changes and interrupted generation retain the trial, replacing the draft invalidates it', async () => {
+  const editor = openSession(scope, emptyProject('web', 'Demo'))
+  await editor.run(approve, { model: async () => source })
+  const input = { ...emptyData(), state: { nested: ['personal input'] } }
+  editor.saveTrial(input)
+  input.state.nested.length = 0
+  expect(() => editor.saveTrial({ ...emptyData(), state: { invalid: NaN } })).toThrow()
+  editor.write('Change the label')
+  const model = vi.fn(async (_prompt: string) => { throw new Error('offline') })
+  await editor.run(approve, { model })
+  expect(model.mock.calls[0][0]).not.toContain('personal input')
+  const record = editor.read().record
+  const interrupted = await saveProject(scope, { ...record, turns: [...record.turns,
+    { startedAt: 100, request: 'Retry', status: 'running', steps: [] }] })
+  const recovered = openSession(scope, interrupted)
+  await recovered.run(approve)
+  expect((await recovered.restoreTrial())?.state).toEqual({ nested: ['personal input'] })
+  recovered.write('Make another change')
+  await recovered.run(approve, { model: async () => source.replace('test', 'changed') })
+  expect(await recovered.restoreTrial()).toBeUndefined()
+  expect(Object.values(localStorage).join()).not.toContain('personal input')
+  const saved = await recovered.publish()
+  expect(JSON.parse(await exportProject(scope, saved!)).data).toEqual(emptyData())
+})
+
+test('a stale tab cannot overwrite a newer trial or publish its old preview, write failures can retry', async () => {
+  const editor = openSession(scope, emptyProject('web', 'Demo'))
+  await editor.run(approve, { model: async () => source })
+  const record = editor.read().record
+  const stale = openSession(scope, record)
+  const otherEditor = openSession(scope, record)
+  expect(await otherEditor.restoreTrial()).toBeUndefined()
+  await stale.reopenPreview(approve, new AbortController().signal)
+  expect(await stale.restoreTrial()).toBeUndefined()
+  const latest = { ...emptyData(), state: { n: 2 } }
+  const quota = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('quota') })
+  editor.saveTrial({ ...emptyData(), state: { n: 1 } })
+  editor.saveTrial(latest)
+  await editor.flush()
+  expect(editor.read().storageError).toBeTruthy()
+  expect(await editor.publish()).toBeUndefined()
+  quota.mockRestore()
+  await editor.flush()
+  expect(editor.read().storageError).toBeUndefined()
+  expect(await stale.publish(emptyData())).toBeUndefined()
+  otherEditor.edit({ ...record.draft, title: 'Unsaved edit' })
+  await otherEditor.flush()
+  expect(otherEditor.read().storageError).toBeTruthy()
+  stale.saveTrial(emptyData())
+  await stale.flush()
+  expect(stale.read().storageError).toBeTruthy()
+  const newest = openSession(scope, record)
+  await newest.reopenPreview(approve, new AbortController().signal)
+  const saved = await newest.publish()
+  expect(JSON.parse(await exportProject(scope, saved!)).data).toEqual(latest)
+  expect(await editor.publish()).toBeUndefined()
 })
 
 test('failed checks and cancellation cannot replace a published version or consume a second late response', async () => {
