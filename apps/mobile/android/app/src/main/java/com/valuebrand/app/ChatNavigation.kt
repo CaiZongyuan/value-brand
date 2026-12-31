@@ -38,24 +38,39 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun ChatNavigation(page: ChatPage) {
     val frame = page.frame
-    val colors = MaterialTheme.colorScheme
     val night = frame.home?.let { it.phase == GardenMode.Night } ?: frame.dark
+    ChatTabBar(frame.tabs, frame.locale, night, home = frame.home != null, enabled = !page.closing, navigate = page::navigate)
+}
+
+@Composable
+internal fun ChatTabBar(
+    tabs: List<ChatTab>,
+    locale: String,
+    night: Boolean,
+    modifier: Modifier = Modifier,
+    home: Boolean = false,
+    enabled: Boolean = true,
+    navigate: (MobileTab) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
     Surface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp),
         shape = CircleShape,
-        color = colors.surface.copy(alpha = if (frame.home == null) 0.94f else 0.84f),
+        color = colors.surface.copy(alpha = if (home) 0.84f else 0.94f),
         border = BorderStroke(1.dp, Color.White.copy(alpha = if (night) 0.12f else 0.72f)),
         shadowElevation = 2.dp,
     ) {
         Row(Modifier.padding(4.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (tab in frame.tabs) key(tab.destination) {
+            for (tab in tabs) key(tab.destination) {
                 val color = if (tab.selected) colors.primary else colors.onSurfaceVariant
                 Column(
                     Modifier.weight(1f).clip(CircleShape)
                         .background(if (tab.selected) colors.primaryContainer else Color.Transparent)
-                        .selectable(tab.selected, enabled = !page.closing, role = Role.Tab) { page.navigate(tab.destination) }
+                        .selectable(tab.selected, enabled = enabled, role = Role.Tab) { navigate(tab.destination) }
                         .semantics {
-                            if (tab.unread > 0) stateDescription = frame.t("未读 " + tab.unread + " 条", tab.unread.toString() + " unread")
+                            if (tab.unread > 0) {
+                                stateDescription = if (locale == "en") "${tab.unread} unread" else "未读 ${tab.unread} 条"
+                            }
                         }
                         .heightIn(min = 48.dp).padding(vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,

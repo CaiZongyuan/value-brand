@@ -17,6 +17,19 @@ internal enum class ComposerTool(val id: String) {
 
 internal data class ChatTab(val destination: MobileTab, val label: String, val selected: Boolean, val unread: Long)
 
+internal fun JSONArray.decodeTabs(): List<ChatTab> {
+    require(length() <= MobileTab.entries.size)
+    val tabs = objects { tab ->
+        val id = tab.string("id")
+        ChatTab(
+            MobileTab.entries.first { it.id == id }, tab.requiredString("label"),
+            tab.get("selected") as Boolean, if (tab.has("unread")) tab.number("unread") else 0,
+        )
+    }
+    require(tabs.distinctBy { it.destination }.size == tabs.size)
+    return tabs
+}
+
 internal data class ChatVoice(
     val id: String,
     val mode: String,
@@ -137,14 +150,6 @@ internal data class ChatFrame(
             require(roomKind in listOf("main", "topic", "direct", "group"))
             val personal = roomKind == "main" || roomKind == "topic"
             val garden = get("garden") as Boolean
-            val tabs = optionalArray("tabs").objects { tab ->
-                val id = tab.string("id")
-                ChatTab(
-                    MobileTab.entries.first { it.id == id }, tab.requiredString("label"),
-                    tab.get("selected") as Boolean, if (tab.has("unread")) tab.number("unread") else 0,
-                )
-            }
-            require(tabs.distinctBy { it.destination }.size == tabs.size)
             ChatFrame(
                 pageId = string("pageId").also { require(it.isNotBlank()) },
                 revision = number("revision"),
@@ -153,7 +158,7 @@ internal data class ChatFrame(
                 removed = (0 until removed.length()).mapTo(mutableSetOf()) { removed.get(it) as String },
                 title = string("title"),
                 roomKind = roomKind,
-                tabs = tabs,
+                tabs = optionalArray("tabs")?.decodeTabs().orEmpty(),
                 locale = string("locale").also { require(it == "zh-CN" || it == "en") },
                 dark = get("dark") as Boolean,
                 garden = garden,

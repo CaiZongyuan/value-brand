@@ -1,12 +1,19 @@
 package com.valuebrand.app
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.widget.Toast
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.getcapacitor.JSObject
@@ -20,12 +27,15 @@ class FiolyChatPlugin : Plugin() {
     private val session by lazy { SessionStore(context) }
     private var owner: String? = null
     @Volatile private var document = 0L
-    private val pages = ChatPages { action ->
+    private val pages = ChatPages(::microphone) { action ->
         if (owner != null && owner == session.generation) {
             notifyListeners("action", JSObject.fromJSONObject(action))
         }
     }
     private var overlay: ComposeView? = null
+    private lateinit var recordAudio: ActivityResultLauncher<String>
+    private var permission: MicRequest? = null
+    private var grantedCall by mutableStateOf<MicRequest?>(null)
     private var resumed by mutableStateOf(false)
     internal var keyboardVisible by mutableStateOf(false)
     private var webAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
@@ -33,6 +43,47 @@ class FiolyChatPlugin : Plugin() {
     private var webTouchFocus = false
     private var webHadFocus = false
     internal val visible get() = overlay != null
+
+    private data class MicRequest(val pageId: String, val roomKind: String, val home: Boolean, val live: Boolean) {
+        fun matches(frame: ChatFrame) = frame.pageId == pageId && frame.roomKind == roomKind && (frame.home != null) == home
+    }
+
+    override fun load() {
+        recordAudio = bridge.registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val request = permission ?: return@registerForActivityResult
+            permission = null
+            val page = pages.current ?: return@registerForActivityResult
+            if (!request.matches(page.frame) || owner != session.generation || page.closing || !page.frame.personal) {
+                return@registerForActivityResult
+            }
+            when {
+                !granted -> microphoneDenied(page)
+                request.live -> grantedCall = request
+                else -> Toast.makeText(context, page.frame.t("麦克风已启用，请重新按住说话", "Microphone enabled. Hold to talk again."),
+                    Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // Android's first permission dialog blurs the WebView, which cancels an already running voice session.
+    private fun microphone(page: ChatPage, live: Boolean): Boolean {
+        if (!resumed || page !== pages.current || owner != session.generation || permission != null) return false
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return true
+        permission = MicRequest(page.frame.pageId, page.frame.roomKind, page.frame.home != null, live)
+        try {
+            recordAudio.launch(Manifest.permission.RECORD_AUDIO)
+        } catch (_: Exception) {
+            permission = null
+            microphoneDenied(page)
+        }
+        return false
+    }
+
+    private fun microphoneDenied(page: ChatPage) {
+        if (page.holdMode) page.showKeyboard()
+        Toast.makeText(context, page.frame.t("请在系统设置中允许麦克风访问后重试。", "Allow microphone access in Settings and try again."),
+            Toast.LENGTH_LONG).show()
+    }
 
     @PluginMethod
     fun capabilities(call: PluginCall) {
@@ -128,9 +179,19 @@ class FiolyChatPlugin : Plugin() {
             isFocusableInTouchMode = true
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             isSaveEnabled = false
-            setContent { ChatScreen(page, resumed, keyboardVisible) }
+            setContent {
+                val request = grantedCall
+                if (request != null && resumed && LocalWindowInfo.current.isWindowFocused) {
+                    LaunchedEffect(request) {
+                        grantedCall = null
+                        if (request.matches(page.frame)) page.compose(ComposerTool.Call)
+                    }
+                }
+                ChatScreen(page, resumed, keyboardVisible)
+            }
         }
         overlay = view
+        (activity as MainActivity).navigation.invalidate()
         web.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         web.clearFocus()
         web.isFocusable = false
@@ -141,6 +202,7 @@ class FiolyChatPlugin : Plugin() {
     private fun unmount() {
         val view = overlay ?: return
         overlay = null
+        grantedCall = null
         owner = null
         if (view.hasFocus()) {
             WindowCompat.getInsetsController(activity.window, view).hide(WindowInsetsCompat.Type.ime())
