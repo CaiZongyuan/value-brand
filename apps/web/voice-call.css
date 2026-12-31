@@ -114,10 +114,16 @@
 .vb-voice-call footer [data-muted] { color: var(--on-accent); background: var(--accent) }
 .vb-voice-call footer [data-ui-button='danger'] { color: var(--on-accent); background: var(--danger) }
 @media (prefers-reduced-motion: no-preference) {
-  .vb-voice-call:not([data-reduced]) .vb-call-aura { animation: vb-halo 5s linear infinite }
-  .vb-voice-call:not([data-reduced]) .vb-call-aura::before,
-  .vb-voice-call:not([data-reduced]) .vb-call-aura::after { animation: vb-ripple 1.5s ease-out infinite }
-  .vb-voice-call:not([data-reduced]) .vb-call-aura::after { animation-delay: -.75s }
+  .vb-voice-call:not([data-reduced]) .vb-call-aura[data-reactive] {
+    transform: scale(calc(.95 + .14 * var(--speech-level)));
+    opacity: calc(.6 + .4 * var(--speech-level));
+    transition: transform 90ms ease-out, opacity 110ms ease-out;
+  }
+  .vb-voice-call:not([data-reduced]) .vb-call-aura[data-reactive]::after { inset: 14%; opacity: .45 }
+  .vb-voice-call:not([data-reduced]) .vb-call-aura:not([data-reactive]) { animation: vb-halo 5s linear infinite }
+  .vb-voice-call:not([data-reduced]) .vb-call-aura:not([data-reactive])::before,
+  .vb-voice-call:not([data-reduced]) .vb-call-aura:not([data-reactive])::after { animation: vb-ripple 1.5s ease-out infinite }
+  .vb-voice-call:not([data-reduced]) .vb-call-aura:not([data-reactive])::after { animation-delay: -.75s }
   @keyframes vb-halo {
     0% { transform: rotate(0) scale(.95) }
     30% { transform: rotate(108deg) scale(1.05) }

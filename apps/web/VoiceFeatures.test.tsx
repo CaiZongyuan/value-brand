@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
+import { Profiler } from 'react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { createClient, HttpError } from '../../packages/client-runtime'
 import type { Message } from '../../packages/contracts'
@@ -10,6 +11,7 @@ import { ChatMessage } from './ChatMessage'
 import { MessageAttachment } from './MessageAttachment'
 import { createReader, SpeechService } from './localSpeech'
 import { voiceService } from './speechService'
+import { VoiceCall } from './VoiceCall'
 import { VoicePreferences, VoiceSettings } from './VoiceSettings'
 
 Object.assign(globalThis, { __UI_SDK_STRICT__: true })
@@ -249,6 +251,85 @@ const reply: Message = {
   sender: { id: 'agent:alice', kind: 'agent', name: 'Vivian' }, mentions: [], status: 'sent',
   text: '**明天**看[展览](https://example.test/secret)',
 }
+
+function voiceWav() {
+  const bytes = Buffer.alloc(44 + 48000)
+  bytes.write('RIFF')
+  bytes.writeUInt32LE(bytes.length - 8, 4)
+  bytes.write('WAVEfmt ', 8)
+  bytes.writeUInt32LE(16, 16)
+  bytes.writeUInt16LE(1, 20)
+  bytes.writeUInt16LE(1, 22)
+  bytes.writeUInt32LE(24000, 24)
+  bytes.writeUInt32LE(48000, 28)
+  bytes.writeUInt16LE(2, 32)
+  bytes.writeUInt16LE(16, 34)
+  bytes.write('data', 36)
+  bytes.writeUInt32LE(48000, 40)
+  new Int16Array(bytes.buffer, bytes.byteOffset + 44, 24000).fill(-8192, 1200, 2400)
+  return new Response(bytes, { headers: { 'Content-Type': 'audio/wav' } })
+}
+
+test('实时通话只按 WAV 播放位置更新光圈，插话、减动和停止会取消采样', async () => {
+  const service = voiceService('alice', async () => voiceWav())
+  const motion = Object.assign(new EventTarget(), { matches: false })
+  vi.stubGlobal('matchMedia', () => motion)
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  const commit = vi.fn()
+  const mic = { current: 1 }
+  const call = (preview = '', reduced = false) => <SpeechService value={service}>
+    <Profiler id="call" onRender={commit}>
+      <VoiceCall assistant="Vivian" energy={mic} preview={preview} reply={reply} muted={!preview} reduced={reduced}
+        preparing={false} sending={false} toggleMute={vi.fn()} close={vi.fn()} failed={vi.fn()} />
+    </Profiler>
+  </SpeechService>
+  const page = render(call())
+  await waitFor(() => expect(play).toHaveBeenCalledOnce())
+  const audio = play.mock.instances[0] as HTMLAudioElement
+  const aura = () => document.querySelector<HTMLElement>('.vb-call-aura')
+  const level = () => aura()?.style.getPropertyValue('--speech-level')
+  expect(aura()).toBeNull()
+  vi.useFakeTimers()
+  audio.currentTime = .05
+  await act(async () => { fireEvent.playing(audio) })
+  expect(level()).toBe('0.00')
+  expect(vi.getTimerCount()).toBe(1)
+  commit.mockClear()
+  mic.current = 0
+  audio.currentTime = .1
+  act(() => vi.advanceTimersByTime(50))
+  expect(Number(level())).toBeGreaterThan(0)
+  expect(commit).not.toHaveBeenCalled()
+  motion.matches = true
+  motion.dispatchEvent(new Event('change'))
+  expect(level()).toBe('')
+  expect(vi.getTimerCount()).toBe(0)
+  motion.matches = false
+  await act(async () => { motion.dispatchEvent(new Event('change')) })
+  expect(vi.getTimerCount()).toBe(1)
+  page.rerender(call('等一下'))
+  expect(aura()).toBeNull()
+  expect(vi.getTimerCount()).toBe(0)
+  page.rerender(call('', true))
+  fireEvent.playing(audio)
+  expect(level()).toBe('')
+  expect(vi.getTimerCount()).toBe(0)
+  expect(play).toHaveBeenCalledTimes(2)
+  vi.useRealTimers()
+  const clear = vi.spyOn(window, 'clearInterval')
+  await act(async () => { page.rerender(call()) })
+  expect(Number(level())).toBeGreaterThan(0)
+  expect(play).toHaveBeenCalledTimes(2)
+  expect(agent.snapshot().some(entry => entry.label === '停止播报')).toBe(true)
+  await act(async () => {
+    const result = await agent.act({ steps: [{ ref: '停止播报', action: 'press' }] })
+    expect(result.ok, result.error?.message).toBe(true)
+  })
+  expect(aura()).toBeNull()
+  expect(clear).toHaveBeenCalled()
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:1')
+})
 
 function reader() {
   const voice = { name: 'Local', lang: 'zh-CN', localService: true }

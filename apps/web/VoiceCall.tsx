@@ -1,4 +1,4 @@
-import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import Markdown from 'react-markdown'
 import gfm from 'remark-gfm'
@@ -13,6 +13,7 @@ import { Dialog, DialogBackdrop, DialogContent, DialogTitle, IconButton } from '
 import { Square } from '../../packages/ui/icons'
 import { t } from '../../packages/ui/i18n'
 import { createReader, SpeechService } from './localSpeech'
+import type { WatchLevel } from './pcmPlayback'
 import { useVoicePreferences } from './VoiceSettings'
 import { Elapsed, VoiceWave } from './VoiceInput'
 import { Bloom } from './ui'
@@ -33,10 +34,46 @@ type Props = {
   failed: () => void
 }
 
+function SpeechAura({ watchLevel, reduced }: { watchLevel?: WatchLevel; reduced: boolean }) {
+  const aura = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    const element = aura.current
+    if (!watchLevel || !element || reduced) return
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    let unsubscribe: (() => void) | undefined
+    let previous = ''
+    const show = (rms: number) => {
+      const level = Math.min(1, Math.sqrt(rms * 3)).toFixed(2)
+      if (level === previous) return
+      if (!previous) element.dataset.reactive = ''
+      previous = level
+      element.style.setProperty('--speech-level', level)
+    }
+    const reset = () => {
+      unsubscribe?.()
+      unsubscribe = undefined
+      previous = ''
+      delete element.dataset.reactive
+      element.style.removeProperty('--speech-level')
+    }
+    const sync = () => {
+      if (motion.matches) reset()
+      else unsubscribe ??= watchLevel(show)
+    }
+    sync()
+    motion.addEventListener('change', sync)
+    return () => {
+      motion.removeEventListener('change', sync)
+      reset()
+    }
+  }, [watchLevel, reduced])
+  return <span ref={aura} aria-hidden="true" className="vb-call-aura" />
+}
+
 function SpokenReply({ reply, playing, audible, paused, stopped, failed }: {
   reply: Message
   playing: (active: boolean) => void
-  audible: (active: boolean) => void
+  audible: (active: boolean, watchLevel?: WatchLevel) => void
   paused: boolean
   stopped: boolean
   failed: () => void
@@ -67,13 +104,16 @@ function SpokenReply({ reply, playing, audible, paused, stopped, failed }: {
 export function VoiceCall({ assistant, reduced, energy, preview, sent, reply, muted, preparing, sending, toggleMute, close, failed }: Props) {
   const [captions, setCaptions] = useState(true)
   const [playing, setPlaying] = useState(false)
-  const [audible, setAudible] = useState(false)
+  const [audible, setAudible] = useState<{ watchLevel?: WatchLevel }>()
+  const onAudible = useCallback((active: boolean, watchLevel?: WatchLevel) => {
+    setAudible(active ? { watchLevel } : undefined)
+  }, [])
   const [finished, setFinished] = useState(false)
   const [stopped, setStopped] = useState<string>()
   const transcript = useRef<HTMLDivElement>(null)
   const previous = useRef(false)
   const interrupted = !!reply && reply.id === stopped
-  const speaking = audible && !preview && !interrupted
+  const speaking = !!audible && !preview && !interrupted
   const waiting = !!sent && (!reply || reply.status === 'streaming')
   const working = reply?.status === 'streaming' && reply.toolSteps?.some(step => step.status === 'running')
   useLayoutEffect(() => {
@@ -112,7 +152,7 @@ export function VoiceCall({ assistant, reduced, energy, preview, sent, reply, mu
       </header>
       <div className="vb-call-stage" data-activity={activity}>
         <div className="vb-call-pet">
-          {speaking && <span aria-hidden="true" className="vb-call-aura" />}
+          {speaking && <SpeechAura watchLevel={audible.watchLevel} reduced={reduced} />}
           <Companion size="call" state={activity} reduced={reduced} fallback={<Bloom />} />
         </div>
         <div className="vb-call-state" role="status">{status}</div>
@@ -121,7 +161,7 @@ export function VoiceCall({ assistant, reduced, energy, preview, sent, reply, mu
       <div className="vb-call-captions" ref={transcript} data-agent-hidden hidden={!captions}>
         {sent && <p dir="auto">{sent}</p>}
         {reply && !isQueued(reply) && (reply.status === 'streaming' || reply.status === 'sent') && (
-          <SpokenReply key={reply.id} reply={reply} playing={setPlaying} audible={setAudible}
+          <SpokenReply key={reply.id} reply={reply} playing={setPlaying} audible={onAudible}
             paused={!!preview} stopped={interrupted} failed={failed} />
         )}
         {preview && <p dir="auto">{preview}</p>}

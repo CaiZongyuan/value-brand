@@ -41,7 +41,7 @@ function audioDevice() {
   const contexts = vi.fn()
   const postMessage = vi.fn()
   const port = { postMessage, close: vi.fn(), onmessage: (_event: { data: unknown }) => {} }
-  const send = (type: string, id = 1) => port.onmessage({ data: { type, id } })
+  const send = (type: string, id = 1, rms?: number) => port.onmessage({ data: { type, id, rms } })
   vi.stubGlobal('speechSynthesis', undefined)
   vi.stubGlobal('AudioContext', class {
     constructor(options: AudioContextOptions) { contexts(options) }
@@ -134,14 +134,21 @@ test.each([false, true])('Android 有无实例合成能力都走本机，停止�
 test('实时对话在首个完整分句开始流式播报，末块播完再结束', async () => {
   const audio = audioDevice()
   const done = vi.fn()
-  const reader = createReader(() => {}, done, { service: voiceService('phone'), audible: vi.fn() })
+  const level = vi.fn()
+  const reader = createReader(() => {}, done, {
+    service: voiceService('phone'),
+    audible(active, watchLevel) { if (active) watchLevel?.(level) },
+  })
   try {
     reader.update('今天天气很好，', false)
     await waitFor(() => expect(plugin.stream).toHaveBeenCalledOnce())
     const emit = plugin.stream.mock.calls[0][1]
     emit(chunk)
     await waitFor(() => expect(audio.blocks()).toHaveLength(1))
+    expect(audio.postMessage).not.toHaveBeenCalledWith({ meter: true })
     audio.send('playing')
+    expect(audio.postMessage).toHaveBeenCalledWith({ meter: true })
+    audio.send('level', 1, 0.1)
     reader.update('今天天气很好，我们去散步吧。', true)
     emit({ done: true })
     await waitFor(() => expect(plugin.stream).toHaveBeenCalledTimes(2))
@@ -153,9 +160,13 @@ test('实时对话在首个完整分句开始流式播报，末块播完再结�
     audio.send('ending')
     await waitFor(() => expect(audio.blocks()).toHaveLength(2))
     expect(audio.contexts).toHaveBeenCalledOnce()
+    audio.send('level', 1, 0.7)
+    audio.send('level', 2, 0.2)
     audio.send('ended', 1)
     expect(done).not.toHaveBeenCalled()
     audio.send('ended', 2)
+    audio.send('level', 2, 0.9)
+    expect(level.mock.calls).toEqual([[0.1], [0.2]])
     await waitFor(() => expect(done).toHaveBeenCalledExactlyOnceWith(false))
   } finally {
     reader.stop()

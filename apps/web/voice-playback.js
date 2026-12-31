@@ -16,10 +16,17 @@ class VoicePlayback extends AudioWorkletProcessor {
     this.fade = Math.round(sampleRate * 0.005)
     this.gain = 0
     this.reserve = processorOptions.reserve
+    this.meter = false
+    this.windowFrames = Math.ceil(sampleRate / 20)
+    this.resetLevel()
     this.port.onmessage = ({ data }) => {
       if (data.stop) this.stopping = true
-      else if (data.paused !== undefined) {
+      else if (data.meter !== undefined) {
+        this.meter = data.meter
+        this.resetLevel()
+      } else if (data.paused !== undefined) {
         this.paused = data.paused
+        if (this.paused) this.resetLevel()
         // A provisional interruption may be retracted before the next render quantum.
         if (!this.paused && this.playing) this.notify('playing')
       } else if (data.pcm) {
@@ -39,6 +46,22 @@ class VoicePlayback extends AudioWorkletProcessor {
 
   notify(type) {
     this.port.postMessage({ type, id: this.id })
+  }
+
+  resetLevel() {
+    this.power = 0
+    this.measured = 0
+  }
+
+  measure(output) {
+    // Measure after the fades, once per render block, off the sample-copy path.
+    let power = 0
+    for (let i = 0; i < output.length; i++) power += output[i] * output[i]
+    this.power += power
+    this.measured += output.length
+    if (this.measured < this.windowFrames) return
+    this.port.postMessage({ type: 'level', id: this.id, rms: Math.sqrt(this.power / this.measured) })
+    this.resetLevel()
   }
 
   process(_inputs, outputs) {
@@ -64,8 +87,10 @@ class VoicePlayback extends AudioWorkletProcessor {
           this.offset = 0
         }
       }
+      if (this.meter && !hold) this.measure(output)
       if (!this.frames || (hold && !this.gain)) {
         this.playing = false
+        this.resetLevel()
         if (!this.sealed || this.frames) this.notify('waiting')
       }
     }

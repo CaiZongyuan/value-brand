@@ -8,9 +8,13 @@ const source = readFileSync(new URL('./voice-playback.js', import.meta.url), 'ut
 // Exercise the shipped worklet one render quantum at a time, without Web Audio mocks scheduling playback.
 function speaker(reserve = 5760) {
   const events: string[] = []
+  const levels: number[] = []
   const port = {
     onmessage: (_event: { data: unknown }) => {},
-    postMessage({ type, id }: { type: string; id: number }) { events.push(type + id) },
+    postMessage({ type, id, rms }: { type: string; id: number; rms: number }) {
+      if (type === 'level') levels.push(rms)
+      else events.push(type + id)
+    },
   }
   type Processor = { process(inputs: never[], outputs: Float32Array[][]): boolean }
   let processor: Processor
@@ -33,8 +37,52 @@ function speaker(reserve = 5760) {
     }
     return output
   }
-  return { send, append, render, events }
+  return { send, append, render, events, levels }
 }
+
+test('光圈只取实际输出，每秒最多 20 次，采样不改变音频或话轮事件', () => {
+  const plain = speaker()
+  const live = speaker()
+  live.send({ meter: true })
+  for (const sink of [plain, live]) {
+    sink.append(1280, 1, -0.25)
+    sink.render(10)
+    expect(sink.levels).toHaveLength(0)
+    sink.append(1280, 1, 0)
+    sink.append(voiceSampleRate, 1, 0.5)
+  }
+  const audio = live.render(188)
+  expect(audio).toEqual(plain.render(188))
+  expect(plain.levels).toEqual([])
+  expect(live.levels.length).toBeLessThanOrEqual(20)
+  const power = audio.subarray(0, 1280).reduce((sum, value) => sum + value * value, 0)
+  expect(live.levels[0]).toBeCloseTo(Math.sqrt(power / 1280), 6)
+  expect(live.levels.slice(1, 3)).toEqual([0, 0.5])
+  const count = live.levels.length
+  live.send({ meter: false })
+  expect(live.render(25)).toEqual(plain.render(25))
+  expect(live.levels).toHaveLength(count)
+  expect(live.events).toEqual(plain.events)
+})
+
+test('插话暂停和缓冲耗尽后，恢复播放的静音段不混入之前的音量', () => {
+  const sink = speaker(1)
+  sink.send({ meter: true })
+  sink.append(640)
+  sink.render(5)
+  sink.append(640)
+  sink.append(3000, 1, 0)
+  sink.render(5)
+  sink.send({ paused: true })
+  sink.render(20)
+  expect(sink.levels).toEqual([])
+  sink.send({ paused: false })
+  sink.render(10)
+  expect(sink.levels).toEqual([0])
+  sink.send({ stop: true })
+  sink.render(20)
+  expect(sink.levels).toEqual([0])
+})
 
 test('20 + 160 ms 的短首包不足以连续播放，普通分块之间保持原始波形', () => {
   const { append, render, events } = speaker()
