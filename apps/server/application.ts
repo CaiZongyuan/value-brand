@@ -93,6 +93,7 @@ export async function createApplication(dir: string, startWorkers = true) {
       protocolVersion: 1,
       capabilities: {
         polls: community, memberInvitations: true, membership: true, media: true, localOnly: true, listShares: true,
+        messageReceipt: true,
         lightSpaces: true, widgetModel: true, widgetPlugins: true, lightWatches: true, ...(voices && { neuTts: true }),
       },
       community,

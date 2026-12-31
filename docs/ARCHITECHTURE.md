@@ -181,6 +181,7 @@ Hono 从已验证会话解析账号、实例和角色。所有业务模块接收
 | `GET / POST /api/speech/voices` | 列出本账号的自建音色 ID 和名称。创建用 multipart 提交 id、name、transcript、reference，同 ID 同内容重试返回原记录 |
 | `DELETE /api/speech/voices/:id` | 按账号与音色 ID 删除自建音色、录音与原文，返回 204 |
 | `POST /api/conversations/:id/messages` | 接收 `clientMessageId`、消息内容、附件引用、回复目标和结构化提及。成功返回服务端消息 ID、顺序号和版本 |
+| `POST /api/conversations/:id/message-receipt` | 实例声明 `capabilities.messageReceipt` 时，仅用原 `clientMessageId` 查询当前发送者在本次成员区间内的正式消息。查到返回 200 和消息，缺失或超出区间返回 204。该查询只读，使用原消息接口显式重试时仍复核完整载荷 |
 | `GET /api/sync?after=…` | 返回按当前身份过滤的变更页、下一游标和更多页标记。游标失效时先取可见快照，再继续增量 |
 | `GET /api/conversations/:id/messages` | 按成员可见区间分页，解析合法的引用与附件。移除成员后只返回必要的清理信息 |
 | `GET /api/personal/attention` | 助手标题按本人身份读取待决定、异常、临期和执行中的数量及下次状态变化时间。打开主页时按需读取 `/api/personal`，来源定位沿用原对话的消息权限 |

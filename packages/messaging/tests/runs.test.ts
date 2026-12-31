@@ -88,6 +88,22 @@ it('isolates main, topics and admin rooms and rechecks role during generation', 
   expect((await rooms(alice)).map(r => r.kind).sort()).toEqual(['main', 'topic', 'topic'])
 })
 
+it('recovers only an accepted message of the current sender without replaying a submission', async () => {
+  const { alice, bob, admin, chat, request, messages, calls } = f
+  const room = chat.direct(alice, bob.id)
+  const path = 'conversations/' + room + '/message-receipt'
+  const key = { clientMessageId: 'after-restart' }
+  const first = chat.send(alice, room, { text: '同一句话', ...key })
+  chat.send(alice, room, { text: first.text, clientMessageId: 'second' })
+  expect(await request(alice, path, key)).toEqual(first)
+  await request(admin, path, key, 403)
+  await request(bob, path, key, 204)
+  const other = chat.send(bob, room, { text: first.text, ...key })
+  expect(await request(bob, path, key)).toEqual(other)
+  expect(await messages(room)).toHaveLength(3)
+  expect(calls).toHaveLength(0)
+})
+
 it('keeps a symmetric direct room and a monotonic, per-user read receipt independent of notifications', async () => {
   const { alice, bob, admin, chat, rooms, request, calls, db } = f
   const id = chat.direct(alice, bob.id)

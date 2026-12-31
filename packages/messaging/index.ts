@@ -65,9 +65,11 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
   const rooms = createRooms(store, runs.audienceChanged)
   const proposals = createProposals(store, rooms, runs.valid)
 
+  const receipt = db.prepare(`SELECT id,fingerprint,seq FROM chat_messages
+    WHERE conversationId=? AND senderId=? AND clientId=?`)
+
   function replay(roomId: string, senderId: string, clientId: string, hash: string, from: number) {
-    const previous = db.prepare(`SELECT id,fingerprint FROM chat_messages
-      WHERE conversationId=? AND senderId=? AND clientId=?`).get(roomId, senderId, clientId)
+    const previous = receipt.get(roomId, senderId, clientId)
     if (!previous) return
     if (previous.fingerprint !== hash) throw new UserError('消息 ID 已用于不同内容', 409)
     return store.message(roomId, String(previous.id), from)
@@ -138,6 +140,13 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
   app.post('/api/conversations/:id/messages', async c => {
     const data = await body(c.req.raw, draft)
     return c.json(send(c.get('user'), c.req.param('id'), data, c.get('authSession')?.id))
+  })
+  app.post('/api/conversations/:id/message-receipt', async c => {
+    const { clientMessageId } = await body(c.req.raw, z.strictObject({ clientMessageId: id }))
+    const { user, room, seat } = store.access(c.req.param('id'), c.get('user').id)
+    const previous = receipt.get(room.id, user.id, 'send:' + clientMessageId)
+    if (!previous || Number(previous.seq) < seat.startSeq) return c.body(null, 204)
+    return c.json(store.message(room.id, String(previous.id), seat.startSeq))
   })
   app.get('/api/conversations/:id/context', c => c.json(store.context(c.req.param('id'), c.get('user').id)))
   app.post('/api/conversations/:id/context', async c => {

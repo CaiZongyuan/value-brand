@@ -12,7 +12,7 @@ export type ServerInfo = {
   realtime: string | null
   model: string | null
   capabilities?: {
-    neuTts?: boolean; localOnly?: boolean; membership?: boolean; listShares?: boolean
+    neuTts?: boolean; localOnly?: boolean; membership?: boolean; listShares?: boolean; messageReceipt?: boolean
     lightSpaces?: boolean; widgetModel?: boolean; widgetPlugins?: boolean; lightWatches?: boolean
   }
 }

@@ -65,7 +65,7 @@ export function fixture(db = new DatabaseSync(':memory:')) {
       headers: { 'x-user': user.id, 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
     })
-    const data = await response.json()
+    const data = response.status === 204 ? undefined : await response.json()
     if (response.status !== status) throw new Error([path, response.status, JSON.stringify(data)].join(' '))
     return data as T
   }
