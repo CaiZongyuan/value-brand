@@ -48,6 +48,7 @@ final class HostPlugin: CAPPlugin, CAPBridgedPlugin, UNUserNotificationCenterDel
             center.removeAllDeliveredNotifications()
             DispatchQueue.main.async {
                 self.pending = nil
+                (self.bridge?.plugin(withName: "FiolyChat") as? FiolyChat)?.closeForSessionChange()
                 (self.bridge?.plugin(withName: "ValueBrandDocuments") as? DocumentsPlugin)?.cancelExport()
                 call.resolve()
             }

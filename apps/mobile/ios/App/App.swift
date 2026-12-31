@@ -34,17 +34,21 @@ private final class AppController: CAPBridgeViewController {
         bridge?.registerPluginInstance(DocumentsPlugin())
         bridge?.registerPluginInstance(CalendarPlugin())
         bridge?.registerPluginInstance(HealthPlugin())
+        bridge?.registerPluginInstance(FiolyChat())
     }
 
     // Only the public directory in this signed build may supply app code.
     override func updateAppLocationIfNeeded() {}
 }
 
-private final class RootController: UIViewController {
+final class RootController: UIViewController {
     private let app = AppController()
+    private var chat: ChatController?
+    private lazy var webKeyboard = app.view.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
+    private lazy var webFullHeight = app.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
     private var keyboardVisible = false
 
-    override var childForStatusBarStyle: UIViewController? { app }
+    override var childForStatusBarStyle: UIViewController? { chat ?? app }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -57,9 +61,35 @@ private final class RootController: UIViewController {
             app.view.topAnchor.constraint(equalTo: view.topAnchor),
             app.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             app.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            app.view.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
+            webKeyboard
         ])
         app.didMove(toParent: self)
+    }
+
+    func showChat(_ next: ChatController?) {
+        if let chat {
+            chat.willMove(toParent: nil)
+            chat.view.removeFromSuperview()
+            chat.removeFromParent()
+        }
+        chat = next
+        app.view.accessibilityElementsHidden = next != nil
+        app.view.isUserInteractionEnabled = next == nil
+        if let next {
+            app.view.endEditing(true)
+            webKeyboard.isActive = false
+            webFullHeight.isActive = true
+            addChild(next)
+            next.view.frame = view.bounds
+            next.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.addSubview(next.view)
+            next.didMove(toParent: self)
+        } else {
+            webFullHeight.isActive = false
+            webKeyboard.isActive = true
+        }
+        setNeedsStatusBarAppearanceUpdate()
+        UIAccessibility.post(notification: .screenChanged, argument: nil)
     }
 
     override func viewDidLayoutSubviews() {

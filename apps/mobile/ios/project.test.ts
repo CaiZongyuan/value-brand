@@ -1,5 +1,7 @@
+import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { readFileSync, readdirSync, existsSync } from 'node:fs'
+import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 
@@ -31,6 +33,31 @@ test('the iOS target compiles every Swift source, links the locked package and b
   const path = JSON.parse(objects.XCLocalSwiftPackageReference[product.package].relativePath)
   expect(existsSync(join(ios, path, 'Package.swift'))).toBe(true)
 })
+
+test('the host registers FiolyChat and exposes the native conversation contract', () => {
+  const controller = readFileSync(join(app, 'App.swift'), 'utf8')
+  const plugin = readFileSync(join(app, 'FiolyChat.swift'), 'utf8')
+  expect(controller).toContain('registerPluginInstance(FiolyChat())')
+  expect(plugin).toContain('let jsName = "FiolyChat"')
+  for (const method of ['present', 'update', 'dismiss']) {
+    expect(plugin).toContain('CAPPluginMethod(name: "' + method + '", returnType: CAPPluginReturnPromise)')
+    expect(plugin).toContain('@objc func ' + method + '(_ call: CAPPluginCall)')
+  }
+  expect(plugin).toContain('notifyListeners("action", data:')
+  expect(plugin).toContain('call.resolve(["resync":')
+})
+
+test.runIf(process.platform === 'darwin')('Swift replays shared chat frames and guards late edits and actions', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'fioly-chat-'))
+  try {
+    const binary = join(temp, 'chat-tests')
+    execFileSync('xcrun', ['--sdk', 'macosx', 'swiftc', '-swift-version', '5',
+      join(app, 'NativeChat.swift'), join(ios, 'Tests/ChatPageTests.swift'), '-o', binary])
+    execFileSync(binary, [join(ios, '../../../tests/native-chat-frames.json')])
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+}, 60000)
 
 test('the app registers a single calendar bridge for busy reads and confirmed writes', () => {
   const controller = readFileSync(join(app, 'App.swift'), 'utf8')
