@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { Button, Modal } from '../../ui/controls'
 import { getLocale, t } from '../../ui/i18n'
 import { useDirectoryBack } from '../../directory/Confirm'
@@ -10,13 +10,13 @@ import type { ProjectData, ProjectVersion, ProjectTurn } from './contract'
 import { failureText } from './developer'
 import { projectExample } from './examples'
 import type { ProjectProps } from './ProjectPage'
-import { isolatedCalls } from './runner'
+import { isolatedCalls, type CheckedProject } from './runner'
 import { isStarter, type ProjectSession } from './session'
 import { PluginConsole, Surface } from './Surface'
 
 type Props = ProjectProps & { session: ProjectSession; published: () => void }
 
-function reply(turn: ProjectTurn): AppTurn {
+export function projectReply(turn: ProjectTurn): AppTurn {
   const { request, startedAt: at } = turn
   if (turn.answer) return { request, at, answer: turn.answer }
   if (turn.status === 'failed') return { request, at, answer: appFailure(turn.error || ''), failed: true }
@@ -31,6 +31,17 @@ function reply(turn: ProjectTurn): AppTurn {
   const saved = turn.version && t('已保存到这台设备的「应用」。', 'Saved to Apps on this device.')
   const answer = [appSummary(turn.summary), saved].filter(Boolean).join('\n')
   return { request, at, answer: answer || t('做好了，试试看。想调整哪里，直接告诉我。', 'It’s ready to try. Tell me what you’d like to change.') }
+}
+
+export function ProjectPreview({ checked, trial, onFailure }: {
+  checked: CheckedProject; trial: RefObject<ProjectData | undefined>; onFailure: (message: string) => void
+}) {
+  const { project, build } = checked
+  if (project.kind === 'plugin') return <PluginConsole project={project} />
+  return <Surface html={build.html} preview requests={signal => {
+    trial.current = undefined
+    return isolatedCalls(project, signal, data => { trial.current = data })
+  }} onFailure={onFailure} />
 }
 
 function VersionList({ versions, restore, close }: {
@@ -116,7 +127,7 @@ export function ProjectStudio({ session, host, modelSetup: Setup, home, publishe
     onConnect={value => { connect(value); configure(false) }} />
   return <>
     <AppConversation title={blank ? t('创建应用', 'Create app') : draft.title} assistant={host.assistantName}
-      turns={turns.map(reply)} draft={prompt} change={text => session.write(text)} send={() => execute(true)}
+      turns={turns.map(projectReply)} draft={prompt} change={text => session.write(text)} send={() => execute(true)}
       busy={working} stop={() => session.stop()} canSend={!busy && !!model}
       back={home} history={current ? () => showHistory(true) : undefined} updating={!!current} saving={saving}
       save={publishable ? async () => { if (await session.publish(trial.current)) published() } : undefined}
@@ -131,11 +142,7 @@ export function ProjectStudio({ session, host, modelSetup: Setup, home, publishe
         {reopening && <p role="status">{t('正在打开预览…', 'Opening preview…')}</p>}
         {!blank && !checked && !working && !reopening && <Button disabled={busy} onClick={() => execute(false, t('看看现在的效果', 'Show the current app'))}>{t('打开预览', 'Open preview')}</Button>}
       </div>}
-      preview={checked && (draft.kind === 'plugin' ? <PluginConsole project={draft} />
-        : <Surface html={checked.build.html} preview requests={signal => {
-          trial.current = undefined
-          return isolatedCalls(draft, signal, data => { trial.current = data })
-        }} onFailure={setIssue} />)} />
+      preview={checked && <ProjectPreview checked={checked} trial={trial} onFailure={setIssue} />} />
     {history && <VersionList versions={versions} close={() => showHistory(false)} restore={restore} />}
     {approval.modal}
   </>

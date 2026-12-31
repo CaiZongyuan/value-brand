@@ -1,0 +1,43 @@
+.inline-project {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+  width: min(100%, 38rem);
+  min-width: 0;
+  margin-block-end: var(--s5);
+  padding: var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-xl);
+  color: var(--fg);
+  background: linear-gradient(145deg, color-mix(in srgb, var(--sky, var(--wash)) 16%, var(--panel)), var(--panel) 65%);
+  overflow-wrap: anywhere;
+}
+.inline-project > :is(header, footer, .inline-project-actions) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.inline-project > header > strong { flex: 1 1 8rem; min-width: 0 }
+.inline-project > header > button, .inline-project > footer > [data-ui-button='ghost'] { margin-inline-start: auto }
+.inline-project > p { margin: 0 }
+.inline-project > small, .inline-project > header > small { color: var(--muted); font-size: var(--text-sm) }
+.inline-project-view {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  height: clamp(16rem, 50dvh, 28rem);
+  overflow: hidden;
+  border-radius: var(--r-md);
+  background: var(--panel);
+}
+.inline-project-view .project-plugin { padding: var(--s3) }
+.inline-project-view .project-plugin h2 { display: none }
+.inline-project-view .vb-error { padding: var(--s3) }
+.inline-project[data-expanded] { width: 100% }
+.inline-project[data-expanded] > header > button svg { transform: rotate(180deg) }
+.inline-project[data-expanded] > .inline-project-view { height: max(24rem, 78dvh) }
+@container conversation (max-width: 400px) {
+  .inline-project { padding: var(--s2) }
+  .inline-project > footer > [data-ui-button='primary'] { flex: 1 0 100% }
+}
