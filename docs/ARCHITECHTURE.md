@@ -108,6 +108,16 @@ flowchart TB
 
 **迁移。** 导出时按本人权限提取源码、应用定义、依赖清单、业务数据、附件、技能和自动化规则。目标实例按本地账号重新建立资源引用、解析依赖和校验授权。凭据、原设备权限和运行中的任务回执留在原实例。[扩展包与个人数据](adr/0014-extension-packages.md)
 
+#### 网页与多文件工程
+
+工程清单和源文件、开发话题、发布版本保存在创建端。单项目最多 48 个文件、每个 128 KiB，项目总计 256 KiB。工程记录与运行数据分开写入 IndexedDB。备份包含源码和本机业务数据，不含插件授权和服务器函数数据。宿主提供异步的状态、记录表与工程私有文本文件接口。[契约](../packages/light-apps/projects/contract.ts) · [持久化](../packages/light-apps/projects/store.ts) · [数据接口](../packages/light-apps/projects/data.ts)
+
+Web 和 React 工程通过独立 Worker 按需加载 esbuild WASM。构建器只解析工程虚拟目录、内置 React 和已批准的浏览器依赖。第三方包来自 npm 官方仓库，用户显式指定主包和子依赖的准确版本，每次加载时核对归档完整性。构建结束释放 Worker。客户端按脚本清单在无生产数据的预览中操作页面，开发模型可收到合成页面的诊断。[编译器](../packages/light-apps/projects/compiler.worker.ts) · [依赖](../packages/light-apps/projects/npm.ts) · [运行检查](../packages/light-apps/projects/runner.ts)
+
+网页的脚本只在不透明来源的沙箱中运行。Web 和 Electron 用受限 iframe 承载中继页，手机将中继页放在无 Capacitor 桥的独立 WebView。中继页与子帧用专用端口传递有限操作。宿主校验调用方和参数，再请求使用者逐次确认外部能力。浏览器内执行的同步 JS 受所在渲染进程的调度限制。[沙箱页](../apps/web/public/fioly-sandbox.html) · [宿主通道](../packages/light-apps/projects/frameTransport.ts) · [授权调度](../packages/light-apps/projects/operations.ts)
+
+支持工程生成的实例声明 appProjects，沿用独立模型接口。支持按需函数的实例声明 projectFunctions。插件及服务器函数均为独立的同步 JavaScript 入口 handle(input, db)，执行于有内存和时限的 QuickJS。每次远程调用只发送选定的函数代码、输入和请求标识，按账号、工程和函数隔离状态。服务端持久化状态和有限回执，任务结束释放 Worker。[函数接口](../packages/light-apps/projects/function-routes.ts) · [执行限制](../packages/light-apps/projects/function-engine.ts)
+
 #### 服务器资源预算
 
 实例沿用 Hono、SQLite 和现有通知通道。模板和结果快照提供静态资源。协作和公开提交走内置事务，托管程序的界面仍在访问端运行。所有应用共用表、连接和调度器。单个应用没有常驻进程、容器、数据库连接、轮询器或专用 WebSocket。索引只取最近的到期时间，使用一个可重排的唤醒点，按批领取到期任务。访问时分页读取，用完释放。
