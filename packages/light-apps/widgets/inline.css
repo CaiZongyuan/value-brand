@@ -1,0 +1,42 @@
+.inline-app {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s2);
+  width: min(100%, 36rem);
+  min-width: 0;
+  margin-block-end: var(--s5);
+  padding: var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-xl);
+  background: linear-gradient(145deg, color-mix(in srgb, var(--sky, var(--wash)) 18%, var(--panel)), var(--panel) 65%);
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.inline-app[data-expanded] { width: 100% }
+.inline-app[data-expanded] header > button svg { transform: rotate(180deg) }
+.inline-app > :where(header, footer, div:not(.widget-runtime)) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.inline-app > header strong { flex: 1 1 8rem; min-width: 0 }
+.inline-app > header > button { margin-inline-start: auto }
+.inline-app > .widget-runtime > .fioly-surface {
+  max-height: min(25rem, 52dvh);
+  padding: var(--s3);
+  background: var(--panel);
+  box-shadow: none;
+}
+.inline-app[data-expanded] > .widget-runtime > .fioly-surface { max-height: none }
+.inline-app > small, .inline-app > :is(header, div) > small, .inline-hint {
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--muted);
+}
+.inline-hint { margin-block-end: var(--s4) }
+.inline-app > :is(header, footer, div) > button { max-width: 100%; white-space: normal }
+@container conversation (max-width: 400px) {
+  .inline-app { padding: var(--s2) }
+  .inline-app > footer > button[data-ui-button='primary'] { flex: 1 0 100% }
+}

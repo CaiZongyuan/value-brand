@@ -1,7 +1,7 @@
-import { createContext, createElement, useContext, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react'
+import { createContext, createElement, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react'
 import type { Api, Conversation } from '../../packages/contracts'
 import type { ServerInfo, Session } from '../../packages/client-runtime'
-import { chatDraft, draftKey, type DraftStorage } from '../../packages/client-runtime/draft'
+import { chatDraft, draftKey, type AppReceipt, type DraftStorage } from '../../packages/client-runtime/draft'
 import { mobileDrafts } from '../mobile/draft'
 import * as files from './attachmentFiles'
 
@@ -32,17 +32,18 @@ export function SessionDrafts({ api, session, info, rooms, children }: {
   return createElement(Storage, { value: drafts }, children)
 }
 
-export function useChatDraft(api: Api, key: string) {
+export function useChatDraft(api: Api, key: string, onAppReceipt?: AppReceipt) {
   const storage = useContext(Storage)?.get(key)
   const store = chatDraft(api, key, files, storage)
   const state = useSyncExternalStore(store.subscribe, store.snapshot)
+  const received = useEffectEvent<AppReceipt>((source, intent) => onAppReceipt?.(source, intent))
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
     const recover = () => {
-      if (!document.hidden) void store.reconcile(signal)
+      if (!document.hidden) void store.reconcile(signal, received)
     }
-    void store.renewDraft(signal)
+    void store.renewDraft(signal, received)
     if (storage) {
       window.addEventListener('online', recover)
       document.addEventListener('visibilitychange', recover)

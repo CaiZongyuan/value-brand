@@ -3,14 +3,13 @@ import { Button, Textarea } from '../../ui/controls'
 import { ArrowLeft, ArrowUp, Check, Clock3, Eye, FileText, HandHeart, ListChecks, MessageCircle, Notebook, RefreshCcw, Sparkles, Square } from '../../ui/icons'
 import { getLocale, t, useLocale } from '../../ui/i18n'
 import { useDirectoryBack } from '../../directory/Confirm'
-import { checkWidget, developWidget, initialize, readSource } from './development'
+import { checkWidget, readSource } from './development'
+import { build, message, publishPreview } from './inline-development'
 import { widgetExamples } from './examples'
-import { parseMarkup } from './markup'
 import { Runtime } from './Runtime'
 import { runWidget } from './sandbox'
-import { publishWidget, WidgetConflict } from './store'
 import { Conversation } from './Conversation'
-import { openDevelopment, type DevelopmentSession } from './topics'
+import { openDevelopment, recentRequests } from './topics'
 import { widgetLimits, type ModelSetupProps, type Widget, type WidgetDeveloper, type WidgetHost, type WidgetSource } from './types'
 import './studio.css'
 
@@ -28,11 +27,6 @@ type Props = {
 const empty = {}
 const exampleIcons = [ListChecks, HandHeart, Notebook, Sparkles]
 
-function message(reason: unknown) {
-  if (reason instanceof WidgetConflict) return t('应用已更新，请返回应用重新打开，核对修改。', 'The app changed. Reopen it to review your edits.')
-  return reason instanceof Error ? reason.message.slice(0, 500) : t('操作未完成，请重试。', 'Please try again.')
-}
-
 function exampleDetails() {
   return [t('计算每人应付金额', 'Split a group expense'), t('跟踪阅读和运动进度', 'Track reading and exercise'),
     t('随时记下灵感', 'Capture ideas as they come'), t('试用时间、网页与助手', 'Try the clock, web and assistant')]
@@ -49,32 +43,6 @@ function Examples({ mobile, choose }: { mobile: boolean; choose: (source: Widget
       </Button>
     })}</div>
   </section>
-}
-
-async function build(session: DevelopmentSession, model: WidgetDeveloper['develop'], goal: string, history: string[]) {
-  const html = session.topic.sourceDraft ?? session.topic.html
-  const signal = session.start(goal, 'generate')
-  try {
-    let stage: 'generate' | 'repair' = 'generate'
-    const generate: WidgetDeveloper['develop'] = (prompt, signal, progress) => model(prompt, signal, progress, session.topic.id)
-    const result = await developWidget(generate, goal, html, runWidget, signal, phase => {
-      if (signal.aborted) return
-      if (phase !== 'check') stage = phase
-      session.progress(phase)
-    }, {
-      history,
-      onRetry: reason => { if (!signal.aborted) session.progress('repair', undefined, reason) },
-      onProgress: characters => { if (!signal.aborted) session.progress(stage, characters) },
-    })
-    signal.throwIfAborted()
-    const { source, tested, edits, features } = result
-    if (source.html === html) throw new Error(t('这次没有产生修改，请指出想改的功能。', 'No changes were made. Name a feature to change.'))
-    session.finish({ status: 'ready', tested, edits, features }, {
-      html: source.html, title: source.title, sourceDraft: undefined, preview: { title: source.title, request: goal, tested },
-    })
-  } catch (reason) {
-    if (!signal.aborted) session.finish({ status: 'failed', error: message(reason) }, { prompt: goal })
-  }
 }
 
 export function Studio({ host, base, prompt, topicId, onDevelopment, modelSetup: ModelSetup, onClose, onPublished }: Props) {
@@ -99,10 +67,10 @@ export function Studio({ host, base, prompt, topicId, onDevelopment, modelSetup:
   const controller = useRef<AbortController>(undefined)
   const input = useRef<HTMLTextAreaElement>(null)
   const canvas = useRef<HTMLDivElement>(null)
-  const busy = running || !!stage
+  const [savingTrial, setSavingTrial] = useState(false)
+  const busy = running || !!stage || savingTrial
   const ready = !!preview && html !== current?.html && code === html && last?.status === 'ready'
-  const previous = turns.filter(turn => turn.steps.includes('generate') && (turn.status === 'ready' || turn.status === 'published'))
-    .slice(-3).map(turn => turn.request)
+  const previous = recentRequests(topic)
   useEffect(() => {
     onDevelopment?.(session.topic.id)
     if (session.topic.turns.at(-1)?.status !== 'working') session.save({})
@@ -145,12 +113,7 @@ export function Studio({ host, base, prompt, topicId, onDevelopment, modelSetup:
         const result = await host.recheckModel(signal)
         if (!signal.aborted) setConnection(result)
       } else if (action === 'publish' && preview && ready) {
-        const state = base?.state ?? {}
-        const probe = await runWidget(html, state, initialize, signal)
-        parseMarkup(probe.html)
-        signal.throwIfAborted()
-        const app = await publishWidget(host.scope, base, { title: preview.title, html }, preview.request, state, topic.id)
-        session.publishedAs(app)
+        const app = await publishPreview(session, signal)
         if (!signal.aborted) onPublished(app)
       }
     } catch (reason) {
@@ -169,7 +132,7 @@ export function Studio({ host, base, prompt, topicId, onDevelopment, modelSetup:
     setError('')
     setEditing(false)
     showPreview(false)
-    void build(session, developer.develop, goal, previous)
+    void build(session, developer.develop, goal)
   }
 
   async function check(raw: string, note: string) {
@@ -291,6 +254,7 @@ export function Studio({ host, base, prompt, topicId, onDevelopment, modelSetup:
       </div>
       <div className="dev-canvas" ref={canvas} tabIndex={-1}>
         {editing ? <div className="widget-code">
+          <small>{t('单页 HTML · 内置 QuickJS 运行时 · 无外部依赖', 'Single-page HTML · Built-in QuickJS runtime · No external dependencies')}</small>
           <Textarea aria-label={t('轻应用 HTML 源码', 'App HTML source')} value={code} dir="ltr" spellCheck={false}
             autoCapitalize="off" rows={10} disabled={busy} maxLength={widgetLimits.html}
             onValueChange={value => session.save({ sourceDraft: value }, false)} />
@@ -299,12 +263,17 @@ export function Studio({ host, base, prompt, topicId, onDevelopment, modelSetup:
           </Button>
         </div> : previewAvailable ? <div className="dev-preview">
           <header><strong>{t('交互预览', 'Live preview')}</strong>
-            <Button variant="ghost" onClick={() => restartTrial(n => n + 1)}><RefreshCcw size={16} />{t('重置试用', 'Reset preview')}</Button>
+            <Button variant="ghost" disabled={busy} data-agent-confirm={t('重置试用输入', 'Reset trial entries')} onClick={() => {
+              if (!base) session.save({ trial: undefined }, false)
+              restartTrial(n => n + 1)
+            }}><RefreshCcw size={16} />{t('重置试用', 'Reset preview')}</Button>
           </header>
           <Runtime key={trial} id="preview" title={preview?.title || current?.title || ''} html={html}
-            state={empty} preview readOnly={false} commit={async () => {}}
+            state={base?.state ?? topic.trial ?? empty} preview readOnly={busy && !savingTrial} commit={async () => {}}
+            onTrial={base ? undefined : session.saveTrial} onBusy={setSavingTrial}
             onFailure={issue => { setError(issue); session.save({ preview: undefined }) }} />
-          <small>{t('试用数据只在本次预览中生效。', 'Preview data lasts for this trial only.')}</small>
+          <small>{base ? t('在副本中试用，发布时沿用正式版的最新记录。', 'Testing a copy. Publishing keeps your latest records.')
+            : t('试用输入保存在本机，首次保存时一并带入。', 'Trial entries stay on this device and carry over when saved.')}</small>
         </div> : examples || <div className="dev-wait"><Sparkles /><p>{running
           ? t('检查通过后在这里试用', 'Preview will appear once checks pass')
           : t('可以修改源码或继续对话', 'Edit the source or continue the conversation')}</p></div>}

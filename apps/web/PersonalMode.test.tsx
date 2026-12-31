@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { webcrypto } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
@@ -10,6 +12,10 @@ import { PersonalMode } from './PersonalMode'
 import { usePreferences } from './Preferences'
 import { Workspace } from './Workspace'
 import { listApps } from '../../packages/light-apps/store'
+import { listWidgets } from '../../packages/light-apps/widgets/store'
+import { inlineExample } from '../../packages/light-apps/widgets/inline-example'
+import { prepareWidget } from '../../packages/light-apps/widgets/engine'
+import * as sandbox from '../../packages/light-apps/widgets/sandbox'
 
 Object.assign(globalThis, { __UI_SDK_STRICT__: true })
 HTMLElement.prototype.showPopover = () => {}
@@ -261,10 +267,99 @@ test('个人模式清单随身份保存，切换模型和离线重开仍能用�
   expect(fetchMock).toHaveBeenCalledTimes(2)
 })
 
-test('在个人模式用对话发起制作时先进入本机开发页，等待本人发起模型调用', async () => {
+test('在个人对话生成真实可交互的账本，试用并首存、离线重开、记账、拒绝发源码、放弃并确认新版', async () => {
+  const { runEngine } = await import('../../packages/light-apps/widgets/engine.worker')
+  vi.spyOn(sandbox, 'runWidget').mockImplementation(async (html, state, event) => runEngine(prepareWidget(html, state, event)))
+  const bytes = readFileSync(createRequire(import.meta.url).resolve('quickjs-wasi/quickjs.wasm'))
+  const prompts: { request: string; html?: string; history?: string[] }[] = []
+  let broken = false
+  fetchMock.mockImplementation(async (url, init) => {
+    if (String(url).includes('quickjs.wasm')) return new Response(bytes)
+    expect(url).toBe(base + '/chat/completions')
+    const messages = JSON.parse(String(init?.body)).messages
+    expect(messages).toHaveLength(1)
+    const payload = JSON.parse(messages[0].content.split('\n').at(-1))
+    prompts.push(payload)
+    return answer(broken ? '<title>失败版本</title><iframe></iframe>' : inlineExample(payload.request, payload.html)!)
+  })
+  const send = (text: string) => {
+    fill('输入个人消息', text)
+    fireEvent.click(screen.getByLabelText('发送消息'))
+  }
+  const press = async (name: string) => {
+    const button = await screen.findByRole('button', { name }, { timeout: 4000 })
+    await waitFor(() => expect(button).toHaveProperty('disabled', false))
+    fireEvent.click(button)
+  }
+  const page = render(<Page scope="alice" />)
+  await start()
+  send('做个旅行记账本')
+  await screen.findByLabelText('金额', {}, { timeout: 5000 })
+  expect(prompts).toEqual([{ request: '做个旅行记账本' }])
+  expect(await listWidgets('alice')).toHaveLength(0)
+  const enter = async (ref: string, value: string) => {
+    const result = await agent.act({ steps: [{ ref, action: 'setValue', args: [value] }] })
+    expect(result.ok, result.error?.message).toBe(true)
+  }
+  await enter('金额', '37.25')
+  await enter('分类', '私密午餐')
+  await press('记一笔')
+  await screen.findByText('私密午餐 37.25')
+  await press('展开')
+  await press('收起')
+  expect((await agent.act({ steps: [{ ref: '保存到应用', action: 'press' }] })).ok).toBe(false)
+  await press('保存到应用')
+  await screen.findByText(/已保存到应用 ·/)
+  const [app] = await listWidgets('alice')
+  expect(app.state.entries).toEqual([{ amount: 37.25, category: '私密午餐' }])
+  expect(JSON.stringify(localStorage)).not.toContain(token)
+  page.unmount()
+  const before = fetchMock.mock.calls.length
   render(<Page scope="alice" />)
   await start()
-  fill('输入个人消息', '帮我做一个分账计算器')
+  await screen.findByText('私密午餐 37.25')
+  send('再记一笔 车费 12.75 元')
+  await screen.findByText('已记入本机账本。')
+  await screen.findByText('50.00')
+  expect(fetchMock).toHaveBeenCalledTimes(before)
+  expect(await listWidgets('alice')).toMatchObject([{ id: app.id, versions: [{ version: 1 }], state: { entries: [
+    { amount: 37.25, category: '私密午餐' }, { amount: 12.75, category: '车费' },
+  ] } }])
+  send('加上多人分账')
+  await press('取消修改')
+  expect(prompts).toHaveLength(1)
+  broken = true
+  send('加上多人分账')
+  await press('发送并生成修改版')
+  await screen.findByRole('alert')
+  expect((await listWidgets('alice'))[0].versions).toHaveLength(1)
+  expect(prompts).toHaveLength(3)
+  broken = false
+  await press('重新生成')
+  await screen.findByText('25.00')
+  await press('放弃新版')
+  await waitFor(() => expect(screen.queryByLabelText('分账人数')).toBeNull())
+  send('加上多人分账')
+  await press('发送并生成修改版')
+  await screen.findByText('25.00')
+  expect((await listWidgets('alice'))[0].versions).toHaveLength(1)
+  await press('发布新版本')
+  await screen.findByText('v2')
+  expect(await listWidgets('alice')).toMatchObject([{ id: app.id, versions: [{ version: 1 }, { version: 2 }], state: { ledgerTotal: '50.00' } }])
+  expect(prompts.at(-1)).toMatchObject({ request: '加上多人分账', history: ['做个旅行记账本'], html: app.versions[0].html })
+  expect(JSON.stringify(prompts)).not.toMatch(/私密午餐|37\.25|车费|12\.75/)
+  await press('开发与版本')
+  await press('版本记录')
+  await press('预览并恢复 v1')
+  await press('发布新版本')
+  await screen.findByText('50.00')
+  expect(await listWidgets('alice')).toMatchObject([{ id: app.id, versions: [{ version: 1 }, { version: 2 }, { version: 3 }], state: { ledgerTotal: '50.00' } }])
+})
+
+test('个人模式的 /app 仍在本机开发页等待本人发起模型调用', async () => {
+  render(<Page scope="alice" />)
+  await start()
+  fill('输入个人消息', '/app 帮我做一个分账计算器')
   fireEvent.click(screen.getByLabelText('发送消息'))
   await screen.findByLabelText('你想做什么？', {}, { timeout: 4000 })
   expect(screen.getByDisplayValue('帮我做一个分账计算器')).toBeTruthy()

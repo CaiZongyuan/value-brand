@@ -1,4 +1,4 @@
-import { Fragment, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   personalReply, type PersonalIssue, type PersonalSession, type PersonalTurn,
 } from '../../packages/client-runtime/personal'
@@ -7,7 +7,10 @@ import { ArrowDown, ArrowUp, RefreshCw, Square } from '../../packages/ui/icons'
 import { t } from '../../packages/ui/i18n'
 import { Bloom } from './ui'
 import { ChecklistReply } from './LocalLists'
-import { appRequest } from '../../packages/light-apps/widgets/client'
+import { personalHost } from '../../packages/light-apps/widgets/client'
+import { appAction, useInlineApps } from '../../packages/light-apps/widgets/inline'
+
+type ChatTurn = PersonalTurn & { localApp?: boolean }
 
 function issueText(issue: PersonalIssue) {
   const descriptions = {
@@ -23,10 +26,12 @@ function issueText(issue: PersonalIssue) {
   return descriptions[issue]
 }
 
-export function PersonalChat({ config, secret, historyKey, turns: initial, scope, onBuild }: PersonalSession & {
-  scope: string; onBuild: (prompt: string) => void
+export function PersonalChat({ config, secret, historyKey, turns: initial, scope, onBuild, onDevelopment, hidden }: PersonalSession & {
+  scope: string; onBuild: (prompt: string) => void; onDevelopment: (id: string) => void; hidden: boolean
 }) {
-  const [turns, setTurns] = useState(initial)
+  const [turns, setTurns] = useState<ChatTurn[]>(initial)
+  const host = useMemo(() => personalHost(scope, { config, secret, turns: [] }), [scope, config, secret])
+  const apps = useInlineApps(host, historyKey ?? scope, turns)
   const [draft, setDraft] = useState('')
   const [partial, setPartial] = useState('')
   const [busy, setBusy] = useState(false)
@@ -51,10 +56,15 @@ export function PersonalChat({ config, secret, historyKey, turns: initial, scope
   }, [])
   useLayoutEffect(() => {
     const list = feed.current
-    if (list && !paused) list.scrollTop = list.scrollHeight
-  }, [turns, paused, partial, busy])
+    if (!list || paused || hidden) return
+    const scroll = () => { list.scrollTop = list.scrollHeight }
+    scroll()
+    const observer = new ResizeObserver(scroll)
+    observer.observe(list.firstElementChild!)
+    return () => observer.disconnect()
+  }, [turns, paused, partial, busy, hidden])
 
-  function save(next: PersonalTurn[]) {
+  function save(next: ChatTurn[]) {
     setTurns(next)
     if (!historyKey) return
     try {
@@ -81,9 +91,18 @@ export function PersonalChat({ config, secret, historyKey, turns: initial, scope
     if (request.current || composing.current) return
     const turn = retry ? last : { id: crypto.getRandomValues(new Uint32Array(4)).join('-'), prompt: draft.trim() }
     if (!turn?.prompt || turn.prompt.includes(secret)) return
-    const goal = retry ? undefined : appRequest(turn.prompt)
-    if (goal !== undefined) {
-      onBuild(goal)
+    const action = retry ? undefined : appAction(turn.prompt, apps.current)
+    if (action?.intent) {
+      const source = { ...turn, localApp: true }
+      setDraft('')
+      pause(false)
+      setIssue(undefined)
+      save([...turns, source])
+      await apps.accept(source, action.intent, turn.prompt)
+      return
+    }
+    if (action?.editor !== undefined) {
+      onBuild(action.editor)
       setDraft('')
       return
     }
@@ -95,7 +114,7 @@ export function PersonalChat({ config, secret, historyKey, turns: initial, scope
     setBusy(true)
     setIssue(undefined)
     save(pending)
-    const result = await personalReply(config, secret, pending, controller.signal, text => {
+    const result = await personalReply(config, secret, pending.filter(item => !item.localApp), controller.signal, text => {
       if (request.current === controller) setPartial(text)
     })
     if (request.current !== controller) return
@@ -123,7 +142,7 @@ export function PersonalChat({ config, secret, historyKey, turns: initial, scope
               </article>
               <article className="vb-message">
                 <div className="vb-byline"><Bloom /><strong>{config.model}</strong></div>
-                {turn.answer ? (
+                {turn.localApp ? !hidden && apps.reply(turn, turn.prompt, onDevelopment) : turn.answer ? (
                   <ChecklistReply scope={scope} source={turn.id} text={turn.answer}>
                     <p className="vb-bubble vb-plain" dir="auto">{turn.answer}</p>
                   </ChecklistReply>
@@ -150,6 +169,7 @@ export function PersonalChat({ config, secret, historyKey, turns: initial, scope
         </div>
       </div>
       <div className="vb-dock">
+        {apps.error && <p role="alert" className="vb-error">{apps.error}</p>}
         {paused && <Button className="vb-latest" onClick={() => pause(false)}><ArrowDown />{t('回到最新', 'Jump to latest')}</Button>}
         {unsaved && (
           <p role="alert" className="vb-error">

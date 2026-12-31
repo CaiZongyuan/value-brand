@@ -10,7 +10,10 @@ type Contents = {
   attachments: Attachment[]
   replyTo?: string
 }
+export type LocalAppIntent = { id: string; kind: 'create' | 'revise' | 'use' }
+export type AppReceipt = (source: Message, intent: LocalAppIntent) => void
 type Snapshot = Contents & {
+  localApp?: LocalAppIntent
   execution?: Draft['execution']
   clientMessageId?: string
   restoring?: boolean
@@ -40,8 +43,13 @@ function decode(value: string | null | undefined): Snapshot {
   if (!draft || typeof draft !== 'object' || Array.isArray(draft) ||
       (draft.text !== undefined && typeof draft.text !== 'string') ||
       (draft.clientMessageId !== undefined && typeof draft.clientMessageId !== 'string')) throw new Error('Invalid draft')
+  if (draft.localApp !== undefined && (!draft.clientMessageId || !draft.localApp ||
+      typeof draft.localApp.id !== 'string' || !draft.localApp.id || !['create', 'revise', 'use'].includes(draft.localApp.kind))) {
+    throw new Error('Invalid app draft')
+  }
   return {
     text: typeof draft.text === 'string' ? draft.text : '',
+    localApp: draft.localApp,
     attachments: Array.isArray(draft.attachments) ? draft.attachments.filter(file => file?.id && file.name) : [],
     mentions: Array.isArray(draft.mentions) ? draft.mentions.filter(id => typeof id === 'string') : [],
     replyTo: draft.replyTo,
@@ -60,7 +68,7 @@ function restore(key: string): Snapshot {
 function encode(snapshot: Snapshot) {
   const { text, mentions, replyTo, attachments, clientMessageId, execution, voiceCall, nextText } = snapshot
   if (!text && !mentions.length && !replyTo && !attachments.length && !clientMessageId && !nextText) return null
-  return JSON.stringify({ text, mentions, replyTo, attachments, clientMessageId, execution, voiceCall, nextText })
+  return JSON.stringify({ text, mentions, replyTo, attachments, clientMessageId, execution, voiceCall, nextText, localApp: snapshot.localApp })
 }
 
 function storageError() {
@@ -198,7 +206,7 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
   }
   function edit(changes: Partial<Contents>) {
     if (state.pending) return
-    save({ ...state, voiceCall: undefined, ...changes, clientMessageId: undefined, execution: undefined, sendError: undefined,
+    save({ ...state, voiceCall: undefined, ...changes, clientMessageId: undefined, execution: undefined, localApp: undefined, sendError: undefined,
       nextText: changes.text === undefined ? state.nextText : undefined })
   }
   function editText(text: string) {
@@ -206,7 +214,7 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
     if (state.pending) save({ ...state, nextText: text })
     else edit({ text })
   }
-  async function reconcile(signal: AbortSignal) {
+  async function reconcile(signal: AbortSignal, onAppReceipt?: AppReceipt) {
     const owner = storage
     const current = state
     const { clientMessageId } = current
@@ -216,7 +224,8 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
     checking = request
     try {
       const message = await acceptedMessage(api, owner.roomId, owner.userId, { ...current, clientMessageId }, request)
-      if (!message || request.aborted || state !== current) return
+      if (!message || request.aborted || state !== current || !!current.localApp !== ('localApp' in message && message.localApp === true)) return
+      if (current.localApp) onAppReceipt?.(message, current.localApp)
       save({ ...empty(), text: current.nextText ?? '' })
       return message
     } catch {
@@ -225,7 +234,7 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
       if (checking === request) checking = undefined
     }
   }
-  async function renewDraft(signal: AbortSignal) {
+  async function renewDraft(signal: AbortSignal, onAppReceipt?: AppReceipt) {
     if (connect) {
       if (!storage || storage.signal.aborted) {
         storage = connect()
@@ -234,7 +243,7 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
         opening = initialize(storage)
       }
       if (!await durable() || signal.aborted) return
-      await reconcile(signal)
+      await reconcile(signal, onAppReceipt)
     }
     for (const file of state.attachments.slice(0, fileLimit)) {
       if (signal.aborted || storage?.signal.aborted || state.pending || state.clientMessageId) return
@@ -250,25 +259,26 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
       }
     }
   }
-  async function send(path: string, target?: Draft['execution']) {
+  async function send(path: string, target?: Draft['execution'], intent?: LocalAppIntent) {
     if (state.pending || state.uploading || state.uploadError || storage?.signal.aborted) return
     const { text, mentions, attachments, replyTo } = state
     if ((!text.trim() && !attachments.length) || exceedsLimits(attachments)) return
+    const localApp = state.clientMessageId ? state.localApp : intent
     const draft = {
       text: text.trim(), mentions, attachments, replyTo,
       voiceCall: state.voiceCall,
       clientMessageId: state.clientMessageId || crypto.randomUUID(),
-      execution: state.clientMessageId ? state.execution : target,
+      execution: state.clientMessageId ? state.execution : localApp ? undefined : target,
     }
     const owner = storage
-    save({ ...draft, pending: true, nextText: state.nextText, restoring: state.restoring })
+    save({ ...draft, localApp, pending: true, nextText: state.nextText, restoring: state.restoring })
     if (connect) {
       const persisted = await durable()
       if (!persisted || owner !== storage || !state.pending || state.clientMessageId !== draft.clientMessageId) return
     }
     delivering = true
     try {
-      const message = await api<Message>(path, jsonPost(draft))
+      const message = await api<Message>(localApp ? path + '?localApp=1' : path, jsonPost(draft))
       delivering = false
       if (owner?.signal.aborted || state.clientMessageId !== draft.clientMessageId) return
       save({ ...empty(), text: state.nextText ?? '' })

@@ -35,7 +35,7 @@ const versions = z.pipe(
     return !previous || (entry.version === previous.version + 1 && entry.createdAt >= previous.createdAt)
   }))),
 )
-const stateSchema = z.pipe(z.custom<WidgetState>(state => {
+export const stateSchema = z.pipe(z.custom<WidgetState>(state => {
   if (!state || typeof state !== 'object' || Array.isArray(state)) return false
   try {
     const raw = JSON.stringify(state, (key, value) => {
@@ -48,7 +48,8 @@ const stateSchema = z.pipe(z.custom<WidgetState>(state => {
     return false
   }
 }), z.record(z.string(), z.json()))
-const widgetSchema = z.strictObject({ id: idSchema, revision: positive, updatedAt: timestamp, versions, state: stateSchema })
+const widgetSchema = z.strictObject({ id: idSchema, revision: positive, updatedAt: timestamp, versions, state: stateSchema,
+  origin: z.optional(idSchema) })
 const backupSchema = z.strictObject({ type: z.literal('fioly-widget'), version: z.literal(1), versions, state: stateSchema })
 
 export class WidgetConflict extends Error {
@@ -158,7 +159,8 @@ export async function listWidgets(scope: string): Promise<Widget[]> {
   return widgets.sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
-type Change = (current: Widget | undefined) => Widget | undefined
+type StoredWidget = Widget & { origin?: string }
+type Change = (current: StoredWidget | undefined) => StoredWidget | undefined
 
 async function access(scope: string, id: string, change?: Change): Promise<Widget | undefined> {
   if (!idSchema.safeParse(id).success) throw new Error('应用标识无效。')
@@ -167,7 +169,7 @@ async function access(scope: string, id: string, change?: Change): Promise<Widge
     if (current && current.id !== id) throw new Error(storageError)
     if (!change) return current
     const next = change(current)
-    write(next)
+    if (next !== current) write(next)
     return next
   }
 
@@ -203,17 +205,20 @@ export function getWidget(scope: string, id: string): Promise<Widget | undefined
 async function writeWidget(
   scope: string, base: Widget | undefined, state: WidgetState,
   history: (current: Widget | undefined, updatedAt: number) => Widget['versions'],
-  draftId?: string,
+  draftId?: string, origin?: string,
 ): Promise<Widget> {
   const id = base?.id ?? draftId ?? newId()
   const revision = base?.revision
   const snapshot = stateSchema.safeParse(state)
   if (!snapshot.success) throw new Error('应用数据无效或超出大小限制。')
   const saved = await access(scope, id, current => {
+    // A second acknowledgement of the same first save must never overwrite later edits.
+    if (!base && origin && current?.origin === origin) return current
     if ((base && !current) || current?.revision !== revision) throw new WidgetConflict()
     const updatedAt = timestamp.parse(Math.max(Date.now(), (current?.updatedAt ?? 0) + 1))
     return {
       id, revision: positive.parse((current?.revision ?? 0) + 1), updatedAt,
+      ...((current?.origin || origin) && { origin: current?.origin ?? origin }),
       versions: history(current, updatedAt), state: snapshot.data,
     }
   })
@@ -222,7 +227,7 @@ async function writeWidget(
 
 export async function publishWidget(
   scope: string, base: Widget | undefined, source: WidgetSource, request: string, state: WidgetState,
-  draftId?: string,
+  draftId?: string, origin?: string,
 ): Promise<Widget> {
   const { title, html } = source
   return writeWidget(scope, base, state, (current, updatedAt) => {
@@ -232,7 +237,7 @@ export async function publishWidget(
     const createdAt = Math.max(updatedAt, previous?.createdAt ?? 0)
     const entry = versionSchema.parse({ title, html, request, version, createdAt })
     return [...history, entry].slice(-widgetLimits.versions)
-  }, draftId)
+  }, draftId, origin)
 }
 
 export function saveWidgetState(scope: string, base: Widget, state: WidgetState): Promise<Widget> {

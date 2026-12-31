@@ -164,6 +164,20 @@ describe.each(['IndexedDB', 'localStorage'])('%s', backend => {
     expect(await listWidgets(scope)).toEqual([])
   })
 
+  test('同一来源首存并发或重试均返回已有应用，后续修改、同名副本和导出各自独立', async () => {
+    const origin = 'device-room-message-v1'
+    const save = () => publishWidget(scope, undefined, source, '做个旅行账本', state, 'trip', origin)
+    const [original, duplicate] = await Promise.all([save(), save()])
+    expect(duplicate).toEqual(original)
+    const updated = await saveWidgetState(scope, original, { total: 360 })
+    expect(await save()).toEqual(updated)
+    expect(await listWidgets(scope)).toEqual([updated])
+    expect(exportWidget(updated)).not.toContain(origin)
+    await expect(publishWidget(scope, undefined, source, '不同来源', {}, 'trip', 'v2')).rejects.toBeInstanceOf(WidgetConflict)
+    await publishWidget(scope, undefined, source, '另一个', {}, 'other', 'v2')
+    expect(await listWidgets(scope)).toHaveLength(2)
+  })
+
   test('导出只含格式、历史和业务数据，重复导入各自建立独立副本', async () => {
     const original = await create()
     const widget = await saveWidgetState(scope, original, { ...state, total: 420 })
