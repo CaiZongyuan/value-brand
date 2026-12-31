@@ -1,6 +1,9 @@
 import { z } from 'zod'
+import type { DeviceInfo } from '../../contracts/device.ts'
 
 export const path = '/api/light-apps/watches'
+export const devicePath = path + '/device'
+export const capability = 'public-json-v1'
 export const minute = 60_000
 export const lifetime = 30 * 1440 * minute
 export const historySize = 8
@@ -13,7 +16,8 @@ export function publicSource(input: string) {
     if (!/^https:\/\/[a-z0-9.-]+(?:[/?]|$)/i.test(input) || /[\\#\s\p{C}]/u.test(input)) return false
     if (/\/\.{1,2}(?:\/|\?|$)/.test(decodeURIComponent(input))) return false
     const url = new URL(input)
-    if (!url.hostname.includes('.') || /(?:^|\.)(localhost|local|lan|internal|home|arpa|onion|invalid|test)\.?$/.test(url.hostname)) return false
+    if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/.test(url.hostname)
+      || /\.(localhost|local|lan|internal|home|arpa|onion|invalid|test|localdomain|nip\.io|sslip\.io)$/.test(url.hostname)) return false
     const pathname = decodeURIComponent(url.pathname)
     if (!/^\/[\p{L}\p{N}./_-]*$/u.test(pathname) || privatePart.test(pathname) || /[A-Za-z0-9_-]{48}/.test(pathname)) return false
     for (const [key, value] of url.searchParams) {
@@ -53,21 +57,43 @@ export const configuration = z.strictObject({
 })
 
 const requestId = z.union([z.uuid(), z.string().regex(/^\d{1,10}(-\d{1,10}){3}$/)])
-export const creation = configuration.extend({ requestId, authorize: z.literal('private-main') })
-export const command = z.strictObject({
-  requestId, version: z.int().positive(), action: z.enum(['check', 'pause', 'resume', 'cancel']),
+const device = z.strictObject({ deviceId: z.uuid(), grant: z.uuid() })
+export const creation = configuration.extend({ requestId, authorize: z.literal('private-main'), device })
+const operation = z.strictObject({ requestId, version: z.int().positive() })
+export const command = z.discriminatedUnion('action', [
+  operation.extend({ action: z.enum(['check', 'pause', 'resume', 'cancel', 'revoke']) }),
+  operation.extend({ action: z.literal('bind'), device }),
+])
+export const client = z.strictObject({ deviceId: z.uuid(), capability: z.literal(capability) })
+export const lease = z.strictObject({
+  deviceId: z.uuid(), id: z.uuid(), runId: z.uuid(), token: z.uuid(), version: z.int().positive(),
 })
+export const source = configuration.pick({ url: true, field: true, currency: true })
+export const receipt = lease.extend({ result: z.union([
+  z.strictObject({ price: z.number().refine(value => amount(value) !== undefined) }),
+  z.strictObject({ error: z.enum(['quote', 'network', 'timeout', 'blocked', 'size']) }),
+  z.strictObject({ error: z.literal('http'), status: z.int().min(100).max(599) }),
+]) })
+export type Selection = z.infer<typeof device>
+export type Destination = Pick<DeviceInfo, 'id' | 'name' | 'platform'>
+export type WatchDevice = Destination & { grant: string; local: boolean; online: boolean }
+export type Lease = z.infer<typeof lease>
+export type Receipt = z.infer<typeof receipt>
+export type Source = z.infer<typeof source>
 export type Configuration = z.infer<typeof configuration>
 export type Command = z.infer<typeof command>
-export type Result = { price: number } | { error: 'quote' | 'network' | 'timeout' | 'blocked' | 'size' | 'http'; status?: number }
-export type Check = Result & { at: number }
+export type Result = Receipt['result']
+export type Check = Result & { at: number; device?: string }
 export type Watch = Configuration & {
   id: string
   state: 'active' | 'paused' | 'cancelled' | 'expired' | 'matched'
   version: number
   next: number | null
   hit: number | null
-  reason: 'permission' | 'delivery' | 'limit' | null
+  reason: 'permission' | 'delivery' | 'limit' | 'device' | null
+  device?: Destination
+  progress?: 'waiting' | 'checking'
+  notifiedAt?: number
   history: Check[]
   checks: number
 }

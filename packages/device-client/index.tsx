@@ -16,6 +16,7 @@ import { Button, IconButton, Input, Modal } from '../ui/controls'
 import { t } from '../ui/i18n'
 import { Check, ChevronDown, ChevronRight, LoaderCircle, Monitor, RefreshCw, Server, Smartphone } from '../ui/icons'
 import { createDeviceHost, type HostState, type HostStatus } from './host'
+import { createWatchClient, desktopSource } from './watch'
 import './device.css'
 
 const Approval = lazy(async () => ({ default: (await import('../device-ui')).DeviceApproval }))
@@ -114,24 +115,33 @@ export function DeviceProvider({
   // Missing means the client default. A null entry explicitly selects the server.
   const [choices, setChoices] = useState(new Map<string, Choice | null>())
   const host = useRef<ReturnType<typeof createDeviceHost> | undefined>(undefined)
+  const watches = useRef<ReturnType<typeof createWatchClient> | undefined>(undefined)
   const { api, toast } = view
   useEffect(() => {
     if (!enabled) {
       change({ status: 'offline' })
       return
     }
+    const client = createWatchClient(api, storageKey, platform === 'desktop' ? desktopSource(desktop) : undefined)
+    watches.current = client
     const instance = createDeviceHost({
       api,
       identity: storageKey,
       registration: { ...registration(name), ...(!acceptRemote && { localOnly: true }) },
       runner,
-      change,
+      change(state) {
+        change(state)
+        if (state.device && ['online', 'running', 'waiting'].includes(state.status)) void client.poll(state.device.id)
+        else client.pause()
+      },
       failed: (error) =>
         toast(error instanceof Error ? error.message : t('设备执行失败', 'Device execution failed')),
     })
     host.current = instance
     return () => {
       host.current = undefined
+      watches.current = undefined
+      client.pause()
       instance.close()
     }
   }, [api, toast, enabled, acceptRemote, name, storageKey])
@@ -143,6 +153,7 @@ export function DeviceProvider({
     localStorage.setItem(key, next ? remote ? 'on' : 'local' : 'off')
     localStorage.setItem(key + ':name', clean)
     if (!next) {
+      if (state.device) watches.current?.disable(state.device.id)
       setChoices(
         (current) =>
           new Map([...current].filter(([, choice]) => !choice || choice.target.deviceId !== state.device?.id)),
