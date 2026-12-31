@@ -1,4 +1,4 @@
-mod credentials;
+pub(crate) mod credentials;
 mod store;
 
 use std::{
@@ -305,7 +305,8 @@ pub(super) fn mount(
     state: &Snapshot,
     secure: bool,
     authenticated: Router,
-) -> Result<Router, Box<dyn Error>> {
+    standby: Router,
+) -> Result<(Router, Router), Box<dyn Error>> {
     let auth = Arc::new(Auth::load(state, secure)?);
     let public = Router::new()
         .route("/api/login", post(login))
@@ -315,5 +316,9 @@ pub(super) fn mount(
         .route("/api/auth/sign-out", post(logout))
         .layer(DefaultBodyLimit::max(8192))
         .with_state(auth.clone());
-    Ok(public.merge(authenticated.route_layer(middleware::from_fn_with_state(auth, authenticate))))
+    let guard = middleware::from_fn_with_state(auth, authenticate);
+    Ok((
+        public.merge(authenticated.route_layer(guard.clone())),
+        standby.route_layer(guard),
+    ))
 }

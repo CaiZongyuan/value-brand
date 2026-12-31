@@ -40,4 +40,4 @@ RUN mkdir /data && chown node:node /data
 USER node
 ENV NODE_ENV=production DATA_DIR=/data PORT=4310 HOST=0.0.0.0
 EXPOSE 4310
-CMD ["node", "--import", "tsx", "apps/server/start.ts"]
+CMD ["value-brand-control", "--instance"]

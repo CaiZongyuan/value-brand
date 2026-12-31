@@ -1,4 +1,4 @@
-// Only --serve opens a socket. Replay and the space writer use private pipes.
+// Replay and the space writer use private pipes. Both HTTP modes share the same authenticated routes.
 use std::{
     collections::HashMap,
     env,
@@ -47,6 +47,7 @@ impl Replay {
 async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let (path, community) = match args.as_slice() {
+        [flag] if flag == "--instance" => return server::instance().await,
         [flag, path] if flag == "--serve" => return server::serve(Path::new(path), None).await,
         [flag, path, address] if flag == "--serve" => {
             let address = address.to_str().ok_or("invalid listen address")?;
@@ -57,7 +58,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         [path, flag] if flag == "--community" => (path, true),
         _ => {
             return Err(
-                "usage: value-brand-control SNAPSHOT [--community] | --space-writer APP_DB | --serve APP_DB [IP:PORT]".into(),
+                "usage: value-brand-control SNAPSHOT [--community] | --space-writer APP_DB | --serve APP_DB [IP:PORT] | --instance".into(),
             );
         }
     };

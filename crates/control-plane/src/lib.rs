@@ -1,12 +1,16 @@
 mod auth;
+mod compat;
 mod events;
+mod files;
 mod messaging;
 mod receipt;
+mod registration;
 pub mod server;
 mod spaces;
 mod sync;
 #[cfg(test)]
 mod tests;
+mod worker;
 
 pub use auth::AuthSession;
 pub use spaces::run_space_writer;

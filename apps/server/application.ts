@@ -30,7 +30,7 @@ import { mountConversationInsights } from './insight-routes.ts'
 import { loadVoices, mountSpeech } from './speech.ts'
 import { product, webIdentity } from '../../products/config.ts'
 
-export async function createApplication(dir: string, startWorkers = true) {
+export async function createApplication(dir: string, startWorkers = true, behindAxum = false) {
   const channels = await mobilePushChannels()
   const mobilePush = Object.keys(channels)
   mkdirSync(dir, { recursive: true })
@@ -122,8 +122,9 @@ export async function createApplication(dir: string, startWorkers = true) {
   })
   mountRealtime(app, base)
   mountListShares(app, db)
-  const writer = spaceWriter(dir, String(id))
-  mountSpaces(app, base, writer?.write)
+  const writer = behindAxum ? undefined : spaceWriter(dir, String(id))
+  // The private worker initializes the existing tables. Only the public Rust process writes spaces.
+  mountSpaces(app, base, behindAxum ? async () => { throw new UserError('请通过实例入口提交', 503) } : writer?.write)
   if (voices) mountSpeech(app, voices, db)
   const services = { ...base } as Services
   const personal = createPersonal(app, services)

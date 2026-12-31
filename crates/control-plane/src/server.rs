@@ -1,4 +1,4 @@
-//! Opt-in HTTP entry point for an initialized, cold-switched app.sqlite.
+//! Both modes serve core APIs from the instance database. Only --instance starts the application worker.
 use std::{env, error::Error, net::SocketAddr, path::Path, sync::Arc};
 
 use axum::{
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tower_http::cors::CorsLayer;
 
-use crate::{ApiError, Snapshot, auth, no_store, read_routes};
+use crate::{ApiError, Snapshot, auth, no_store, read_routes, worker};
 
 fn setting(name: &str) -> Option<String> {
     env::var(name).ok().filter(|value| !value.is_empty())
@@ -109,7 +109,7 @@ fn server_version() -> String {
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
 }
 
-fn router(path: &Path) -> Result<Router, Box<dyn Error>> {
+fn router(path: &Path, worker: Option<worker::Endpoint>) -> Result<Router, Box<dyn Error>> {
     let development = setting("NODE_ENV").as_deref() == Some("development");
     let base = setting("BETTER_AUTH_URL").unwrap_or_else(|| "http://127.0.0.1:4310".into());
     let allowed = origins(&base, development)?;
@@ -150,33 +150,71 @@ fn router(path: &Path) -> Result<Router, Box<dyn Error>> {
         "id": state.instance_id, "name": setting("APP_NAME").as_deref().unwrap_or(product),
         "version": 1, "serverVersion": server_version(), "protocolVersion": 1,
         "community": community, "development": development, "realtime": null, "model": null,
-        "capabilities": { "messageReceipt": true, "realtimeSse": true, "lightSpaces": true }
+        "capabilities": { "messageReceipt": true, "realtimeSse": true, "lightSpaces": true, "memberInvitations": true }
     });
 
+    let dir = path
+        .parent()
+        .ok_or("missing database directory")?
+        .to_path_buf();
+    if worker.is_none() {
+        crate::files::start(&state, &dir)?;
+    }
     let authenticated = read_routes()
+        .merge(crate::files::routes(dir))
         .merge(crate::spaces::routes())
-        .merge(crate::messaging::routes())
+        .merge(crate::registration::authenticated_routes())
         .with_state(state.clone())
         .merge(crate::events::routes(&state));
-    Ok(
-        auth::mount(&state, base.starts_with("https://"), authenticated)?
-            .route(
-                "/api/health",
-                get(|| async { Json(json!({"ok":true, "assistant":false})) }),
-            )
-            .route("/api/server-info", get(move || async move { Json(info) }))
-            .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "请求的接口不存在") })
-            .layer(middleware::from_fn_with_state(
-                Arc::new(allowed),
-                check_origin,
-            ))
-            .layer(cors)
-            .layer(middleware::from_fn(no_store)),
-    )
+    let standby = crate::messaging::routes().with_state(state.clone());
+    let (core, standby) =
+        auth::mount(&state, base.starts_with("https://"), authenticated, standby)?;
+    let standby = standby
+        .route("/api/server-info", get(move || async move { Json(info) }))
+        .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "请求的接口不存在") });
+    let fallback = worker::fallback(worker.clone(), standby);
+    Ok(core
+        .merge(crate::registration::public_routes().with_state(state))
+        .route(
+            "/api/health",
+            get(move || async move {
+                let assistant = worker.is_some_and(|w| w.borrow().is_some());
+                Json(json!({"ok":true, "assistant":assistant}))
+            }),
+        )
+        .fallback_service(fallback)
+        .layer(middleware::from_fn_with_state(
+            Arc::new(allowed),
+            check_origin,
+        ))
+        .layer(cors)
+        .layer(middleware::from_fn(no_store)))
 }
 
 pub async fn serve(path: &Path, address: Option<&str>) -> Result<(), Box<dyn Error>> {
-    let app = router(path)?;
+    listen(router(path, None)?, address).await
+}
+
+pub async fn instance() -> Result<(), Box<dyn Error>> {
+    if setting("VALUE_BRAND_SPACE_WRITER").as_deref() == Some("hono") {
+        return worker::legacy().await;
+    }
+    let dir = setting("DATA_DIR").unwrap_or_else(|| ".data".into());
+    let path = Path::new(&dir).join("app.sqlite");
+    let (endpoint, process) = worker::start().await?;
+    let result = async {
+        let app = router(&path, Some(endpoint))?;
+        tokio::select! {
+            result = listen(app, None) => result,
+            _ = worker::shutdown() => Ok(()),
+        }
+    }
+    .await;
+    process.close().await;
+    result
+}
+
+async fn listen(app: Router, address: Option<&str>) -> Result<(), Box<dyn Error>> {
     let listener = match address {
         Some(address) => TcpListener::bind(address.parse::<SocketAddr>()?).await?,
         None => {
