@@ -29,7 +29,6 @@ project=vivian-$(<"$state/project")
 mkdir -p "$state/releases" "$state/backups"
 current=$state/current
 registry=ghcr.io/caizongyuan/value-brand
-files=(release.env instance.env app.env compose.yaml centrifugo.json)
 
 # Shell values normally take precedence over --env-file, including variables
 # left over from a development checkout. Only use the saved instance settings.
@@ -39,24 +38,54 @@ unset NEW_API_SESSION_SECRET NEW_API_ENCRYPTION_KEY
 
 field() { sed -n "s/^$2=//p" "$1"; }
 
-compose() {
-  local dir=$1
-  shift
-  local options=() trusted=() origin ip_origins=''
-  if grep -qx 'MODEL_GATEWAY=new-api' "$dir/app.env"; then options+=(--profile model-gateway); fi
+# Releases predating REALTIME embed the realtime service in compose.yaml.
+release_files() {
+  local -n result=$2
+  result=(release.env instance.env app.env compose.yaml)
+  case $(field "$1/release.env" REALTIME) in
+    '') result+=(centrifugo.json) ;;
+    centrifugo) result+=(centrifugo.json compose.centrifugo.yaml) ;;
+    sse) ;;
+    *) die 'Unknown notification configuration.' ;;
+  esac
+}
+
+ws_origins() {
+  local trusted=() origin ip_origins=''
   # Share only explicit HTTPS IP origins with Centrifugo. Keep app.env in raw mode.
-  IFS=, read -ra trusted <<< "$(field "$dir/app.env" TRUSTED_ORIGINS)"
+  IFS=, read -ra trusted <<< "$(field "$1/app.env" TRUSTED_ORIGINS)"
   for origin in "${trusted[@]}"; do
     if [[ $origin =~ ^[[:space:]]*(https://(([0-9]{1,3}\.){3}[0-9]{1,3}|\[[a-f0-9:]+\])(:[0-9]{1,5})?)[[:space:]]*$ ]]; then
       ip_origins+="${ip_origins:+ }${BASH_REMATCH[1]%:443}"
     fi
   done
-  if [[ -n $ip_origins ]]; then options+=(-f "$deploy/compose.direct.yaml"); fi
+  echo "$ip_origins"
+}
+
+compose() {
+  local dir=$1 options=() mode ip_origins=''
+  shift
+  mode=$(field "$dir/release.env" REALTIME)
+  if grep -qx 'MODEL_GATEWAY=new-api' "$dir/app.env"; then options+=(--profile model-gateway); fi
+  if [[ $mode != sse ]]; then
+    if [[ $mode == centrifugo ]]; then options+=(-f "$dir/compose.centrifugo.yaml"); fi
+    ip_origins=$(ws_origins "$dir")
+    if [[ -n $ip_origins ]]; then options+=(-f "$deploy/compose.direct.yaml"); fi
+  fi
   VIVIAN_WS_IP_ORIGINS="$ip_origins" docker compose -p "$project" -f "$dir/compose.yaml" "${options[@]}" \
     --env-file "$dir/instance.env" --env-file "$dir/release.env" --env-file "$dir/volume.env" "$@"
 }
 
-start() { compose "$1" up -d --wait --wait-timeout 120 --pull never --remove-orphans; }
+start() {
+  compose "$1" up -d --wait --wait-timeout 120 --pull never --remove-orphans
+  if [[ $(field "$1/release.env" REALTIME) == sse ]]; then
+    compose "$1" exec -T app node --input-type=module -e '
+      const info = await fetch("http://127.0.0.1:4310/api/server-info", { signal: AbortSignal.timeout(5000) })
+      if (!info.ok || (await info.json()).capabilities?.realtimeSse !== true) {
+        throw new Error("Image lacks embedded SSE. Use VIVIAN_REALTIME=centrifugo for older versions.")
+      }'
+  fi
+}
 stop() { compose "$1" --profile model-gateway down; }
 ensure_images() {
   local images image
@@ -70,31 +99,63 @@ ensure_images() {
   done <<< "$images"
 }
 
-reapply() {
+reapply_or_switch() {
+  if [[ $realtime != "$installed_realtime" ]]; then
+    # Give a transport change on the same image the normal snapshot and recovery path.
+    action=update
+    release=$(sed '/^REALTIME=/d' "$current/release.env")
+    return
+  fi
   ensure_images "$current"
   if ! grep -qx 'MODEL_GATEWAY=new-api' "$current/app.env"; then
     compose "$current" --profile model-gateway rm -sf new-api
   fi
   start "$current"
+  exit 0
+}
+
+secrets() {
+  local key
+  for key in "$@"; do
+    printf '%s=' "$key"
+    openssl rand -hex 32
+  done
 }
 
 initialize() {
-  local url=${VIVIAN_URL:-} app_port=${VIVIAN_APP_PORT:-4310} ws_port=${VIVIAN_WS_PORT:-8000}
+  local url=${VIVIAN_URL:-} app_port=${VIVIAN_APP_PORT:-4310}
   [[ -n $url ]] || read -rp 'Public HTTPS origin (https://vivian.example.com): ' url
   url=${url%/}
   [[ $url =~ ^https://[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]{1,5})?$ ]] || die 'Expected an HTTPS origin.'
-  [[ $app_port =~ ^[0-9]{1,5}$ && $ws_port =~ ^[0-9]{1,5}$ ]] || die 'Invalid local ports.'
+  [[ $app_port =~ ^[0-9]{1,5}$ ]] || die 'Invalid local port.'
   {
     echo "BETTER_AUTH_URL=$url"
     echo "APP_PORT=$app_port"
-    echo "WS_PORT=$ws_port"
-    for key in BETTER_AUTH_SECRET CENTRIFUGO_TOKEN_SECRET CENTRIFUGO_API_KEY NEW_API_SESSION_SECRET NEW_API_ENCRYPTION_KEY; do
-      printf '%s=' "$key"
-      openssl rand -hex 32
-    done
+    secrets BETTER_AUTH_SECRET NEW_API_SESSION_SECRET NEW_API_ENCRYPTION_KEY
   } > "$next/instance.env"
   cp "${VIVIAN_CONFIG:-$deploy/app.env.example}" "$next/app.env"
   chmod 600 "$next/app.env"
+}
+
+configure_realtime() {
+  if [[ $realtime == sse ]]; then
+    if [[ $installed_realtime == centrifugo ]]; then
+      sed -i -E '/^(WS_PORT|CENTRIFUGO_TOKEN_SECRET|CENTRIFUGO_API_KEY)=/d' "$next/instance.env"
+    fi
+    return
+  fi
+  cp "$deploy/compose.centrifugo.yaml" "$next/"
+  if [[ $installed_realtime == centrifugo ]]; then
+    cp "$current/centrifugo.json" "$next/"
+  else
+    local ws_port=${VIVIAN_WS_PORT:-8000}
+    [[ $ws_port =~ ^[0-9]{1,5}$ ]] || die 'Invalid WebSocket port.'
+    {
+      echo "WS_PORT=$ws_port"
+      secrets CENTRIFUGO_TOKEN_SECRET CENTRIFUGO_API_KEY
+    } >> "$next/instance.env"
+    cp "$deploy/../infra/centrifugo/config.json" "$next/centrifugo.json"
+  fi
 }
 
 bootstrap() {
@@ -139,15 +200,15 @@ resolve_release() {
     if [[ $old_version == "$version" ]]; then
       [[ $image == "$(field "$current/release.env" APP_IMAGE)" ]] || die 'The same version has a different digest.'
       echo "$version is already installed."
-      reapply
-      exit 0
+      reapply_or_switch
+      return
     fi
     # GNU version sort puts a bare release before its beta. Promote that pair explicitly.
     if [[ $old_version != "$version-beta" && $old_version != "$version-beta."* ]]; then
       printf '%s\n' "$old_version" "$version" | sort -VC || die 'Use rollback with a matching backup to downgrade.'
     fi
   fi
-  printf -v release 'CHANNEL=%s\nVERSION=%s\nAPP_IMAGE=%s\n' "$channel" "$version" "$image"
+  printf -v release 'CHANNEL=%s\nVERSION=%s\nAPP_IMAGE=%s' "$channel" "$version" "$image"
 }
 
 volume_id() {
@@ -169,10 +230,14 @@ volumes() {
 }
 
 verify_backup() {
+  local files
+  release_files "$1" files
   (cd -- "$1" && sha256sum "${files[@]}" data.tar | cmp - SHA256SUMS) || die 'Incomplete or damaged backup.'
 }
 
 snapshot() {
+  local files file
+  release_files "$current" files
   backup=$(mktemp -d "$state/backups/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXXXX")
   for file in "${files[@]}"; do cp "$current/$file" "$backup/"; done
   volumes "$current" ro tar -cpf - app gateway </dev/null > "$backup/data.tar"
@@ -259,17 +324,26 @@ if [[ $action == backup ]]; then
   trap - EXIT
   exit
 fi
-if [[ $action == install && -d $current ]]; then
-  [[ -z $argument || $argument == "$(field "$current/release.env" VERSION)" ]] || die 'Use update to change versions.'
-  reapply
-  exit
+installed_realtime=''
+if [[ -d $current ]]; then
+  installed_realtime=$(field "$current/release.env" REALTIME)
+  installed_realtime=${installed_realtime:-centrifugo}
+fi
+if [[ $action != rollback ]]; then
+  realtime=${VIVIAN_REALTIME:-${installed_realtime:-sse}}
+  [[ $realtime == sse || $realtime == centrifugo ]] || die 'Choose VIVIAN_REALTIME=sse or centrifugo.'
 fi
 
 case $action in
   install)
-    channel=stable
-    if [[ $argument == *-beta || $argument == *-beta.* ]]; then channel=beta; fi
-    resolve_release "${VIVIAN_CHANNEL:-$channel}" ;;
+    if [[ -d $current ]]; then
+      [[ -z $argument || $argument == "$(field "$current/release.env" VERSION)" ]] || die 'Use update to change versions.'
+      reapply_or_switch
+    else
+      channel=stable
+      if [[ $argument == *-beta || $argument == *-beta.* ]]; then channel=beta; fi
+      resolve_release "${VIVIAN_CHANNEL:-$channel}"
+    fi ;;
   update)
     [[ -d $current ]] || die 'Install this instance first.'
     channel=stable
@@ -287,6 +361,7 @@ next=$state/releases/$generation
 mkdir "$next"
 echo "VOLUME_ID=$project-$generation" > "$next/volume.env"
 if [[ $action == rollback ]]; then
+  release_files "$argument" files
   for file in "${files[@]}"; do cp "$argument/$file" "$next/"; done
 else
   if [[ $action == install ]]; then
@@ -294,11 +369,11 @@ else
   else
     cp "$current/instance.env" "$current/app.env" "$next/"
   fi
-  printf '%s' "$release" > "$next/release.env"
+  printf '%s\nREALTIME=%s\n' "$release" "$realtime" > "$next/release.env"
   cp "$deploy/compose.yaml" "$next/"
-  cp "$deploy/../infra/centrifugo/config.json" "$next/centrifugo.json"
+  configure_realtime
 fi
-chmod 644 "$next/centrifugo.json"
+if [[ -f $next/centrifugo.json ]]; then chmod 644 "$next/centrifugo.json"; fi
 compose "$next" config -q
 ensure_images "$next"
 begin "$generation"

@@ -1,10 +1,10 @@
 # 在 Linux 上部署 Fioly
 
-在一台 Linux amd64 主机上准备 Docker Engine、Compose 插件 2.30+、Bash、Git、OpenSSL、flock 和 GNU coreutils。部署账号需能运行 Docker。安装使用 [GHCR 镜像](https://github.com/CaiZongyuan/value-brand/pkgs/container/value-brand)和仓库里的脚本。App 提供 Web、API、Pi Durable、SQLite 和本地附件。支持内置实时通知的版本通过 App 发送 SSE，Compose 同时为旧客户端提供 Centrifugo。
+在一台 Linux amd64 主机上准备 Docker Engine、Compose 插件 2.30+、Bash 4.3+、Git、OpenSSL、flock 和 GNU coreutils。部署账号需能运行 Docker。安装使用 [GHCR 镜像](https://github.com/CaiZongyuan/value-brand/pkgs/container/value-brand)和仓库里的脚本。默认只启动 App，提供 Web、API、内置 SSE 通知、Pi Durable、SQLite 和本地附件。已有实例升级时沿用原来的通知通道。[旧版兼容与切换](#旧版兼容与切换)
 
 ## 首次安装
 
-从下方的仓库获取当前部署脚本。脚本默认使用本地文件存储。私有 RustFS 和 Cloudflare R2 配置见[附件存储](../packages/files/README.md#附件存储)。
+从下方的仓库获取当前部署脚本。配置示例使用社群模板（`MODULES=community`）。空白模板填 `MODULES=empty`。两种模板都默认使用内置 SSE 和本地文件存储。私有 RustFS 和 Cloudflare R2 配置见[附件存储](../packages/files/README.md#附件存储)。
 
 将域名指向主机，给 HTTPS 反向代理开放 80、443。选一个已在 GHCR 发布的版本，用运行服务的同一账号执行以下命令。示例使用稳定通道。
 
@@ -17,22 +17,27 @@ VIVIAN_CONFIG="$HOME/vivian.env" bash deploy/vivian.sh install
 bash deploy/vivian.sh status
 ~~~
 
-安装时依次输入站点地址（如 `https://vivian.example.com`）、管理员邮箱和 12 至 128 字符的密码。脚本生成各自独立的登录、实时、发布、网关密钥，通过标准输入交给一次性容器初始化首位管理员。密码只写入容器内的临时文件。正式服务在生产模式启动，检查 Web、`/api/health` 和实时服务的健康状态。自动部署可提前设置 `VIVIAN_URL`、`VIVIAN_ADMIN_EMAIL`、`VIVIAN_ADMIN_PASSWORD_FILE`，密码文件由部署者保管，用完删除。[账号初始化约定](../packages/auth/README.md)
+安装时依次输入站点地址（如 `https://vivian.example.com`）、管理员邮箱和 12 至 128 字符的密码。脚本生成独立的登录和网关密钥，通过标准输入把管理员凭据交给一次性容器。密码只写入容器内的临时文件。正式服务在生产模式启动，脚本检查 Web、`/api/health` 和 `/api/server-info` 声明的 SSE 能力。自动部署可提前设置 `VIVIAN_URL`、`VIVIAN_ADMIN_EMAIL`、`VIVIAN_ADMIN_PASSWORD_FILE`，密码文件由部署者保管，用完删除。[账号初始化约定](../packages/auth/README.md)
 
-默认安装最新稳定版，也可指定 `bash deploy/vivian.sh install v0.6.0`。旧版 beta 实例使用新版部署脚本执行 `bash deploy/vivian.sh update` 即可转到稳定通道。升级前保留实例定制的 Compose 映射。
+默认安装最新稳定版。请先确认目标版本已发布并支持 SSE。安装早于内置通知的镜像时，使用兼容模式，例如 `VIVIAN_REALTIME=centrifugo bash deploy/vivian.sh install v0.6.0`。旧版 beta 实例使用新版部署脚本执行 `bash deploy/vivian.sh update` 即可转到稳定通道。升级前保留实例定制的 Compose 映射。
 
-默认实例目录是 `$HOME/.local/share/vivian`。自定义位置时，在首次安装和以后的每次操作前导出同一个 `VIVIAN_HOME`。每个实例独立生成 Compose 项目名。多实例同机时，安装前分别设置 `VIVIAN_APP_PORT` 和 `VIVIAN_WS_PORT`，同步修改反向代理的目标端口。
+默认实例目录是 `$HOME/.local/share/vivian`。自定义位置时，在首次安装和以后的每次操作前导出同一个 `VIVIAN_HOME`。每个实例独立生成 Compose 项目名。多实例同机时，安装前为每个实例设置独立的 `VIVIAN_APP_PORT`，同步修改反向代理的目标端口。
 
 ### HTTPS 与实时连接
 
-在宿主机的 Caddy 配置中加入 [站点配置](../deploy/Caddyfile)，将示例域名改为安装时的域名，验证配置后重新加载 Caddy。它会申请证书并自动处理 WebSocket 升级。
+在宿主机的 Caddy 配置中加入[站点配置](../deploy/Caddyfile)，将示例域名改为安装时的域名，验证配置后重新加载 Caddy。Web、API 与 `/api/realtime/events` 共用同一个 HTTPS 入口，全部转发到 `127.0.0.1:4310`。代理应实时转发 `text/event-stream`，关闭响应缓存和缓冲，读取超时留足至少两个 15 秒心跳。
 
-| 公网入口 | 主机回环地址 |
-| --- | --- |
-| `wss://vivian.example.com/connection/websocket`，精确匹配 | `127.0.0.1:8000` |
-| 同域名的 Web、API 与其他路径 | `127.0.0.1:4310` |
+在 `/api/server-info` 中检查 `capabilities.realtimeSse` 为 `true`。支持协商的客户端用原会话接收账号变更序号，再按游标补拉。打开站点登录首位管理员，检查管理面板，在另一台设备登录同账号，确认能收到实时更新，并验证断开重连后可以补齐消息。[连接与认证](connection-and-auth.md)
 
-在 `/api/server-info` 中检查 `capabilities.realtimeSse`。值为 `true` 时，新客户端从 `/api/realtime/events` 接收变更序号。该路径与 API 共用 HTTPS 入口。代理应实时转发 `text/event-stream`，关闭响应缓存和缓冲，读取超时留足至少两个 15 秒心跳。现有 Caddy 站点按 API 路径转发。旧客户端用 WebSocket，Centrifugo 的发布接口通过 Compose 内网供 App 使用。打开站点登录首位管理员，检查管理面板，在另一台设备登录同账号，确认发送消息后能收到实时更新。[连接与认证](connection-and-auth.md)
+### 旧版兼容与切换
+
+需要为旧客户端提供 WebSocket 时，首次安装或在已有实例上运行 `VIVIAN_REALTIME=centrifugo bash deploy/vivian.sh install`。此模式在 App 旁启动 [Centrifugo](../deploy/compose.centrifugo.yaml)，支持 SSE 的客户端仍使用 App。首次启用时生成独立的连接签名和发布密钥。多实例同机可在这一步指定 `VIVIAN_WS_PORT`（默认 8000）。在 Caddy 示例中启用 `/connection/websocket` 的精确匹配，将这个路径转发到对应的回环端口。发布接口仅供 App 在 Compose 内网访问。
+
+`status` 显示 `REALTIME=sse` 或 `REALTIME=centrifugo`。旧版部署记录缺少这个字段时，脚本按原来的单文件 Compose 启动 Centrifugo。重复安装与升级默认沿用当前选择、端口和密钥。首次指定或切换通道时，在命令前传入 `VIVIAN_REALTIME`，脚本将选择写入当前版本的 `release.env`。
+
+确认服务端和所有在用客户端都支持 SSE，排空旧通道的待发通知，再运行 `VIVIAN_REALTIME=sse bash deploy/vivian.sh install`。检查两端重连和补拉后撤下 WebSocket 反代。若旧客户端仍需要后台提示，可重新启用兼容模式并恢复反代。[通知迁移条件](agent-platform-plan.md#实时通知)
+
+切换通道可与 `update` 一起执行。即使镜像版本相同，切换也会短暂停机、自动备份并在新卷上验证。切换到 SSE 后，新版本目录只保留 App 和可选网关所需的配置。重新启用兼容模式会生成新的通知密钥。需要原密钥和原配置时，按[更新和恢复](#更新和恢复)回到对应备份。
 
 ### 协作写入与回切
 
@@ -44,17 +49,17 @@ bash deploy/vivian.sh status
 
 ### 可选的腾讯云公网 IP 直连
 
-域名可以继续走 Cloudflare。直连入口由腾讯云主机上的反向代理提供，两个入口共用同一套 App、Centrifugo、账号和数据。下文用文档示例地址 `203.0.113.8:8443`，部署时换成这台主机的固定公网 IP 和实际 HTTPS 端口。
+域名可以继续走 Cloudflare。直连入口由腾讯云主机上的反向代理提供，两个入口共用同一套 App、账号和数据。下文用文档示例地址 `203.0.113.8:8443`，部署时换成这台主机的固定公网 IP 和实际 HTTPS 端口。
 
-1. 准备客户端系统信任的证书链和私钥，确认证书的 `subjectAltName` 包含该公网 IP 的 `IP Address` 项。仅覆盖域名的证书和 Cloudflare Origin CA 证书无法在普通客户端验证该 IP。按签发方要求设置自动续期，换证后重新加载 Caddy。腾讯云安全组和主机防火墙只需为直连增加选定的 TCP 端口。App 的 4310 和 Centrifugo 的 8000 继续绑定回环地址。直连请求绕过 Cloudflare，访问限制与限流应在源站实施。
+1. 准备客户端系统信任的证书链和私钥，确认证书的 `subjectAltName` 包含该公网 IP 的 `IP Address` 项。仅覆盖域名的证书和 Cloudflare Origin CA 证书无法在普通客户端验证该 IP。按签发方要求设置自动续期，换证后重新加载 Caddy。腾讯云安全组和主机防火墙只需为直连增加选定的 TCP 端口。Compose 端口继续绑定回环地址。直连请求绕过 Cloudflare，访问限制与限流应在源站实施。
 2. 按[示例](../deploy/Caddyfile)启用 IP 站点，填入证书路径和现有实例的回环端口。IP 客户端通常省略 TLS SNI。如果公网 IP 经 NAT 映射到主机内网地址，在 Caddy 顶部的全局选项中合并示例的 `default_sni`，确保无 SNI 时返回 IP 证书。若域名已用 Cloudflare Tunnel 转发，只需加入 `(vivian_routes)` 和 IP 站点及所需的全局选项。执行 `caddy validate --config /etc/caddy/Caddyfile` 后重新加载 Caddy。
-3. 已安装的实例使用配套的 [vivian.sh](../deploy/vivian.sh) 和 [Compose 覆盖文件](../deploy/compose.direct.yaml)。在 `$VIVIAN_HOME/current/app.env`（默认 `$HOME/.local/share/vivian/current/app.env`）加入下面的配置。首次安装则写入 `VIVIAN_CONFIG` 指定的文件。已有 `TRUSTED_ORIGINS` 时在同一行用英文逗号追加，使用完整 HTTPS 源，省略末尾斜线和默认的 443 端口。`BETTER_AUTH_URL` 继续使用原域名。脚本将明确列出的 HTTPS IP 源同步给 Centrifugo，Hono 与 Better Auth 直接读取该列表。
+3. 在 `$VIVIAN_HOME/current/app.env`（默认 `$HOME/.local/share/vivian/current/app.env`）加入下面的配置。首次安装则写入 `VIVIAN_CONFIG` 指定的文件。已有 `TRUSTED_ORIGINS` 时在同一行用英文逗号追加，使用完整 HTTPS 源，省略末尾斜线和默认的 443 端口。`BETTER_AUTH_URL` 继续使用原域名。App 直接读取该列表。启用旧版兼容时，[部署脚本](../deploy/vivian.sh)通过 [Compose 覆盖文件](../deploy/compose.direct.yaml)将明确列出的 HTTPS IP 源同步给 Centrifugo。
 
 ~~~dotenv
 TRUSTED_ORIGINS=https://203.0.113.8:8443
 ~~~
 
-执行 `bash deploy/vivian.sh install` 应用配置，随后执行 `bash deploy/vivian.sh status`。已有实例沿用已锁定镜像。使用包含新登录页的客户端或 Web 镜像即可手填 IP。旧客户端可输入完整 HTTPS 地址。让 `REALTIME_URL` 留空，旧客户端也会使用相同来源的 `/connection/websocket`。
+执行 `bash deploy/vivian.sh install` 应用配置，随后执行 `bash deploy/vivian.sh status`。已有实例沿用已锁定镜像。使用包含新登录页的客户端或 Web 镜像即可手填 IP。启用兼容模式后，旧客户端可输入完整 HTTPS 地址。让 `REALTIME_URL` 留空，旧客户端会使用相同来源的 `/connection/websocket`。
 
 在外网设备上先检查证书和两个入口的 `/api/server-info`。下面第一条命令要求证书链和 IP 均通过校验，第二条显示证书的有效期和 IP 项。确认两个入口返回的实例 `id` 相同后再登录。
 
@@ -63,7 +68,7 @@ openssl s_client -connect 203.0.113.8:8443 -noservername -verify_ip 203.0.113.8 
 openssl s_client -connect 203.0.113.8:8443 -noservername </dev/null | openssl x509 -noout -dates -ext subjectAltName
 ~~~
 
-登录页展开当前服务地址，填 `203.0.113.8:8443` 或 `[2001:db8::8]:8443`，省略端口时使用 443。核对显示的 IP、端口和实例名，重新输入密码并登录。直连时 API 与 SSE 共用 HTTPS 入口，旧版 WSS 连接同一 IP 和端口。分别从域名和 IP 登录同一账号，在两台设备间验证消息与实时更新。客户端记住登录成功的地址，退出后可展开地址选择「恢复默认地址」。安装版使用产品预设，Web 默认回到当前站点。从域名页面跨源连接 IP 时，刷新后需重新登录。需要使用同源 Cookie 的 Web 用户可直接打开 IP 站点。
+登录页展开当前服务地址，填 `203.0.113.8:8443` 或 `[2001:db8::8]:8443`，省略端口时使用 443。核对显示的 IP、端口和实例名，重新输入密码并登录。直连时 API 与 SSE 共用 HTTPS 入口，兼容模式下的 WSS 连接同一 IP 和端口。分别从域名和 IP 登录同一账号，在两台设备间验证消息与实时更新。客户端记住登录成功的地址，退出后可展开地址选择「恢复默认地址」。安装版使用产品预设，Web 默认回到当前站点。从域名页面跨源连接 IP 时，刷新后需重新登录。需要使用同源 Cookie 的 Web 用户可直接打开 IP 站点。
 
 撤销直连时，先切回域名。从 `TRUSTED_ORIGINS` 移除 IP，重新执行 `install`，撤下 IP 站点和对应的 `default_sni`，重新加载 Caddy，再关闭专用端口。
 
@@ -118,7 +123,15 @@ bash deploy/vivian.sh update
 
 每次拉取都将候选标签解析为 `ghcr.io/caizongyuan/value-brand@sha256:…`，并在 `current/release.env` 保存锁定信息。再次运行同版本会检查服务就绪状态。脚本按实例加独占锁，同时执行的第二个操作会退出。拉取失败发生在停机前。
 
-换版会暂停服务。预留一份完整备份和一套新卷所需的额外磁盘空间。脚本停止写入，把实例标识所在的业务库、Pi 执行库、本地附件与 New API 卷一并存入 `backups/时间-随机值/data.tar`。同一目录保存密钥、模型配置、镜像锁、Compose 与实时配置和 `SHA256SUMS`。限制访问并将完整目录加密复制到独立介质。保留相应的镜像摘要和部署脚本版本。
+换版会暂停服务。预留一份完整备份和一套新卷所需的额外磁盘空间。脚本停止写入，把实例标识所在的业务库、Pi 执行库、本地附件与 New API 卷一并存入 `backups/时间-随机值/data.tar`。同一目录保存密钥、模型配置、镜像锁、Compose 和 `SHA256SUMS`。限制访问并将完整目录加密复制到独立介质。保留相应的镜像摘要和部署脚本版本。
+
+用新版脚本恢复以下三种备份。它会按备份的 `release.env` 选择文件清单，停机前校验全部文件。恢复时以备份中的通道为准，恢复后再按需切换并核对 Caddy 路由。
+
+| 备份记录 | 通知配置 |
+| --- | --- |
+| `REALTIME=sse` | App 内置通知，使用基础 `compose.yaml` |
+| `REALTIME=centrifugo` | 同时恢复 `compose.centrifugo.yaml` 和 `centrifugo.json` |
+| 旧备份缺少 `REALTIME` | 恢复原来包含两个服务的 `compose.yaml` 和 `centrifugo.json`，沿用原密钥与端口 |
 
 脚本把归档恢复到新卷，候选服务在新卷上启动并迁移。健康检查通过后切换 `current` 并释放旧卷。失败时自动恢复原版本和原卷。异常中断后先执行 `status`，若提示中断，执行 `install` 继续恢复。回滚会把数据还原到选定时间点，脚本会先备份当前状态，方便找回期间新增的记录。恢复旧数据后，按执行回执核对已发出的设备操作和网关扣款。
 
@@ -132,9 +145,15 @@ bash deploy/vivian.sh update
 
 新建与根版本一致的标签时，独立发布作业取得 `packages: write`，核对提交和已演练的镜像包，向 GHCR 写入 `vX.Y.Z` 与 `stable`。旧版本重跑会保护较新的通道。GitHub Releases 和 Latest 由[客户端发行流程](release.md)管理。维护者需给主仓库 Actions 授予对应 GHCR 包的写权限，并在首次发布后确认软件包可公开拉取。私有包需部署账号先用有读取权限的凭据登录 GHCR。
 
-也可在仓库根目录本机复验。演练使用随机项目、临时目录、回环动态端口和本地候选镜像模拟通道，覆盖生产首启、同版本重入、并发锁、跨通道拒绝、升级、备份、迁移破坏数据后的自动恢复及手动回滚。
+也可在仓库根目录本机复验。演练使用随机项目、临时目录、回环动态端口和本地候选镜像模拟通道。空白、社群模板分别验证首启、同版本重入、并发锁、跨通道拒绝、带数据升级、迁移破坏数据后的自动恢复、手动回滚和空目录恢复。核对原登录会话、消息、附件、待办、通知序号及游标补拉。
 
 ~~~bash
 docker build --platform linux/amd64 -t vivian:candidate .
 bash deploy/test.sh vivian:candidate
+~~~
+
+兼容演练需要本地 Centrifugo 镜像、上一版仓库的 `deploy/` 目录和对应的本地应用镜像。下面的命令通过旧脚本安装、备份，再使用新脚本升级、切换通知通道并恢复。演练同时检查 WebSocket 连接、账号频道投递与可信 IP 来源。
+
+~~~bash
+bash deploy/test.sh vivian:candidate /path/to/previous/deploy vivian:previous
 ~~~

@@ -4,9 +4,10 @@
 # }
 
 (vivian_routes) {
-    handle /connection/websocket {
-        reverse_proxy 127.0.0.1:8000
-    }
+    # Only for instances with the Centrifugo compatibility service.
+    # handle /connection/websocket {
+    #     reverse_proxy 127.0.0.1:8000
+    # }
     handle {
         reverse_proxy 127.0.0.1:4310
     }
