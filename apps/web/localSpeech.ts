@@ -1,7 +1,7 @@
 import { createContext } from 'react'
 import { speechLanguage } from '../../packages/contracts'
 import type { VoiceService } from './speechService'
-import { PcmPlayback } from './pcmPlayback'
+import { PcmOutput, PcmPlayback } from './pcmPlayback'
 
 export const SpeechService = createContext<VoiceService | undefined>(undefined)
 
@@ -61,14 +61,13 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
   let paused = false
   let current: SpeechSynthesisUtterance | undefined
   let player: HTMLAudioElement | PcmPlayback | undefined
-  let context: AudioContext | undefined
+  let output: PcmOutput | undefined
   type Clip = { segment: string; wav?: Blob; pcm?: PcmPlayback; failed?: boolean }
   let queued: Clip | undefined
 
   function releaseAudio() {
     if (!player) return
-    if (player instanceof PcmPlayback) player.onended = undefined
-    else {
+    if (!(player instanceof PcmPlayback)) {
       player.onplaying = player.onended = player.onerror = null
       player.pause()
       URL.revokeObjectURL(player.src)
@@ -82,7 +81,7 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
     controller.abort()
     queued = undefined
     releaseAudio()
-    if (context) void context.close().catch(() => {})
+    output?.stop()
     if (current) {
       synth.cancel()
       if (paused) synth.resume?.()
@@ -125,7 +124,8 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
       const timeout = AbortSignal.any([signal, AbortSignal.timeout(50000)])
       if (engine.onDevice) {
         await engine.stream({ text, speaker }, timeout, samples => {
-          if (signal.aborted || (queued !== clip && player !== clip.pcm)) return
+          if (signal.aborted || !samples.length) return
+          if (queued !== clip && (!clip.pcm || player !== clip.pcm)) return
           clip.pcm ??= new PcmPlayback()
           clip.pcm.append(samples)
           if (queued === clip && clip.pcm.ready) next()
@@ -148,19 +148,28 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
     releaseAudio()
     next()
   }
+  function playbackEvent(type: 'playing' | 'waiting' | 'ending' | 'ended' | 'error') {
+    if (signal.aborted) return
+    if (type === 'error') return finish(true)
+    if (!(player instanceof PcmPlayback)) return
+    if (type === 'ended') return ended()
+    if (type === 'ending') {
+      player.ending = true
+      next()
+    } else audible?.(type === 'playing' && !paused)
+  }
   async function play(clip: Clip) {
     try {
       if (clip.failed) throw new Error()
       if (clip.pcm) {
-        context ??= new AudioContext({ latencyHint: 'interactive' })
         player = clip.pcm
-        clip.pcm.onended = ended
-        clip.pcm.start(context)
-        await context.resume()
-        if (player === clip.pcm && !paused) {
-          audible?.(true)
-          next()
+        if (!output) {
+          output = new PcmOutput(playbackEvent)
+          await output.open()
+          if (signal.aborted || player !== clip.pcm) return
         }
+        clip.pcm.start(output)
+        next()
         return
       }
       if (!clip.wav) throw new Error()
@@ -177,7 +186,7 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
       await audio.play()
       if (player === audio) next()
     } catch {
-      if (signal.aborted || paused && player) return
+      if (signal.aborted || paused && player && !clip.pcm) return
       releaseAudio()
       if (service?.onDevice || preview || speaker) return finish(true)
       speakLocal(clip.segment.trim())
@@ -187,7 +196,9 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
     if (paused || current || signal.aborted) return
     // At most one clip ahead. Never commit a prefetched sentence until it still matches the visible text.
     if (queued) {
-      if (player || (!queued.wav && !queued.pcm?.ready && !queued.failed)) return
+      if (!queued.wav && !queued.pcm?.ready && !queued.failed) return
+      // Hand the next sentence to the same output clock before the last render block drains.
+      if (player && !(player instanceof PcmPlayback && player.ending && queued.pcm?.ready && !queued.failed)) return
       const clip = queued
       queued = undefined
       if (body.startsWith(clip.segment, spoken.length)) {
@@ -237,13 +248,10 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
       if (signal.aborted || paused === value) return
       paused = value
       if (paused) audible?.(false)
-      if (player instanceof PcmPlayback) {
-        if (paused) void context?.suspend().catch(() => finish(true))
-        else void context?.resume().then(() => {
-          if (!paused && !signal.aborted && player) audible?.(true)
-          next()
-        }).catch(() => finish(true))
-      } else if (player) {
+      if (output) {
+        output.pause(paused)
+        if (!paused) next()
+      } else if (player && !(player instanceof PcmPlayback)) {
         if (paused) player.pause()
         else void player.play().catch(() => { if (!paused) finish(true) })
       } else if (current) {

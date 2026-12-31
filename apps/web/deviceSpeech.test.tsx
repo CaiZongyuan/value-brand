@@ -35,30 +35,32 @@ afterEach(() => {
 })
 
 function audioDevice() {
-  const start = vi.fn()
   const suspend = vi.fn(async () => {})
   const resume = vi.fn(async () => {})
   const close = vi.fn(async () => {})
-  const sources: { onended?: () => void }[] = []
+  const contexts = vi.fn()
+  const postMessage = vi.fn()
+  const port = { postMessage, close: vi.fn(), onmessage: (_event: { data: unknown }) => {} }
+  const send = (type: string, id = 1) => port.onmessage({ data: { type, id } })
   vi.stubGlobal('speechSynthesis', undefined)
   vi.stubGlobal('AudioContext', class {
-    currentTime = 0
+    constructor(options: AudioContextOptions) { contexts(options) }
+    audioWorklet = { addModule: vi.fn(async () => {}) }
+    baseLatency = 0.008
     resume = resume
     suspend = suspend
     close = close
-    createBuffer(_channels: number, frames: number, rate: number) {
-      return { duration: frames / rate, getChannelData: () => new Float32Array(frames) }
-    }
-    createBufferSource() {
-      const node = { connect() {}, start, onended: undefined }
-      sources.push(node)
-      return node
-    }
   })
-  return { start, suspend, resume, close, sources }
+  vi.stubGlobal('AudioWorkletNode', class {
+    port = port
+    connect() {}
+    disconnect() {}
+  })
+  const blocks = () => postMessage.mock.calls.filter(([data]) => data.pcm)
+  return { postMessage, blocks, send, suspend, close, contexts }
 }
 
-const chunk = { pcm: btoa('a'.repeat(4800)) }
+const chunk = { pcm: btoa('a'.repeat(15360)) }
 
 test.each([false, true])('Android 有无实例合成能力都走本机，停止时取消合成 · %s', async enabled => {
   const audio = audioDevice()
@@ -72,18 +74,22 @@ test.each([false, true])('Android 有无实例合成能力都走本机，停止�
   const [options, emit] = plugin.stream.mock.calls[0]
   expect(options).toMatchObject({ scope: 'phone', speaker: 'katy', text: '今天见。' })
   emit(chunk)
-  await waitFor(() => expect(audio.start).toHaveBeenCalledOnce())
+  await waitFor(() => expect(audio.blocks()).toHaveLength(1))
+  expect(audio.contexts).toHaveBeenCalledWith(expect.objectContaining({ sampleRate: 24000, latencyHint: 'playback' }))
+  audio.send('playing')
   fireEvent.click(button('暂停朗读 · 1'))
-  expect(audio.suspend).toHaveBeenCalledOnce()
+  expect(audio.suspend).not.toHaveBeenCalled()
+  expect(audio.postMessage).toHaveBeenCalledWith({ paused: true })
   emit(chunk)
   fireEvent.click(button('继续朗读 · 1'))
-  await waitFor(() => expect(audio.start).toHaveBeenCalledTimes(2))
-  expect(audio.start.mock.calls[1][0] - audio.start.mock.calls[0][0]).toBeCloseTo(.1)
+  expect(audio.postMessage).toHaveBeenCalledWith({ paused: false })
   fireEvent.click(button('停止朗读 · 1'))
   emit(chunk)
   emit({ done: true })
-  expect(audio.start).toHaveBeenCalledTimes(2)
-  expect(audio.close).toHaveBeenCalledOnce()
+  expect(audio.blocks()).toHaveLength(2)
+  expect(audio.postMessage).toHaveBeenCalledWith({ stop: true })
+  audio.send('stopped')
+  await waitFor(() => expect(audio.close).toHaveBeenCalledOnce())
   expect(plugin.cancel).toHaveBeenCalledOnce()
   expect(request).not.toHaveBeenCalled()
 })
@@ -97,7 +103,8 @@ test('实时对话在首个完整分句开始流式播报，末块播完再结�
     await waitFor(() => expect(plugin.stream).toHaveBeenCalledOnce())
     const emit = plugin.stream.mock.calls[0][1]
     emit(chunk)
-    await waitFor(() => expect(audio.start).toHaveBeenCalledOnce())
+    await waitFor(() => expect(audio.blocks()).toHaveLength(1))
+    audio.send('playing')
     reader.update('今天天气很好，我们去散步吧。', true)
     emit({ done: true })
     await waitFor(() => expect(plugin.stream).toHaveBeenCalledTimes(2))
@@ -105,12 +112,46 @@ test('实时对话在首个完整分句开始流式播报，末块播完再结�
     expect(options).toMatchObject({ text: '我们去散步吧。' })
     more(chunk)
     more({ done: true })
-    expect(audio.start).toHaveBeenCalledOnce()
-    audio.sources[0].onended?.()
-    await waitFor(() => expect(audio.start).toHaveBeenCalledTimes(2))
+    expect(audio.blocks()).toHaveLength(1)
+    audio.send('ending')
+    await waitFor(() => expect(audio.blocks()).toHaveLength(2))
+    expect(audio.contexts).toHaveBeenCalledOnce()
+    audio.send('ended', 1)
     expect(done).not.toHaveBeenCalled()
-    audio.sources[1].onended?.()
+    audio.send('ended', 2)
     await waitFor(() => expect(done).toHaveBeenCalledExactlyOnceWith(false))
+  } finally {
+    reader.stop()
+  }
+})
+
+test('插话时前句恰好结束，临时识别撤回后仍能播放修订后的下一句', async () => {
+  const audio = audioDevice()
+  const done = vi.fn()
+  const reader = createReader(() => {}, done, { service: voiceService('phone'), audible: vi.fn() })
+  try {
+    reader.update('你好。出门吧。', false)
+    const first = plugin.stream.mock.calls[0][1]
+    first(chunk)
+    first({ done: true })
+    await waitFor(() => expect(plugin.stream).toHaveBeenCalledTimes(2))
+    const original = plugin.stream.mock.calls[1][1]
+    original(chunk)
+    original({ done: true })
+    reader.pause(true)
+    audio.send('ended')
+    reader.update('你好。改天见。', true)
+    reader.pause(false)
+    await waitFor(() => expect(plugin.stream).toHaveBeenCalledTimes(3))
+    const [options, revised] = plugin.stream.mock.calls[2]
+    expect(options).toMatchObject({ text: '改天见。' })
+    expect(audio.blocks()).toHaveLength(1)
+    expect(audio.postMessage).toHaveBeenCalledWith({ paused: false })
+    revised({ pcm: btoa('a'.repeat(960)) })
+    revised({ done: true })
+    await waitFor(() => expect(audio.blocks()).toHaveLength(2))
+    audio.send('ended', 2)
+    expect(done).toHaveBeenCalledExactlyOnceWith(false)
   } finally {
     reader.stop()
   }

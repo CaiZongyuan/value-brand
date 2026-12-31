@@ -58,8 +58,17 @@ export async function transcribeFile(lang: string, blob: Blob, signal: AbortSign
   }
 }
 
+function captureContext(live?: boolean) {
+  // A silent sink keeps microphone capture from opening a competing speaker track.
+  if (live && 'sinkId' in AudioContext.prototype) {
+    const options = { latencyHint: 'balanced', sinkId: { type: 'none' } } as const
+    try { return new AudioContext(options) } catch { /* Older WebViews only accept device IDs. */ }
+  }
+  return new AudioContext()
+}
+
 export async function listenTiny(lang: string, { signal, update, finish, fail, level, live }: Listening) {
-  const context = new AudioContext()
+  const context = captureContext(live)
   let stream: MediaStream | undefined
   let node: AudioWorkletNode | undefined
   function release() {
