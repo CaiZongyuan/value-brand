@@ -39,6 +39,14 @@ impl Chat<'_> {
             {
                 return Err(ApiError(StatusCode::BAD_REQUEST, "本机应用指令仅支持文字"));
             }
+            // Even a replay must still target only the owner and their personal assistant.
+            let private = self.db.prepare_cached(
+                "SELECT count(*) FROM chat_members WHERE roomId=?1 AND endSeq IS NULL HAVING count(*)=2
+                 AND sum(kind='agent' AND participantId='agent:'||?2)=1",
+            )?.exists([&room.id, &self.user.id])?;
+            if !private {
+                return Err(FORBIDDEN);
+            }
         }
         let hash = input::fingerprint(&draft)?;
         let client_id = format!("send:{}", draft.client_message_id);
@@ -115,15 +123,6 @@ impl Chat<'_> {
 
     fn validate_targets(&self, room: &Room, draft: &Draft) -> Result<(), ApiError> {
         if draft.local_app.is_some() {
-            // access() checked the owner. A private app must never be copied into a
-            // room with any other person or assistant, even on an inconsistent import.
-            let personal = self.db.prepare_cached(
-                "SELECT count(*) FROM chat_members WHERE roomId=?1 AND endSeq IS NULL HAVING count(*)=2
-                 AND sum(kind='agent' AND participantId='agent:'||?2)=1",
-            )?.exists([&room.id, &self.user.id])?;
-            if !personal {
-                return Err(FORBIDDEN);
-            }
             if !self
                 .db
                 .prepare_cached(

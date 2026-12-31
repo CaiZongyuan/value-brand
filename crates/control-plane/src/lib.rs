@@ -168,18 +168,26 @@ async fn no_store(request: Request, next: Next) -> Response {
     response
 }
 
-fn read_routes() -> Router<Snapshot> {
+fn shared_reads() -> Router<Snapshot> {
     Router::new()
         .route("/api/me", get(|user: User| async { Json(user) }))
         .route("/api/sync", get(sync::page))
+}
+
+fn read_routes() -> Router<Snapshot> {
+    shared_reads().route(
+        "/api/conversations/{id}/message-receipt",
+        post(messaging::receipt),
+    )
+}
+
+pub fn router(snapshot: &Path, community: bool) -> rusqlite::Result<Router> {
+    // Offline replay has a verified identity and a pinned read transaction, without a live session.
+    Ok(shared_reads()
         .route(
             "/api/conversations/{id}/message-receipt",
             post(receipt::lookup),
         )
-}
-
-pub fn router(snapshot: &Path, community: bool) -> rusqlite::Result<Router> {
-    Ok(read_routes()
         .route("/api/health", get(|| async { Json(json!({ "ok": true })) }))
         .layer(middleware::from_fn(no_store))
         .with_state(Snapshot::open(snapshot, community)?))

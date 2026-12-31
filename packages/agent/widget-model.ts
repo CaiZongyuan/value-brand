@@ -11,6 +11,7 @@ import { widgetLimits } from '../light-apps/widgets/types.ts'
 import { projectInstructions } from '../light-apps/projects/protocol.ts'
 import type { Accounts } from '../model-gateway/accounts.ts'
 import { meter, pendingCharge } from '../model-gateway/meter.ts'
+import { gatewayOrigin } from '../new-api/index.ts'
 import { digest } from './context.ts'
 import { createModelAccess } from './insights.ts'
 import { createModel, modelFailure } from './model.ts'
@@ -34,8 +35,14 @@ const ndjson = 'application/x-ndjson'
 
 export function mountWidgetModel(app: App, { db }: Services, accounts: Accounts, { active, maxConcurrentRuns, shutdown }: Capacity) {
   // A client can recover a lost final frame briefly. Neither the prompt nor the result enters durable storage.
-  const replies = new Map<string, { text: string; model: string; binding: string }>()
-  shutdown.addEventListener('abort', () => replies.clear(), { once: true })
+  const replies = new Map<string, { text: string; sessionId: string; model: string; binding: string; expiry: NodeJS.Timeout }>()
+  function forget(runId: string) {
+    clearTimeout(replies.get(runId)?.expiry)
+    replies.delete(runId)
+  }
+  shutdown.addEventListener('abort', () => {
+    for (const id of replies.keys()) forget(id)
+  }, { once: true })
   app.post('/api/light-apps/model', limit, async c => {
     const user = c.get('user')
     const session = c.get('authSession')
@@ -46,13 +53,13 @@ export function mountWidgetModel(app: App, { db }: Services, accounts: Accounts,
     const body = requestBody.safeParse(payload)
     if (!body.success) throw new UserError('轻应用模型请求格式有误。')
     const { purpose, prompt } = body.data
-    const query = c.req.query('requestId')
-    if (query !== undefined && (!identifier.safeParse(query).success || body.data.requestId && body.data.requestId !== query)) {
+    const ids = c.req.queries('requestId')
+    const query = ids?.[0]
+    if (ids && (ids.length !== 1 || !identifier.safeParse(query).success || body.data.requestId && body.data.requestId !== query)) {
       throw new UserError('轻应用调用编号有误。')
     }
     const requestId = query ?? body.data.requestId
     if (Buffer.byteLength(prompt) > (purpose === 'project' ? 640 : 160) * 1024) throw new UserError('轻应用提示词过长。', 413)
-    if (active.size >= maxConcurrentRuns) throw new UserError('模型服务繁忙，请稍后重试。', 429)
 
     const live = db.prepare(`SELECT 1 FROM auth_session s JOIN auth_user u ON u.id=s.userId
       WHERE s.id=? AND s.userId=? AND u.role=? AND s.expiresAt>?`)
@@ -62,16 +69,22 @@ export function mountWidgetModel(app: App, { db }: Services, accounts: Accounts,
     const signal = AbortSignal.any([client, shutdown, stop.signal, timeout])
     const subject = { kind: 'user' as const, id: user.id, role: user.role }
     const runId = 'widget:' + (requestId ? digest([user.id, requestId]) : randomUUID())
-    if (active.has(runId)) throw pendingCharge()
     const usage = meter(db, accounts, runId, subject)
-    const binding = 'widget:' + purpose + (requestId ? ':' + digest([requestId, prompt]) : '')
-    const previous = db.prepare('SELECT turn FROM agent_model_calls WHERE runId=? AND subject=? LIMIT 1').get(runId, user.id)
-    if (previous && previous.turn !== binding) throw new UserError('调用编号已用于其他轻应用请求。', 409)
-    const access = createModelAccess(accounts, subject, usage, accounts.selection(subject), binding)
+    const selection = accounts.selection(subject)
+    const { model } = selection
+    const mode = accounts.catalog().mode
+    const previous = db.prepare('SELECT turn FROM agent_model_calls WHERE runId=? AND subject=? ORDER BY id LIMIT 1')
+      .get(runId, user.id)
+    const input = 'widget:' + purpose + (requestId ? ':' + digest([requestId, prompt]) : '')
+    // Preserve pre-upgrade call IDs. New attempts also bind the recipient, including address changes under the same model ID.
+    const destination = mode === 'new-api' ? gatewayOrigin() : model?.baseUrl
+    const binding = !requestId || previous?.turn === input ? input
+      : input + ':' + digest([mode, model?.id, model?.api, model?.upstream, destination])
+    const access = createModelAccess(accounts, subject, usage, selection, binding)
     function check() {
       signal.throwIfAborted()
       if (!live.get(session.id, user.id, user.role, new Date().toISOString())) throw new UserError('请重新登录', 401)
-      access.check()
+      return access.check()
     }
     function failure(error: unknown) {
       if (client.aborted) return new UserError('已取消轻应用请求。', 499)
@@ -82,12 +95,16 @@ export function mountWidgetModel(app: App, { db }: Services, accounts: Accounts,
     }
     if (signal.aborted) throw failure(signal.reason)
     check()
+    if (previous && previous.turn !== binding) throw new UserError('轻应用请求或模型接收方已变更，请核对后重新发送。', 409)
     const cached = replies.get(runId)
     if (cached) {
+      if (cached.sessionId !== session.id) throw new UserError('请在原登录会话中恢复本次轻应用结果。', 409)
       if (cached.binding !== binding) throw new UserError('调用编号已用于其他轻应用请求。', 409)
       accounts.check(subject, cached.model)
       return c.json({ text: cached.text })
     }
+    if (active.has(runId)) throw pendingCharge()
+    if (active.size >= maxConcurrentRuns) throw new UserError('模型服务繁忙，请稍后重试。', 429)
     const mock = () => ({ text: purpose === 'project' ? projectSample(prompt)
       : purpose === 'develop' ? example(prompt) : '【开发示例 · 回显】' + prompt.slice(0, 500) })
     const provider = createModel(mock, { ...access, widget: purpose === 'ask' ? 'ask' : 'develop' }, check, error => stop.abort(error))
@@ -99,11 +116,11 @@ export function mountWidgetModel(app: App, { db }: Services, accounts: Accounts,
         const work = generate(provider, instructions[purpose], prompt, access.reasoning, signal, stop, onProgress)
         active.set(runId, work)
         const text = await work
-        check()
+        const selected = check()
         if (requestId) {
-          if (replies.size >= 16) replies.delete(replies.keys().next().value!)
-          replies.set(runId, { text, model: access.check().id, binding })
-          setTimeout(() => replies.delete(runId), 60_000).unref()
+          if (replies.size >= 16) forget(replies.keys().next().value!)
+          const expiry = setTimeout(forget, 60_000, runId).unref()
+          replies.set(runId, { text, sessionId: session.id, model: selected.id, binding, expiry })
         }
         return text
       } finally {
@@ -124,9 +141,19 @@ export function mountWidgetModel(app: App, { db }: Services, accounts: Accounts,
       output.onAbort(() => stop.abort(new UserError('已取消轻应用请求。', 499)))
       // A slow reader must not block cancellation, settlement or shutdown on a progress write.
       let writing = false
+      let nextProgress = 0
       try {
         const text = await run(characters => {
-          if (writing) return
+          if (writing || Date.now() < nextProgress) return
+          try {
+            check()
+          } catch (error) {
+            // Suppress progress now, but let Pi settle any final usage already in this chunk.
+            writing = true
+            setImmediate(() => stop.abort(error))
+            return
+          }
+          nextProgress = Date.now() + 100
           writing = true
           void output.writeln(JSON.stringify({ characters })).finally(() => { writing = false })
         })

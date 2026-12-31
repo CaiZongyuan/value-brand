@@ -33,7 +33,7 @@ pub(crate) fn routes() -> Router<Snapshot> {
         .route("/api/conversations/{id}/read", post(mark_read))
 }
 
-struct Account {
+pub(super) struct Account {
     state: Snapshot,
     user: User,
     session: AuthSession,
@@ -180,10 +180,10 @@ async fn send(
     RawQuery(query): RawQuery,
     body: Bytes,
 ) -> Response {
-    let mode = form_urlencoded::parse(query.as_deref().unwrap_or_default().as_bytes())
-        .find(|(key, _)| key == "localApp")
-        .map(|(_, value)| value);
-    if mode.as_deref().is_some_and(|value| value != "1") {
+    let mut modes = form_urlencoded::parse(query.as_deref().unwrap_or_default().as_bytes())
+        .filter(|(key, _)| key == "localApp");
+    let mode = modes.next();
+    if mode.as_ref().is_some_and(|(_, value)| value != "1") || modes.next().is_some() {
         return Err(ApiError(StatusCode::BAD_REQUEST, "本机应用指令无效"));
     }
     let draft = input::draft(&body, mode.is_some())?;
@@ -193,6 +193,21 @@ async fn send(
             chat.send(&room, draft)
         })
         .await
+}
+
+pub(super) async fn receipt(
+    account: Account,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<axum::response::Response, ApiError> {
+    let client_id = crate::receipt::client_message_id(&body)?;
+    let Json(found) = account
+        .run(TransactionBehavior::Deferred, move |chat| {
+            let room = chat.access(&id)?;
+            crate::receipt::find(chat.db, &room.id, &chat.user.id, &client_id, room.start)
+        })
+        .await?;
+    Ok(crate::receipt::response(found))
 }
 
 async fn mark_read(account: Account, Path(id): Path<String>, body: Bytes) -> Response {

@@ -103,7 +103,7 @@ async function server(existing?: string) {
       return JSON.parse(text)
     }
   }
-  return { app, user, headers, post, stream, policy, calls, privateStorage, close, dir: dir.path, administrator }
+  return { app, db, user, headers, post, stream, policy, calls, privateStorage, close, dir: dir.path, administrator }
 }
 
 function completion(content = 'private-result', finish_reason = 'stop') {
@@ -228,6 +228,87 @@ test('reuses only authorized widget results, releases a verified hold once and b
   host.privateStorage()
 })
 
+test('limits application result recovery to the initiating login and meters each purpose once', async () => {
+  const { app, headers, user, calls, privateStorage } = await server()
+  const login = await app.request('/api/login', jsonPost({ email: user.email, password: '123qwe' }))
+  const other = { ...headers, authorization: 'Bearer ' + (await login.json()).token }
+  upstream.mockImplementation(async () => new Response(completion(), { headers: sse }))
+  const purposes = ['project', 'develop', 'ask']
+  for (const purpose of purposes) {
+    const route = path + '?requestId=' + randomUUID()
+    const input = jsonPost({ purpose, prompt: 'private-source' })
+    const send = (auth: typeof headers) => app.request(route, { ...input, headers: auth })
+    expect(await (await send(headers)).json()).toEqual({ text: 'private-result' })
+    const foreign = await send(other)
+    expect(foreign.status).toBe(409)
+    expect(await foreign.text()).not.toContain('private-')
+    expect(await (await send(headers)).json()).toEqual({ text: 'private-result' })
+    expect((await app.request(route, { ...jsonPost({ purpose, prompt: 'changed' }), headers })).status).toBe(409)
+  }
+  expect(calls()).toMatchObject(purposes.map(purpose => ({ subject: user.id, state: 'settled', totalTokens: 30,
+    costMicros: 1090, turn: expect.stringMatching('^widget:' + purpose + ':') })))
+  expect(upstream.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).max_tokens)).toEqual([16384, 16384, 2048])
+  privateStorage()
+})
+
+test('never resubmits local materials to a different selected model on a retry', async () => {
+  vi.stubEnv('MODEL_CATALOG', JSON.stringify([{ id: 'fast' }, { id: 'other' }]))
+  const { app, headers, post, policy, calls, privateStorage } = await server()
+  policy({ allowedModels: ['fast', 'other'] })
+  const request = { purpose: 'project', prompt: 'private-source', requestId: randomUUID() }
+  upstream.mockResolvedValueOnce(new Response('private-refusal', { status: 401 }))
+    .mockResolvedValueOnce(new Response(completion(), { headers: sse }))
+  await post(request, 502)
+  const settings = jsonPost({ model: 'other', reasoning: 'off' })
+  expect((await app.request('/api/agent/settings', { ...settings, headers })).status).toBe(200)
+  await post(request, 409)
+  expect(upstream).toHaveBeenCalledOnce()
+  await post({ ...request, requestId: randomUUID() })
+  expect(calls()).toMatchObject([{ model: 'fast', state: 'rejected' }, { model: 'other', state: 'settled' }])
+  privateStorage()
+})
+
+test('a restarted instance keeps the charge and recipient binding without retaining project contents', async () => {
+  const first = await server()
+  const project = { purpose: 'project', prompt: 'private-source', requestId: randomUUID() }
+  const rejected = { ...project, requestId: randomUUID() }
+  upstream.mockResolvedValueOnce(new Response(completion(), { headers: sse }))
+    .mockResolvedValueOnce(new Response('private-refusal', { status: 401 }))
+  await first.post(project)
+  await first.post(rejected, 502)
+  await first.close()
+  const reopened = await server(first.dir)
+  expect((await reopened.post(project, 409)).error).toContain('结果缺失')
+  await reopened.post({ ...project, purpose: 'ask' }, 409)
+  await reopened.close()
+  vi.stubEnv('MODEL_BASE_URL', 'https://private-replacement.example.com/v1')
+  const changed = await server(first.dir)
+  await changed.post(rejected, 409)
+  expect(changed.calls()).toMatchObject([{ state: 'settled' }, { state: 'rejected' }])
+  expect(upstream).toHaveBeenCalledTimes(2)
+  changed.privateStorage()
+})
+
+test.each(['messages?localApp=1', 'message-receipt'])('rechecks the login after reading a slow %s body', async action => {
+  const { app, db, headers } = await server()
+  const topic = await app.request('/api/conversations', { ...jsonPost({ kind: 'topic' }), headers })
+  const route = '/api/conversations/' + (await topic.json()).id + '/'
+  const draft = { clientMessageId: 'travel', text: '做个旅行记账本' }
+  const receipt = action === 'message-receipt'
+  if (receipt) expect((await app.request(route + 'messages?localApp=1', { ...jsonPost(draft), headers })).status).toBe(200)
+  const body = receipt ? { clientMessageId: draft.clientMessageId } : draft
+  const request = new Request('http://localhost' + route + action, { ...jsonPost(body), headers })
+  vi.spyOn(request, 'text').mockImplementationOnce(async () => {
+    db.exec('DELETE FROM auth_session')
+    return JSON.stringify(body)
+  })
+  const response = await app.request(request)
+  expect(response.status).toBe(401)
+  expect(db.prepare('SELECT count(*) AS n FROM chat_messages').get()?.n).toBe(Number(receipt))
+  expect(db.prepare('SELECT * FROM chat_runs').all()).toEqual([])
+  expect(upstream).not.toHaveBeenCalled()
+})
+
 test('a short edit can return a full app beyond 2048 tokens while an in-app question keeps the chat limit', async () => {
   const { post, calls, privateStorage } = await server()
   const html = '<title>private-result</title>' + '<p>内容</p>'.repeat(800)
@@ -302,6 +383,29 @@ function pausedReply() {
   }
 }
 
+test('deduplicates a project request in flight and separates the same request ID on another account', async () => {
+  const { app, user, headers, calls, privateStorage } = await server()
+  const route = path + '?requestId=private-project'
+  const request = jsonPost({ purpose: 'project', prompt: 'private-source' })
+  const finish = pausedReply()
+  const pending = app.request(route, { ...request, headers })
+  await vi.waitFor(() => expect(upstream).toHaveBeenCalledOnce())
+  expect((await app.request(route, { ...request, headers })).status).toBe(409)
+  expect(calls()).toMatchObject([{ subject: user.id, state: 'reserved' }])
+  finish()
+  expect(await (await pending).json()).toEqual({ text: '你🌸private-result' })
+  const login = await app.request('/api/login', jsonPost({ email: 'user2@example.test', password: '123qwe' }))
+  const other = await login.json()
+  upstream.mockResolvedValueOnce(new Response(completion('private-other'), { headers: sse }))
+  const response = await app.request(route, { ...request, headers: {
+    ...headers, authorization: 'Bearer ' + other.token, 'X-Expected-User': other.user.id,
+  } })
+  expect(await response.json()).toEqual({ text: 'private-other' })
+  expect(upstream).toHaveBeenCalledTimes(2)
+  expect(calls()).toMatchObject([{ subject: user.id, state: 'settled' }, { subject: other.user.id, state: 'settled' }])
+  privateStorage()
+})
+
 test('streams only character counts before the final authorized text and settles one model call', async () => {
   const { stream, calls, privateStorage } = await server()
   const finish = pausedReply()
@@ -330,11 +434,13 @@ test('stream cancellation reaches the provider and a revoked session gets no com
   const lines = modelLines(await stream(), new AbortController().signal)
   expect(JSON.parse((await lines.next()).value!)).toEqual({ characters: 2 })
   await app.request('/api/logout', { method: 'POST', headers })
+  // Make the next delta eligible for progress before the periodic authorization check runs.
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 200)
   finish()
   const result = []
   for await (const line of lines) result.push(JSON.parse(line))
   expect(JSON.stringify(result)).not.toMatch(/private-|"text"/)
-  expect(result.at(-1)).toEqual({ error: '请重新登录', status: 401 })
+  expect(result).toEqual([{ error: '请重新登录', status: 401 }])
   expect(calls().at(-1)).toMatchObject({ state: 'settled' })
   privateStorage()
 })

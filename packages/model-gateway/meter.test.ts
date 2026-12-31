@@ -15,6 +15,22 @@ function open(db: DatabaseSync) {
 
 afterEach(() => { vi.unstubAllEnvs() })
 
+it('binds competing widget reservations to the first payload even after a rejected attempt', () => {
+  using db = new DatabaseSync(':memory:')
+  const accounts = open(db)
+  const first = meter(db, accounts, 'widget:one', subject)
+  const competing = meter(db, accounts, 'widget:one', subject)
+  const turn = 'widget:project:first'
+  const initial = first.reserve('chat', turn, 100, 256, 1)
+  expect(() => competing.reserve('chat', turn, 100, 256, 1)).toThrow(/待核对/)
+  expect(() => competing.reserve('chat', 'widget:ask:second', 100, 256, 1)).toThrow(/调用编号/)
+  first.reject(initial.id)
+  expect(() => competing.reserve('chat', 'widget:project:second', 100, 256, 1)).toThrow(/调用编号/)
+  const retry = competing.reserve('chat', turn, 100, 256, 1)
+  expect(retry.attemptId).not.toBe(initial.attemptId)
+  expect(accounts.totals(subject.id, period()).reservedTokens).toBe(356)
+})
+
 it('migrates historical calls without fabricating costs and preserves a legacy zero limit across restart', () => {
   using db = new DatabaseSync(':memory:')
   db.exec(`CREATE TABLE agent_model_calls(

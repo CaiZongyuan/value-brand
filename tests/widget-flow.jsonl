@@ -2,7 +2,14 @@
 {"method":"POST","path":"/api/light-apps/model","body":{"purpose":"develop","prompt":"chart"},"expect":{"status":401}}
 {"path":"/api/light-apps/watches","expect":{"status":401}}
 {"method":"POST","path":"/api/login","body":{"email":"user1@example.test","password":"123qwe"},"expect":{"status":200},"save":{"account":".user.id"}}
-{"method":"POST","path":"/api/light-apps/model","body":{"purpose":"develop","prompt":"做一个图表"},"expect":{"status":200},"save":{"html":".text"}}
+{"method":"POST","path":"/api/light-apps/model?requestId=chart","body":{"purpose":"develop","prompt":"做一个图表"},"expect":{"status":200},"save":{"html":".text"}}
+{"method":"POST","path":"/api/light-apps/model?requestId=chart","body":{"purpose":"develop","prompt":"做一个图表"},"expect":{"status":200,"body":{"text":"{{html}}"}}}
+{"method":"POST","path":"/api/light-apps/model?requestId=chart","body":{"purpose":"project","prompt":"做一个图表"},"expect":{"status":409}}
+{"method":"POST","path":"/api/light-apps/model?requestId=one&requestId=two","body":{"purpose":"ask","prompt":"怎么用"},"expect":{"status":400}}
+{"method":"POST","path":"/api/light-apps/model?requestId=one","body":{"requestId":"two","purpose":"ask","prompt":"怎么用"},"expect":{"status":400}}
+{"method":"POST","path":"/api/light-apps/model?requestId=project","body":{"purpose":"project","prompt":"做一个网页"},"expect":{"status":200},"save":{"source":".text"}}
+{"method":"POST","path":"/api/light-apps/model?requestId=project","body":{"purpose":"project","prompt":"做一个网页"},"expect":{"status":200,"body":{"text":"{{source}}"}}}
+{"method":"POST","path":"/api/light-apps/model?requestId=help","body":{"purpose":"ask","prompt":"怎么用"},"expect":{"status":200,"body":{"text":"【开发示例 · 回显】怎么用"}}}
 {"method":"POST","path":"/api/light-apps/spaces","body":{"requestId":"f22b4b0a-c611-4548-b6fe-f03ed9e0cc33","title":"图表","kind":"widget","state":{"reading":17},"html":"{{html}}"},"expect":{"status":200,"body":{"role":"owner","kind":"widget","state":{"reading":17}}},"save":{"space":".id"}}
 {"method":"PUT","path":"/api/light-apps/spaces/{{space}}","body":{"requestId":"3d237a60-dac7-413e-bba2-eb89aa70e2b0","version":1,"state":{"reading":72}},"expect":{"status":200,"body":{"version":2,"state":{"reading":72}}}}
 {"path":"/api/light-apps/plugins/mcp","headers":{"X-Expected-User":"{{account}}"},"expect":{"status":410,"body":{"error":"实例已停用外部插件。请更新客户端，在「应用 → 本机插件」使用网页或重新连接 MCP。"}}}

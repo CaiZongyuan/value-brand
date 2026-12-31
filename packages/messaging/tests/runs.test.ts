@@ -88,6 +88,27 @@ it('isolates main, topics and admin rooms and rechecks role during generation', 
   expect((await rooms(alice)).map(r => r.kind).sort()).toEqual(['main', 'topic', 'topic'])
 })
 
+it('rechecks the private audience on local app retries and never wakes an assistant', async () => {
+  const { alice, request, create, db, calls } = f
+  const { id } = await create({ kind: 'topic' })
+  const path = 'conversations/' + id
+  const route = path + '/messages?localApp=1'
+  const draft = { text: '做个旅行记账本', clientMessageId: 'travel' }
+  const saved = await request<Message>(alice, route, draft)
+  expect(saved).toMatchObject({ seq: 1, localApp: true })
+  expect(await request(alice, route, draft)).toEqual(saved)
+  await request(alice, path + '/messages', draft, 409)
+  db.prepare("UPDATE chat_members SET participantId='agent:bob' WHERE roomId=? AND kind='agent'").run(id)
+  await request(alice, route, draft, 403)
+  await request(alice, route, { ...draft, clientMessageId: 'new' }, 403)
+  db.prepare("UPDATE chat_rooms SET ownerId='bob' WHERE id=?").run(id)
+  await request(alice, path + '/message-receipt', { clientMessageId: 'travel' }, 403)
+  expect(db.prepare('SELECT count(*) AS n FROM chat_messages').get()?.n).toBe(1)
+  expect(db.prepare('SELECT * FROM chat_execution').all()).toEqual([])
+  expect(db.prepare('SELECT * FROM chat_runs').all()).toEqual([])
+  expect(calls).toHaveLength(0)
+})
+
 it('recovers only an accepted message of the current sender without replaying a submission', async () => {
   const { alice, bob, admin, chat, request, messages, calls } = f
   const room = chat.direct(alice, bob.id)
