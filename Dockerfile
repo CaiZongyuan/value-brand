@@ -1,3 +1,9 @@
+FROM rust:1-slim-bookworm AS control
+WORKDIR /build
+COPY Cargo.toml Cargo.lock ./
+COPY crates/control-plane/ ./crates/control-plane/
+RUN --mount=type=cache,target=/usr/local/cargo/registry cargo build --locked --release -p value-brand-control
+
 FROM node:24-bookworm-slim AS base
 WORKDIR /app
 RUN npm install -g pnpm@11.22.0 --ignore-scripts
@@ -28,6 +34,8 @@ COPY apps/server/ ./apps/server/
 COPY packages/ ./packages/
 COPY modules/ ./modules/
 COPY --from=frontend /app/apps/web/dist/ ./apps/web/dist/
+COPY --from=control /build/target/release/value-brand-control /usr/local/bin/value-brand-control
+ENV VALUE_BRAND_SPACE_WRITER=rust VALUE_BRAND_SPACE_BINARY=/usr/local/bin/value-brand-control
 RUN mkdir /data && chown node:node /data
 USER node
 ENV NODE_ENV=production DATA_DIR=/data PORT=4310 HOST=0.0.0.0

@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { jsonPost, type User } from '../../packages/contracts/index.ts'
 import type { App } from '../../packages/contracts/server.ts'
 
-async function login(app: App, email: string) {
+export async function login(app: App, email: string) {
   const res = await app.request('/api/login', jsonPost({ email, password: '123qwe' }))
   assert.equal(res.status, 200, email)
   const { user, token } = await res.json() as { user: User; token: string }

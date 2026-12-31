@@ -1,9 +1,13 @@
 **
+!Cargo.toml
+!Cargo.lock
+!crates/control-plane/**
 !package.json
 !pnpm-*.yaml
 !tsconfig.json
 !apps/web/**
 !apps/mobile/*.ts
+!apps/mobile/*.tsx
 !apps/desktop/device-client.ts
 !apps/server/**
 !packages/**
