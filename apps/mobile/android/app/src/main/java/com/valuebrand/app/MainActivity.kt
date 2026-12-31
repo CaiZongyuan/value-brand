@@ -64,6 +64,7 @@ class MainActivity : BridgeActivity() {
         ViewCompat.requestApplyInsets(content)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (chat.interruptVoice()) return
                 if (ViewCompat.getRootWindowInsets(content)?.isVisible(WindowInsetsCompat.Type.ime()) == true) {
                     WindowCompat.getInsetsController(window, web).hide(WindowInsetsCompat.Type.ime())
                     return

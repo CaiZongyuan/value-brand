@@ -42,6 +42,8 @@ private enum class Fade(val start: Float, val end: Float, val bottom: Float) {
 
 private data class Layer(val name: String, val fade: Fade? = null, val maxPixels: Int = 410_000)
 
+private fun petLayers(pet: String) = setOf(Layer(pet), Layer("$pet-laugh"))
+
 private fun layers(home: GardenHome) = buildSet {
     add(Layer("meadow", maxPixels = 600_000))
     if (home.sky == "clouds" || home.sky == "cirrus") add(Layer(home.sky))
@@ -55,10 +57,7 @@ private fun layers(home: GardenHome) = buildSet {
         add(Layer(view, fade, 600_000))
     }
     for (flower in listOf(home.left, home.right)) if (flower != "none") add(Layer(flower, Fade.Flower))
-    home.pet?.let { pet ->
-        add(Layer(pet))
-        add(Layer("$pet-laugh"))
-    }
+    home.pet?.let { addAll(petLayers(it)) }
     // Keep the four small sky textures across the automatic lighting cycle.
     for (phase in listOf("morning", "golden", "dusk", "night")) add(Layer(phase, maxPixels = 100_000))
 }
@@ -89,8 +88,16 @@ private fun AssetManager.decode(path: String, layer: Layer): ImageBitmap? {
 
 @Composable
 internal fun rememberGardenArt(home: GardenHome): Map<String, ImageBitmap> {
-    val assets = LocalContext.current.assets
     val wanted = remember(home.sky, home.views, home.left, home.right, home.pet) { layers(home) }
+    return rememberArt(wanted)
+}
+
+@Composable
+internal fun rememberCallPet(pet: String): Map<String, ImageBitmap> = rememberArt(remember(pet) { petLayers(pet) })
+
+@Composable
+private fun rememberArt(wanted: Set<Layer>): Map<String, ImageBitmap> {
+    val assets = LocalContext.current.assets
     val images by produceState<Map<Layer, ImageBitmap>>(emptyMap(), assets, wanted) {
         val previous = value
         value = withContext(Dispatchers.IO) {

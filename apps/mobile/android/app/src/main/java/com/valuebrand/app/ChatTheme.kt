@@ -149,6 +149,100 @@ internal object ChatIcon {
         moveTo(12f, 18f)
         verticalLineTo(22f)
     }
+    val Keyboard = line("Keyboard") {
+        moveTo(2f, 5f)
+        horizontalLineTo(22f)
+        verticalLineTo(19f)
+        horizontalLineTo(2f)
+        close()
+        for (x in 6..18 step 4) {
+            moveTo(x.toFloat(), 9f)
+            horizontalLineTo(x + 0.2f)
+            moveTo(x.toFloat(), 12f)
+            horizontalLineTo(x + 0.2f)
+        }
+        moveTo(8f, 15.5f)
+        horizontalLineTo(16f)
+    }
+    private fun PathBuilder.speaker() {
+        moveTo(2f, 9f)
+        horizontalLineTo(6f)
+        lineTo(12f, 4f)
+        verticalLineTo(20f)
+        lineTo(6f, 15f)
+        horizontalLineTo(2f)
+        close()
+    }
+    val Read = line("Read") {
+        speaker()
+        moveTo(16f, 8f)
+        quadTo(19f, 12f, 16f, 16f)
+        moveTo(19f, 5f)
+        quadTo(25f, 12f, 19f, 19f)
+    }
+    val Silent = line("Silent") {
+        speaker()
+        moveTo(16f, 9f)
+        lineTo(22f, 15f)
+        moveTo(16f, 15f)
+        lineTo(22f, 9f)
+    }
+    val Pause = line("Pause") {
+        moveTo(8f, 5f)
+        verticalLineTo(19f)
+        moveTo(16f, 5f)
+        verticalLineTo(19f)
+    }
+    val Play = line("Play") {
+        moveTo(6f, 4f)
+        lineTo(20f, 12f)
+        lineTo(6f, 20f)
+        close()
+    }
+    val Captions = line("Captions") {
+        moveTo(4f, 4f)
+        horizontalLineTo(20f)
+        quadTo(22f, 4f, 22f, 6f)
+        verticalLineTo(18f)
+        quadTo(22f, 20f, 20f, 20f)
+        horizontalLineTo(4f)
+        quadTo(2f, 20f, 2f, 18f)
+        verticalLineTo(6f)
+        quadTo(2f, 4f, 4f, 4f)
+        moveTo(6f, 11f)
+        horizontalLineTo(9f)
+        moveTo(13f, 11f)
+        horizontalLineTo(18f)
+        moveTo(6f, 15f)
+        horizontalLineTo(18f)
+    }
+    val Muted = line("Muted") {
+        moveTo(3f, 3f)
+        lineTo(21f, 21f)
+        moveTo(8.5f, 8.5f)
+        verticalLineTo(11f)
+        quadTo(9f, 16f, 14f, 14f)
+        moveTo(9f, 4f)
+        arcTo(3.5f, 3.5f, 0f, false, true, 15.5f, 6f)
+        verticalLineTo(10f)
+        moveTo(5f, 11f)
+        arcTo(7f, 7f, 0f, false, false, 17f, 16f)
+        moveTo(19f, 11f)
+        verticalLineTo(12f)
+        moveTo(12f, 18f)
+        verticalLineTo(22f)
+    }
+    val HangUp = line("HangUp") {
+        moveTo(2f, 12f)
+        curveTo(6f, 6f, 18f, 6f, 22f, 12f)
+        quadTo(23f, 14f, 21f, 16f)
+        lineTo(16f, 14f)
+        verticalLineTo(11.5f)
+        quadTo(12f, 10f, 8f, 11.5f)
+        verticalLineTo(14f)
+        lineTo(3f, 16f)
+        quadTo(1f, 14f, 2f, 12f)
+    }
     val Waveform = line("Waveform") {
         for ((index, halfHeight) in listOf(2f, 6f, 9f, 5f, 2f).withIndex()) {
             moveTo(4f + index * 4f, 12f - halfHeight)

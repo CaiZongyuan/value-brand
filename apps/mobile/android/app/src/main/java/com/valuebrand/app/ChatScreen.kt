@@ -12,10 +12,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -36,9 +37,12 @@ internal val ChatFrame.backLabel get() = when {
 @Composable
 internal fun ChatScreen(page: ChatPage, resumed: Boolean, keyboardVisible: Boolean) {
     val frame = page.frame
-    val input = remember { FocusRequester() }
     val rows = remember(frame.rows) { frame.rows.associateBy { it.id } }
     val active = resumed && LocalWindowInfo.current.isWindowFocused
+    val orientation = LocalConfiguration.current.orientation
+    DisposableEffect(page, active, orientation) {
+        onDispose { if (active) page.cancelDictation() }
+    }
     val home = frame.home
     val motion = remember(page, home != null) { GardenMotion() }
     val background = when {
@@ -50,24 +54,32 @@ internal fun ChatScreen(page: ChatPage, resumed: Boolean, keyboardVisible: Boole
         if (home != null) gardenColors(home.phase) else chatColors(frame.garden, frame.dark)
     }
     MaterialTheme(colorScheme = colors) {
+        val voice = frame.voice
+        if (voice != null && voice.live) {
+            VoiceCall(page, voice, active)
+            return@MaterialTheme
+        }
         BoxWithConstraints(Modifier.fillMaxSize().then(background), contentAlignment = Alignment.TopCenter) {
             val compact = maxHeight < 320.dp
             val showPrompts = maxHeight >= 440.dp && page.canPrompt
             val art = if (home != null) rememberGardenArt(home) else emptyMap()
-            if (home != null) GardenLandscape(home, art, motion, active && !page.closing)
+            if (home != null) GardenLandscape(home, art, motion, active && !page.closing && !page.voiceBusy)
             Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
                 if (home != null) {
                     GardenHero(page, home, art, motion, Modifier.weight(1f))
-                    if (showPrompts) GardenPrompts(page, home, input)
+                    if (showPrompts) GardenPrompts(page, home)
                 } else {
                     ChatHeader(page, compact)
                     ChatHistory(page, rows, active, Modifier.weight(1f)) { id ->
                         page.reply(id)
-                        input.requestFocus()
+                        page.showKeyboard()
                     }
                 }
-                ChatComposer(page, rows[frame.draft.replyTo], input, compact)
+                ChatComposer(page, rows[frame.draft.replyTo], active, compact)
                 if (!keyboardVisible && frame.tabs.isNotEmpty()) ChatNavigation(page)
+            }
+            if (page.capture != null || voice != null) {
+                DictationFeedback(page, voice, active, Modifier.align(Alignment.Center))
             }
         }
     }
@@ -96,7 +108,10 @@ private fun ChatHeader(page: ChatPage, compact: Boolean) {
             }
         }
         if (compact && frame.personal) DestinationButton(page, Modifier.widthIn(max = 96.dp))
-        TextButton(onClick = { page.close(full = true) }, enabled = !page.closing) {
+        AutoReadButton(page)
+        if (compact && frame.automatic != null) {
+            ChatButton(ChatIcon.Expand, frame.t("完整对话", "Full chat"), !page.closing) { page.close(full = true) }
+        } else TextButton(onClick = { page.close(full = true) }, enabled = !page.closing) {
             Text(frame.t("完整对话", "Full chat"), maxLines = 1)
         }
     }

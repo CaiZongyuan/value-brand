@@ -17,6 +17,24 @@ internal enum class ComposerTool(val id: String) {
 
 internal data class ChatTab(val destination: MobileTab, val label: String, val selected: Boolean, val unread: Long)
 
+internal data class ChatVoice(
+    val id: String,
+    val mode: String,
+    val phase: String,
+    val status: String,
+    val preview: String,
+    val sent: String?,
+    val reply: String?,
+    val playing: Boolean,
+    val speaking: Boolean,
+    val pet: String?,
+    val reduced: Boolean,
+    val level: Float,
+) {
+    val live get() = mode == "live"
+    val muted get() = phase == "muted"
+}
+
 internal enum class GardenMode(val id: String) {
     Auto("auto"), Morning("morning"), Golden("golden"), Dusk("dusk"), Night("night"), Cycle("cycle"),
 }
@@ -80,6 +98,7 @@ internal data class ChatRow(
     val canStop: Boolean,
     val canRegenerate: Boolean,
     val checklist: ChatChecklist? = null,
+    val narration: String? = null,
 ) {
     val stopAllowed get() = canStop && !mine && status == "streaming"
     val regenerateAllowed get() = canRegenerate && !mine && status != "streaming"
@@ -104,6 +123,8 @@ internal data class ChatFrame(
     val ack: Long,
     val error: String?,
     val home: GardenHome? = null,
+    val voice: ChatVoice? = null,
+    val automatic: Boolean? = null,
 ) {
     val personal get() = roomKind == "main" || roomKind == "topic"
 
@@ -114,6 +135,7 @@ internal data class ChatFrame(
             val removed = getJSONArray("removed")
             val roomKind = optionalString("roomKind") ?: "main"
             require(roomKind in listOf("main", "topic", "direct", "group"))
+            val personal = roomKind == "main" || roomKind == "topic"
             val garden = get("garden") as Boolean
             val tabs = optionalArray("tabs").objects { tab ->
                 val id = tab.string("id")
@@ -127,7 +149,7 @@ internal data class ChatFrame(
                 pageId = string("pageId").also { require(it.isNotBlank()) },
                 revision = number("revision"),
                 base = if (has("base")) number("base") else null,
-                rows = getJSONArray("rows").objects { decodeRow(it, roomKind == "main" || roomKind == "topic") },
+                rows = getJSONArray("rows").objects { decodeRow(it, personal) },
                 removed = (0 until removed.length()).mapTo(mutableSetOf()) { removed.get(it) as String },
                 title = string("title"),
                 roomKind = roomKind,
@@ -143,9 +165,26 @@ internal data class ChatFrame(
                 ack = number("ack"),
                 error = optionalString("error"),
                 home = if (garden && roomKind == "main" && has("home")) decodeGarden(getJSONObject("home")) else null,
+                voice = if (personal && has("voice")) decodeVoice(getJSONObject("voice")) else null,
+                automatic = if (personal && has("automatic")) get("automatic") as Boolean else null,
             )
         }
     }
+}
+
+private fun JSONObject.pet() = optionalString("pet")?.also { require(it in listOf("bonbon", "dew", "iris", "coral")) }
+
+private fun decodeVoice(json: JSONObject): ChatVoice = with(json) {
+    ChatVoice(
+        id = requiredString("id"),
+        mode = string("mode").also { require(it == "dictate" || it == "live") },
+        phase = string("phase").also { require(it in listOf("preparing", "listening", "finishing", "ended", "muted")) },
+        status = string("status"), preview = string("preview"),
+        sent = optionalString("sent"), reply = optionalString("reply"),
+        playing = get("playing") as Boolean, speaking = get("speaking") as Boolean,
+        pet = pet(), reduced = get("reduced") as Boolean,
+        level = (get("level") as Number).toFloat().also { require(it.isFinite()) }.coerceIn(0f, 1f),
+    )
 }
 
 private fun decodeGarden(json: JSONObject): GardenHome = with(json) {
@@ -169,7 +208,7 @@ private fun decodeGarden(json: JSONObject): GardenHome = with(json) {
         sky = string("sky").also { require(it in listOf("clear", "clouds", "cirrus", "stars")) },
         views = ordered, left = flower("left"), right = flower("right"),
         weather = string("weather").also { require(it in listOf("fair", "mist", "rain", "snow")) },
-        pet = optionalString("pet")?.also { require(it in listOf("bonbon", "dew", "iris", "coral")) },
+        pet = pet(),
         petName = optionalString("petName"), hint = optionalString("hint"),
         notice = optionalString("notice"), resume = optionalString("resume"),
         moving = get("moving") as Boolean, reduced = get("reduced") as Boolean,
@@ -199,6 +238,9 @@ private fun decodeRow(json: JSONObject, personal: Boolean): ChatRow = with(json)
         },
         canStop = get("canStop") as Boolean,
         canRegenerate = get("canRegenerate") as Boolean,
+        narration = if (personal && !mine && status == "sent") {
+            optionalString("narration")?.also { require(it in listOf("idle", "playing", "paused")) }
+        } else null,
         checklist = if (personal && !mine && status == "sent" && has("checklist")) {
             decodeChecklist(getJSONObject("checklist"))
         } else null,

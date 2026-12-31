@@ -45,7 +45,9 @@ private fun ChatFrame.merged(previous: ChatFrame? = null): ChatFrame {
     if (base != null && previous != null) {
         if (rows.isEmpty() && removed.isEmpty() && personal == previous.personal) return copy(rows = previous.rows)
         for (row in previous.rows) {
-            byId[row.id] = if (!personal && row.checklist != null) row.copy(checklist = null) else row
+            byId[row.id] = if (!personal && (row.checklist != null || row.narration != null)) {
+                row.copy(checklist = null, narration = null)
+            } else row
         }
     }
     for (row in rows) {
@@ -67,7 +69,7 @@ private fun ChatFrame.merged(previous: ChatFrame? = null): ChatFrame {
     return copy(rows = byId.values.sortedBy { it.seq })
 }
 
-private fun editorValue(text: String) = TextFieldValue(text, selection = TextRange(text.length))
+private fun editorValue(text: String, caret: Int = text.length) = TextFieldValue(text, selection = TextRange(caret))
 
 internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Unit) {
     var frame by mutableStateOf(initial.copy(ack = 0).merged())
@@ -87,17 +89,30 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
     private var committed = initial.draft.text
     private var awaitingHandoff = false
     private var checklists = bindChecklists(emptyMap())
+    var holdMode by mutableStateOf(false)
+        private set
+    var requestKeyboard by mutableStateOf(false)
+    var capture by mutableStateOf<Dictation?>(null)
+        private set
+    var releaseOp by mutableStateOf(DictationOp.Edit)
+        private set
+    private var finishingId = frame.voice?.takeUnless { it.live }?.id
+    private var endedCall: String? = null
+    private var voiceRequest by mutableLongStateOf(0)
 
     val sending get() = frame.draft.pending || submission > frame.ack
     val retryingDraft get() = frame.draft.retry && lastEdit <= frame.ack
-    val canSend get() = !closing && !sending && editor.composition == null && (retryingDraft || editor.text.isNotBlank())
-    val canCompose get() = !closing && !sending
+    val voiceBusy get() = capture != null || frame.voice != null || voiceRequest > frame.ack
+    val canSend get() = canCompose && editor.composition == null && (retryingDraft || editor.text.isNotBlank())
+    val canCompose get() = !closing && !sending && !voiceBusy
+    val canDictate get() = canCompose && frame.personal && !retryingDraft && editor.composition == null
     val canCall get() = canCompose && frame.personal && !retryingDraft && frame.draft.replyTo == null &&
         editor.text.isEmpty() && editor.composition == null && frame.rows.none { it.status == "streaming" }
     val canPrompt get() = frame.home != null && canCompose && !retryingDraft && lastPrompt <= frame.ack &&
         editor.text.isEmpty() && editor.composition == null
-    val canControl get() = !closing && frame.home == null && lastControl <= frame.ack
-    val canLoadEarlier get() = !closing && frame.home == null && frame.earlier && pagination <= frame.ack
+    private val historyVisible get() = !closing && frame.home == null && frame.voice?.live != true
+    val canControl get() = historyVisible && lastControl <= frame.ack
+    val canLoadEarlier get() = historyVisible && frame.earlier && pagination <= frame.ack
     val editingChecklist get() = checklists.values.any { it.focused }
 
     // Only a gap on the active page needs a replacement snapshot.
@@ -106,9 +121,15 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
         if (next.base != null && next.base != frame.revision) return true
         val previous = frame
         val merged = next.merged(previous)
+        val voice = merged.voice
         // A delayed draft must not re-lock an acknowledged send or undo a later edit.
         frame = when {
-            next.ack < previous.ack -> merged.copy(ack = previous.ack, draft = previous.draft)
+            next.ack < previous.ack -> merged.copy(ack = previous.ack, draft = previous.draft,
+                voice = previous.voice.takeIf { merged.personal })
+            voice != null && !voice.live && voice.id != capture?.id && voice.id != finishingId ->
+                merged.copy(voice = previous.voice, draft = previous.draft.copy(text = committed), ack = minOf(serial, next.ack))
+            voice != null && voice.live && voice.id == endedCall ->
+                merged.copy(voice = previous.voice?.takeUnless { it.id == endedCall }, ack = minOf(serial, next.ack))
             next.ack > serial -> merged.copy(ack = serial)
             else -> merged
         }
@@ -121,7 +142,21 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
         }
         if (editor.composition == null && frame.ack >= lastEdit) {
             committed = frame.draft.text
-            if (editor.text != committed) editor = editorValue(committed)
+            if (editor.text != committed) {
+                val suffix = if (finishingId != null && requestKeyboard) editor.text.substring(editor.selection.max) else ""
+                val caret = if (committed.endsWith(suffix)) committed.length - suffix.length else committed.length
+                editor = editorValue(committed, caret)
+            }
+        }
+        if (frame.voice == null && frame.ack >= voiceRequest) finishingId = null
+        if (!frame.personal || previous.locale != frame.locale || previous.roomKind != frame.roomKind ||
+            (previous.home == null) != (frame.home == null)) {
+            holdMode = false
+            cancelDictation()
+        }
+        capture?.let { current ->
+            if (editor.text != current.text || frame.draft.replyTo != current.replyTo || sending || retryingDraft ||
+                frame.voice?.live == true || (previous.voice?.id == current.id && frame.voice == null)) cancelDictation()
         }
         return false
     }
@@ -155,7 +190,7 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
         private var lastCommand by mutableLongStateOf(0)
         private val itemActions = mutableMapOf<String, Long>()
 
-        private val active get() = !closing && frame.home == null && checklists[id] === this
+        private val active get() = historyVisible && checklists[id] === this
         val canAct get() = active && frame.ack >= lastCommand
         val canChange get() = active && ready != null && ready?.error == null
         val canEdit get() = canChange && ready?.full == false
@@ -249,7 +284,7 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
     }
 
     fun edit(value: TextFieldValue) {
-        if (closing || sending) return
+        if (!canCompose) return
         editor = value
         if (value.composition != null || value.text == committed) return
         committed = value.text
@@ -264,7 +299,7 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
     }
 
     fun read(seq: Long) {
-        if (closing || frame.home != null || seq <= lastRead) return
+        if (!historyVisible || seq <= lastRead) return
         lastRead = seq
         emit(action("read").put("seq", seq))
     }
@@ -280,7 +315,7 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
     }
 
     fun reply(id: String?) {
-        if (closing || sending || (id != null && frame.home != null)) return
+        if (!canCompose || (id != null && frame.home != null)) return
         if (id == null) emit(action("clearReply"))
         else if (frame.rows.any { it.id == id && it.status != "streaming" }) emit(action("reply").put("id", id))
     }
@@ -297,6 +332,7 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
     fun garden(command: GardenAction) {
         val home = frame.home ?: return
         if (closing || (command == GardenAction.Pet && home.pet == null)) return
+        if (command != GardenAction.Pet) cancelDictation()
         if (command != GardenAction.Pet && editor.composition != null) edit(editor.copy(composition = null))
         emit(action("garden").put("op", command.op))
     }
@@ -327,9 +363,90 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
         leave("navigate", tab)
     }
 
+    fun showKeyboard() {
+        holdMode = false
+        requestKeyboard = true
+    }
+
+    fun toggleVoiceInput() {
+        if (!canCompose || !frame.personal) return
+        if (holdMode) showKeyboard()
+        else if (canDictate) holdMode = true
+    }
+
+    fun startDictation(held: Boolean = true): String? {
+        if (!canDictate) return null
+        val input = Dictation(editor.text, frame.draft.replyTo, held)
+        capture = input
+        releaseOp = input.release(0f, 0f)
+        val range = editor.selection
+        emit(action("dictate").put("op", "start").put("id", input.id).put("start", range.min).put("end", range.max))
+        return input.id
+    }
+
+    fun dragDictation(id: String, dx: Float, dy: Float) {
+        val input = capture?.takeIf { it.id == id } ?: return
+        releaseOp = input.release(dx, dy)
+    }
+
+    fun finishDictation(id: String, op: DictationOp) {
+        val input = capture?.takeIf { it.id == id } ?: return
+        val choice = if (op == DictationOp.Send && !input.canSend) DictationOp.Edit else op
+        capture = null
+        finishingId = if (choice == DictationOp.Cancel) null else id
+        if (choice == DictationOp.Edit) showKeyboard()
+        if (choice == DictationOp.Cancel && frame.voice?.id == id) frame = frame.copy(voice = null)
+        if (choice != DictationOp.Cancel) voiceRequest = serial + 1
+        emit(action("dictate").put("id", id).put("op", choice.id))
+    }
+
+    fun cancelDictation(id: String? = capture?.id ?: finishingId) {
+        if (id == null) return
+        val input = capture
+        if (input != null) return finishDictation(id, DictationOp.Cancel)
+        if (id != finishingId) return
+        finishingId = null
+        voiceRequest = 0
+        if (frame.voice?.id == id) frame = frame.copy(voice = null)
+        emit(action("dictate").put("id", id).put("op", "cancel"))
+    }
+
+    fun call(id: String, op: CallOp) {
+        val voice = frame.voice ?: return
+        if (closing || !frame.personal || voice.id != id || endedCall == id || !voice.allows(op)) return
+        if (op == CallOp.End) endedCall = id
+        emit(action("call").put("id", id).put("op", op.id))
+    }
+
+    fun interruptVoice(): Boolean {
+        val voice = frame.voice
+        if (voice?.live == true) call(voice.id, CallOp.End)
+        else if (capture != null || finishingId != null) cancelDictation()
+        else return false
+        return true
+    }
+
+    fun narrate(row: ChatRow, op: NarrationOp) {
+        if (closing || !frame.personal || frame.home != null || voiceBusy) return
+        val current = frame.rows.find { it.id == row.id } ?: return
+        if (row.version != current.version || !current.allows(op)) return
+        emit(action("narrate").put("op", op.id).put("id", row.id))
+    }
+
+    fun automatic(enabled: Boolean) {
+        val current = frame.automatic ?: return
+        if (closing || !frame.personal || current == enabled) return
+        emit(action("automatic").put("enabled", enabled))
+    }
+
     fun compose(tool: ComposerTool) {
         if (!canCompose || (tool != ComposerTool.Add && !frame.personal)) return
-        if (tool == ComposerTool.Call && !canCall) return
+        if (tool == ComposerTool.Call) {
+            if (!canCall) return
+            voiceRequest = serial + 1
+            emit(action("compose").put("tool", tool.id))
+            return
+        }
         leave("compose", tool = tool)
     }
 
@@ -337,6 +454,7 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
 
     private fun leave(kind: String, tab: MobileTab? = null, tool: ComposerTool? = null) {
         if (closing) return
+        interruptVoice()
         for (input in checklists.values) {
             if (input.value.composition != null) input.edit(input.value.copy(composition = null))
         }
@@ -350,6 +468,7 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
     }
 
     fun retire() {
+        if (!closing) interruptVoice()
         awaitingHandoff = false
         closing = true
     }

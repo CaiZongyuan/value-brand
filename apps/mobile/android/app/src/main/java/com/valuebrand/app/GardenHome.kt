@@ -44,7 +44,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -89,7 +88,8 @@ internal fun GardenHero(
                 Column(Modifier.padding(horizontal = inset).padding(top = spacing)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically) {
-                        LightMenu(page, home, Modifier.weight(1f, fill = false))
+                        LightMenu(page, home, Modifier.weight(1f))
+                        AutoReadButton(page)
                         GardenButton(page, ChatIcon.Sliders, page.frame.t("装扮花园", "Style your garden")) {
                             page.garden(GardenAction.Style)
                         }
@@ -254,7 +254,7 @@ private fun GardenCompanion(
 }
 
 @Composable
-internal fun GardenPrompts(page: ChatPage, home: GardenHome, input: FocusRequester) {
+internal fun GardenPrompts(page: ChatPage, home: GardenHome) {
     if (home.prompts.isEmpty()) return
     val colors = MaterialTheme.colorScheme
     val night = home.phase == GardenMode.Night
@@ -268,7 +268,7 @@ internal fun GardenPrompts(page: ChatPage, home: GardenHome, input: FocusRequest
                 val width = if (scroll) Modifier.widthIn(min = 96.dp, max = 180.dp) else Modifier.weight(1f)
                 Surface(onClick = {
                     page.prompt(index)
-                    input.requestFocus()
+                    page.showKeyboard()
                 }, modifier = width.semantics { role = Role.Button }, shape = CircleShape,
                     color = colors.surface.copy(alpha = if (night) 0.86f else 0.76f),
                     border = BorderStroke(1.dp, Color.White.copy(alpha = if (night) 0.22f else 0.72f))) {
