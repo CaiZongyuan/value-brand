@@ -84,7 +84,7 @@ test('failed app checks drive at most one repair', async () => {
   expect(model.mock.calls[1][0]).toContain('diagnostic')
   expect(model.mock.calls[1][0]).toContain('<title>Broken')
   model.mockClear().mockResolvedValue('<script src="https://example.com"></script>')
-  await expect(developWidget(model, 'Invalid', '', run, new AbortController().signal, vi.fn())).rejects.toThrow()
+  await expect(developWidget(model, 'Invalid', '', run, new AbortController().signal)).rejects.toThrow()
   expect(model).toHaveBeenCalledTimes(2)
 })
 
@@ -92,8 +92,142 @@ test('cancelled generations cannot start a preview or repair', async () => {
   const controller = new AbortController()
   const model = vi.fn(async () => { controller.abort(); return widgetExamples()[0].html })
   const runner = vi.fn(run)
-  await expect(developWidget(model, 'Cancel', '', runner, controller.signal, vi.fn())).rejects.toMatchObject({ name: 'AbortError' })
+  await expect(developWidget(model, 'Cancel', '', runner, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
   expect(runner).not.toHaveBeenCalled()
+  expect(model).toHaveBeenCalledOnce()
+})
+
+const counter = '<title>计数</title><output data-bind="n"></output><button data-action="add">加一</button>' +
+  script('function update(s,e){s.n ??= 0;if(e.type==="action")s.n++}')
+
+function patch(old: string, replacement: string) {
+  return JSON.stringify({ edits: [{ old, new: replacement }] })
+}
+
+function payload(prompt: string) {
+  return JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1))
+}
+
+test('revises a working widget with a short patch, forwarding progress and recent goals only', async () => {
+  const history = ['最早一轮', '制作计数器', '需要保留计数', '记录次数', '加一个按钮', '<title>private-html</title>', '{"n":"private-state"}']
+  const onProgress = vi.fn()
+  const stage = vi.fn()
+  const model = vi.fn(async (_prompt: string, _signal: AbortSignal, progress?: (count: number) => void) => {
+    progress?.(12)
+    return '```json\n' + JSON.stringify({ edits: [{ old: '加一', new: '加十' }, { old: 's.n++', new: 's.n+=10' }] }) + '\n```'
+  })
+  const result = await developWidget(model, '太简单了', counter, run, new AbortController().signal, stage, { history, onProgress })
+  expect(model).toHaveBeenCalledOnce()
+  expect(onProgress).toHaveBeenCalledWith(12)
+  const prompt = model.mock.calls[0][0]
+  expect(payload(prompt)).toEqual({ request: '太简单了', html: counter, history: history.slice(1, 5) })
+  expect(prompt).toContain('"edits"')
+  expect(prompt).toContain('data-ui=')
+  expect(prompt).toContain('data-chart=')
+  expect(result).toMatchObject({ edits: 2, tested: 1, repaired: false })
+  expect(stage.mock.calls).toEqual([['generate'], ['check', result.source.html]])
+  expect(result.source.html).toContain('加十')
+  const clicked = await run(result.source.html, { n: 6 }, { type: 'action', name: 'add', value: '' })
+  expect((await run(result.source.html, clicked.state)).state.n).toBe(16)
+})
+
+test.each([
+  JSON.stringify({ edits: [{ old: '计数', new: 'discard-me' }, { old: 'absent', new: 'bad' }] }),
+  '{"edits":[{"old":"计数","new":"discard-me',
+  '<title>discard-me</title><script>function update(s){',
+  '<title>discard-me</title><label>金额<input name="partial',
+  patch('</script>', ''),
+  patch('计数', 'discard-me' + '大'.repeat(44_000)),
+])('retries invalid or incomplete output against the original HTML without staging partial changes (%#)', async reply => {
+  const model = vi.fn().mockResolvedValueOnce(reply).mockResolvedValueOnce(patch('计数', '每日计数'))
+  const stage = vi.fn()
+  const result = await developWidget(model, '改标题', counter, run, new AbortController().signal, stage)
+  expect(result).toMatchObject({ source: { title: '每日计数' }, edits: 1, repaired: true })
+  const retry = payload(model.mock.calls[1][0])
+  expect(retry).toMatchObject({ request: '改标题', html: counter, diagnostic: expect.any(String) })
+  expect(model.mock.calls[1][0]).not.toContain('discard-me')
+  expect(stage.mock.calls).toEqual([['generate'], ['repair'], ['check', result.source.html]])
+})
+
+test('repairs a failed action against the edited draft and rechecks the patched script in QuickJS', async () => {
+  const model = vi.fn().mockResolvedValueOnce(patch('s.n++', 'throw null')).mockResolvedValueOnce(patch('throw null', 's.n+=2'))
+  const result = await developWidget(model, 'Double', counter, run, new AbortController().signal)
+  expect(payload(model.mock.calls[1][0])).toMatchObject({
+    request: 'Double', html: counter.replace('s.n++', 'throw null'), diagnostic: expect.stringContaining('action'),
+  })
+  expect(result).toMatchObject({ repaired: true, tested: 1, edits: 2 })
+  expect(result.source.html).toBe(counter.replace('s.n++', 's.n+=2'))
+})
+
+test('checks the UTF-8 size of the complete edited HTML before running or staging it', async () => {
+  const room = widgetLimits.html - new TextEncoder().encode(counter + '<!---->').length
+  const base = counter + '<!--' + 'x'.repeat(room) + '-->'
+  const model = vi.fn().mockResolvedValue(patch('计数', '计数器'))
+  const runner = vi.fn(run)
+  const stage = vi.fn()
+  await expect(developWidget(model, '改标题', base, runner, new AbortController().signal, stage)).rejects.toThrow(/128 KiB/)
+  expect(model).toHaveBeenCalledTimes(2)
+  expect(payload(model.mock.calls[1][0]).html).toBe(base)
+  expect(runner).not.toHaveBeenCalled()
+  expect(stage.mock.calls).toEqual([['generate'], ['repair']])
+})
+
+test.each(['模型输出过长，请精简需求后重试。', 'The model response was truncated.'])(
+  'recovers from %s with a single short patch', async message => {
+    const model = vi.fn().mockRejectedValueOnce(new Error(message + ' private-provider-detail')).mockResolvedValueOnce(patch('计数', '总计'))
+    const onProgress = vi.fn()
+    const signal = new AbortController().signal
+    const result = await developWidget(model, '太简单了', counter, run, signal, { history: ['计数器'], onProgress })
+    expect(result).toMatchObject({ source: { title: '总计' }, repaired: true, edits: 1 })
+    expect(model).toHaveBeenCalledTimes(2)
+    const retry = model.mock.calls[1][0]
+    expect(payload(retry)).toMatchObject({ request: '太简单了', html: counter, history: ['计数器'], diagnostic: expect.stringContaining('truncated') })
+    expect(retry).toContain('short JSON patch')
+    expect(retry).not.toContain('private-provider-detail')
+    expect(model.mock.calls[1].slice(1)).toEqual([signal, onProgress])
+  },
+)
+
+test('a new app can retry with compact HTML, while a length failure and a failed check share the same retry', async () => {
+  const model = vi.fn().mockRejectedValueOnce(new Error('模型回复被截断。')).mockResolvedValueOnce('```html\n' + counter + '\n```')
+  const signal = new AbortController().signal
+  const result = await developWidget(model, '计数器', '', run, signal)
+  expect(result.source.html).toBe(counter)
+  expect(payload(model.mock.calls[1][0]).html).toBeUndefined()
+  expect(model.mock.calls[1][0]).toContain('compact, complete raw HTML')
+  model.mockClear().mockRejectedValueOnce(new Error('模型输出过长。')).mockResolvedValue(patch('s.n++', 'throw null'))
+  await expect(developWidget(model, 'Double', counter, run, signal)).rejects.toThrow()
+  expect(model).toHaveBeenCalledTimes(2)
+})
+
+test('checks only synthetic state and keeps arbitrary runner errors out of repair prompts', async () => {
+  const model = vi.fn().mockResolvedValue(counter)
+  const runner = vi.fn(run).mockRejectedValueOnce(new Error('private-input'))
+  await developWidget(model, 'Revise', counter, runner, new AbortController().signal)
+  expect(runner.mock.calls[0][1]).toEqual({})
+  expect(model.mock.calls[1][0]).not.toContain('private-input')
+})
+
+test('never retries cancellations, authentication or quota failures', async () => {
+  const signal = new AbortController().signal
+  for (const error of [new DOMException('模型输出过长', 'AbortError'), new Error('请重新登录'), new Error('余额不足')]) {
+    const model = vi.fn().mockRejectedValue(error)
+    await expect(developWidget(model, 'Revise', counter, run, signal)).rejects.toBe(error)
+    expect(model).toHaveBeenCalledOnce()
+  }
+  const model = vi.fn().mockResolvedValue(counter)
+  const cancelled = vi.fn().mockRejectedValue(new DOMException('Stopped', 'AbortError'))
+  await expect(developWidget(model, 'Revise', counter, cancelled, signal)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(model).toHaveBeenCalledOnce()
+})
+
+test('stopping before the repair call prevents a second model request', async () => {
+  const controller = new AbortController()
+  const model = vi.fn().mockRejectedValue(new Error('模型输出过长'))
+  const job = developWidget(model, '改标题', counter, run, controller.signal, phase => {
+    if (phase === 'repair') controller.abort()
+  })
+  await expect(job).rejects.toMatchObject({ name: 'AbortError' })
   expect(model).toHaveBeenCalledOnce()
 })
 
