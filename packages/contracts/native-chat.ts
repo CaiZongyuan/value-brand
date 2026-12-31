@@ -32,6 +32,28 @@ export type GardenAction =
   | { kind: 'garden'; op: 'light'; mode: GardenMode }
   | { kind: 'garden'; op: 'prompt'; index: number }
 
+export type NativeVoice = {
+  id: string
+  mode: 'dictate' | 'live'
+  phase: 'preparing' | 'listening' | 'finishing' | 'ended' | 'muted'
+  status: string
+  preview: string
+  sent?: string
+  reply?: string
+  playing: boolean
+  speaking: boolean
+  pet?: NativeGarden['pet']
+  reduced: boolean
+  level: number
+}
+
+export type NativeVoiceAction =
+  | { kind: 'dictate'; op: 'start'; id: string; start: number; end: number }
+  | { kind: 'dictate'; op: 'send' | 'edit' | 'cancel'; id: string }
+  | { kind: 'call'; op: 'mute' | 'unmute' | 'end' | 'stop'; id: string }
+  | { kind: 'narrate'; op: 'start' | 'pause' | 'resume' | 'stop'; id: string }
+  | { kind: 'automatic'; enabled: boolean }
+
 // Only the current device's copy is projected. The original Markdown stays in row.text.
 export type NativeChecklist =
   | { state: 'loading' | 'available' }
@@ -63,6 +85,7 @@ export type NativeChatRow = Pick<Message, 'id' | 'seq' | 'version' | 'text' | 's
   canStop: boolean
   canRegenerate: boolean
   checklist?: NativeChecklist
+  narration?: 'idle' | 'playing' | 'paused'
 }
 
 // A snapshot replaces all rows. A patch only applies when base equals the last accepted revision.
@@ -81,6 +104,8 @@ export type NativeChatFrame = {
   dark: boolean
   garden: boolean
   home?: NativeGarden
+  voice?: NativeVoice
+  automatic?: boolean
   connection: string
   target: string
   earlier: boolean
@@ -94,6 +119,7 @@ export type NativeChatFrame = {
 export type NativeChatAction = { pageId: string; serial: number } & (
   | NativeChecklistAction
   | GardenAction
+  | NativeVoiceAction
   | { kind: 'edit' | 'send'; text: string }
   | { kind: 'stop' | 'regenerate' | 'reply'; id: string }
   | { kind: 'read'; seq: number }
@@ -103,7 +129,7 @@ export type NativeChatAction = { pageId: string; serial: number } & (
 )
 
 export interface NativeChatPlugin {
-  capabilities?(): Promise<{ checklist?: number; garden?: number }>
+  capabilities?(): Promise<{ checklist?: number; garden?: number; voice?: number }>
   present(frame: NativeChatFrame): Promise<void>
   update(frame: NativeChatFrame): Promise<{ resync: boolean }>
   dismiss(options: { pageId: string }): Promise<void>

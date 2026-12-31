@@ -1,0 +1,28 @@
+[
+  {
+    "id": "capture-1",
+    "mode": "dictate",
+    "phase": "listening",
+    "status": "正在听",
+    "preview": "周末去看展",
+    "playing": false,
+    "speaking": false,
+    "level": 0.26,
+    "pet": "bonbon",
+    "reduced": false
+  },
+  {
+    "id": "call-1",
+    "mode": "live",
+    "phase": "listening",
+    "status": "正在说话",
+    "preview": "",
+    "sent": "周末去看展",
+    "reply": "周六上午有一场花展。",
+    "playing": true,
+    "speaking": true,
+    "level": 0.39,
+    "pet": "dew",
+    "reduced": true
+  }
+]
