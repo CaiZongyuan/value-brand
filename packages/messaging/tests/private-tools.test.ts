@@ -1,5 +1,6 @@
 import { mkdtempDisposableSync } from 'node:fs'
 import { join } from 'node:path'
+import { product } from '../../../products/config.ts'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { contextFor } from '../../agent/context.ts'
 import { createAgent } from '../../agent/index.ts'
@@ -7,6 +8,7 @@ import { createPersonal } from '../../personal/index.ts'
 import { fixture } from './fixture.ts'
 
 let f: ReturnType<typeof fixture>
+const assistant = product.assistantName ?? product.name
 const signal = new AbortController().signal
 
 beforeEach(() => {
@@ -74,10 +76,10 @@ it('matches live inbox unread counts and rechecks both the current interval and 
   }] })
   expect((await rooms()).find(r => r.id === id)?.unread).toBe(1)
   expect(await roster()).toMatchObject({ total: 4, members: [
-    { name: 'bob', isOwner: true }, { name: 'Fio' }, { name: 'alice', isMe: true }, { name: 'Fio' },
+    { name: 'bob', isOwner: true }, { name: assistant }, { name: 'alice', isMe: true }, { name: assistant },
   ] })
   expect(await query('list_group_members', { groupId: id, kind: 'agent' })).toMatchObject({ total: 2, members: [
-    { name: 'Fio', isMyAssistant: false }, { name: 'Fio', isMyAssistant: true },
+    { name: assistant, isMyAssistant: false }, { name: assistant, isMyAssistant: true },
   ] })
   expect(JSON.stringify(await roster())).not.toMatch(/@|ownerId|agent:|正文|readSeq/)
   await request(alice, path + '/read', {})

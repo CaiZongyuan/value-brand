@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { product } from '../../../products/config.ts'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { jsonPost } from '../../contracts/index.ts'
 import type { Run } from '../../contracts/server.ts'
@@ -318,7 +319,7 @@ test('sensitive candidates are withheld from later history until confirmed, incl
 
 test('profile and memory use the authenticated owner, track real sources and suppress withdrawn material on replay', async () => {
   const initial = await get()
-  expect(initial.profile).toMatchObject({ nickname: '小雨', assistant: 'Fio', autoMemory: true })
+  expect(initial.profile).toMatchObject({ nickname: '小雨', assistant: product.assistantName ?? product.name, autoMemory: true })
   const original = run('我喜欢人少的展览，周六下午想带妈妈一起去')
   h.personal.observe(original, '无关的回答')
   const [memory] = (await get()).memories
