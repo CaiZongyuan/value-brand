@@ -54,6 +54,7 @@ export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, t
   const session = useRef(0)
   const capture = useRef<AbortController>(null)
   const flush = useRef<() => void>(null)
+  const awaitingFocus = useRef(false)
   const selection = useRef<Selection>(null)
   const caretAfterInsert = useRef<number | null>(null)
   const energy = useRef(0)
@@ -76,6 +77,7 @@ export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, t
     capture.current?.abort()
     capture.current = null
     flush.current = null
+    awaitingFocus.current = false
     energy.current = 0
     finishOnReady.current = false
     sendOnFinish.current = false
@@ -101,17 +103,27 @@ export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, t
     function escape(event: KeyboardEvent) {
       if (event.key === 'Escape' && !event.defaultPrevented) close()
     }
+    function blur() {
+      // A system microphone prompt can blur a visible WebView before getUserMedia settles.
+      if (capture.current && !flush.current && !document.hidden) awaitingFocus.current = true
+      else close()
+    }
+    function focus() { awaitingFocus.current = false }
     if (mode) document.addEventListener('keydown', escape)
     document.addEventListener('visibilitychange', close)
     window.addEventListener('pagehide', close)
     window.addEventListener('offline', close)
-    if (!input) window.addEventListener('blur', close)
+    if (!input) {
+      window.addEventListener('blur', blur)
+      window.addEventListener('focus', focus)
+    }
     return () => {
       document.removeEventListener('keydown', escape)
       document.removeEventListener('visibilitychange', close)
       window.removeEventListener('pagehide', close)
       window.removeEventListener('offline', close)
-      window.removeEventListener('blur', close)
+      window.removeEventListener('blur', blur)
+      window.removeEventListener('focus', focus)
     }
   }, [mode, enabled, voice?.approval, close, input])
   useLayoutEffect(() => { close() }, [lang, close])
@@ -182,6 +194,7 @@ export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, t
         },
         finish(text) {
           if (signal.aborted) return
+          if (awaitingFocus.current || document.hidden) return close()
           if (choice === 'live') return fail(t('麦克风已断开，请重新开始。', 'Microphone disconnected. Start again.'))
           if (!text.trim()) return fail(t('没有听清，请再试一次。', 'No speech detected. Try again.'))
           if (requested || finishOnReady.current) return insert(text)
@@ -193,6 +206,7 @@ export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, t
       })
       clearTimeout(timeout)
       if (signal.aborted) return
+      if (awaitingFocus.current || document.hidden) return close()
       if (!end) return fail(t('请安装离线语音包或启用 TinyASR。', 'Install an on-device recognition pack or enable TinyASR.'))
       flush.current = () => {
         requested = true

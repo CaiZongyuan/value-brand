@@ -19,6 +19,7 @@ import { draftKey } from './ChatDraft'
 import { gardens, sceneForDay, selectedViews } from './gardenScenes'
 import { setLocale } from '../../packages/ui/i18n'
 import { Workspace } from './Workspace'
+import { PersonalMode } from './PersonalMode'
 import * as transcription from './localTranscription'
 
 const plugin = vi.hoisted(() => ({
@@ -844,6 +845,180 @@ function voiceWorkspace(garden = false) {
 }
 
 const press = { kind: 'dictate', op: 'start', id: 'capture-1', start: 0, end: 0 } as const
+
+test.each([1, undefined])('reopening the native chat after stopping auto-read in the full editor stays quiet (voice=%s)', async version => {
+  const { synth, sent } = voiceWorkspace()
+  plugin.capabilities.mockResolvedValue({ voice: version })
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  expect(last().automatic).toBe(version === 1 ? true : undefined)
+  await act(async () => actions()({ kind: 'full' }))
+  await userEvent.type(screen.getByLabelText('输入消息'), '周末看展')
+  await userEvent.click(screen.getByRole('button', { name: '发送' }))
+  await waitFor(() => expect(synth.speak).toHaveBeenCalledOnce())
+  await userEvent.click(screen.getByRole('button', { name: /停止朗读/ }))
+  expect(synth.cancel).toHaveBeenCalledOnce()
+  await userEvent.click(screen.getByRole('button', { name: '打开原生对话' }))
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledTimes(2))
+  expect(plugin.capabilities).toHaveBeenCalledTimes(2)
+  expect(sent).toHaveLength(1)
+  expect(synth.speak).toHaveBeenCalledOnce()
+})
+
+test('a reply still streaming when the native chat reopens is automatically read once upon completion', async () => {
+  f.hold()
+  const { synth, refresh } = voiceWorkspace()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  await act(async () => actions()({ kind: 'full' }))
+  await userEvent.type(screen.getByLabelText('输入消息'), '看展')
+  await userEvent.click(screen.getByRole('button', { name: '发送' }))
+  await screen.findByRole('button', { name: '停止生成' })
+  await userEvent.click(screen.getByRole('button', { name: '打开原生对话' }))
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledTimes(2))
+  expect(synth.speak).not.toHaveBeenCalled()
+  await act(async () => {
+    f.controls[0].finish('周六有花展。')
+    await f.messages(id)
+    refresh()
+  })
+  await waitFor(() => expect(synth.speak).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: '周六有花展。' })))
+})
+
+test('a permission prompt that blurs the visible window still reports dictation denial when it returns', async () => {
+  const { listen, sent } = voiceWorkspace()
+  let deny!: () => void
+  listen.mockImplementationOnce(() => new Promise((_, reject) => {
+    deny = () => reject(new DOMException('blocked', 'NotAllowedError'))
+  }))
+  await waitFor(() => expect(last().automatic).toBe(true))
+  const actOn = actions()
+  await act(async () => actOn(press))
+  expect(last().voice?.phase).toBe('preparing')
+  fireEvent.blur(window)
+  fireEvent.focus(window)
+  await act(async () => deny())
+  expect(last().voice).toBeUndefined()
+  expect(sent).toHaveLength(0)
+  expect(last()).toMatchObject({ error: expect.stringContaining('麦克风权限') })
+})
+
+test('a visible microphone permission prompt allows a call to start after focus returns, but backgrounding cancels it', async () => {
+  const { listen, sent } = voiceWorkspace(true)
+  let grant!: () => void
+  listen.mockImplementation(() => new Promise(resolve => { grant = () => resolve(() => {}) }))
+  await waitFor(() => expect(last().home).toBeTruthy())
+  const actOn = actions()
+  await act(async () => actOn({ kind: 'compose', tool: 'call' }))
+  const call = last().voice!
+  expect(call.phase).toBe('preparing')
+  fireEvent.blur(window)
+  fireEvent.focus(window)
+  await act(async () => grant())
+  expect(listen.mock.calls[0][1].signal.aborted).toBe(false)
+  expect(last().voice).toMatchObject({ id: call.id, mode: 'live', phase: 'listening' })
+  await act(async () => actOn({ kind: 'call', op: 'end', id: call.id }))
+  await act(async () => actOn({ kind: 'compose', tool: 'call' }))
+  fireEvent.blur(window)
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  fireEvent(document, new Event('visibilitychange'))
+  hidden.mockRestore()
+  fireEvent(document, new Event('visibilitychange'))
+  fireEvent.focus(window)
+  await act(async () => grant())
+  expect(listen.mock.calls[1][1].signal.aborted).toBe(true)
+  expect(last().voice).toBeUndefined()
+  expect(sent).toHaveLength(0)
+})
+
+test.each(['stop', 'end', 'error'])('a late %s for the previous reply cannot cancel a new narration queued in the same batch', async event => {
+  const assistant = { id: 'agent:alice', kind: 'agent' as const, name: 'Vivian' }
+  const first = f.chat.post(id, assistant, '第一条。', 'first')
+  const second = f.chat.post(id, assistant, '第二条。', 'second')
+  const { synth } = voiceWorkspace()
+  await waitFor(() => expect(last().rows[1]?.narration).toBe('idle'))
+  const actOn = actions()
+  await act(async () => actOn({ kind: 'narrate', op: 'start', id: first.id }))
+  expect(synth.speak).toHaveBeenCalledOnce()
+  const output = vi.mocked(synth.speak).mock.calls[0][0]
+  await act(async () => {
+    actOn({ kind: 'narrate', op: 'start', id: second.id })
+    if (event === 'stop') actOn({ kind: 'narrate', op: 'stop', id: first.id })
+    else if (event === 'error') output.onerror?.(new Event('error') as SpeechSynthesisErrorEvent)
+    else output.onend?.(new Event('end') as SpeechSynthesisEvent)
+  })
+  expect(last().ack).toBe(event === 'stop' ? 3 : 2)
+  expect(last().error).toBeUndefined()
+  expect(last().rows).toMatchObject([{ id: first.id, narration: 'idle' }, { id: second.id, narration: 'playing' }])
+  expect(vi.mocked(synth.speak).mock.calls.map(([item]) => item.text)).toEqual(['第一条。', '第二条。'])
+})
+
+test('a garden dictation cannot overwrite a draft whose native write conflicted during capture', async () => {
+  sessionHost.enabled = true
+  sessionHost.openDraft.mockResolvedValueOnce({ generation: 'login', revision: 2 })
+  let conflict!: () => void
+  sessionHost.saveDraft.mockImplementationOnce(() => new Promise(resolve => {
+    conflict = () => resolve({ revision: 6 })
+  }))
+  const { listen, sent } = voiceWorkspace(true)
+  await waitFor(() => expect(last().home).toBeTruthy())
+  const actOn = actions()
+  await act(async () => actOn({ kind: 'edit', text: '保留草稿' }))
+  await act(async () => actOn({ ...press, start: 4, end: 4 }))
+  await act(async () => conflict())
+  await act(async () => {
+    actOn({ kind: 'dictate', id: press.id, op: 'edit' })
+    listen.mock.calls[0][1].finish('晚到的内容')
+  })
+  expect(last().draft.text).toBe('保留草稿')
+  expect(last().error).toBeTruthy()
+  expect(sessionHost.saveDraft).toHaveBeenCalledOnce()
+  expect(sent).toHaveLength(0)
+})
+
+test('ending the first completed garden voice turn shows the main conversation without replaying captions', async () => {
+  const { listen, synth, sent } = voiceWorkspace(true)
+  await waitFor(() => expect(last().home).toBeTruthy())
+  const actOn = actions()
+  await act(async () => actOn({ kind: 'compose', tool: 'call' }))
+  const callId = last().voice!.id
+  const input = listen.mock.calls[0][1]
+  await act(async () => input.update('聊聊周末', '', true))
+  await waitFor(() => expect(last().voice?.reply).toBe('回复 聊聊周末'))
+  const output = vi.mocked(synth.speak).mock.calls[0][0]
+  await act(async () => output.onend?.(new Event('end') as SpeechSynthesisEvent))
+  await act(async () => actOn({ kind: 'call', id: callId, op: 'end' }))
+  await waitFor(() => expect(last().home).toBeUndefined(), { timeout: 2000 })
+  expect(last().voice).toBeUndefined()
+  expect(input.signal.aborted).toBe(true)
+  expect(sent).toHaveLength(1)
+  expect(synth.speak).toHaveBeenCalledOnce()
+  await act(async () => actions()({ kind: 'compose', tool: 'call' }))
+  await act(async () => {
+    input.update('旧字幕', '', true)
+    output.onstart?.(new Event('start') as SpeechSynthesisEvent)
+  })
+  expect(last().voice?.id).not.toBe(callId)
+  expect(last().voice).toMatchObject({ phase: 'listening', preview: '', speaking: false })
+  expect(last().voice?.sent).toBeUndefined()
+  expect(last().voice?.reply).toBeUndefined()
+})
+
+test('entering personal mode discards late callbacks from the workspace microphone and native page', async () => {
+  const { rerender, listen, sent } = voiceWorkspace(true)
+  await waitFor(() => expect(last().home).toBeTruthy())
+  const actOn = actions()
+  await act(async () => actOn(press))
+  await act(async () => actOn({ kind: 'dictate', op: 'send', id: press.id }))
+  const input = listen.mock.calls[0][1]
+  rerender(<PersonalMode scope={'vb.personal:' + localScope} instance="http://localhost" onExit={vi.fn()} />)
+  expect(input.signal.aborted).toBe(true)
+  await act(async () => {
+    input.finish('旧语音')
+    actOn({ kind: 'send', text: '旧页面' })
+  })
+  expect(screen.getByRole('button', { name: '返回实例' })).toBeTruthy()
+  expect(sent).toHaveLength(0)
+  expect(localStorage.getItem(draftKey('http://localhost', 'demo', f.alice.id, id))).toBeNull()
+})
 
 test('native dictation accepts one early release on the garden and sends the final result exactly once', async () => {
   const { listen, sent } = voiceWorkspace(true)
