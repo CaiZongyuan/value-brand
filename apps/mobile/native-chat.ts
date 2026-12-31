@@ -10,6 +10,16 @@ export function supportsNativeChat() {
 const chat = registerPlugin<NativeChatPlugin>('FiolyChat')
 export type ChatView = Omit<NativeChatFrame, 'protocol' | 'pageId' | 'revision' | 'base' | 'removed'>
 
+// A running tool can be updated before the next text revision arrives.
+function stepsChanged(last: NativeChatRow, current: NativeChatRow) {
+  if (last.toolSteps === current.toolSteps) return false
+  if (last.toolSteps?.length !== current.toolSteps?.length) return true
+  return current.toolSteps?.some((step, index) => {
+    const prior = last.toolSteps?.[index]
+    return step.name !== prior?.name || step.status !== prior.status
+  })
+}
+
 export function chatFrames(pageId: string) {
   let revision = 0
   let known = new Map<string, NativeChatRow>()
@@ -23,7 +33,7 @@ export function chatFrames(pageId: string) {
       const current = last && last.version > row.version ? last : row
       next.set(row.id, current)
       if (snapshot || !last || last.version !== current.version || last.name !== current.name ||
-        last.canStop !== current.canStop || last.canRegenerate !== current.canRegenerate) changed.push(current)
+        last.canStop !== current.canStop || last.canRegenerate !== current.canRegenerate || stepsChanged(last, current)) changed.push(current)
     }
     const removed = snapshot ? [] : [...known.keys()].filter(id => !next.has(id))
     const key = JSON.stringify(controls)

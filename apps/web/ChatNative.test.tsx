@@ -310,7 +310,7 @@ test('offline refreshes coalesce and a new session rejects the previous page', a
   expect(first.sent).toHaveLength(0)
 })
 
-test('attachments are handled on the full page before delivery', async () => {
+test('the native history receives attachment metadata and can open the full conversation for preview', async () => {
   const { refresh } = workspace()
   await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
   await act(async () => {
@@ -318,9 +318,12 @@ test('attachments are handled on the full page before delivery', async () => {
       attachments: [{ id: 'owned', name: 'gallery.txt', size: 10, mime: 'text/plain' }] })
     refresh()
   })
+  await waitFor(() => expect(plugin.update.mock.calls.some(([frame]) =>
+    frame.rows.some(row => row.attachments?.[0]?.name === 'gallery.txt'))).toBe(true))
+  expect(plugin.dismiss).not.toHaveBeenCalled()
+  await act(async () => actions()({ kind: 'full' }))
   await screen.findByLabelText('输入消息')
   expect(plugin.dismiss).toHaveBeenCalledOnce()
-  expect(JSON.stringify(plugin.update.mock.calls)).not.toContain('gallery.txt')
 })
 
 test('a build without the switch keeps the existing editor', async () => {

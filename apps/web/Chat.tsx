@@ -213,7 +213,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   const welcome = personal && !garden && !resume && entries?.length === 0
   const mobile = !!native
   const unsupported = useMemo(() => mobile && entries?.some(row =>
-    row.conversationId !== room.id || row.attachments?.length || row.toolSteps?.length ||
+    row.conversationId !== room.id ||
     row.sender.kind === 'agent' && (row.text.includes('/api/files/') || row.status === 'sent' && extractChecklist(row.text))),
   [mobile, entries, room.id])
   const unavailable = !entries && (!!error || navigator.onLine === false)
@@ -226,6 +226,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     const allowed = !!message.runId && sender.kind === 'agent' && !controlling
     return {
       id, seq, version, status, text, replyTo, mine: sender.id === user.id, name: names.get(sender.id) ?? sender.name,
+      attachments: message.attachments, toolSteps: message.toolSteps,
       canStop: allowed && status === 'streaming', canRegenerate: allowed && status !== 'streaming',
     }
   }), [mobile, entries, supported, names, user.id, controlling])

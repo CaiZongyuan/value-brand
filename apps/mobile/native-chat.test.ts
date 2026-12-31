@@ -19,6 +19,15 @@ test('shared frames include only changed rows, preserve newer versions and remov
   expect(frame(view(second), true)).toEqual({ ...second, base: undefined, revision: 4 })
 })
 
+test('a tool completion updates its row even without a new text version', () => {
+  const frame = chatFrames(first.pageId)
+  const running = { ...first.rows[1], toolSteps: [{ name: 'device_time', status: 'running' as const }] }
+  const done = { ...running, toolSteps: [{ name: 'device_time', status: 'done' as const }] }
+  frame({ ...view(first), rows: [running] })
+  expect(frame({ ...view(first), rows: [done] })?.rows).toEqual([done])
+  expect(frame({ ...view(first), rows: [structuredClone(done)] })).toBeUndefined()
+})
+
 test('serializes writes, recovers gaps with the newest snapshot and detaches on bridge failure', async () => {
   const remove = vi.fn(async () => {})
   let resolve!: (result: { resync: boolean }) => void
