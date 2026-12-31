@@ -42,6 +42,7 @@ private final class AppController: CAPBridgeViewController {
         bridge?.registerPluginInstance(DocumentsPlugin())
         bridge?.registerPluginInstance(CalendarPlugin())
         bridge?.registerPluginInstance(HealthPlugin())
+        bridge?.registerPluginInstance(LinuxPlugin())
         bridge?.registerPluginInstance(FiolySession())
         bridge?.registerPluginInstance(FiolyPush.shared)
         bridge?.registerPluginInstance(FiolyChat())
