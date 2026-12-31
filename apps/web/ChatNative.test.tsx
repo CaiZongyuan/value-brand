@@ -3,11 +3,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { Draft } from '../../packages/contracts'
+import type { Draft, Message } from '../../packages/contracts'
 import type { NativeChatAction, NativeChatFrame, NativeChatPlugin } from '../../packages/contracts/native-chat'
 import type { NavigationPlugin } from '../../packages/contracts/native-navigation'
 import * as lists from '../../packages/light-apps/store'
+import { prepareWidget } from '../../packages/light-apps/widgets/engine'
 import * as sandbox from '../../packages/light-apps/widgets/sandbox'
+import { listWidgets } from '../../packages/light-apps/widgets/store'
 import frames from '../../tests/native-chat-frames.json'
 import home from '../../tests/native-garden.json'
 import voiceFrames from '../../tests/native-voice.json'
@@ -151,14 +153,6 @@ function workspace(garden = false, messageReceipt = false, token = 'test', commu
     if (pathname.startsWith('/api/personal/')) return Response.json([])
     if (inlineApps && pathname === '/api/light-apps/model') {
       return Response.json({ text: '<title>旅行记账本</title><label>金额<input name="amount"></label>' })
-    }
-    if (inlineApps && pathname.endsWith('/messages')) {
-      if (search === '?localApp=1') {
-        const draft = JSON.parse(String(init.body))
-        sent.push(draft)
-        return Response.json({ ...post(draft.text), localApp: true })
-      }
-      return Response.json((await f.messages(id)).map(row => ({ ...row, localApp: true })))
     }
     if (pathname.endsWith('/messages') && blocked()) return Response.json({}, { status: 403 })
     const headers = new Headers(init.headers)
@@ -1473,11 +1467,23 @@ test('a pending send blocks handoff and the retry error survives opening the ful
   expect(sent).toHaveLength(1)
 })
 
-test.each([false, true])('native send stays in the same conversation for app delivery, garden=%s', async garden => {
+const appSurfaces = [
+  { platform: 'android', surface: 'chat' }, { platform: 'android', surface: 'garden' },
+  { platform: 'ios', surface: 'chat' }, { platform: 'ios', surface: 'garden' },
+] as const
+
+async function enableNativeApps(platform: 'android' | 'ios') {
+  vi.spyOn(bridge, 'platform', 'get').mockReturnValue(platform)
   plugin.capabilities.mockResolvedValue({ garden: 1, checklist: 1 })
-  vi.spyOn(sandbox, 'runWidget').mockImplementation(async (html, state) => ({ html, state }))
-  const { sent, requests } = workspace(garden, false, 'test', false, true)
+  const { runEngine } = await import('../../packages/light-apps/widgets/engine.worker')
+  vi.spyOn(sandbox, 'runWidget').mockImplementation((html, state, event) => runEngine(prepareWidget(html, state, event)))
+}
+
+test.each(appSurfaces)('$platform $surface delivers one local app in the original chat', async ({ platform, surface }) => {
+  await enableNativeApps(platform)
+  const { sent, requests } = workspace(surface === 'garden', false, 'test', false, true)
   await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  expect(!!last().home).toBe(surface === 'garden')
   const native = actions()
   await act(async () => {
     native({ kind: 'send', text: '做个旅行记账本' })
@@ -1486,6 +1492,8 @@ test.each([false, true])('native send stays in the same conversation for app del
   await screen.findByLabelText('金额', {}, { timeout: 4000 })
   expect(screen.getByLabelText('输入消息')).toBeTruthy()
   expect(sent.map(item => item.text)).toEqual(['做个旅行记账本'])
+  expect(await f.messages(id)).toMatchObject([{ text: '做个旅行记账本', localApp: true }])
+  expect(f.calls).toHaveLength(0)
   expect(requests.filter(path => path.startsWith('/api/light-apps/model'))).toEqual([
     expect.stringMatching(/^\/api\/light-apps\/model\?requestId=.+/),
   ])
@@ -1493,7 +1501,40 @@ test.each([false, true])('native send stays in the same conversation for app del
   expect(plugin.dismiss).toHaveBeenCalledOnce()
 })
 
-test.each(['chat', 'garden'])('the native %s /app command hands its prompt to the app builder exactly once', async surface => {
+test.each(['android', 'ios'] as const)('%s garden resumes a legacy inline trial without sending it again', async platform => {
+  await enableNativeApps(platform)
+  const request = '做个旅行记账本'
+  const source = await f.request<Message>(f.alice, 'conversations/' + id + '/messages?localApp=1', {
+    text: request, clientMessageId: 'legacy',
+  })
+  const origin = 'fioly.inline:' + JSON.stringify([localScope, id, source.id, source.version])
+  const title = '旧版旅费'
+  localStorage.setItem(origin, JSON.stringify({ id: 'trip', kind: 'create' }))
+  localStorage.setItem('fioly.widget-topic:' + JSON.stringify([localScope, 'trip']), JSON.stringify({
+    id: 'trip', title, origin, version: 0, updatedAt: 30, prompt: '', trial: { amount: '28.50' },
+    html: '<title>旧版旅费</title><label>金额<input name="amount"></label>',
+    turns: [{ request, at: 20, steps: ['generate', 'check'], status: 'ready' }], preview: { title, request, tested: 1 },
+  }))
+  const { sent, requests } = workspace(true, false, 'test', false, true)
+  await waitFor(() => expect(last().home).toBeDefined())
+  const garden = actions()
+  await act(async () => garden({ kind: 'garden', op: 'continue' }))
+  const amount = await screen.findByDisplayValue('28.50', {}, { timeout: 4000 })
+  await act(async () => garden({ kind: 'send', text: request }))
+  fireEvent.input(amount, { target: { value: '36.75' } })
+  const save = await screen.findByRole('button', { name: '保存到应用' })
+  await waitFor(() => expect(save).toHaveProperty('disabled', false))
+  fireEvent.click(save)
+  await screen.findByText(/已保存到应用 ·/)
+  expect(await listWidgets(localScope)).toMatchObject([{ id: 'trip', origin, state: { amount: '36.75' } }])
+  expect(sent).toHaveLength(0)
+  expect(requests.some(path => path.includes('light-apps/model'))).toBe(false)
+  expect(JSON.stringify([plugin.present.mock.calls, plugin.update.mock.calls])).not.toMatch(/旧版旅费|28\.50|36\.75|<input/)
+  expect(plugin.dismiss).toHaveBeenCalledOnce()
+})
+
+test.each(appSurfaces)('$platform $surface hands /app to the app builder exactly once', async ({ platform, surface }) => {
+  vi.spyOn(bridge, 'platform', 'get').mockReturnValue(platform)
   const { requests, sent } = surface === 'garden' ? nativeGarden() : workspace()
   await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
   const chat = actions()
