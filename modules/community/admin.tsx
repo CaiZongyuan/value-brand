@@ -14,6 +14,7 @@ import { Requests, Usage } from './statistics.tsx'
 import { ModelAccounts } from './ModelAccounts.tsx'
 import { Analysis } from './analysis.tsx'
 import { EventDesk } from './EventDesk.tsx'
+import { CommunityDevices } from './CommunityDevices.tsx'
 
 function Review({ view, ticket, close }: { view: ViewProps; ticket: Ticket; close: () => void }) {
   const [reply, setReply] = useState(ticket.pendingReply ?? ticket.draft ?? '')
@@ -233,6 +234,7 @@ export function Admin({ view }: { view: ViewProps }) {
         <TabsTab value="members">{t('会员管理', 'Members')}</TabsTab>
         <TabsTab value="content">{t('内容配置', 'Content')}</TabsTab>
         <TabsTab value="assistants">{t('助手配置', 'Assistants')}</TabsTab>
+        <TabsTab value="devices">{t('社群执行设备', 'Community devices')}</TabsTab>
         <TabsTab value="accounts">{t('模型账户', 'Model accounts')}</TabsTab>
         <TabsTab value="usage">{t('运行与用量', 'Runs & usage')}</TabsTab>
       </TabsList>
@@ -244,6 +246,7 @@ export function Admin({ view }: { view: ViewProps }) {
       <TabsPanel value="members"><Members view={view} data={data} /></TabsPanel>
       <TabsPanel value="content"><Content view={view} data={data} /></TabsPanel>
       <TabsPanel value="assistants"><Assistants view={view} /></TabsPanel>
+      <TabsPanel value="devices"><CommunityDevices key={view.user.id} view={view} /></TabsPanel>
       <TabsPanel value="accounts"><ModelAccounts view={view} /></TabsPanel>
       <TabsPanel value="usage"><Usage view={view} /></TabsPanel>
     </Tabs>

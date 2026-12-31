@@ -3,6 +3,8 @@ import type { Message, Participant } from '../contracts/index.ts'
 import { topicReply } from '../contracts/reply.ts'
 import { topicHint } from './rooms.ts'
 import { requireOnlineDevice } from '../devices/registry.ts'
+import { createCommunityQueue } from '../devices/community-queue.ts'
+import { ticketScope } from '../contracts/community-device.ts'
 import { UserError, type Chat, type Run } from '../contracts/server.ts'
 import { defaultContext, type Room, type Store } from './store.ts'
 
@@ -45,6 +47,21 @@ export function createRuns(store: Store) {
   const active = new Map<string, AbortController>()
   const claim = randomUUID()
   let closed = false
+  const community = createCommunityQueue(store, {
+    pump,
+    allowed(id) {
+      const work = job(id)
+      return !closed && work.status === 'queued' && work.agentId === ticketScope.agentId && !!permitted(work)
+    },
+    terminate(id, error) {
+      const work = job(id)
+      if (error && work.status === 'queued' && permitted(work)) {
+        db.prepare("UPDATE chat_runs SET status='failed' WHERE id=?").run(id)
+        store.revise(work.roomId, work.replyId, 'failed', error)
+      }
+      stop(work)
+    },
+  })
 
   // Single server per instance. Retain the Pi request ID, history selection and partial reply on restart.
   db.exec("UPDATE chat_runs SET status='queued',claim=NULL WHERE status='running'")
@@ -115,7 +132,8 @@ export function createRuns(store: Store) {
         RETURNING *`).get(id) as Job | undefined
       if (stopped) {
         db.prepare("UPDATE chat_group_proposals SET status='cancelled' WHERE id=? AND status='pending'").run(id)
-        store.revise(stopped.roomId, stopped.replyId, 'stopped', stopped.historyIds === null ? '' : undefined)
+        const clear = stopped.historyIds === null || (stopped.agentId === ticketScope.agentId && community?.lookup(id))
+        store.revise(stopped.roomId, stopped.replyId, 'stopped', clear ? '' : undefined)
       }
     }
   }
@@ -185,11 +203,17 @@ export function createRuns(store: Store) {
         (work.contextPolicy && work.contextPolicy !== JSON.stringify(run.contextPolicy)) ||
         work.agentId !== run.agent.id || work.requesterId !== run.requester.id ||
         work.sourceId !== run.source.id || work.audienceVersion !== run.audienceVersion) return false
+    if (!deviceAllowed(work)) return false
     const access = permitted(work)
     return !!access && access.user.role === run.requester.role && run.scope === scope(access.room) &&
       run.execution?.deviceId === access.source.execution?.deviceId &&
       run.execution?.allowHandoff === access.source.execution?.allowHandoff &&
       run.collaborationRootId === access.chain?.rootId
+  }
+
+  function deviceAllowed(work: Job) {
+    if (work.agentId !== ticketScope.agentId || !community?.lookup(work.id)) return true
+    return community.currentGrant(work.id)
   }
 
   function scope(room: Room): Run['scope'] {
@@ -251,6 +275,7 @@ export function createRuns(store: Store) {
       LEFT JOIN chat_runs parent ON parent.id=c.rootId
       LEFT JOIN chat_execution target ON target.sourceId=q.sourceId
       WHERE q.status='queued' AND (c.rootId IS NULL OR parent.status='sent')
+      ${community ? 'AND NOT EXISTS (SELECT 1 FROM community_device_jobs j WHERE j.runId=q.id AND j.remaining IS NULL)' : ''}
       AND (target.deviceId IS NULL OR NOT EXISTS (
         SELECT 1 FROM chat_runs busy JOIN chat_execution other ON other.sourceId=busy.sourceId
         WHERE busy.status='running' AND other.deviceId=target.deviceId
@@ -267,15 +292,30 @@ export function createRuns(store: Store) {
     const { room, source, sharedFrom, chain } = access
     const contextPolicy: Run['contextPolicy'] = work.contextPolicy ? JSON.parse(work.contextPolicy) : undefined
     const messages = history(work, source, sharedFrom, contextPolicy)
-    if (work.historyIds === null && store.message(work.roomId, work.replyId, sharedFrom).text) {
-      store.revise(work.roomId, work.replyId, 'streaming', '')
+    let input = chain ? taskInput(source, chain, work, sharedFrom) : source
+    const reply = store.message(work.roomId, work.replyId, sharedFrom)
+    const publicAgent = work.agentId === ticketScope.agentId && scope(room) === 'group'
+    if (publicAgent && community && work.historyIds === null && community.start(work.id, source.text, reply.createdAt)) {
+      db.prepare('UPDATE chat_runs SET historyIds=? WHERE id=?').run(JSON.stringify(messages.map(m => m.id)), work.id)
+      store.revise(room.id, work.replyId, 'streaming', '等待设备…')
+      return null
     }
+    const ticket = publicAgent && community?.lookup(work.id)
+    if (ticket) {
+      if (!deviceAllowed(work)) {
+        stop(work)
+        return null
+      }
+      const result = JSON.stringify({ title: ticket.title, remaining: ticket.remaining, checkedAt: ticket.receivedAt })
+      input = { ...input, text: '社群票务查票回执（只读，未预约）' + result + '\n请按回执回答余票问题。\n' + input.text }
+    }
+    if ((ticket || work.historyIds === null) && reply.text) store.revise(work.roomId, work.replyId, 'streaming', '')
     db.prepare("UPDATE chat_runs SET status='running',claim=?,historyIds=? WHERE id=?")
       .run(claim, JSON.stringify(messages.map(m => m.id)), work.id)
     return {
       id: work.id, conversationId: work.roomId, requester: { ...access.user },
       ...(room.kind === 'topic' && !room.title && source.seq === 1 && { nameTopic: true }),
-      source: chain ? taskInput(source, chain, work, sharedFrom) : source,
+      source: input,
       ...(source.execution && { execution: source.execution }),
       ...(contextPolicy && { contextPolicy }),
       historyExcluded: source.seq - sharedFrom - messages.length,
@@ -334,9 +374,10 @@ export function createRuns(store: Store) {
 
   function pump() {
     if (closed) return
+    if (community) store.write(community.expire)
     for (const [id, controller] of active) {
       const work = job(id)
-      if (work.status !== 'running' || work.claim !== claim || !permitted(work)) {
+      if (work.status !== 'running' || work.claim !== claim || !permitted(work) || !deviceAllowed(work)) {
         if (work.claim === claim) store.write(() => stop(work))
         active.delete(id)
         controller.abort()
@@ -358,5 +399,5 @@ export function createRuns(store: Store) {
     active.clear()
   }
 
-  return { enqueue, collaborate, control, audienceChanged, valid, recordToolStep, pump, close }
+  return { enqueue, collaborate, control, audienceChanged, valid, recordToolStep, pump, close, community }
 }
