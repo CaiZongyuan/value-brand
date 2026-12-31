@@ -20,7 +20,10 @@ internal data class ChatRow(
     val toolSteps: List<ChatStep>,
     val canStop: Boolean,
     val canRegenerate: Boolean,
-)
+) {
+    val stopAllowed get() = canStop && !mine && status == "streaming"
+    val regenerateAllowed get() = canRegenerate && !mine && status != "streaming"
+}
 
 internal data class ChatFrame(
     val pageId: String,
