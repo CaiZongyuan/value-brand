@@ -69,6 +69,7 @@ internal class SpeechPlayback(
 ) {
     private val blocks = ArrayBlockingQueue<ByteArray>(32)
     private var received = 0
+    private var ready = false
     @Volatile var started = false
     @Volatile var paused = false
 
@@ -80,15 +81,18 @@ internal class SpeechPlayback(
             val block = pcm.copyOfRange(offset, end)
             enqueue(block)
             offset = end
-            val previous = received
             received += block.size
-            if (previous < warmupBytes && received >= warmupBytes) event("ready", null)
+            // Very small JNI chunks may fill the queue before the usual prebuffer is reached.
+            if (!ready && (received >= warmupBytes || blocks.remainingCapacity() == 0)) {
+                ready = true
+                event("ready", null)
+            }
         }
     }
 
     fun finishInput() {
         check(received > 0)
-        if (received < warmupBytes) event("ready", null)
+        if (!ready) event("ready", null)
         enqueue(ByteArray(0))
     }
 

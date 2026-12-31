@@ -62,6 +62,13 @@ class SpeechPlaybackTest {
         assertThrows(IllegalStateException::class.java) { clip.play { throw AssertionError("opened audio") } }
     }
 
+    @Test fun tinyChunksSignalReadinessBeforeTheProducerCanBlock() {
+        val events = mutableListOf<String>()
+        val clip = SpeechPlayback(AtomicBoolean(), { true }) { name, _ -> events.add(name) }
+        repeat(32) { clip.append(ByteArray(16)) }
+        assertEquals(listOf("ready"), events)
+    }
+
     @Test fun interruptionDuringPlaybackClosesAudioAndUnblocksTheSynthesizer() {
         val cancelled = AtomicBoolean()
         val output = FakeTrack()
