@@ -12,6 +12,15 @@ const output = resolve(mobile, '../../.artifacts/native', platform)
 const web = resolve(output, 'web')
 process.env.VITE_NATIVE_CHAT = '1'
 await build({ root: resolve(mobile, '../web'), build: { outDir: web, emptyOutDir: true } })
+const notices = process.env.VALUE_BRAND_SPEECH_NOTICES
+if (process.env.VALUE_BRAND_SPEECH_RUNTIME && notices) {
+  for (const name of [
+    'Speech-Runtime-LICENSE.txt', 'TinyASR-LICENSE.txt', 'LICENSE-EXCEPTION.md',
+    'TinyASR-README.md', 'tinyasr-source.tar.gz', 'Silero-VAD-LICENSE.txt',
+  ]) {
+    copyFileSync(resolve(notices, name), resolve(web, 'speech-runtime', name))
+  }
+}
 
 const args = platform === 'android'
   ? [resolve(mobile, 'build.mjs'), 'debug', '-PnativePreview=true', ...options]
