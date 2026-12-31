@@ -71,28 +71,40 @@ export function useRoundSelection(runId?: string) {
 
 export type RoundSelection = ReturnType<typeof useRoundSelection>
 
-export function useVisibleChoice(index: number | undefined, length: number, mode?: string) {
+export function useVisibleChoice(index: number, length: number, mode?: string) {
   const container = useRef<HTMLDivElement>(null)
   const locale = getLocale()
   useEffect(() => {
     const list = container.current
     const selected = list?.querySelector<HTMLElement>('[data-checked]')
     if (!list || !selected) return
-    if (selected.offsetLeft < list.scrollLeft) list.scrollLeft = selected.offsetLeft
-    const end = selected.offsetLeft + selected.offsetWidth
-    if (end > list.scrollLeft + list.clientWidth) list.scrollLeft = end - list.clientWidth
+    const reveal = () => {
+      if (selected.offsetLeft < list.scrollLeft) list.scrollLeft = selected.offsetLeft
+      const end = selected.offsetLeft + selected.offsetWidth
+      if (end > list.scrollLeft + list.clientWidth) list.scrollLeft = end - list.clientWidth
+    }
+    reveal()
+    const observer = new ResizeObserver(reveal)
+    observer.observe(list)
+    return () => observer.disconnect()
   }, [index, mode, length, locale])
   return container
 }
 
-export function Growth({ rounds, current, pin, history = false }: {
+export function Growth({ rounds, current, pin, view = 'usage' }: {
   rounds: ChartPoint[]
   current: ChartPoint
   pin: (index: number) => void
-  history?: boolean
+  view?: 'content' | 'usage' | 'history'
 }) {
   const [mode, setMode] = useState<'total' | 'delta'>('total')
   const chart = useVisibleChoice(current.index, rounds.length, mode)
+  const history = view === 'history'
+  const title = {
+    content: t('逐轮估算 · Token', 'Est. tokens by request'),
+    usage: t('上下文增长', 'Context growth'),
+    history: t('对话趋势', 'Conversation trend'),
+  }[view]
   const total = mode === 'total'
   const estimates = rounds.map(round => estimate(round.context))
   const values = estimates.map((size, i) => total ? size : i ? size - estimates[i - 1] : 0)
@@ -102,7 +114,7 @@ export function Growth({ rounds, current, pin, history = false }: {
   return (
     <section className="vb-ctx-stack">
       <div className="vb-agent-pair">
-        <h3><Workflow size={17} />{history ? t('对话趋势', 'Conversation trend') : t('上下文增长', 'Context growth')}</h3>
+        <h3><Workflow size={17} />{title}</h3>
         <RadioGroup<'total' | 'delta'> aria-label={t('增长视图', 'Chart mode')} className="vb-segments vb-ctx-modes"
           value={mode} onValueChange={next => next && setMode(next)}>
           <Radio value="total">{t('累计', 'Total')}</Radio>
@@ -114,9 +126,10 @@ export function Growth({ rounds, current, pin, history = false }: {
         {rounds.map((round, i) => {
           const value = values[i]
           const formatted = !total && !i ? t('基准', 'Base') : (!total && value > 0 ? '+' : '') + count(value)
-          return <Radio key={round.index} value={String(round.index)}
+          const label = history ? '#' + count(round.index) : t('第 ' + count(round.index) + ' 轮', 'Request ' + count(round.index))
+          return <Radio key={round.index} value={String(round.index)} aria-label={label} aria-description={formatted}
             onClick={() => { if (current.index === round.index) pin(round.index) }}>
-            <span>{formatted}</span>
+            <span aria-hidden="true">{formatted}</span>
             <span className="vb-ctx-plot" aria-hidden="true">
               <span className="vb-ctx-zero" style={{ bottom: scale(-low) }} />
               <span className="vb-ctx-bar" data-negative={value < 0 || undefined}
@@ -124,26 +137,29 @@ export function Growth({ rounds, current, pin, history = false }: {
                 {total && <Bands context={round.context} />}
               </span>
             </span>
-            <span>{history ? '#' + count(round.index) : t('第 ' + round.index + ' 轮', 'Request ' + round.index)}</span>
+            <span>{label}</span>
           </Radio>
         })}
       </RadioGroup>
-      <p className="vb-muted">{history ? t('每条回复最后一轮的上下文估算，按时间从左到右排列。', 'Estimated context at the last request of each reply, oldest to newest.')
+      {view !== 'content' && <p className="vb-muted">{history ? t('每条回复最后一轮的上下文估算，按时间从左到右排列。', 'Estimated context at the last request of each reply, oldest to newest.')
         : total ? t('每轮请求的估算 Token，选择一轮查看组成。', 'Estimated tokens per request. Select a bar to inspect it.')
-        : t('与上一轮相比的估算 Token 变化。', 'Change in estimated tokens since the previous request.')}</p>
+        : t('与上一轮相比的估算 Token 变化。', 'Change in estimated tokens since the previous request.')}</p>}
     </section>
   )
 }
 
+export function roundStatus(status: ModelRound['status']) {
+  return { running: t('进行中', 'In progress'), done: t('已完成', 'Done'),
+    failed: t('失败', 'Failed'), stopped: t('已停止', 'Stopped') }[status]
+}
+
 function RoundUsage({ round, tools }: { round: ModelRound; tools: RunInsights['tools'] }) {
-  const status = { running: t('进行中', 'In progress'), done: t('已完成', 'Done'),
-    failed: t('失败', 'Failed'), stopped: t('已停止', 'Stopped') }
   const calls = tools.filter(tool => tool.round === round.index)
   return (
     <section className="vb-ctx-stack">
       <div className="vb-agent-pair">
         <h3>{t('第 ' + round.index + ' 轮 · 实际计量', 'Request ' + round.index + ' · provider usage')}</h3>
-        <span>{status[round.status]} · +{duration(round.offsetMs)}</span>
+        <span>{roundStatus(round.status)} · +{duration(round.offsetMs)}</span>
       </div>
       <dl className="vb-ctx-grid">
         <div><dt>{t('输入 Token', 'Input tokens')}</dt><dd>{count(round.inputTokens)}</dd></div>

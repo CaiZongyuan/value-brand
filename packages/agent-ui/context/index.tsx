@@ -7,7 +7,7 @@ import { ArrowLeft, ArrowRight, ArrowUpRight } from '../../ui/icons'
 import { getLocale, t } from '../../ui/i18n'
 import { RunUsage } from '../RunReport'
 import { Content } from './Content'
-import { History, Hotspots, LoadMore, stamp, type Filter } from './History'
+import { History, Hotspots, LoadMore, ReplyStrip, stamp, type Filter } from './History'
 import { Management } from './Management'
 import { useRoundSelection, type RoundSelection } from './Requests'
 import { useRun } from './useRun'
@@ -96,15 +96,18 @@ function Dashboard({ view, room, runs, more, loadMore, initialRunId, close, loca
         {canManage && <TabsTab value="manage">{t('管理', 'Manage')}</TabsTab>}
       </TabsList>
       {detailTabs.map(mode => <TabsPanel key={mode} value={mode}>
-        <div className="vb-ctx-stack">
+        <div className="vb-ctx-stack vb-ctx-detail">
           {run ? <>
-            <div className="vb-agent-pair vb-run-nav">
-              <IconButton aria-label={t('较早一次', 'Previous run')} disabled={!runs[index + 1]}
-                onClick={() => select(runs[index + 1].runId)}><ArrowLeft /></IconButton>
-              {locate ? <Button variant="ghost" className="vb-ctx-locate" onClick={() => locate(run.replySeq)}
-                aria-label={jumpLabel} title={jumpLabel}>{timestamp}<ArrowUpRight size={16} /></Button> : timestamp}
-              <IconButton aria-label={t('较新一次', 'Next run')} disabled={index === 0}
-                onClick={() => select(index === 1 ? undefined : runs[index - 1].runId)}><ArrowRight /></IconButton>
+            <div className="vb-ctx-navigation">
+              <div className="vb-agent-pair vb-run-nav">
+                <IconButton aria-label={t('较早一次', 'Previous run')} disabled={!runs[index + 1]}
+                  onClick={() => select(runs[index + 1].runId)}><ArrowLeft /></IconButton>
+                {locate ? <Button variant="ghost" className="vb-ctx-locate" onClick={() => locate(run.replySeq)}
+                  aria-label={jumpLabel} title={jumpLabel}>{timestamp}<ArrowUpRight size={16} /></Button> : timestamp}
+                <IconButton aria-label={t('较新一次', 'Next run')} disabled={index === 0}
+                  onClick={() => select(index === 1 ? undefined : runs[index - 1].runId)}><ArrowRight /></IconButton>
+              </div>
+              {mode === 'content' && runs.length > 1 && <ReplyStrip runs={runs} current={run} select={select} />}
             </div>
             <RunDetails key={run.runId} brief={run} previous={runs[index + 1]} mode={mode} selection={round} {...record} />
             {index === runs.length - 1 && pagination}

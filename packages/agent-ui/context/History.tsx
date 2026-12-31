@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import { SegmentedControl, SegmentedControlItem } from '@ui-sdk/react/segmented-control'
+import { Toolbar } from '@ui-sdk/react/toolbar'
 import type { ConversationRun } from '../../contracts/agent'
 import { Button } from '../../ui/controls'
 import { Check, ChevronRight, Clock3, Sparkles } from '../../ui/icons'
@@ -6,7 +8,7 @@ import { getLocale, t } from '../../ui/i18n'
 import { count, duration, estimate, signed, windowPercent } from '../format'
 import { runStatus } from '../RunReport'
 import { toolLabel } from '../tools'
-import { Composition, Growth } from './Requests'
+import { Composition, Growth, useVisibleChoice } from './Requests'
 
 export type Filter = { by: 'model' | 'tool'; name: string }
 
@@ -71,6 +73,26 @@ export function stamp(run: ConversationRun) {
   return new Date(run.createdAt).toLocaleString(getLocale(), { dateStyle: 'medium', timeStyle: 'medium' })
 }
 
+export function ReplyStrip({ runs, current, select }: {
+  runs: ConversationRun[]
+  current: ConversationRun
+  select: (id?: string) => void
+}) {
+  const choices = useVisibleChoice(current.replySeq, runs.length)
+  const label = t('回复历史', 'Reply history')
+  return <Toolbar className="vb-ctx-replies" aria-label={label} loop={false}>
+    <span>{label}</span>
+    <SegmentedControl ref={choices} aria-label={t('选择历史回复', 'Select a reply')}
+      value={String(current.replySeq)} onValueChange={value => {
+        const reply = runs.find(run => run.replySeq === Number(value))
+        if (reply) select(reply === runs[0] ? undefined : reply.runId)
+      }}>
+      {runs.toReversed().map(run => <SegmentedControlItem key={run.runId} value={String(run.replySeq)}
+        title={stamp(run)}>#{run.replySeq}</SegmentedControlItem>)}
+    </SegmentedControl>
+  </Toolbar>
+}
+
 function ConversationTrend({ runs, selected, select, previous }: {
   runs: ConversationRun[]
   selected?: string
@@ -83,7 +105,7 @@ function ConversationTrend({ runs, selected, select, previous }: {
   if (!current || points.length < 2) return null
   const { run } = current
   return <div className="vb-ctx-stack vb-ctx-trend">
-    <Growth history rounds={points} current={current} pin={pin} />
+    <Growth view="history" rounds={points} current={current} pin={pin} />
     <Composition context={run.context} contextWindow={run.contextWindow} previous={previous.get(run.runId)?.context} />
     <Button variant="plain" className="vb-ctx-row" onClick={() => select(run.runId)}>
       <span className="vb-agent-pair"><strong>{t('查看回复 ', 'Inspect reply ')}#{run.replySeq}</strong><ChevronRight size={16} /></span>
