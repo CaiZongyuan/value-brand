@@ -1,6 +1,7 @@
 import { WidgetError } from '../widgets/engine.ts'
 import { newId } from '../widgets/store.ts'
 import type { ProjectData, ProjectRecord } from './contract.ts'
+import type { SyncLinks } from './sync-contract.ts'
 
 const databaseName = 'vb-light-projects'
 const storeName = 'projects'
@@ -8,11 +9,15 @@ const storageError = '无法读写本机工程，请检查浏览器存储权限�
 const changes = new EventTarget()
 const sender = newId()
 
-type Row = { record: ProjectRecord; data: { generation: number; value: ProjectData } }
+type Row = {
+  record: ProjectRecord
+  data: { generation: number; value: ProjectData; localFunctions?: boolean }
+  sync: SyncLinks
+}
 type Field = keyof Row
 // Keep only the last revision after deletion so a reused id cannot match an old editor's CAS.
 type Write = (change: Partial<Row> | number) => void
-type Access<T> = (row: { record?: unknown; data?: unknown }, write: Write) => T
+type Access<T> = (row: Partial<Record<Field, unknown>>, write: Write) => T
 
 export class ProjectConflict extends Error {
   constructor() {
@@ -133,6 +138,7 @@ export async function access<T>(scope: string, id: string, mode: IDBTransactionM
         if (typeof change === 'number') {
           store.put(change, [scope, 'record', id])
           store.delete([scope, 'data', id])
+          store.delete([scope, 'sync', id])
           return
         }
         for (const [field, value] of Object.entries(change)) store.put(value, [scope, field, id])
@@ -147,6 +153,20 @@ export async function access<T>(scope: string, id: string, mode: IDBTransactionM
     })
   }
   return withStorage(scope, indexed, fallback)
+}
+
+function dataEvent(scope: string, id: string) {
+  return 'data:' + partition(scope) + id
+}
+
+export function notifyData(scope: string, id: string) {
+  changes.dispatchEvent(new Event(dataEvent(scope, id)))
+}
+
+export function subscribeData(scope: string, id: string, listener: () => void) {
+  const event = dataEvent(scope, id)
+  changes.addEventListener(event, listener)
+  return () => changes.removeEventListener(event, listener)
 }
 
 function channel(name: string) {

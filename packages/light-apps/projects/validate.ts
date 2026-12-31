@@ -65,6 +65,8 @@ const path = z.string().check(z.refine(relativePath))
 const extensions = { web: /\.html$/, react: /\.[jt]sx$/, plugin: /\.js$/ }
 const source = z.string().check(z.refine(text => fits(text, projectLimits.fileBytes), { abort: true }))
 
+export const functionName = (name: string) => safeName(name) && /^[$_\p{ID_Start}][$\p{ID_Continue}]{0,127}$/u.test(name)
+
 export const draftSchema = z.strictObject({
   format: z.literal(1),
   kind: z.enum(['web', 'react', 'plugin']),
@@ -72,7 +74,7 @@ export const draftSchema = z.strictObject({
   entry: path,
   files: mapping(projectLimits.files, relativePath, source),
   dependencies: mapping(projectLimits.dependencies, packageName, exactVersion),
-  functions: mapping(projectLimits.files, name => /^[$_\p{ID_Start}][$\p{ID_Continue}]{0,127}$/u.test(name),
+  functions: mapping(projectLimits.files, functionName,
     path.check(z.regex(/\.js$/))),
   tests: boundedArray(projectLimits.tests, step),
 }).check(z.refine(project => extensions[project.kind].test(project.entry) &&

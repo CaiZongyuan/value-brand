@@ -2,9 +2,10 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Project, ProjectCall } from './contract'
 import { createProjectData } from './data'
+import * as functions from './functions'
 import { applicationCalls } from './operations'
 import { emptyProject, openSession, stopProjectJobs } from './session'
-import { getProject, saveProject } from './store'
+import { getProject, saveProject, exportProject } from './store'
 
 const scope = 'demo:alice'
 const approve = vi.fn(async () => {})
@@ -19,6 +20,7 @@ beforeEach(() => {
 afterEach(() => {
   stopProjectJobs(scope)
   localStorage.clear()
+  vi.restoreAllMocks()
   vi.clearAllMocks()
   vi.unstubAllGlobals()
 })
@@ -75,25 +77,42 @@ test('failed checks and cancellation cannot replace a published version or consu
   expect(restored?.draft.files['index.html']).toBe(source)
 })
 
-test('only the approved declared function goes to the logged-in instance and revoked versions cannot execute', async () => {
-  const base = emptyProject('web','')
-  const script = 'function handle(input,db){return input}'
-  base.draft.functions = { count: 'server.js' }
-  base.draft.files['server.js'] = script
+test('published functions run locally with per-call consent and isolated durable state even offline', async () => {
+  const base = emptyProject('web', '')
+  const script = 'function handle(input,db){ return db.n = (db.n || 0) + input }'
+  base.draft.functions = { count: 'counter.js', other: 'counter.js' }
+  base.draft.files['counter.js'] = script
   const version = { number: 1, createdAt: Date.now(), project: base.draft, lock: {} }
-  const saved = await saveProject(scope,{...base,versions:[version]})
-  const api = vi.fn().mockResolvedValue({result:42})
+  const saved = await saveProject(scope, { ...base, versions: [version] })
+  const api = vi.fn()
   const approve = vi.fn().mockRejectedValueOnce(new Error('declined')).mockResolvedValue(undefined)
-  const call = applicationCalls({scope,api,serverFunctions:true,server:'https://test.invalid'},saved.id,version,
-    {modal:undefined,approve,plugin:vi.fn()},new AbortController().signal)
-  const request: ProjectCall = {op:'server',args:['count',42]}
-  await expect(call({op:'server',args:['unknown',0]})).rejects.toThrow()
+  const run = vi.spyOn(functions, 'runLocalFunction').mockImplementation(async (_, input, db) => {
+    const n = Number(db.n ?? 0) + Number(input)
+    return { result: n, db: { n } }
+  })
+  const review = { modal: undefined, approve, plugin: vi.fn() }
+  const signal = new AbortController().signal
+  const call = applicationCalls({ scope, api, serverFunctions: true, server: 'https://test.invalid' }, saved.id, version, review, signal)
+  const request: ProjectCall = { op: 'server', args: ['count', 2] }
+  await expect(call({ op: 'server', args: ['unknown', 0] })).rejects.toThrow()
   expect(approve).not.toHaveBeenCalled()
   await expect(call(request)).rejects.toThrow('declined')
-  expect(api).not.toHaveBeenCalled()
-  await expect(call(request)).resolves.toBe(42)
-  expect(JSON.parse(api.mock.calls[0][1].body)).toEqual({projectId:saved.id,name:'count',input:42,source:script,requestId:expect.any(String)})
-  await saveProject(scope,{...saved,versions:[version,{...version,number:2}]})
+  expect(run).not.toHaveBeenCalled()
+  await expect(call(request)).resolves.toBe(2)
+  expect(approve).toHaveBeenLastCalledWith(expect.objectContaining({ source: script, content: '2' }), signal)
+  const offline = applicationCalls({ scope }, saved.id, version, review, signal)
+  await expect(offline(request)).resolves.toBe(4)
+  await expect(offline({ op: 'server', args: ['other', 7] })).resolves.toBe(7)
+  expect(await offline({ op: 'state.get', args: [] })).toEqual({})
+  expect(JSON.parse(await exportProject(scope, saved)).data.functions).toEqual({ count: { n: 4 }, other: { n: 7 } })
+  run.mockImplementationOnce(async () => {
+    await saveProject(scope, { ...saved, versions: [version, { ...version, number: 2 }] })
+    return { db: { n: 99 }, result: 99 }
+  })
   await expect(call(request)).rejects.toThrow()
-  expect(api).toHaveBeenCalledOnce()
+  await expect(call(request)).rejects.toThrow()
+  expect(run).toHaveBeenCalledTimes(4)
+  const next = await getProject(scope, saved.id)
+  expect(JSON.parse(await exportProject(scope, next!)).data.functions.count).toEqual({ n: 4 })
+  expect(api).not.toHaveBeenCalled()
 })
