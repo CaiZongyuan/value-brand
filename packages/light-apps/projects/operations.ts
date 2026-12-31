@@ -1,6 +1,8 @@
+import { appointmentPlugin } from '../../contracts/appointment'
 import { t } from '../../ui/i18n'
 import { WidgetError } from '../widgets/engine'
 import type { WidgetHost } from '../widgets/types'
+import { invokeAppointment } from './appointment'
 import type { ProjectCall, ProjectRecord, ProjectVersion } from './contract'
 import { createProjectData, parseData, storedData } from './data'
 import { runLocalFunction } from './functions'
@@ -84,6 +86,9 @@ export function applicationCalls(host: WidgetHost, id: string, version: ProjectV
       return invokeLocal(host.scope, id, version, input, signal, {
         name, source, requiresMigration: !!(host.server || host.instance || host.api),
       })
+    }
+    if (name === appointmentPlugin) {
+      return invokeAppointment(host, id, version, input, review.approve, valid, signal)
     }
     if (builtIns.has(name)) {
       return review.plugin(host, id, project.title, { name, input: input === null ? '' : typeof input === 'string' ? input : content }, signal)

@@ -238,7 +238,7 @@ export function Hub({ host, revision = 0, onShare, initialPrompt, initialTopic, 
           {host.watches && <Button variant="ghost" onClick={() => setPage({ kind: 'watches' })}><Clock3 />{t('查价任务', 'Price watches')}</Button>}
         </div>
         {(error || projects.error) && <p role="alert" className="vb-error">{error || projects.error}</p>}
-        <ProjectShelf records={projects.records} onCreate={create => setPage({ kind: 'project', edit: true, create })}
+        <ProjectShelf host={host} records={projects.records} onCreate={create => setPage({ kind: 'project', edit: true, create })}
           open={(id, edit) => setPage({ kind: 'project', id, edit })} />
         {drafts.length > 0 && <h2>{t('开发话题', 'Development topics')}</h2>}
         {drafts.map(topic => <div key={topic.id} className="dev-draft">

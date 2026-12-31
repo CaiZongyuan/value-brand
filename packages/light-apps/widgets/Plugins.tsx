@@ -182,7 +182,7 @@ export function PluginApproval(props: ApprovalProps) {
     if (owner !== initialOwner) dismiss()
   }, [owner, initialOwner])
   if (owner !== initialOwner) return null
-  const key = JSON.stringify([host.plugins, host.modelLabel, !!host.model, appTitle, call.name, call.input])
+  const key = JSON.stringify([host.modelLabel, !!host.model, appTitle, call.name, call.input])
   return <Review key={key} {...props} />
 }
 

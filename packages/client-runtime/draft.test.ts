@@ -187,7 +187,7 @@ test('reconciliation accepts only a matching local app receipt and hands off the
   const localApp = { kind: 'create', id: 'local-1' }
   const draft = { text: '做个旅行记账本', clientMessageId: 'build-1', localApp }
   const receipt = { ...accepted, text: draft.text, attachments: [], mentions: [], voiceCall: undefined, execution: undefined, replyTo: undefined }
-  const marked = { ...receipt, localApp: true }
+  const marked: Message = { ...receipt, localApp: true }
   const restored = setup(4, JSON.stringify(draft))
   restored.request.mockResolvedValueOnce(receipt).mockResolvedValueOnce(marked)
   const resume = vi.fn()

@@ -145,7 +145,8 @@ export class ProjectSession {
       const { checkProject, matchingLock } = await import('./runner')
       const verify = (project: Project) => checkProject(project, checked?.build.lock ?? this.previousLock ?? matchingLock(record, project), signal, approve, step)
       const result = model ? (await developProject({
-        model, kind: record.draft.kind, goal: request, previous: isStarter(record.draft) ? undefined : record.draft,
+        model: (prompt, signal, progress) => model(prompt, signal, progress, record.id),
+        kind: record.draft.kind, goal: request, previous: isStarter(record.draft) ? undefined : record.draft,
         history: record.turns.filter(item => item.status === 'ready' && item.characters).map(item => item.request).slice(-3),
         signal, step, progress: characters => this.progress({ characters }), verify,
       })).result : await verify(record.draft)

@@ -207,7 +207,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   const { api } = client
   const widgetHost = useMemo(() => instanceHost(clientKey, session, appInfo, api, platform === 'android' || platform === 'ios', setUpdatedAppInfo),
     [clientKey, session, appInfo, api])
-  const inlineApps = appInfo.capabilities && 'inlineApps' in appInfo.capabilities && appInfo.capabilities.inlineApps === true
+  const inlineApps = appInfo.capabilities?.inlineApps === true
   const main = rooms.find((r) => r.kind === 'main')
   const current = page === 'chat' && roomId ? rooms.find((r) => r.id === roomId) : main
   const topics = [...rooms.filter(r => r.kind === 'topic'), ...developmentTopics].sort((a, b) => b.updatedAt - a.updatedAt)
@@ -687,7 +687,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
     <CompanionProvider storageKey={'vb-companion:' + clientKey}>
       <AgentControlsProvider view={view} storageKey={'vb-controls:' + clientKey}>
         <DeviceProvider key={clientKey} storageKey={clientKey} view={view} signal={deviceSignal}
-          supportsLocalOnly={info.capabilities?.localOnly === true}>
+          capabilities={info.capabilities} supportsLocalOnly={info.capabilities?.localOnly === true}>
           <div className={'vb-app' + (compact ? ' compact' : '')}>
             <a
               href="#main"

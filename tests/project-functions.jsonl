@@ -1,7 +1,7 @@
 {"method":"POST","path":"/api/light-apps/functions/run","headers":{},"body":{"projectId":"trip","name":"count","source":"function handle(input, db) { db.count=(db.count||0)+1;return {count:db.count} }","input":null,"requestId":"a96e0b04-f756-4ab9-a207-10c12a6d0a01"},"expect":{"status":401}}
 {"method":"DELETE","path":"/api/light-apps/functions/trip","headers":{},"expect":{"status":401}}
 {"method":"GET","path":"/api/light-apps/project-sync","headers":{},"expect":{"status":401}}
-{"method":"GET","path":"/api/server-info","save":{"server":".id"},"expect":{"status":200}}
+{"method":"GET","path":"/api/server-info","save":{"server":".id"},"expect":{"status":200,"body":{"capabilities":{"projectSync":true}}}}
 {"method":"POST","path":"/api/login","body":{"email":"user1@example.test","password":"123qwe"},"expect":{"status":200},"save":{"one":".user.id"}}
 {"method":"POST","path":"/api/light-apps/functions/run","headers":{},"body":{"projectId":"trip","name":"count","source":"function handle(input, db) { db.count=(db.count||0)+1;return {count:db.count} }","input":null,"requestId":"a96e0b04-f756-4ab9-a207-10c12a6d0a01"},"expect":{"status":401}}
 {"method":"POST","path":"/api/light-apps/functions/run","headers":{"X-Expected-User":"{{one}}"},"body":{"projectId":"trip","name":"count","source":"function handle(input, db) { db.count=(db.count||0)+1;return {count:db.count} }","input":null,"requestId":"a96e0b04-f756-4ab9-a207-10c12a6d0a01","ownerId":"other"},"expect":{"status":400}}

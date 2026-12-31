@@ -21,13 +21,15 @@ test('only deliberate app requests open the local editor', () => {
   expect(appRequest('/app  记录咖啡开支')).toBe('记录咖啡开支')
 })
 
-test('issuer capability gates development, agent, collaboration and watch entry points', async () => {
+test('the instance advertises development, collaboration, watches, sync and appointments separately', async () => {
   const api = vi.fn().mockResolvedValue({ text: 'ok' })
-  const legacy = instanceHost('demo', session, info, api)
+  const legacy = instanceHost('demo', session, { ...info, capabilities: { projectFunctions: true, widgetPlugins: true } }, api)
   expect(legacy.develop).toBeUndefined()
   expect(legacy.collaborative).toBe(false)
-  expect(legacy.plugins).toBe(false)
-  const host = instanceHost('demo',session,{...info, capabilities:{widgetModel:true,widgetPlugins:true,lightSpaces:true,lightWatches:true}},api)
+  expect(legacy).toMatchObject({ projectSync: false, communityAppointments: false })
+  const capabilities = { widgetModel: true, lightSpaces: true, lightWatches: true, projectSync: true, communityAppointments: true }
+  const host = instanceHost('demo', session, { ...info, capabilities }, api)
+  expect(host).toMatchObject({ projectSync: true, communityAppointments: true, collaborative: true, watches: true })
   const signal = new AbortController().signal
   expect(api).not.toHaveBeenCalled()
   await expect(host.develop!('Make a widget',signal)).resolves.toBe('ok')

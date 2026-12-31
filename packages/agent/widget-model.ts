@@ -5,6 +5,7 @@ import { stream } from 'hono/streaming'
 import { z } from 'zod'
 import type { Reasoning } from '../contracts/agent.ts'
 import { type App, type Services, UserError } from '../contracts/server.ts'
+import { inlineExample } from '../light-apps/widgets/inline-example.ts'
 import { widgetProtocol } from '../light-apps/widgets/protocol.ts'
 import { widgetLimits } from '../light-apps/widgets/types.ts'
 import { projectInstructions } from '../light-apps/projects/protocol.ts'
@@ -185,7 +186,11 @@ function example(prompt: string) {
   if (lastLine.startsWith('{')) {
     try {
       const payload = JSON.parse(lastLine)
-      if (typeof payload.request === 'string') request = payload.request
+      if (typeof payload.request === 'string') {
+        request = payload.request
+        const example = inlineExample(payload.request, payload.html)
+        if (example) return example
+      }
     } catch { /* Direct clients can also supply a plain-language prompt. */ }
   }
   if (/计算器|四则运算|加减乘除|calculator/i.test(request)) {

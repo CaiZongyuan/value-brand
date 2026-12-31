@@ -46,7 +46,7 @@ export function useProjects(scope: string) {
 }
 
 export function ProjectShelf({ records, onCreate, open, host }: {
-  host?: WidgetHost & { projectSync?: boolean }
+  host: WidgetHost
   records: Summary[]
   onCreate: (kind: ProjectKind) => void
   open: (id: string, edit: boolean) => void
@@ -63,7 +63,7 @@ export function ProjectShelf({ records, onCreate, open, host }: {
         <Icon /><strong>{kindName(kind)}</strong><small>{detail}</small>
       </Button>)}
     </div>
-    {host?.projectSync && <Suspense><SyncShelf key={host.scope} host={host} ids={records.map(item => item.id)} open={open} /></Suspense>}
+    {host.projectSync && <Suspense><SyncShelf key={host.scope} host={host} ids={records.map(item => item.id)} open={open} /></Suspense>}
     {!!records.length && <h2>{t('我的工程', 'My projects')}</h2>}
     {records.map(record => {
       const { title, version } = record

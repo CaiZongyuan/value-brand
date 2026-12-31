@@ -92,7 +92,7 @@ test('published functions run locally with per-call consent and isolated durable
   })
   const review = { modal: undefined, approve, plugin: vi.fn() }
   const signal = new AbortController().signal
-  const call = applicationCalls({ scope, api, serverFunctions: true, server: 'https://test.invalid' }, saved.id, version, review, signal)
+  const call = applicationCalls({ scope, api, projectSync: true, server: 'https://test.invalid' }, saved.id, version, review, signal)
   const request: ProjectCall = { op: 'server', args: ['count', 2] }
   await expect(call({ op: 'server', args: ['unknown', 0] })).rejects.toThrow()
   expect(approve).not.toHaveBeenCalled()

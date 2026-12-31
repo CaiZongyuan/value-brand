@@ -12,7 +12,7 @@ import {
 } from './sync-contract'
 
 export type SyncHost = WidgetHost & { server: string; instance: string; userId: string; api: Api; projectSync: true }
-export function supportsSync(host?: WidgetHost & { projectSync?: boolean }): host is SyncHost {
+export function supportsSync(host?: WidgetHost): host is SyncHost {
   return !!(host?.projectSync && host.api && host.server && host.instance && host.userId &&
     host.scope === JSON.stringify([host.server, host.instance, host.userId]))
 }

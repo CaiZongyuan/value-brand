@@ -1486,7 +1486,9 @@ test.each([false, true])('native send stays in the same conversation for app del
   await screen.findByLabelText('金额', {}, { timeout: 4000 })
   expect(screen.getByLabelText('输入消息')).toBeTruthy()
   expect(sent.map(item => item.text)).toEqual(['做个旅行记账本'])
-  expect(requests.filter(path => path.endsWith('light-apps/model'))).toHaveLength(1)
+  expect(requests.filter(path => path.startsWith('/api/light-apps/model'))).toEqual([
+    expect.stringMatching(/^\/api\/light-apps\/model\?requestId=.+/),
+  ])
   expect(JSON.stringify(plugin.update.mock.calls)).not.toContain('<input')
   expect(plugin.dismiss).toHaveBeenCalledOnce()
 })
