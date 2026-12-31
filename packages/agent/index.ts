@@ -8,6 +8,7 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { type Respond, type Run, type Services, UserError } from '../contracts/server.ts'
 import type { OpenGateway } from '../contracts/gateway.ts'
 import { createAccounts } from '../model-gateway/accounts.ts'
+import { memoryRevisionReader } from '../personal/store.ts'
 import { authorize, calendarClaim, contextFor, digest, interruptible, maxTurns, personalRun, preparePrompt } from './context.ts'
 import { dispatchDevice } from './device.ts'
 import { deviceJournal } from './device-journal.ts'
@@ -69,6 +70,7 @@ export function createAgent(services: Services, app?: import('../contracts/serve
   content = createRunContent(services)) {
   const accounts = createAccounts(services, app, openGateway)
   const start = createInsights(services, accounts, app, content)
+  const memoryRevision = memoryRevisionReader(services.db)
   const directory = join(services.dir, 'agent')
   mkdirSync(directory, { recursive: true })
   const active = new Map<string, Promise<string>>()
@@ -78,10 +80,14 @@ export function createAgent(services: Services, app?: import('../contracts/serve
   async function execute(run: Run, onText: (text: string) => void, signal: AbortSignal, insight: Insight, usage: RunUsage) {
     const stop = new AbortController()
     const cancelled = AbortSignal.any([signal, stop.signal, shutdown.signal])
+    let revision: number | undefined
     const validate = () => {
       try {
         authorize(services, run)
         insight.check()
+        if (revision !== undefined && memoryRevision?.(run.requester.id) !== revision) {
+          throw new UserError('个人记忆已更改，请重新发送。', 409)
+        }
       } catch (error) {
         stop.abort(error)
       }
@@ -106,7 +112,11 @@ export function createAgent(services: Services, app?: import('../contracts/serve
     const { model, models } = provider
     usage.model = model.provider + '/' + model.id
     const prompt = preparePrompt(services, run, model, insight.readAttachment)
-    const { history, input, binding, material, calendarRequest, instructions } = prompt
+    const { history, input, binding, calendarRequest, instructions } = prompt
+    // Resolve this turn's own edits first. Pi retains the initial prompt and tool results
+    // across requests, including when resuming a submission after restart.
+    if (personalRun(run) && !run.id.startsWith('plan:')) revision = memoryRevision?.(run.requester.id)
+    const material = revision ? digest([prompt.material, revision]) : prompt.material
     const record: Insight['tool'] = (taskId, step, measurements, round) => {
       insight.tool(taskId, step, measurements, round)
       services.chat.recordToolStep?.(run, taskId, step)
@@ -158,9 +168,10 @@ export function createAgent(services: Services, app?: import('../contracts/serve
       const state = await harness.snapshot(RunDoc, root.id, background)
       if (state?.binding !== binding) throw new UserError('请求与原对话范围或消息不一致，请重新发送。', 409)
       const saved = await root.commit(tx => tx.submissionByRequest(root.id, run.id), background)
-      if (saved?.status !== 'done' && state.context !== material) {
-        throw new UserError('上下文或工具权限已变更，请重新发送。', 409)
+      const checkMaterial = () => {
+        if (state.context !== material) throw new UserError('上下文或工具权限已变更，请重新发送。', 409)
       }
+      if (saved?.status !== 'done') checkMaterial()
       let prior: string[] = []
       const watch = await harness.watchDoc(LiveDoc, root.id, background)
       watch?.start(async event => {
@@ -192,6 +203,7 @@ export function createAgent(services: Services, app?: import('../contracts/serve
         let messages = await replies(root)
         if (calendarRequest) {
           if (messages.some(item => calendarClaim.test(contentText(item.content))) && await missingCalendarReceipt(root)) {
+            checkMaterial()
             const correction = await root.submit({ type:'input', requestId:run.id + ':calendar-check',
               content:'系统核对结果：本次尚无日历确认卡。请现在调用 propose_calendar，缺少时间请直接提问。' }, background)
             const retry = await correction.wait(withAbortSignal(cancelled, background))
