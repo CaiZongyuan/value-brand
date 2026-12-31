@@ -1,0 +1,21 @@
+[
+  {
+    "protocol": 1, "pageId": "main-a", "revision": 1, "ack": 0,
+    "title": "Fio", "locale": "zh-CN", "dark": false, "garden": true,
+    "connection": "", "target": "本机", "earlier": false, "removed": [],
+    "draft": { "text": "周六下午", "pending": false, "retry": false },
+    "rows": [
+      { "id": "q", "seq": 1, "version": 1, "mine": true, "name": "林", "text": "看看展览", "status": "sent", "canStop": false, "canRegenerate": false },
+      { "id": "a", "seq": 2, "version": 1, "mine": false, "name": "Fio", "text": "好", "status": "streaming", "replyTo": "q", "canStop": true, "canRegenerate": false }
+    ]
+  },
+  {
+    "protocol": 1, "pageId": "main-a", "revision": 2, "base": 1, "ack": 1,
+    "title": "Fio", "locale": "zh-CN", "dark": false, "garden": true,
+    "connection": "", "target": "本机", "earlier": false, "removed": [],
+    "draft": { "text": "周六下午三点", "pending": false, "retry": false },
+    "rows": [
+      { "id": "a", "seq": 2, "version": 3, "mine": false, "name": "Fio", "text": "好，查到了。", "status": "sent", "replyTo": "q", "canStop": false, "canRegenerate": true }
+    ]
+  }
+]
