@@ -3,6 +3,7 @@ import type { Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { type App, type AppEnv, type Base, UserError } from '../contracts/server.ts'
+import type { SpaceItem, SpaceItemChange, SpaceItemCommand, SpaceMutation } from '../contracts/spaces.ts'
 import { listLimits } from './limits.ts'
 import { widgetLimits, type WidgetState } from './widgets/types.ts'
 import { encodeState as validateWidgetState } from './widgets/engine.ts'
@@ -23,6 +24,15 @@ const create = z.discriminatedUnion('kind', [
   z.strictObject({ requestId, kind: z.literal('widget'), title: text.max(widgetLimits.title), html: text, state }),
 ])
 const edit = z.strictObject({ requestId, version: z.int().positive(), state })
+const itemEdit: z.ZodType<SpaceItemCommand> = z.strictObject({
+  requestId, version: z.int().positive(), itemGrant: z.uuid(),
+  change: z.discriminatedUnion('op', [
+    z.strictObject({ op: z.literal('add'), item }),
+    z.strictObject({ op: z.literal('check'), itemId: text.max(128), checked: z.boolean() }),
+    z.strictObject({ op: z.literal('rename'), itemId: text.max(128), text: text.max(listLimits.item) }),
+    z.strictObject({ op: z.literal('remove'), itemId: text.max(128) }),
+  ]),
+})
 const invite = z.strictObject({ requestId, recipientId: text.max(128), role: z.enum(['viewer', 'editor']) })
 const decision = z.strictObject({})
 
@@ -69,7 +79,22 @@ function missing(): never {
   throw new UserError('空间不存在或已失去访问权限', 404)
 }
 
-export function mountSpaces(app: App, base: Base): void {
+function updateItems(items: SpaceItem[], change: SpaceItemChange) {
+  if (change.op === 'add') {
+    if (items.some(entry => entry.id === change.item.id)) conflict()
+    return [...items, change.item]
+  }
+  const target = items.find(entry => entry.id === change.itemId)
+  if (!target) conflict()
+  if (change.op === 'remove') return items.filter(entry => entry !== target)
+  if (change.op === 'check') target.checked = change.checked
+  else target.text = change.text
+  return items
+}
+
+export type SpaceWriter = (userId: string, sessionId: string, command: SpaceMutation) => Promise<string>
+
+export function mountSpaces(app: App, base: Base, writer?: SpaceWriter): void {
   const { db } = base
   // Shares and spaces debit the same account and instance totals. Only links count towards active.
   db.exec(`CREATE TABLE IF NOT EXISTS light_app_share_usage (
@@ -123,13 +148,16 @@ export function mountSpaces(app: App, base: Base): void {
   const visible = `FROM light_space_members m JOIN light_spaces s ON s.id=m.spaceId
     WHERE m.userId=? AND m.status='active'`
   const list = db.prepare(`SELECT ${summary} ${visible} ORDER BY s.updatedAt DESC,s.rowid DESC`)
-  const access = db.prepare(`SELECT m.role,s.ownerId,s.kind,s.version,octet_length(s.state) AS size
+  const access = db.prepare(`SELECT m.role,s.ownerId,s.kind,s.version,octet_length(s.state) AS size,
+    coalesce(m.inviteId,s.id) AS grantId
     ${visible} AND s.id=?`)
-  const read = db.prepare(`SELECT ${summary},s.state,s.html,(
+  const read = db.prepare(`SELECT ${summary},s.state,s.html,coalesce(m.inviteId,s.id) AS grantId,(
     SELECT json_group_array(json_object('id',u.id,'name',u.name,'role',a.role) ORDER BY a.rowid)
     FROM light_space_members a JOIN auth_user u ON u.id=a.userId WHERE a.spaceId=s.id AND a.status='active'
   ) AS members ${visible} AND s.id=?`)
   const recipients = db.prepare(`SELECT userId FROM light_space_members WHERE spaceId=? AND status='active'`)
+  const existing = db.prepare(`SELECT 1 FROM light_space_members WHERE spaceId=? AND userId=? AND status IN ('pending','active')`)
+  const listAtVersion = db.prepare('SELECT state FROM light_spaces WHERE id=? AND version=?')
   const priorEdit = db.prepare('SELECT fingerprint FROM light_space_edits WHERE spaceId=? AND userId=? AND requestId=?')
   const update = db.prepare('UPDATE light_spaces SET state=?,bytes=bytes+?,version=version+1,updatedAt=? WHERE id=?')
   const receipt = db.prepare('INSERT INTO light_space_edits(spaceId,userId,requestId,version,fingerprint) VALUES (?,?,?,?,?)')
@@ -140,20 +168,6 @@ export function mountSpaces(app: App, base: Base): void {
   const pending = db.prepare(`SELECT m.inviteId AS id,m.userId AS recipientId,u.name,m.role
     FROM light_space_members m JOIN auth_user u ON u.id=m.userId
     WHERE m.spaceId=? AND m.status='pending' ORDER BY m.rowid DESC`)
-
-  function change<T>(c: Context<AppEnv>, write: (actor: string) => T) {
-    const actor = c.get('user').id
-    db.exec('BEGIN IMMEDIATE')
-    try {
-      if (!session.get(c.get('authSession').id, actor, new Date().toISOString())) throw new UserError('请重新登录', 401)
-      const result = write(actor)
-      db.exec('COMMIT')
-      return result
-    } catch (error) {
-      if (db.isTransaction) db.exec('ROLLBACK')
-      throw error
-    }
-  }
 
   function reserve(ownerId: string, bytes: number) {
     if (bytes <= 0) return
@@ -175,12 +189,154 @@ export function mountSpaces(app: App, base: Base): void {
   }
 
   function detail(actor: string, id: string) {
-    const { html, state, members, ...fields } = read.get(actor, id) ?? missing()
-    return { ...fields, ...(html !== null && { html }), state: JSON.parse(String(state)), members: JSON.parse(String(members)) }
+    const { html, state, members, grantId, ...fields } = read.get(actor, id) ?? missing()
+    return {
+      ...fields, ...(html !== null && { html }), ...(fields.kind === 'list' && { itemGrant: grantId }),
+      state: JSON.parse(String(state)), members: JSON.parse(String(members)),
+    }
   }
 
   function notifyMembers(id: string) {
     for (const member of recipients.all(id)) base.notify(String(member.userId), 'lightSpace', id)
+  }
+
+  function editable(actor: string, id: string) {
+    const space = access.get(actor, id) ?? missing()
+    if (space.role !== 'owner' && space.role !== 'editor') forbidden()
+    return space
+  }
+
+  // Compatibility writer for deployments still using the Node server alone.
+  function apply(actor: string, command: SpaceMutation): string {
+    switch (command.op) {
+      case 'create': {
+        const { spaceId, requestId, kind, title, html, content, hash, bytes, now } = command
+        const prior = db.prepare('SELECT id,fingerprint FROM light_spaces WHERE ownerId=? AND requestId=?').get(actor, requestId)
+        if (prior) {
+          if (!prior.id || prior.fingerprint !== hash) conflict()
+          return String(prior.id)
+        }
+        reserve(actor, bytes)
+        db.prepare(`INSERT INTO light_spaces(ownerId,requestId,bytes,id,kind,title,html,state,version,updatedAt,fingerprint)
+          VALUES (?,?,?,?,?,?,?,?,1,?,?)`).run(actor, requestId, bytes, spaceId, kind, title, html, content, now, hash)
+        db.prepare(`INSERT INTO light_space_members(spaceId,requestId,userId,role,status) VALUES (?,'',?,'owner','active')`)
+          .run(spaceId, actor)
+        base.notify(actor, 'lightSpace', spaceId)
+        return spaceId
+      }
+      case 'edit': {
+        const { spaceId, requestId, kind, itemGrant, hash, content, version } = command
+        const space = editable(actor, spaceId)
+        if (kind !== space.kind || (itemGrant && itemGrant !== space.grantId)) conflict()
+        const prior = priorEdit.get(spaceId, actor, requestId)
+        if (prior) {
+          if (prior.fingerprint !== hash) conflict()
+          return spaceId
+        }
+        if (version !== space.version || content === null) conflict()
+        const delta = Buffer.byteLength(content) - Number(space.size)
+        reserve(String(space.ownerId), delta)
+        update.run(content, delta, Date.now(), spaceId)
+        receipt.run(spaceId, actor, requestId, version, hash)
+        trimEdits.run(spaceId, version - 64)
+        notifyMembers(spaceId)
+        return spaceId
+      }
+      case 'invite': {
+        const { spaceId, requestId, recipientId, role, inviteId, bytes } = command
+        owner(actor, spaceId)
+        const prior = db.prepare(`SELECT userId,role,status FROM light_space_members WHERE spaceId=? AND requestId=?`)
+          .get(spaceId, requestId)
+        if (prior) {
+          if (prior.userId !== recipientId || prior.role !== role) conflict()
+          if (prior.status !== 'pending' && prior.status !== 'active') conflict()
+          return spaceId
+        }
+        if (existing.get(spaceId, recipientId)) throw new UserError('对方已是成员或已收到邀请', 409)
+        reserve(actor, bytes)
+        db.prepare('UPDATE light_spaces SET bytes=bytes+? WHERE id=?').run(bytes, spaceId)
+        db.prepare(`INSERT INTO light_space_members(spaceId,requestId,inviteId,userId,role,status) VALUES (?,?,?,?,?,'pending')`)
+          .run(spaceId, requestId, inviteId, recipientId, role)
+        base.notify(actor, 'lightSpace', spaceId)
+        base.notify(recipientId, 'lightSpace', spaceId)
+        return spaceId
+      }
+      case 'accept': case 'decline': {
+        const { inviteId } = command
+        const entry = db.prepare(`SELECT m.status,m.spaceId,s.ownerId FROM light_space_members m
+          JOIN light_spaces s ON m.spaceId=s.id WHERE m.inviteId=? AND m.userId=?`).get(inviteId, actor)
+        if (!entry) throw new UserError('邀请不存在或已失效', 404)
+        const status = command.op === 'accept' ? 'active' : 'declined'
+        const id = String(entry.spaceId)
+        if (entry.status === status) return id
+        if (entry.status !== 'pending') conflict()
+        db.prepare('UPDATE light_space_members SET status=? WHERE inviteId=?').run(status, inviteId)
+        if (status === 'active') notifyMembers(id)
+        else {
+          base.notify(String(entry.ownerId), 'lightSpace', id)
+          base.notify(actor, 'lightSpace', id)
+        }
+        return id
+      }
+      case 'revoke': {
+        const { spaceId, inviteId } = command
+        owner(actor, spaceId)
+        const row = db.prepare(`UPDATE light_space_members SET status='revoked' WHERE spaceId=? AND inviteId=? AND status='pending'
+          RETURNING userId`).get(spaceId, inviteId)
+        if (!row) throw new UserError('邀请不存在或已失效', 404)
+        base.notify(String(row.userId), 'lightSpace', spaceId)
+        base.notify(actor, 'lightSpace', spaceId)
+        return spaceId
+      }
+      case 'remove': {
+        const { spaceId, userId } = command
+        const space = access.get(actor, spaceId) ?? missing()
+        if (space.ownerId === userId || (space.role !== 'owner' && actor !== userId)) forbidden()
+        const removed = db.prepare(`UPDATE light_space_members SET status='revoked' WHERE spaceId=? AND userId=? AND status='active'`)
+        if (!removed.run(spaceId, userId).changes) throw new UserError('成员不存在', 404)
+        db.prepare('DELETE FROM light_space_edits WHERE spaceId=? AND userId=?').run(spaceId, userId)
+        db.prepare('UPDATE light_spaces SET version=version+1,updatedAt=? WHERE id=?').run(Date.now(), spaceId)
+        base.notify(userId, 'lightSpace', spaceId)
+        notifyMembers(spaceId)
+        return spaceId
+      }
+      case 'delete': {
+        const { spaceId } = command
+        owner(actor, spaceId)
+        notifyMembers(spaceId)
+        for (const row of pending.all(spaceId)) base.notify(String(row.recipientId), 'lightSpace', spaceId)
+        db.prepare('DELETE FROM light_space_edits WHERE spaceId=?').run(spaceId)
+        db.prepare('DELETE FROM light_space_members WHERE spaceId=?').run(spaceId)
+        // Charge the remaining creation key so a delayed POST can never restore a deleted space.
+        db.prepare(`UPDATE light_spaces SET id=NULL,kind=NULL,title=NULL,html=NULL,state=NULL,version=NULL,
+          updatedAt=NULL,fingerprint=NULL,bytes=octet_length(ownerId)+octet_length(requestId) WHERE id=?`).run(spaceId)
+        return spaceId
+      }
+    }
+  }
+
+  function checkSession(c: Context<AppEnv>) {
+    const actor = c.get('user').id
+    if (!session.get(c.get('authSession').id, actor, new Date().toISOString())) throw new UserError('请重新登录', 401)
+    return actor
+  }
+
+  async function commit(c: Context<AppEnv>, command: SpaceMutation) {
+    if (writer) return writer(c.get('user').id, c.get('authSession').id, command)
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const id = apply(checkSession(c), command)
+      db.exec('COMMIT')
+      return id
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  async function writeDetail(c: Context<AppEnv>, command: SpaceMutation) {
+    const id = await commit(c, command)
+    return c.json(detail(checkSession(c), id))
   }
 
   app.get(path, c => c.json(list.all(c.get('user').id)))
@@ -200,142 +356,69 @@ export function mountSpaces(app: App, base: Base): void {
     if (html && Buffer.byteLength(html) > widgetLimits.html) throw new UserError('应用源码超过 128 KiB', 413)
     const content = encodeState(kind, body.state)
     const hash = fingerprint([kind, title, html, content])
-    return c.json(change(c, actor => {
-      const prior = db.prepare('SELECT id,fingerprint FROM light_spaces WHERE ownerId=? AND requestId=?').get(actor, requestId)
-      if (prior) {
-        if (!prior.id || prior.fingerprint !== hash) conflict()
-        return detail(actor, String(prior.id))
-      }
-      const id = randomUUID()
-      const now = Date.now()
-      const metadata = JSON.stringify({ id, ownerId: actor, requestId, kind, title, version: 1, updatedAt: now, hash })
-      const bytes = Buffer.byteLength(metadata) + Buffer.byteLength(content) + Buffer.byteLength(html ?? '')
-      reserve(actor, bytes)
-      db.prepare(`INSERT INTO light_spaces(ownerId,requestId,bytes,id,kind,title,html,state,version,updatedAt,fingerprint)
-        VALUES (?,?,?,?,?,?,?,?,1,?,?)`).run(actor, requestId, bytes, id, kind, title, html, content, now, hash)
-      db.prepare(`INSERT INTO light_space_members(spaceId,requestId,userId,role,status) VALUES (?,'',?,'owner','active')`)
-        .run(id, actor)
-      base.notify(actor, 'lightSpace', id)
-      return detail(actor, id)
-    }))
+    const id = randomUUID()
+    const now = Date.now()
+    const metadata = JSON.stringify({ id, ownerId: c.get('user').id, requestId, kind, title, version: 1, updatedAt: now, hash })
+    const bytes = Buffer.byteLength(metadata) + Buffer.byteLength(content) + Buffer.byteLength(html ?? '')
+    return writeDetail(c, { op: 'create', spaceId: id, requestId, kind, title, html, content, hash, bytes, now })
   })
 
   app.put(`${path}/:id`, limit, async c => {
-    const id = c.req.param('id')
+    const spaceId = c.req.param('id')
     const { requestId, version, state } = await input(c, edit)
-    return c.json(change(c, actor => {
-      const space = access.get(actor, id) ?? missing()
-      if (space.role !== 'owner' && space.role !== 'editor') forbidden()
-      const content = encodeState(String(space.kind), state)
-      const hash = fingerprint([version, content])
-      const prior = priorEdit.get(id, actor, requestId)
-      if (prior) {
-        if (prior.fingerprint !== hash) conflict()
-        return detail(actor, id)
-      }
-      if (version !== space.version) conflict()
-      const delta = Buffer.byteLength(content) - Number(space.size)
-      reserve(String(space.ownerId), delta)
-      update.run(content, delta, Date.now(), id)
-      receipt.run(id, actor, requestId, version, hash)
-      // Older retries still fail the version check, without retaining historical state.
-      trimEdits.run(id, version - 64)
-      notifyMembers(id)
-      return detail(actor, id)
-    }))
+    const space = editable(checkSession(c), spaceId)
+    const kind = space.kind === 'list' ? 'list' : 'widget'
+    const content = encodeState(kind, state)
+    return writeDetail(c, { op: 'edit', spaceId, requestId, kind, version, content, hash: fingerprint([version, content]) })
+  })
+
+  app.post(`${path}/:id/items`, limit, async c => {
+    const spaceId = c.req.param('id')
+    const { requestId, version, itemGrant, change } = await input(c, itemEdit)
+    const actor = checkSession(c)
+    const space = editable(actor, spaceId)
+    if (space.kind !== 'list') throw new UserError('请选择清单空间')
+    if (space.grantId !== itemGrant) conflict()
+    // The writer rechecks this version under the write lock. A stale request may still have a receipt.
+    const row = listAtVersion.get(spaceId, version)
+    const content = row ? encodeState('list', { items: updateItems(JSON.parse(String(row.state)).items, change) }) : null
+    return writeDetail(c, {
+      op: 'edit', spaceId, requestId, kind: 'list', version, itemGrant, content,
+      hash: fingerprint(['item', version, itemGrant, change]),
+    })
   })
 
   app.post(`${path}/:id/invites`, limit, async c => {
     const id = c.req.param('id')
     const { requestId, recipientId, role } = await input(c, invite)
-    return c.json(change(c, actor => {
-      owner(actor, id)
-      const prior = db.prepare('SELECT userId,role,status FROM light_space_members WHERE spaceId=? AND requestId=?')
-        .get(id, requestId)
-      if (prior) {
-        if (prior.userId !== recipientId || prior.role !== role) conflict()
-        if (prior.status !== 'pending' && prior.status !== 'active') conflict()
-        return detail(actor, id)
-      }
-      if (!contacts(actor).some(user => user.id === recipientId)) throw new UserError('请选择本实例的联系人')
-      const existing = db.prepare(`SELECT 1 FROM light_space_members WHERE spaceId=? AND userId=? AND status IN ('pending','active')`)
-      if (existing.get(id, recipientId)) throw new UserError('对方已是成员或已收到邀请', 409)
-      const inviteId = randomUUID()
-      const bytes = Buffer.byteLength(JSON.stringify({ id, requestId, inviteId, recipientId, role }))
-      reserve(actor, bytes)
-      db.prepare('UPDATE light_spaces SET bytes=bytes+? WHERE id=?').run(bytes, id)
-      db.prepare(`INSERT INTO light_space_members(spaceId,requestId,inviteId,userId,role,status) VALUES (?,?,?,?,?,'pending')`)
-        .run(id, requestId, inviteId, recipientId, role)
-      base.notify(actor, 'lightSpace', id)
-      base.notify(recipientId, 'lightSpace', id)
-      return detail(actor, id)
-    }))
+    const actor = checkSession(c)
+    owner(actor, id)
+    if (!contacts(actor).some(user => user.id === recipientId)) throw new UserError('请选择本实例的联系人')
+    const inviteId = randomUUID()
+    const bytes = Buffer.byteLength(JSON.stringify({ id, requestId, inviteId, recipientId, role }))
+    return writeDetail(c, { op: 'invite', spaceId: id, requestId, recipientId, role, inviteId, bytes })
   })
 
-  for (const action of ['accept', 'decline']) {
+  for (const action of ['accept', 'decline'] as const) {
     app.post(`${path}/invites/:id/${action}`, limit, async c => {
-      const inviteId = c.req.param('id')
       await input(c, decision)
-      change(c, actor => {
-        const entry = db.prepare(`SELECT m.status,m.spaceId,s.ownerId FROM light_space_members m
-          JOIN light_spaces s ON m.spaceId=s.id WHERE m.inviteId=? AND m.userId=?`).get(inviteId, actor)
-        if (!entry) throw new UserError('邀请不存在或已失效', 404)
-        const status = action === 'accept' ? 'active' : 'declined'
-        if (entry.status === status) return
-        if (entry.status !== 'pending') conflict()
-        const id = String(entry.spaceId)
-        db.prepare('UPDATE light_space_members SET status=? WHERE inviteId=?').run(status, inviteId)
-        if (status === 'active') notifyMembers(id)
-        else {
-          base.notify(String(entry.ownerId), 'lightSpace', id)
-          base.notify(actor, 'lightSpace', id)
-        }
-      })
+      await commit(c, { op: action, inviteId: c.req.param('id') })
       return c.json({ ok: true })
     })
   }
 
-  app.delete(`${path}/:id/invites/:inviteId`, c => {
-    const { id, inviteId } = c.req.param()
-    change(c, actor => {
-      owner(actor, id)
-      const row = db.prepare(`UPDATE light_space_members SET status='revoked' WHERE spaceId=? AND inviteId=? AND status='pending'
-        RETURNING userId`).get(id, inviteId)
-      if (!row) throw new UserError('邀请不存在或已失效', 404)
-      base.notify(String(row.userId), 'lightSpace', id)
-      base.notify(actor, 'lightSpace', id)
-    })
+  app.delete(`${path}/:id/invites/:inviteId`, async c => {
+    await commit(c, { op: 'revoke', spaceId: c.req.param('id'), inviteId: c.req.param('inviteId') })
     return c.body(null, 204)
   })
 
-  app.delete(`${path}/:id/members/:userId`, c => {
-    const { id, userId } = c.req.param()
-    change(c, actor => {
-      const space = access.get(actor, id) ?? missing()
-      if (space.ownerId === userId || (space.role !== 'owner' && actor !== userId)) forbidden()
-      const removed = db.prepare(`UPDATE light_space_members SET status='revoked' WHERE spaceId=? AND userId=? AND status='active'`)
-      if (!removed.run(id, userId).changes) throw new UserError('成员不存在', 404)
-      // A later invitation must not revive offline writes made under the old grant.
-      db.prepare('DELETE FROM light_space_edits WHERE spaceId=? AND userId=?').run(id, userId)
-      db.prepare('UPDATE light_spaces SET version=version+1,updatedAt=? WHERE id=?').run(Date.now(), id)
-      base.notify(userId, 'lightSpace', id)
-      notifyMembers(id)
-    })
+  app.delete(`${path}/:id/members/:userId`, async c => {
+    await commit(c, { op: 'remove', spaceId: c.req.param('id'), userId: c.req.param('userId') })
     return c.body(null, 204)
   })
 
-  app.delete(`${path}/:id`, c => {
-    const id = c.req.param('id')
-    change(c, actor => {
-      owner(actor, id)
-      notifyMembers(id)
-      for (const row of pending.all(id)) base.notify(String(row.recipientId), 'lightSpace', id)
-      db.prepare('DELETE FROM light_space_edits WHERE spaceId=?').run(id)
-      db.prepare('DELETE FROM light_space_members WHERE spaceId=?').run(id)
-      // Charge the remaining creation key so a delayed POST can never restore a deleted space.
-      db.prepare(`UPDATE light_spaces SET id=NULL,kind=NULL,title=NULL,html=NULL,state=NULL,version=NULL,
-        updatedAt=NULL,fingerprint=NULL,bytes=octet_length(ownerId)+octet_length(requestId) WHERE id=?`).run(id)
-    })
+  app.delete(`${path}/:id`, async c => {
+    await commit(c, { op: 'delete', spaceId: c.req.param('id') })
     return c.body(null, 204)
   })
 }

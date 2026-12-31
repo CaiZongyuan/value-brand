@@ -11,6 +11,7 @@ import { UserError, type AppEnv, type Services, type Base } from '../../packages
 import { createAuth, createNotify, mountRealtime } from '../../packages/auth/index.ts'
 import { mountMobilePush } from '../../packages/auth/mobile-push.ts'
 import { mobilePushChannels } from './mobile-push.ts'
+import { spaceWriter } from './space-writer.ts'
 import { createChat } from '../../packages/messaging/index.ts'
 import { createPersonal } from '../../packages/personal/index.ts'
 import { createFiles } from '../../packages/files/index.ts'
@@ -119,7 +120,8 @@ export async function createApplication(dir: string, startWorkers = true) {
   })
   mountRealtime(app, base)
   mountListShares(app, db)
-  mountSpaces(app, base)
+  const writer = spaceWriter(dir, String(id))
+  mountSpaces(app, base, writer?.write)
   if (voices) mountSpeech(app, voices, db)
   const services = { ...base } as Services
   const personal = createPersonal(app, services)
@@ -156,6 +158,12 @@ export async function createApplication(dir: string, startWorkers = true) {
     }))
     app.get('*', serveStatic({ path: './apps/web/dist/index.html', onFound(_path, c) { c.header('Cache-Control', 'no-cache') } }))
   }
+  try {
+    await writer?.start()
+  } catch (error) {
+    await close()
+    throw error
+  }
   if (startWorkers) {
     auth.start()
     push?.start()
@@ -166,6 +174,7 @@ export async function createApplication(dir: string, startWorkers = true) {
   }
   async function close() {
     push?.close()
+    await writer?.close()
     await watches.close()
     await gateway?.close()
     services.personal.close()

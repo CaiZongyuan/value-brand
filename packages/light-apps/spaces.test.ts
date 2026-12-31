@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { mkdtempDisposableSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Hono } from 'hono'
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
+import { spaceWriter } from '../../apps/server/space-writer.ts'
 import { createAuth, createNotify, mountRealtime } from '../auth/index.ts'
 import { jsonPost } from '../contracts/index.ts'
 import { type App, type AppEnv, type Base, UserError } from '../contracts/server.ts'
@@ -12,6 +13,11 @@ import { mountListShares } from './shares.ts'
 import { mountSpaces } from './spaces.ts'
 
 async function open(file = ':memory:') {
+  if (file === ':memory:' && process.env.VALUE_BRAND_SPACE_WRITER === 'rust') {
+    const temp = mkdtempDisposableSync(join(tmpdir(), 'fioly-space-writer-'))
+    onTestFinished(() => temp.remove())
+    file = join(temp.path, 'app.sqlite')
+  }
   const db = new DatabaseSync(file)
   db.exec('PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS instance(id TEXT PRIMARY KEY)')
   db.prepare('INSERT INTO instance SELECT ? WHERE NOT EXISTS (SELECT 1 FROM instance)').run(randomUUID())
@@ -25,13 +31,17 @@ async function open(file = ':memory:') {
   app.use('/api/*', auth.authenticate)
   mountRealtime(app, base)
   mountListShares(app, db)
-  mountSpaces(app, base)
+  const instanceId = String(db.prepare('SELECT id FROM instance').get()!.id)
+  const writer = spaceWriter(dirname(file), instanceId)
+  mountSpaces(app, base, writer?.write)
   app.all('/api/*', c => c.json({ error: '找不到接口' }, 404))
-  function close() {
+  async function close() {
+    await writer?.close()
     auth.close()
     db.close()
   }
-  onTestFinished(() => { if (db.isOpen) close() })
+  onTestFinished(async () => { if (db.isOpen) await close() })
+  await writer?.start()
   return { app, db, base, close }
 }
 
@@ -88,7 +98,7 @@ test('同账号跨端接续，跨实例、匿名及上传期间注销的会话�
   const summary = { id: created.id, title: body.title, kind: 'list', version: 1, updatedAt: expect.any(Number), role: 'owner' }
   expect(await desktop.get()).toEqual([summary])
   expect(await desktop.get(route)).toEqual({
-    ...summary, state: body.state, members: [{ id: owner.id, name: owner.name, role: 'owner' }],
+    ...summary, itemGrant: created.id, state: body.state, members: [{ id: owner.id, name: owner.name, role: 'owner' }],
   })
   await desktop.post('', { ...body, title: '另一次' }, 409)
   for (const suffix of ['', route, '/contacts', '/invites', route + '/invites']) await request(app, path + suffix, {}, 401)
@@ -151,9 +161,9 @@ test('按可见真人 ID 邀请，三方接受前后按空间授权，移除和�
   const state = { items: [{ ...item, checked: true }] }
   const update = edit(1, state)
   const current = await editor.put(route, update)
-  expect(current).toMatchObject({ state, role: 'editor', version: 2 })
-  expect(await viewer.get(route)).toEqual({ ...current, role: 'viewer' })
-  expect(await owner.get(route)).toEqual({ ...current, role: 'owner' })
+  expect(current).toMatchObject({ state, role: 'editor', version: 2, itemGrant: entry.id })
+  expect(await viewer.get(route)).toEqual({ ...current, role: 'viewer', itemGrant: view.id })
+  expect(await owner.get(route)).toEqual({ ...current, role: 'owner', itemGrant: id })
   await viewer.put(route, edit(2, { items: [] }), 403)
   for (const account of [editor, viewer]) {
     await account.get(invites, 403)
@@ -187,6 +197,57 @@ test('按可见真人 ID 邀请，三方接受前后按空间授权，移除和�
   expect(responses.map(response => response.status).sort()).toEqual([200, 409])
   const winner = responses.findIndex(response => response.ok)
   expect(await owner.get(route)).toMatchObject({ version: latest.version + 1, state: { items: [{ text: String(winner) }] } })
+})
+
+test('清单操作只改指定字段，重放不重复通知，撤权后旧授权无法跨邀请使用', async () => {
+  const { app, db } = await open()
+  const owner = await login(app)
+  const editor = await login(app, 'user2')
+  const viewer = await login(app, 'admin')
+  const { id } = await owner.post('', list())
+  const events = db.prepare("SELECT count(*) AS n FROM auth_changes WHERE user_id=? AND kind='lightSpace' AND key=?")
+  const route = '/' + id
+  const items = route + '/items'
+  async function joinAs(member: typeof owner, role: string) {
+    await owner.post(route + '/invites', invite(member.id, role))
+    const [entry] = await member.get('/invites')
+    await member.post('/invites/' + entry.id + '/accept', {})
+    return entry.id
+  }
+  const itemGrant = await joinAs(editor, 'editor')
+  const readGrant = await joinAs(viewer, 'viewer')
+  const first = { version: 1, itemGrant, requestId: randomUUID(), change: { op: 'check', itemId: item.id, checked: true } }
+  await viewer.post(items, { ...first, itemGrant: readGrant }, 403)
+  await editor.post(items, { ...first, itemGrant: readGrant }, 409)
+  await editor.post(items, { ...first, draft: '私人草稿' }, 400)
+  await editor.post(items, { ...first, change: { ...first.change, text: '越界修改' } }, 400)
+  const added = { id: 'new', text: '相机', checked: false }
+  const next = { version: 1, itemGrant: id, requestId: randomUUID(), change: { op: 'add', item: added } }
+  const before = Number(events.get(viewer.id, id)?.n)
+  const [done, retry] = await Promise.all([editor.post(items, first), editor.post(items, first)])
+  expect(done).toEqual(retry)
+  expect(done).toMatchObject({ version: 2, state: { items: [{ ...item, checked: true }] } })
+  expect(events.get(viewer.id, id)?.n).toBe(before + 1)
+  await owner.post(items, next, 409)
+  const current = await owner.post(items, { ...next, version: 2 })
+  expect(current.state.items).toEqual([{ ...item, checked: true }, added])
+  expect(await editor.post(items, first)).toMatchObject({ version: 3, state: current.state })
+  await editor.post(items, { ...first, change: { op: 'remove', itemId: item.id } }, 409)
+  const rename = { version: 3, itemGrant, requestId: randomUUID(), change: { op: 'rename', itemId: item.id, text: '证件' } }
+  const renamed = await editor.post(items, rename)
+  expect(renamed.state.items).toEqual([{ ...item, text: '证件', checked: true }, added])
+  await owner.remove(route + '/members/' + editor.id)
+  await editor.post(items, first, 404)
+  const newGrant = await joinAs(editor, 'editor')
+  const fresh = await editor.get(route)
+  expect(fresh.itemGrant).toBe(newGrant)
+  expect(newGrant).not.toBe(itemGrant)
+  const remove = { version: fresh.version, itemGrant, requestId: randomUUID(), change: { op: 'remove', itemId: added.id } }
+  await editor.post(items, remove, 409)
+  expect((await editor.post(items, { ...remove, itemGrant: newGrant })).state.items).toEqual([renamed.state.items[0]])
+  const widgetSpace = await owner.post('', widget())
+  await owner.post('/' + widgetSpace.id + '/items', { ...first, itemGrant: widgetSpace.id }, 400)
+  expect(db.prepare('SELECT count(*) AS n FROM light_space_edits WHERE spaceId=? AND userId=?').get(id, editor.id)?.n).toBe(1)
 })
 
 test('拒绝和撤回各自终结邀请，不能跨空间处理或重放发出旧邀请', async () => {
@@ -267,18 +328,15 @@ test('编辑比较版本并去重，通知异常回滚写入、回执、额度�
   await owner.put(route, edit(1, {}), 409)
   const usage = db.prepare('SELECT * FROM light_app_share_usage')
   const before = usage.all()
-  const { notify } = base
-  base.notify = (...args) => {
-    notify(...args)
-    throw new Error('模拟通知写入失败')
-  }
+  db.exec(`CREATE TRIGGER fail_notification AFTER INSERT ON auth_changes WHEN NEW.kind='lightSpace'
+    BEGIN SELECT RAISE(ABORT, '模拟通知写入失败'); END;`)
   const second = edit(2, { total: 1000 })
   await owner.put(route, second, 500)
   expect(db.isTransaction).toBe(false)
   expect(await owner.get(route)).toEqual(result)
   expect(usage.all()).toEqual(before)
   expect(db.prepare('SELECT count(*) AS n FROM auth_changes').get()?.n).toBe(2)
-  base.notify = notify
+  db.exec('DROP TRIGGER fail_notification')
   const updated = await owner.put(route, second)
   expect(await owner.put(route, first)).toEqual(updated)
   base.notify(owner.id, 'other', id)
@@ -308,7 +366,7 @@ test('空间、编辑回执和待处理邀请跨重启恢复，删除清理内�
   await editor.post('/invites/' + entry.id + '/accept', {})
   const update = edit(1, { total: 100 })
   const current = await editor.put(route, update)
-  first.close()
+  await first.close()
   const { app, db, close } = await open(file)
   const desktop = await login(app)
   const other = await login(app, 'user2')
@@ -332,7 +390,7 @@ test('空间、编辑回执和待处理邀请跨重启恢复，删除清理内�
     version: null, updatedAt: null, html: null, state: null, fingerprint: null,
   })
   expect(db.prepare("SELECT bytes FROM light_app_share_usage WHERE ownerId=''").get()).toEqual({ bytes })
-  close()
+  await close()
   const restarted = await open(file)
   const account = await login(restarted.app)
   await account.post('', body, 409)
