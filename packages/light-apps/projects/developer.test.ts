@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vitest'
 import { appRequest } from '../widgets/client'
+import { appSummary, asksAboutApp } from '../app-chat'
 import { developProject, NeedsApproval, readProposal } from './developer'
 import { requestedKind } from './protocol'
 
@@ -13,6 +14,14 @@ test.each([
   ['做一个习惯打卡应用', 'web'], ['帮我做一款多功能 App', 'web'],
 ])('routes %s to the correct local project type', (text, kind) => {
   expect(requestedKind(appRequest(text)!)).toBe(kind)
+})
+
+test('应用对话解释当前操作，过滤模型附带的检查细节', () => {
+  expect(asksAboutApp('怎么添加训练动作？')).toBe(true)
+  expect(asksAboutApp('为什么没记录？帮我改成自动保存')).toBe(false)
+  expect(appSummary('已完成组数会立即更新。本次修正冒烟测试，预期文本改为 1 / 18。')).toBe('已完成组数会立即更新。')
+  expect(appSummary('设置每组休息 1.5 分钟。')).toBe('设置每组休息 1.5 分钟。')
+  expect(appSummary('<div>已保存</div>')).toBe('')
 })
 
 test('keeps simple applications in the existing editor and help requests in chat', () => {

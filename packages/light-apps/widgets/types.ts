@@ -13,10 +13,11 @@ export type Widget = {
   state: WidgetState
 }
 export type WidgetModel = (prompt: string, signal: AbortSignal, onProgress?: (characters: number) => void) => Promise<string>
-export type WidgetDeveloper = { develop: WidgetModel; modelLabel: string }
+export type WidgetDeveloper = { develop: WidgetModel; modelLabel: string; model?: WidgetModel }
 export type ModelSetupProps = { server: string; onConnect: (model: WidgetDeveloper) => void; onCancel: () => void }
 export type WidgetHost = {
   scope: string
+  assistantName?: string
   api?: Api
   server?: string
   instance?: string

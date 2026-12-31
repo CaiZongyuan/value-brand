@@ -7,9 +7,10 @@ import { widgetLimits, type Widget } from './types'
 const line = z.string().check(z.maxLength(widgetLimits.request))
 const count = z.int().check(z.nonnegative(), z.lte(8_640_000_000_000_000))
 const source = z.string().check(z.maxLength(widgetLimits.html))
-const step = z.enum(['generate', 'check', 'repair', 'publish'])
+const step = z.enum(['generate', 'check', 'repair', 'publish', 'ask'])
 const turn = z.object({
   request: line,
+  answer: z.optional(line),
   at: count,
   steps: z.array(step),
   status: z.enum(['working', 'ready', 'failed', 'stopped', 'published']),
@@ -48,6 +49,10 @@ function parse(raw: string | null) {
   } catch { /* Ignore an incomplete record, keeping the other topics accessible. */ }
 }
 
+function emptyDraft({ version, turns, html, prompt, sourceDraft }: Topic) {
+  return !version && !turns.length && !html && !prompt.trim() && !sourceDraft
+}
+
 function links(scope: string) {
   const result: TopicLink[] = []
   const start = prefix + JSON.stringify([scope]).slice(0, -1) + ','
@@ -56,7 +61,7 @@ function links(scope: string) {
       const key = localStorage.key(i)
       if (!key?.startsWith(start)) continue
       const saved = parse(localStorage.getItem(key))
-      if (!saved || keyFor(scope, saved.id) !== key) continue
+      if (!saved || emptyDraft(saved) || keyFor(scope, saved.id) !== key) continue
       const { id, title, version, updatedAt } = saved
       result.push({ id, title, version, updatedAt, working: running.has(key) })
     }
@@ -152,8 +157,7 @@ export class DevelopmentSession {
   get topic() { return this.snapshot.topic }
 
   leave() {
-    const { version, turns, html, prompt, sourceDraft } = this.topic
-    if (!version && !turns.length && !html && !prompt.trim() && !sourceDraft) {
+    if (emptyDraft(this.topic)) {
       try {
         if (this.lastSave && localStorage.getItem(this.key) === this.lastSave) {
           localStorage.removeItem(this.key)
@@ -167,7 +171,7 @@ export class DevelopmentSession {
   save(patch: Partial<Topic>, announce = true) {
     const topic = { ...this.topic, ...patch, updatedAt: Date.now() }
     if (!topic.turns.length && !topic.version) topic.title = topic.prompt.trim().slice(0, 40)
-    topic.title ||= topic.prompt.trim().slice(0, 40) || t('新建轻应用', 'New app')
+    topic.title ||= topic.prompt.trim().slice(0, 40) || t('创建应用', 'Create app')
     let unsaved = false
     try {
       if (localStorage.getItem(this.key) !== this.lastSave) throw new Error('The topic changed in another window')
@@ -187,7 +191,7 @@ export class DevelopmentSession {
     this.task = task
     running.set(this.key, this)
     const entry: Turn = { request, at: Date.now(), status: 'working', steps: [stage] }
-    this.save({ prompt: stage === 'generate' ? '' : this.topic.prompt, turns: [...this.topic.turns.slice(-31), entry] })
+    this.save({ prompt: stage === 'generate' || stage === 'ask' ? '' : this.topic.prompt, turns: [...this.topic.turns.slice(-31), entry] })
     return task.signal
   }
 
@@ -219,16 +223,17 @@ export class DevelopmentSession {
     if (!this.task) return
     this.task.abort()
     const last = this.topic.turns.at(-1)
-    this.finish({ status: 'stopped' }, last?.steps.includes('generate') ? { prompt: last.request } : {})
+    this.finish({ status: 'stopped' }, last && last.steps[0] !== 'check' ? { prompt: last.request } : {})
   }
 
   publishedAs(app: Widget) {
     const current = app.versions.at(-1)!
     this.published = current.html
     const turns = this.topic.turns.slice()
-    const last = turns.at(-1)
+    const index = turns.findLastIndex(turn => !turn.steps.includes('ask'))
+    const last = turns[index]
     if (last?.status === 'ready') {
-      turns[turns.length - 1] = { ...last, status: 'published', version: current.version, steps: [...last.steps, 'publish'] }
+      turns[index] = { ...last, status: 'published', version: current.version, steps: [...last.steps, 'publish'] }
     } else turns.push(previousTurns(app).at(-1)!)
     this.save({ title: current.title, html: current.html, version: current.version, preview: undefined, sourceDraft: undefined,
       prompt: '', turns: turns.slice(-32) })

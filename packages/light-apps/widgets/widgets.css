@@ -27,10 +27,13 @@
 }
 header.widget-actions { justify-content: space-between }
 header.widget-actions > :first-child { padding-inline: var(--s2); margin-inline-start: calc(-1 * var(--s2)) }
-.widget-tools { margin-block: calc(-1 * var(--s2)) var(--s3); gap: var(--s1) }
+.widget-tools { gap: var(--s1) }
+.dev-draft { display: flex; gap: var(--s2); align-items: center }
+.dev-draft .local-row { flex: 1 }
+.dev-draft [data-ui-button='danger'] { flex: none }
 .widget-tools [data-ui-button] { padding-inline: var(--s2); color: var(--accent) }
 .widget-tools svg, .widget-actions svg { width: 18px; height: 18px }
-.widget-code, .widget-history section, .widget-runtime {
+.widget-history section, .widget-runtime {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--s3);
@@ -40,13 +43,10 @@ header.widget-actions > :first-child { padding-inline: var(--s2); margin-inline-
 .widget-runtime > .fioly-surface { box-shadow: var(--shadow) }
 .widget-page [data-slot='field'] { display: grid; gap: var(--s2) }
 .widget-page [data-slot='textarea'] { width: 100%; resize: vertical; line-height: 1.55 }
-.widget-code textarea { font: 14px/1.6 ui-monospace, Consolas, monospace; white-space: pre-wrap }
-.widget-code > button { justify-self: end }
 .widget-history section { padding-block: var(--s3); border-bottom: 1px solid var(--line); gap: var(--s1) }
 .widget-history section button { justify-self: start; margin-block-start: var(--s2) }
 .widget-history p { white-space: pre-wrap; max-height: 14em; overflow: auto }
 .widget-page .vb-error { white-space: pre-wrap }
 @media (max-width: 480px) {
   .widget-actions [data-ui-button] { padding-inline: var(--s3) }
-  .widget-code textarea { font-size: 16px }
 }

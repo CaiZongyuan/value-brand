@@ -20,6 +20,7 @@ export type RunningApp = {
 type Props = RunningApp & {
   host?: WidgetHost
   preview?: boolean
+  onTrialChange?: (value: WidgetState) => void
   onBusy?: (busy: boolean) => void
   onFailure?: (message: string) => void
 }
@@ -70,6 +71,7 @@ export function Runtime(props: Props) {
           const next = await runWidget(html, data, event, signal)
           if (signal.aborted) return
           parseMarkup(next.html)
+          if (event.type !== 'init' && preview) latest.current.onTrialChange?.(next.state)
           if (event.type !== 'init' && !preview) {
             if (latest.current.readOnly) throw new Error(t('当前内容只读', 'This app is read-only.'))
             lastWrite.current = next.state

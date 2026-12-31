@@ -150,7 +150,7 @@ test('本机清单创建、改名、中文选词、增删条目、系统返回�
   const user = userEvent.setup()
   render(<LocalApps scope={scope} />)
   await screen.findByText('这台设备上还没有应用')
-  checkNames('新建清单', '导入 JSON')
+  checkNames('新建清单', '导入备份')
   await user.click(button('新建清单'))
   await screen.findByRole('heading', { name: '新清单' })
   const [stored] = await listApps(scope)

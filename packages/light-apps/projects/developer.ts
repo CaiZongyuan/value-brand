@@ -4,7 +4,7 @@ import type { Project, ProjectKind } from './contract'
 import { projectPrompt } from './protocol'
 import { parseProject } from './validate'
 
-export function readProposal(raw: string, kind: ProjectKind, previous?: Project): Project {
+export function readProposal(raw: string, kind: ProjectKind, previous?: Project, onSummary?: (value: string) => void): Project {
   const text = raw.trim().replace(/^\x60{3}(?:json|html|text)?[ \t]*\r?\n([\s\S]*?)\r?\n\x60{3}$/i, '$1')
   if (kind === 'web' && text.startsWith('<')) {
     if (!/<\/html>\s*$/i.test(text)) throw new Error('Incomplete HTML document')
@@ -36,6 +36,7 @@ export function readProposal(raw: string, kind: ProjectKind, previous?: Project)
     files, dependencies: header.dependencies ?? previous?.dependencies ?? {}, functions: header.functions ?? previous?.functions ?? {},
     tests: header.tests ?? previous?.tests ?? [] })
   if (previous && JSON.stringify(project) === JSON.stringify(previous)) throw new Error(t('本轮未产生修改。', 'No changes were generated.'))
+  if (typeof header.summary === 'string') onSummary?.(header.summary.trim().slice(0, 400))
   return project
 }
 
@@ -73,13 +74,14 @@ export async function developProject<T>(options: {
       })
       signal.throwIfAborted()
       generating = false
-      const candidate = readProposal(response, kind, project)
+      let summary: string | undefined
+      const candidate = readProposal(response, kind, project, value => { summary = value })
       const names = Object.keys(candidate.files).filter(name => candidate.files[name] !== project?.files[name])
       if (names.length) step(t('写入 ', 'Wrote ') + names.slice(0, 6).join(', '))
       project = candidate
       const result = await verify(candidate)
       signal.throwIfAborted()
-      return { project: candidate, result }
+      return { project: candidate, result, summary }
     } catch (error) {
       signal.throwIfAborted()
       const issue = failureText(error)

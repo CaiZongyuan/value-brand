@@ -8,8 +8,8 @@ import { LocalApps } from '../view'
 import type { LocalList } from '../store'
 import { exportWidget, getWidget, importWidget, listWidgets, removeWidget, saveWidgetState, subscribeWidgets } from './store'
 import { forgetTopic, useDevelopmentTopics } from './topics'
-import { projectId, ProjectShelf, useProjects } from '../projects/library'
-import { requestedKind } from '../projects/protocol'
+import { projectId, useProjects } from '../projects/library'
+import { appKind, requestedKind } from '../projects/protocol'
 import { importProject } from '../projects/store'
 import type { ProjectKind } from '../projects/contract'
 import type { ModelSetupProps, Widget, WidgetHost, WidgetState } from './types'
@@ -26,7 +26,7 @@ const Watches = lazy(async () => ({ default: (await import('../watches/view')).W
 type Page = { kind: 'home' | 'plugins' | 'watches' } | { kind: 'spaces'; id?: string }
   | { kind: 'run'; value: Widget } | { kind: 'build'; id?: string; value?: Widget; request?: string }
   | { kind: 'resume'; id: string }
-  | { kind: 'project'; id?: string; create?: ProjectKind; prompt?: string; edit: boolean }
+  | { kind: 'project'; id?: string; create?: ProjectKind; prompt?: string; edit: boolean; submitted?: boolean; example?: boolean }
 
 export type HubProps = {
   host: WidgetHost
@@ -34,6 +34,9 @@ export type HubProps = {
   onShare?: (list: LocalList) => void
   revision?: number
   initialPrompt?: string
+  submitted?: boolean
+  onCreate?: () => void
+  returnToChat?: () => void
   initialTopic?: string
   onDevelopment?: (id?: string) => void
 }
@@ -123,10 +126,10 @@ function Installed({ host, initial, edit, share, close }: {
   return <section className="widget-page">
     <header className="widget-actions">
       <Button variant="ghost" onClick={close} disabled={saving}><ArrowLeft />{t('返回应用', 'Back to apps')}</Button>
-      <Button disabled={saving || conflict} onClick={() => edit(app)}><PencilLine />{t('开发与版本', 'Edit & versions')}</Button>
+      <Button disabled={saving || conflict} onClick={() => edit(app)}><PencilLine />{t('让助手修改', 'Ask for changes')}</Button>
     </header>
     <h1>{version.title}</h1>
-    <small>v{version.version} · {saving ? t('处理中…', 'Working…') : t('保存在本机', 'On this device')}</small>
+    {saving && <small role="status">{t('正在保存…', 'Saving…')}</small>}
     {conflict && <div role="alert">{t('清单或应用在别处有更改，请重新载入。', 'The app changed elsewhere. Reload to continue.')}
       <Button onClick={refresh}>{t('载入最新版本', 'Load latest version')}</Button>
     </div>}
@@ -147,21 +150,29 @@ function Installed({ host, initial, edit, share, close }: {
   </section>
 }
 
-export function Hub({ host, revision = 0, onShare, initialPrompt, initialTopic, onDevelopment, modelSetup }: HubProps) {
+export function Hub({ host, revision = 0, onShare, initialPrompt, initialTopic, submitted, onCreate, returnToChat, onDevelopment, modelSetup }: HubProps) {
   useLocale()
   const { api, userId, server, scope } = host
   const [page, setPage] = useState<Page>(() => {
     if (initialTopic && projectId(initialTopic)) return { kind: 'project', id: projectId(initialTopic), edit: true }
     if (initialTopic) return { kind: 'resume', id: initialTopic }
-    const create = initialPrompt && requestedKind(initialPrompt)
-    if (create) return { kind: 'project', create, edit: true, prompt: initialPrompt?.replace(/^\/(web|react|plugin)\b\s*/i, '') }
+    const create = initialPrompt && (host.projectDeveloper ? appKind(initialPrompt) : requestedKind(initialPrompt))
+    if (create && (host.projectDeveloper || !host.develop)) {
+      return { kind: 'project', create, edit: true, submitted, prompt: initialPrompt?.replace(/^\/(web|react|plugin)\b\s*/i, '') }
+    }
     if (initialPrompt !== undefined) return { kind: 'build', request: initialPrompt }
     return { kind: 'home' }
   })
   const topics = useDevelopmentTopics(scope)
   const projects = useProjects(scope)
   const drafts = topics.filter(topic => !topic.version)
+  const projectDrafts = projects.records.filter(record => !record.version)
+  const hasDrafts = !!(drafts.length || projectDrafts.length)
   const [widgets, setWidgets] = useState<Widget[]>([])
+  const savedApps: { id: string; title: string; updatedAt: number; widget?: Widget }[] = [
+    ...widgets.map(widget => ({ id: widget.id, title: widget.versions.at(-1)!.title, updatedAt: widget.updatedAt, widget })),
+    ...projects.records.filter(item => item.version).map(({ id, title, updatedAt }) => ({ id, title, updatedAt })),
+  ].sort((a, b) => b.updatedAt - a.updatedAt)
   const [error, setError] = useState('')
   const [copy, setCopy] = useState<LocalList | Widget>()
   const mounted = useRef(false)
@@ -199,6 +210,9 @@ export function Hub({ host, revision = 0, onShare, initialPrompt, initialTopic, 
     return () => { generation++; unsubscribe(); window.removeEventListener('focus', refresh) }
   }, [scope, page])
   const home = () => setPage({ kind: 'home' })
+  const openProject = (create: ProjectKind, goal: string, example?: boolean) => {
+    setPage({ kind: 'project', create, edit: true, prompt: goal, submitted: !!goal, example })
+  }
   const open = (value: Widget) => setPage({ kind: 'run', value })
   const collaborate = api && server && userId && host.collaborative ? (source: LocalList | Widget) => setCopy(source) : undefined
 
@@ -214,15 +228,16 @@ export function Hub({ host, revision = 0, onShare, initialPrompt, initialTopic, 
 
   function content() {
     if (page.kind === 'project') return <ProjectPage host={host} modelSetup={modelSetup} onDevelopment={onDevelopment}
-      id={page.id} create={page.create} prompt={page.prompt} edit={page.edit} home={home} />
-    if (page.kind === 'resume') return <p role="status">{t('正在打开开发话题…', 'Opening development topic…')}</p>
+      id={page.id} create={page.create} prompt={page.prompt} edit={page.edit} submitted={page.submitted} example={page.example}
+      home={returnToChat ?? home} />
+    if (page.kind === 'resume') return <p role="status">{t('正在打开对话…', 'Opening chat…')}</p>
     if (page.kind === 'build') {
       const base = page.value
       return <Studio host={host} base={base} prompt={page.request} topicId={page.id} onDevelopment={onDevelopment} modelSetup={modelSetup}
-        onPublished={open} onClose={() => base ? open(base) : home()} />
+        submitted={submitted} openProject={openProject} onPublished={open} onClose={() => base ? open(base) : (returnToChat ?? home)()} />
     }
     if (page.kind === 'run') return <Installed host={host} initial={page.value} share={collaborate}
-      edit={value => setPage({ kind: 'build', value })} close={home} />
+      edit={value => setPage({ kind: 'build', value })} close={returnToChat ?? home} />
     if (page.kind === 'plugins') return <Plugins host={host} onClose={home} />
     if (page.kind === 'watches' && api && server) return <Watches api={api} server={server} revision={revision} onClose={home} />
     if (page.kind === 'spaces' && api && userId) return <Spaces api={api} userId={userId} revision={revision} initialId={page.id}
@@ -230,17 +245,19 @@ export function Hub({ host, revision = 0, onShare, initialPrompt, initialTopic, 
     return <LocalApps scope={scope} onShare={onShare} onCollaborate={collaborate}
       hasWidgets={!!widgets.length || !!drafts.length || !!projects.records.length}
       onImportWidget={install} modalOpen={!!copy}
-      actions={<Button variant="primary" onClick={() => setPage({ kind: 'build' })}><Sparkles />{t('制作轻应用', 'Build an app')}</Button>}
-      widgets={<>
-        <div className="widget-tools">
+      actions={<Button variant="primary" onClick={onCreate ?? (() => setPage({ kind: 'build' }))}><Sparkles />{t('创建应用', 'Create app')}</Button>}
+      tools={<div className="widget-tools">
           {collaborate && <Button variant="ghost" onClick={() => setPage({ kind: 'spaces' })}><UsersRound />{t('协作空间', 'Shared spaces')}</Button>}
           <Button variant="ghost" onClick={() => setPage({ kind: 'plugins' })}><Settings2 />{t('应用插件', 'App plugins')}</Button>
           {host.watches && <Button variant="ghost" onClick={() => setPage({ kind: 'watches' })}><Clock3 />{t('查价任务', 'Price watches')}</Button>}
-        </div>
+        </div>}
+      widgets={<>
         {(error || projects.error) && <p role="alert" className="vb-error">{error || projects.error}</p>}
-        <ProjectShelf records={projects.records} onCreate={create => setPage({ kind: 'project', edit: true, create })}
-          open={(id, edit) => setPage({ kind: 'project', id, edit })} />
-        {drafts.length > 0 && <h2>{t('开发话题', 'Development topics')}</h2>}
+        {hasDrafts && <h2>{t('草稿', 'Drafts')}</h2>}
+        {projectDrafts.map(record => <Button key={record.id} variant="plain" className="local-row"
+          onClick={() => setPage({kind: 'project', id: record.id, edit: true})}>
+          <Sparkles /><span><strong>{record.draftTitle}</strong><small>{record.working ? t('制作中…', 'Working…') : t('继续对话', 'Continue chat')}</small></span><ChevronRight />
+        </Button>)}
         {drafts.map(topic => <div key={topic.id} className="dev-draft">
           <Button variant="plain" className="local-row" onClick={() => setPage({ kind: 'resume', id: topic.id })}
             aria-label={t('继续开发「' + topic.title + '」', 'Continue building “' + topic.title + '”')}>
@@ -250,15 +267,12 @@ export function Hub({ host, revision = 0, onShare, initialPrompt, initialTopic, 
             detail={t('将删除这个话题的草稿和开发对话。', 'This deletes the draft and its development conversation.')}
             disabled={topic.working} onConfirm={async () => { forgetTopic(scope, topic.id) }} />
         </div>)}
-        {widgets.length > 0 && <h2>{t('轻应用', 'Apps')}</h2>}
-        {widgets.map(widget => {
-          const current = widget.versions.at(-1)!
-          const details = 'v' + current.version + ' · ' + new Date(widget.updatedAt).toLocaleString(getLocale(), { dateStyle: 'medium', timeStyle: 'short' })
-          return <Button key={widget.id} variant="plain" className="local-row" onClick={() => open(widget)}
-            aria-label={t('打开轻应用「' + current.title + '」', 'Open app “' + current.title + '”') + ' · ' + details}>
-            <FileText /><span><strong>{current.title}</strong><small>{details}</small></span><ChevronRight />
-          </Button>
-        })}
+        {savedApps.length > 0 && hasDrafts && <h2>{t('已保存', 'Saved')}</h2>}
+        {savedApps.map(item => <Button key={item.id} variant="plain" className="local-row"
+          onClick={() => item.widget ? open(item.widget) : setPage({ kind: 'project', id: item.id, edit: false })}
+          aria-label={t('打开应用「' + item.title + '」', 'Open app “' + item.title + '”')}>
+          <FileText /><span><strong>{item.title}</strong><small>{new Date(item.updatedAt).toLocaleString(getLocale(), {dateStyle:'medium',timeStyle:'short'})}</small></span><ChevronRight />
+        </Button>)}
       </>} />
   }
 

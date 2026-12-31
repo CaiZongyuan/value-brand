@@ -51,6 +51,37 @@ test('a running development topic is reattached and publication preserves files 
   expect(await data({op:'db.get',args:['entries','private']})).toBe('Stored amount')
 })
 
+test('reopening a local draft restores preview without a new message, first save keeps only the interactive trial', async () => {
+  const editor = openSession(scope, emptyProject('web', 'Build a demo'))
+  const model = vi.fn(async () => source)
+  await editor.run(approve, { model })
+  const original = editor.read().record
+  const restored = openSession(scope, (await getProject(scope, original.id))!)
+  await restored.reopenPreview(approve, new AbortController().signal)
+  expect(restored.read().checked?.build.html).toBe(source)
+  expect(restored.read().record.turns).toEqual(original.turns)
+  expect(model).toHaveBeenCalledOnce()
+  const trial = { state: { minutes: 30 }, tables: {}, files: {} }
+  restored.write('这个应用怎么用？')
+  const ask = vi.fn(async (_message: string) => '先添加一个动作。')
+  await restored.run(approve, { model, ask })
+  expect(ask.mock.calls[0][0]).toContain('这个应用怎么用？')
+  expect(ask.mock.calls[0][0]).not.toContain('minutes')
+  expect(model).toHaveBeenCalledOnce()
+  const saved = await restored.publish(trial)
+  expect(saved?.versions).toHaveLength(1)
+  expect(saved?.turns[0].version).toBe(1)
+  expect(saved?.turns[1].answer).toBe('先添加一个动作。')
+  expect(saved?.turns[1].version).toBeUndefined()
+  const data = createProjectData(scope, original.id, false)
+  expect(await data({op:'state.get', args:[]})).toEqual(trial.state)
+  await data({op:'state.set', args:[{ minutes: 45 }]})
+  restored.write('Change the title')
+  await restored.run(approve, { model: async () => source.replace('Demo', 'Fitness') })
+  expect((await restored.publish(trial))?.versions).toHaveLength(2)
+  expect(await data({op:'state.get', args:[]})).toEqual({ minutes: 45 })
+})
+
 test('failed checks and cancellation cannot replace a published version or consume a second late response', async () => {
   const record = emptyProject('web','Build a demo')
   const editor = openSession(scope,record)

@@ -1,7 +1,8 @@
 import { t } from '../../ui/i18n'
 import { newId } from '../widgets/store'
+import { answerAppQuestion, asksAboutApp } from '../app-chat'
 import type { WidgetModel } from '../widgets/types'
-import { projectLimits, type PackageLock, type Project, type ProjectKind, type ProjectRecord, type ProjectTurn, type ProjectVersion } from './contract'
+import { projectLimits, type PackageLock, type Project, type ProjectData, type ProjectKind, type ProjectRecord, type ProjectTurn, type ProjectVersion } from './contract'
 import { developProject, failureText } from './developer'
 import type { Approve, CheckedProject } from './runner'
 import { saveProject } from './store'
@@ -15,7 +16,7 @@ const starters = {
 
 export function emptyProject(kind: ProjectKind, prompt: string): ProjectRecord {
   const entry = entries[kind]
-  const title = prompt.trim().slice(0, 40) || t('未命名工程', 'Untitled project')
+  const title = prompt.trim().slice(0, 40) || t('新应用', 'New app')
   return {
     id: newId(), revision: 0, updatedAt: Date.now(), prompt, versions: [], turns: [],
     draft: { format: 1, kind, title, entry, files: { [entry]: starters[kind] }, dependencies: {}, functions: {}, tests: [] },
@@ -116,19 +117,31 @@ export class ProjectSession {
   }
   stop() { this.task?.abort() }
 
-  async run(approve: Approve, options: { model?: WidgetModel; note?: string } = {}) {
+  async reopenPreview(approve: Approve, signal: AbortSignal) {
+    const { record, checked } = this.snapshot
+    if (this.task || checked || isStarter(record.draft) || record.turns.at(-1)?.status !== 'ready') return
+    const { checkProject, matchingLock } = await import('./runner')
+    signal.throwIfAborted()
+    const result = await checkProject(record.draft, matchingLock(record, record.draft), signal, approve, () => {})
+    if (!signal.aborted && !this.task && this.snapshot.record.draft === record.draft) {
+      this.set({ checked: { ...result, project: record.draft } })
+    }
+  }
+
+  async run(approve: Approve, options: { model?: WidgetModel; ask?: WidgetModel; note?: string } = {}) {
     if (this.task || this.snapshot.saving) return
     const { record, checked } = this.snapshot
     const { model } = options
     const request = model ? record.prompt.trim() : options.note ?? t('运行检查', 'Run checks')
     if (!request) return
+    const question = model && !isStarter(record.draft) && asksAboutApp(request) && options.ask
     const task = new AbortController()
     const { signal } = task
     this.task = task
     active.set(this.key, this)
-    const turn: ProjectTurn = { startedAt: Date.now(), steps: [], status: 'running', request }
+    const turn: ProjectTurn = { startedAt: Date.now(), steps: question ? ['ask'] : [], status: 'running', request }
     this.set({ working: true, error: undefined })
-    this.update({ turns: [...record.turns.slice(1 - projectLimits.turns), turn] })
+    this.update({ prompt: model ? '' : record.prompt, turns: [...record.turns.slice(1 - projectLimits.turns), turn] })
     const step = (text: string) => {
       if (signal.aborted) return
       const last = this.snapshot.record.turns.at(-1)!
@@ -138,18 +151,25 @@ export class ProjectSession {
       await this.flush()
       signal.throwIfAborted()
       if (this.snapshot.storageError) throw new Error(this.snapshot.storageError)
+      if (question) {
+        const { title, files } = record.draft
+        const answer = await answerAppQuestion(question, request, title, Object.values(files).join('\n'), signal)
+        this.progress({ status: 'ready', answer })
+        return
+      }
       const { checkProject, matchingLock } = await import('./runner')
       const verify = (project: Project) => checkProject(project, checked?.build.lock ?? this.previousLock ?? matchingLock(record, project), signal, approve, step)
-      const result = model ? (await developProject({
+      const { result, summary } = model ? await developProject({
         model, kind: record.draft.kind, goal: request, previous: isStarter(record.draft) ? undefined : record.draft,
         history: record.turns.filter(item => item.status === 'ready' && item.characters).map(item => item.request).slice(-3),
         signal, step, progress: characters => this.progress({ characters }), verify,
-      })).result : await verify(record.draft)
+      }) : { result: await verify(record.draft), summary: undefined }
       signal.throwIfAborted()
       this.set({ checked: result })
       this.update({ draft: result.project, prompt: model ? '' : record.prompt })
-      this.progress({ status: 'ready' })
+      this.progress({ status: 'ready', summary })
     } catch (error) {
+      if (model) this.update({ prompt: record.prompt }, false)
       if (signal.aborted) this.progress({ status: 'stopped' })
       else this.progress({ status: 'failed', error: failureText(error) })
     } finally {
@@ -161,7 +181,7 @@ export class ProjectSession {
     }
   }
 
-  async publish() {
+  async publish(trial?: ProjectData) {
     if (this.task || this.snapshot.saving || !this.snapshot.checked) return
     this.set({ saving: true, error: undefined })
     try {
@@ -171,9 +191,10 @@ export class ProjectSession {
       const version: ProjectVersion = { project: record.draft, number: (record.versions.at(-1)?.number ?? 0) + 1,
         createdAt: Math.max(Date.now(), record.versions.at(-1)?.createdAt ?? 0), lock: checked.build.lock }
       const turns = record.turns.slice()
-      const last = turns.findLastIndex(item => item.status === 'ready' && !item.version)
+      const last = turns.findLastIndex(item => item.status === 'ready' && !item.answer && !item.version)
       if (last >= 0) turns[last] = { ...turns[last], version: version.number }
-      const saved = await saveProject(this.scope, { ...record, turns, versions: [...record.versions, version].slice(-projectLimits.versions) })
+      const saved = await saveProject(this.scope, { ...record, turns, versions: [...record.versions, version].slice(-projectLimits.versions) },
+        record.versions.length ? undefined : trial)
       this.set({ record: saved, checked: { ...checked, project: saved.draft } })
       return saved
     } catch (error) { this.set({ error: failureText(error) }) }

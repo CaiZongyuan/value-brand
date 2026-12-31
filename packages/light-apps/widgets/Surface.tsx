@@ -1,4 +1,5 @@
 import { createElement, useId, useMemo, type ReactNode } from 'react'
+import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5'
 import type { ChangeSource } from '@ui-sdk/core'
 import { Checkbox, CheckboxIndicator } from '@ui-sdk/react/checkbox'
 import { Meter, MeterIndicator, MeterTrack } from '@ui-sdk/react/meter'
@@ -25,6 +26,25 @@ function stateText(state: WidgetState, key?: string) {
   const value = state[key]
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return String(value).slice(0, 16384)
   return ''
+}
+
+// Older generators sometimes put a rendered list into a text binding. Keep its
+// content and line breaks, never promote state into controls or executable HTML.
+function displayValue(text: string) {
+  if (!/<\/(?:p|div|span|li|ol|ul|section|article|strong|em|b|small|table|tr|td|h[1-6])\s*>/i.test(text)) return text
+  const lines: string[] = []
+  function visit(parent: DefaultTreeAdapterTypes.ParentNode, depth: number) {
+    if (depth > 32) return
+    for (const child of parent.childNodes) {
+      if ('value' in child) lines.push(child.value)
+      if (!('tagName' in child) || ['script', 'style', 'template', 'iframe', 'svg'].includes(child.tagName)) continue
+      visit(child, depth + 1)
+      if (['br', 'p', 'div', 'li', 'tr', 'section', 'article'].includes(child.tagName)) lines.push('\n')
+      if (child.tagName === 'td') lines.push(' ')
+    }
+  }
+  visit(parseFragment(text), 0)
+  return <span className="fioly-bound-text">{lines.join('').trim()}</span>
 }
 
 function numeric(value: string | undefined, fallback: number) {
@@ -76,7 +96,7 @@ export function Surface({ html, state, readOnly, onEvent, onPlugin }: SurfacePro
   const { fields, labels } = tree
 
   function renderNode(node: MarkupNode, wrappingLabel?: string): ReactNode {
-    if (typeof node === 'string') return node
+    if (typeof node === 'string') return displayValue(node)
     const { tag, key, attrs, control, chart } = node
     const look = appearance(node)
     if (chart) {
@@ -132,7 +152,7 @@ export function Surface({ html, state, readOnly, onEvent, onPlugin }: SurfacePro
     }
 
     const childLabel = tag === 'label' ? labelText(node.children, state) : wrappingLabel
-    const children = bound ?? node.children.map(child => renderNode(child, childLabel))
+    const children = bound !== undefined ? displayValue(bound) : node.children.map(child => renderNode(child, childLabel))
     if (control) {
       const { type, name, value } = control
       function press(source: ChangeSource) {

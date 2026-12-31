@@ -159,6 +159,23 @@ test('表单与标签仅在当前实例内生效，插件取默认值，切为�
   expect(onPlugin).not.toHaveBeenCalled()
 })
 
+test('健身教练旧版列表在空状态、训练记录和筛选后都只显示内容，数据不能生成交互权限', () => {
+  const html = '<h2>训练记录</h2><div data-bind="records"></div>'
+  const view = (records: string) => <Surface {...props} html={html} state={{ records }} />
+  const { container, rerender } = render(view('<p data-ui="muted">暂无记录，先添加一个训练吧。</p>'))
+  expect(screen.getByText('暂无记录，先添加一个训练吧。')).toBeTruthy()
+  rerender(view('<div><strong>深蹲</strong> 15 分钟</div><div>慢跑 20 分钟</div>'))
+  expect(container.textContent).toContain('深蹲 15 分钟')
+  expect(container.textContent).toContain('慢跑 20 分钟')
+  expect(container.textContent).not.toContain('<div')
+  rerender(view('<p>无匹配记录</p><script>bad()</script><button data-plugin="web">读取</button>'))
+  expect(container.textContent).toContain('无匹配记录')
+  expect(container.textContent).not.toContain('bad()')
+  expect(container.querySelector('button,script')).toBeNull()
+  rerender(view('3 < 10，10 > 4'))
+  expect(screen.getByText('3 < 10，10 > 4')).toBeTruthy()
+})
+
 test('绑定文本以纯文本显示，表格、柱形图和进度条使用受限属性', () => {
   const body = `<section id="host" class="vb-modal"><h2>金额</h2>
     <output data-bind="result">尚无结果</output>

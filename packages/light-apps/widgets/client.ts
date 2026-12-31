@@ -72,7 +72,7 @@ export function instanceHost(scope: string, session: Session, info: ServerInfo, 
         'App generation is still unavailable. Ask the administrator to update the server or connect your own model.'))
     }
     onUpgrade?.(current)
-    return { develop: model(project ? 'project' : 'develop'), modelLabel: session.server }
+    return { develop: model(project ? 'project' : 'develop'), modelLabel: session.server, model: model('ask') }
   }
   return {
     scope, server: session.server, instance: info.id, userId: session.user.id, api,
@@ -129,13 +129,13 @@ function personalModel(session: PersonalSession, mode: 'widget' | 'ask'): Widget
 
 export function personalDeveloper(session: PersonalSession) {
   const { config } = session
-  return { modelLabel: new URL(config.baseUrl).host + ' · ' + config.model, develop: personalModel(session, 'widget') }
+  return { modelLabel: new URL(config.baseUrl).host + ' · ' + config.model, develop: personalModel(session, 'widget'), model: personalModel(session, 'ask') }
 }
 
 export function personalHost(scope: string, session?: PersonalSession): WidgetHost {
   if (!session) return { scope }
   const developer = personalDeveloper(session)
-  return { scope, ...developer, projectDeveloper: developer.develop, model: personalModel(session, 'ask') }
+  return { scope, ...developer, projectDeveloper: developer.develop }
 }
 
 export function appRequest(text: string): string | undefined {
@@ -143,7 +143,7 @@ export function appRequest(text: string): string | undefined {
   if (/^\/app(?:\s|$)/i.test(prompt)) return prompt.slice(4).trim()
   if (/^\/(?:web|react|plugin)(?:\s|$)/i.test(prompt)) return prompt
   if (/不要|不用|不想|不必|如何|怎样|怎么|为什么|为何|哪里|在哪|没法|不能|不可用|只有示例|只有.{0,4}示例|尚未提供|介绍|讲解|解释|how (?:can|do|to)|do not|don't/i.test(prompt)) return
-  const create = /(?:做|创[建作]|设计|生成|制作|写|搭建|开发)(?:出)?(?:一个|个|一款|一份)?[^。？\n]{0,45}(?:轻应用|小应用|小工具|小程序|计算器|交互图表|交互表单)/
+  const create = /(?:做|创[建作]|设计|生成|制作|写|搭建|开发)(?:出)?(?:一个|个|一款|一份)?[^。？\n]{0,45}(?:轻应用|小应用|小工具|小程序|计算器|记账本|计时器|打卡器|交互图表|交互表单)/
   const namedApp = /(?:做|创建|设计|生成|制作|写|搭建|开发)(?:一个|个|一款|款)[^，。？\n]{0,28}(?:应用(?!题)|app\b)/i
   const english = /\b(?:build|create|make|design)\b.{0,60}\b(?:app|widget|calculator|interactive (?:chart|form))\b/i
   const project = /(?:制作|做|搭建|创建|写|开发|生成|build|create|make).{0,40}(?:网页|插件|React|TSX|web app|plugin)/i

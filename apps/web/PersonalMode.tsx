@@ -134,7 +134,7 @@ function Setup({ scope, instance, onExit, onStart }: Omit<Props, 'scope'> & {
           <FieldDescription className={invalidKey ? 'vb-error' : 'vb-muted'}>
             {invalidKey
               ? t('请检查密钥格式，确保地址和模型名称中没有密钥。', 'Check the key format and remove it from the URL or model ID.')
-              : !scope ? t('密钥只在本次编辑期间使用，退出制作页后清除。', 'The key is kept in memory until you leave the editor.')
+              : !scope ? t('密钥仅在本次应用对话期间使用，离开后清除。', 'The key is kept in memory until you leave this conversation.')
               : t('密钥仅本次使用。重新输入相同密钥，可在本机继续该模型的对话。',
                 'The key stays in memory for this session. Enter it again to resume this model’s chat on this device.')}
           </FieldDescription>
@@ -143,7 +143,7 @@ function Setup({ scope, instance, onExit, onStart }: Omit<Props, 'scope'> & {
           <p className="vb-direct-consent">
             {scope ? t('发送时，仅将本次输入和这段个人对话的历史发往',
               'When you send, only your message and this personal chat’s history go to')
-              : t('点击生成时，将需求和当前源码发往', 'When you generate, your request and current source go to')}{' '}
+              : t('发送时，需求和当前应用的程序将发往', 'Your request and the current app code will be sent to')}{' '}
             <bdi dir="ltr">{endpoint}</bdi>
           </p>
         )}
@@ -265,7 +265,8 @@ export function PersonalMode(props: Props) {
         {active ? <PersonalChat {...active} scope={scope} onBuild={prompt => { setAppPrompt(prompt); showApps(true) }} />
           : <Setup {...props} onStart={setActive} />}
       </div>
-      {apps && <LocalApps host={personalHost(scope, active)} initialPrompt={appPrompt} modelSetup={WidgetModelSetup} />}
+      {apps && <LocalApps host={personalHost(scope, active)} initialPrompt={appPrompt} submitted={!!appPrompt}
+        returnToChat={appPrompt !== undefined ? () => showApps(false) : undefined} modelSetup={WidgetModelSetup} />}
     </main>
   )
 }

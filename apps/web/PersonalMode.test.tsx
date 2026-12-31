@@ -261,17 +261,21 @@ test('个人模式清单随身份保存，切换模型和离线重开仍能用�
   expect(fetchMock).toHaveBeenCalledTimes(2)
 })
 
-test('在个人模式用对话发起制作时先进入本机开发页，等待本人发起模型调用', async () => {
+test('个人对话里发送应用需求后直接开始，返回时保留原对话', async () => {
+  const pending = delayedReply()
+  fetchMock.mockReturnValueOnce(pending.promise)
   render(<Page scope="alice" />)
   await start()
   fill('输入个人消息', '帮我做一个分账计算器')
   fireEvent.click(screen.getByLabelText('发送消息'))
-  await screen.findByLabelText('你想做什么？', {}, { timeout: 4000 })
-  expect(screen.getByDisplayValue('帮我做一个分账计算器')).toBeTruthy()
-  expect(fetchMock).not.toHaveBeenCalled()
+  await screen.findByText('正在制作应用…', {}, { timeout: 4000 })
+  expect(screen.getByText('帮我做一个分账计算器')).toBeTruthy()
+  expect(fetchMock).toHaveBeenCalledTimes(1)
   expect(JSON.stringify(localStorage)).not.toContain(token)
-  fireEvent.click(screen.getByText('返回'))
-  await screen.findByText('本机应用')
+  expect(screen.queryByText(/编辑源码|粘贴 HTML|生成轻应用/)).toBeNull()
+  fireEvent.click(screen.getByRole('button', {name:'停止生成'}))
+  fireEvent.click(screen.getByRole('button', {name:'返回'}))
+  expect(await screen.findByLabelText('输入个人消息')).toHaveProperty('value', '')
 })
 
 test('an invalid destination clears the key and a provider outage can be retried without persistent storage', async () => {
