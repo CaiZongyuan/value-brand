@@ -46,6 +46,29 @@ test('字段名、操作和插件使用白名单，解码后再检查', () => {
   ]) expect(() => parseMarkup(html), html).toThrow()
 })
 
+test('布局、主题和三种图表只接受约定的值，图表不产生可执行控件', () => {
+  const layouts = ['hero', 'grid', 'card', 'metric', 'row', 'badge', 'muted', 'actions']
+  const tones = ['blue', 'green', 'amber', 'rose', 'violet']
+  const html = layouts.map((ui, i) => '<section data-ui="' + ui + '" data-tone="' + tones[i % tones.length] + '">文字</section>').join('') +
+    ['bar', 'line', 'donut'].map(kind => '<div data-chart="' + kind + '" data-bind="本周" aria-label="本周支出"> </div>').join('') +
+    '<button data-ui="primary" data-action="add">增加</button><button data-ui="secondary" data-plugin="device">时间</button>'
+  expect(controlsFor(html)).toEqual([
+    { type: 'action', name: 'add', value: '' },
+    { type: 'plugin', name: 'device', value: '' },
+  ])
+  const chart = '<div data-chart="bar" data-bind="values" aria-label="支出"></div>'
+  for (const fragment of [
+    '<p data-ui="hero row">', '<p data-tone="url(x)">', '<p data-ui="__proto__">', '<p data-tone="">',
+    '<div data-chart="pie" data-bind="x" aria-label="标题"></div>', '<div data-chart="line"></div>',
+    '<div data-chart="line" aria-label="标题"></div>', '<div data-chart="line" data-bind="x" aria-label=" "></div>',
+    '<button data-action="pay" data-chart="bar" aria-label="标题">按钮</button>',
+    chart.replace('values', 'constructor'), chart.replace('values', 'x.y'), chart.replace('</div>', '<input name=x></div>'),
+    chart.replace('</div>', '<span>伪造</span></div>'), chart.replace('bar', 'bar&#32;line'),
+    chart.replace('data-chart', 'style="position:fixed" data-chart'), '<button data-plugin="agent">' + chart + '</button>',
+    chart.repeat(9),
+  ]) expect(() => parseMarkup('<p>OK</p>' + fragment), fragment).toThrow()
+})
+
 test('将安全的颜色、间距、边框和柱宽映射为 React 属性，阻断 CSS 转义和宿主布局', () => {
   expect(parseMarkup('<div style="display: flex; gap: 8px; padding: 0 1rem; color: navy; border: 1px solid #eee; width: 62%; background: rgb(2, 3, 4)">图表</div>').children[0]).toMatchObject({
     style: { display: 'flex', gap: '8px', padding: '0 1rem', color: 'navy', border: '1px solid #eee', width: '62%', backgroundColor: 'rgb(2, 3, 4)' },

@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react'
 import { widgetLimits } from './types.ts'
 
 type Control = { type: 'input' | 'action' | 'plugin'; name: string; value: string; inputType?: string }
+export type Chart = { kind: 'bar' | 'line' | 'donut'; field: string; label: string }
 type Attributes = Partial<Record<string, string>>
 export type MarkupNode = string | MarkupElement
 export type MarkupElement = {
@@ -11,6 +12,7 @@ export type MarkupElement = {
   attrs: Attributes
   style?: CSSProperties
   children: MarkupNode[]
+  chart?: Chart
   control?: Control
   options?: { value: string; label: string; disabled: boolean }[]
 }
@@ -25,8 +27,10 @@ const tags = new Set([
 const attributes = new Set([
   'id', 'for', 'aria-label', 'name', 'type', 'value', 'placeholder', 'disabled', 'readonly', 'required',
   'min', 'max', 'step', 'maxlength', 'rows', 'checked', 'selected', 'colspan', 'rowspan', 'scope',
-  'data-bind', 'data-action', 'data-plugin', 'data-input',
+  'data-bind', 'data-action', 'data-plugin', 'data-input', 'data-ui', 'data-tone', 'data-chart',
 ])
+const layouts = new Set(['hero', 'grid', 'card', 'metric', 'row', 'badge', 'muted', 'actions', 'primary', 'secondary'])
+const tones = new Set(['blue', 'green', 'amber', 'rose', 'violet'])
 const inputTypes = new Set([
   'text', 'number', 'range', 'checkbox', 'date', 'time', 'datetime-local', 'month', 'week', 'search', 'email', 'tel', 'url', 'color',
 ])
@@ -124,6 +128,8 @@ function readAttributes(element: DefaultTreeAdapterTypes.Element) {
     else invalid('请移除不支持的控件属性（' + name.slice(0, 48) + '）。')
   }
   if (attrs['data-bind'] !== undefined) field(attrs['data-bind'])
+  if (attrs['data-ui'] !== undefined && !layouts.has(attrs['data-ui'])) invalid('请使用支持的 data-ui 布局。')
+  if (attrs['data-tone'] !== undefined && !tones.has(attrs['data-tone'])) invalid('请使用支持的 data-tone 颜色。')
   if (attrs.name !== undefined) field(attrs.name)
   const buttonOnly = ['data-action', 'data-plugin', 'data-input']
   if (element.tagName !== 'button' && buttonOnly.some(name => attrs[name] !== undefined)) invalid()
@@ -133,6 +139,19 @@ function readAttributes(element: DefaultTreeAdapterTypes.Element) {
 function textOnly(children: MarkupNode[]) {
   if (children.some(node => typeof node !== 'string')) invalid()
   return children.join('')
+}
+
+function readChart(element: DefaultTreeAdapterTypes.Element, attrs: Attributes): Chart | undefined {
+  const kind = attrs['data-chart']
+  if (kind === undefined) return
+  if (kind !== 'bar' && kind !== 'line' && kind !== 'donut') invalid('data-chart 仅支持 bar、line 和 donut。')
+  const label = attrs['aria-label']?.trim()
+  const data = attrs['data-bind']
+  const empty = element.childNodes.every(node => 'value' in node && !node.value.trim())
+  if (element.tagName !== 'div' || !empty || !data || !label || label.length > widgetLimits.title) {
+    invalid('请在空 div 上用 data-bind 绑定图表，并用 aria-label 设置 1–80 字的标题。')
+  }
+  return { kind, field: data, label }
 }
 
 function readControl(element: MarkupElement): Control | undefined {
@@ -194,6 +213,7 @@ export function parseMarkup(html: string) {
   const fields = new Map<string, Control>()
   const labels = new Set<string>()
   let nodes = 0
+  let charts = 0
   let visible = false
 
   function visit(parent: DefaultTreeAdapterTypes.ParentNode, depth: number, disabled: boolean, inLabel: boolean): MarkupNode[] {
@@ -211,18 +231,22 @@ export function parseMarkup(html: string) {
       if (!('tagName' in child)) continue
       const tag = child.tagName
       const { attrs, style } = readAttributes(child)
+      const chart = readChart(child, attrs)
+      if (chart && ++charts > 8) invalid('每页最多显示 8 张图表。')
       if (tag === 'title') continue
       const isControl = ['input', 'select', 'textarea', 'button'].includes(tag)
-      if (inLabel && (tag === 'button' || tag === 'label')) invalid()
+      if (inLabel && (tag === 'button' || tag === 'label' || chart)) invalid()
       if (disabled && isControl) attrs.disabled = ''
       if (tag === 'option' && parent.nodeName !== 'select') invalid()
       if (attrs['data-bind'] && (isControl || tag === 'option' || tag === 'br' || tag === 'hr')) {
         invalid('输入控件用 name 绑定，data-bind 只用于显示结果。')
       }
       const before = entries.length
+      const chartsBefore = charts
       const disableChildren = disabled || (tag === 'fieldset' && attrs.disabled !== undefined)
       const nested = visit(child, depth + 1, disableChildren, inLabel || tag === 'label')
-      if (entries.length > before && (isControl || tag === 'progress' || tag === 'meter' || attrs['data-bind'])) invalid()
+      const hasWidgets = entries.length > before || charts > chartsBefore
+      if (hasWidgets && (isControl || tag === 'progress' || tag === 'meter' || attrs['data-bind'])) invalid()
       if (tag === 'html' || tag === 'head' || tag === 'body') {
         children.push(...nested)
         continue
@@ -236,6 +260,7 @@ export function parseMarkup(html: string) {
       const occurrence = occurrences.get(identity) ?? 0
       occurrences.set(identity, occurrence + 1)
       const element: MarkupElement = { tag: tag === 'form' ? 'div' : tag, key: identity + ':' + occurrence, attrs, style, children: nested }
+      if (chart) element.chart = chart
       const control = readControl(element)
       if (control) {
         element.control = control

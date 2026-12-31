@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { useState } from 'react'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { withSource } from '@ui-sdk/react/observe'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { prepareWidget } from './engine.ts'
+import { widgetExamples } from './examples.ts'
 import { Surface } from './Surface.tsx'
 import type { WidgetEvent, WidgetState } from './types.ts'
 
@@ -175,4 +179,131 @@ test('绑定文本以纯文本显示，表格、柱形图和进度条使用受�
   expect(screen.getByRole('alert')).toBeTruthy()
   expect(container.querySelector('button, [autofocus]')).toBeNull()
   expect(onPlugin).not.toHaveBeenCalled()
+})
+
+test('主题只传递已校验的外观属性，布局内按钮保持键盘、代理和插件的操作规则', async () => {
+  const user = userEvent.setup()
+  const body = `<section data-ui="hero" data-tone="blue" class="vb-modal" id="host">
+    <output data-ui="metric" data-bind="amount"></output>
+    <div data-ui="actions">
+      <button data-ui="primary" data-action="join" value="1">增加同伴</button>
+      <button data-ui="secondary" data-tone="rose" data-plugin="device">查询时间</button>
+    </div></section>`
+  const { container } = render(<Surface {...props} html={body} state={{ amount: '20.00' }} />)
+  expect(container.querySelector('[data-ui="hero"][data-tone="blue"] [data-ui="metric"]')?.textContent).toBe('20.00')
+  expect(container.querySelector('.vb-modal, #host, [data-bind], [data-action], [data-plugin]')).toBeNull()
+  const clock = screen.getByRole('button', { name: '查询时间' })
+  expect(clock.getAttribute('data-ui-button')).toBe('outline')
+  expect(clock.getAttribute('data-tone')).toBe('rose')
+  expect((await agent.act({ steps: [{ ref: '增加同伴', action: 'press' }] })).ok).toBe(true)
+  expect(onEvent).toHaveBeenCalledWith({ type: 'action', name: 'join', value: '1' })
+  expect((await agent.act({ steps: [{ ref: '查询时间', action: 'press' }] })).ok).toBe(false)
+  expect(onPlugin).not.toHaveBeenCalled()
+  screen.getByRole('button', { name: '增加同伴' }).focus()
+  await user.keyboard('{Enter}')
+  expect(onEvent).toHaveBeenCalledTimes(2)
+  withSource('keyboard', () => fireEvent.click(clock))
+  expect(onPlugin).toHaveBeenCalledWith({ name: 'device', input: '' })
+})
+
+test.each(['bar', 'line', 'donut'])('%s 图表以可访问的名称和文字显示数值，并在重新绑定时更新', kind => {
+  const body = '<div data-chart="' + kind + '" data-tone="violet" aria-label="一周支出" data-bind="series"></div>'
+  const label = '<img src=x onerror=alert(1)>'
+  const series = [{ label, value: 12.25 }, { label: '交通', value: kind === 'donut' ? 2 : -2 }]
+  const { rerender } = render(<Surface {...props} html={body} state={{ series }} />)
+  const chart = screen.getByRole('figure', { name: '一周支出' })
+  expect(chart.getAttribute('data-tone')).toBe('violet')
+  expect(chart.querySelector('img, script, [href], [src], [tabindex]')).toBeNull()
+  expect(chart.querySelector('svg[aria-hidden="true"]')).toBeTruthy()
+  expect(within(chart).getByText(label)).toBeTruthy()
+  expect(within(chart).getByText('12.25')).toBeTruthy()
+  expect(within(chart).getByText(String(series[1].value))).toBeTruthy()
+  rerender(<Surface {...props} html={body} state={{ series: [{ label: '午餐', value: 0 }] }} readOnly />)
+  expect(within(chart).getByText('0')).toBeTruthy()
+  expect(chart.textContent).not.toContain(label)
+  expect(chart.outerHTML).not.toMatch(/NaN|Infinity/)
+  expect(onEvent).not.toHaveBeenCalled()
+  expect(onPlugin).not.toHaveBeenCalled()
+})
+
+test('图表拒绝畸形、超量和非有限值，保留页面和其他控件', () => {
+  const body = '<div data-chart="donut" data-bind="series" aria-label="分配"></div><button data-action="clear">清除</button>'
+  const point = { label: '交通', value: 12 }
+  const { rerender } = render(<Surface {...props} html={body} />)
+  const figure = screen.getByRole('figure', { name: '分配' })
+  for (const series of [null, [], {}, '[]', Array(33).fill(point), [point, null], [point, { label: ' ', value: 3 }],
+    [{ label: 'a'.repeat(65), value: 1 }], ...[NaN, Infinity, -3, '10', 1e99, true].map(value => [{ ...point, value }])]) {
+    rerender(<Surface {...props} html={body} state={{ series }} />)
+    expect(figure.querySelector('svg, dt')).toBeNull()
+    expect(figure.textContent).toContain('数据')
+    expect(screen.getByRole('button', { name: '清除' })).toBeTruthy()
+  }
+})
+
+test('图形按正负数值和比例绘制，折线覆盖整月且不丢弃重复标签', () => {
+  const view = (kind: string, values: number[]) => <Surface {...props}
+    html={'<div data-chart="' + kind + '" data-bind="series" aria-label="趋势"></div>'}
+    state={{ series: values.map(value => ({ label: '本周', value })) }} />
+  const { container, rerender } = render(view('bar', [-2, 6]))
+  const bars = container.querySelectorAll('rect')
+  expect(bars[0].getAttribute('width')).toBe('25')
+  expect(bars[1].getAttribute('x')).toBe('25')
+  expect(bars[1].getAttribute('width')).toBe('75')
+  rerender(view('donut', [1, 3]))
+  const arcs = container.querySelectorAll('circle[stroke-dasharray]')
+  expect(arcs[0].getAttribute('stroke-dasharray')).toBe('25 100')
+  expect(arcs[1].getAttribute('stroke-dashoffset')).toBe('-25')
+  rerender(view('line', Array.from({ length: 32 }, (_, i) => i - 10)))
+  expect(container.querySelector('polyline')?.getAttribute('points')?.split(' ')).toHaveLength(32)
+  expect(screen.getAllByText('本周')).toHaveLength(32)
+})
+
+test('内置示例走 QuickJS、宿主界面和 UI SDK，重开保留结果和草稿，日历只在手机提供', async () => {
+  const wasm = readFileSync(createRequire(import.meta.url).resolve('quickjs-wasi/quickjs.wasm'))
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(wasm))
+  const { runEngine } = await import('./engine.worker.ts')
+  const [split, goals, ideas, tools] = widgetExamples(true)
+  const init: WidgetEvent = { type: 'init', name: '', value: null }
+  const run = (source: string, state: WidgetState = {}, event = init) => runEngine(prepareWidget(source, state, event))
+  const bill = await run(split.html, { people: '3', total: '100' }, { type: 'action', name: 'cover', value: '' })
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('quickjs.wasm'))
+  vi.mocked(fetch).mockClear()
+  const { rerender } = render(<Surface {...props} {...bill} />)
+  expect(screen.getByText('1 × 33.34 + 2 × 33.33')).toBeTruthy()
+  expect(screen.getByText('我应收回 66.67')).toBeTruthy()
+  expect(screen.getByRole('figure').querySelectorAll('rect')).toHaveLength(3)
+  expect((await agent.act({ steps: [{ ref: '未垫付', action: 'press' }] })).ok).toBe(true)
+  const cleared = await run(split.html, bill.state, onEvent.mock.lastCall![0])
+  expect(cleared.state.balance).toBe('我还需付 33.33')
+  expect((await run(split.html, { ...cleared.state, people: '0' })).state.amount).toBe('—')
+
+  const week = await run(goals.html)
+  rerender(<Surface {...props} {...week} />)
+  expect(screen.getByRole('slider', { name: '阅读天数' })).toBeTruthy()
+  expect(screen.getByRole('slider', { name: '运动天数' })).toBeTruthy()
+  expect((await agent.act({ steps: [{ ref: '运动打卡', action: 'press' }] })).ok).toBe(true)
+  const checkin = onEvent.mock.lastCall![0]
+  const update = await run(goals.html, week.state, checkin)
+  rerender(<Surface {...props} {...update} />)
+  expect(screen.getByText('50%')).toBeTruthy()
+  const chart = within(screen.getByRole('figure', { name: '本周打卡' }))
+  expect(chart.getByText('3')).toBeTruthy()
+  expect((await run(goals.html, { books: '7', exercise: '7' }, checkin)).state.percent).toBe('100%')
+
+  const draft = await run(ideas.html, { idea: '海边', notes: '山上' }, { type: 'action', name: 'next', value: '' })
+  rerender(<Surface {...props} {...draft} />)
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: '今天的灵感' }).value).toBe('海边')
+  expect((await agent.act({ steps: [{ ref: '记下灵感', action: 'press' }] })).ok).toBe(true)
+  const saved = await run(ideas.html, draft.state, onEvent.mock.lastCall![0])
+  expect((await run(ideas.html, saved.state)).state).toMatchObject({ idea: '', notes: '海边\n山上' })
+
+  rerender(<Surface {...props} {...await run(widgetExamples()[3].html)} />)
+  expect(screen.queryByRole('button', { name: '查看忙碌时段' })).toBeNull()
+  const mobile = await run(tools.html, { day: '2026-12-31' }, { type: 'plugin', name: 'web', value: '<img src=x>' })
+  rerender(<Surface {...props} {...mobile} />)
+  expect(screen.getByText('<img src=x>')).toBeTruthy()
+  expect((await agent.act({ steps: [{ ref: '查看忙碌时段', action: 'press' }] })).ok).toBe(false)
+  expect(onPlugin).not.toHaveBeenCalled()
+  withSource('touch', () => fireEvent.click(screen.getByRole('button', { name: '查看忙碌时段' })))
+  expect(onPlugin).toHaveBeenCalledWith({ name: 'calendar', input: '2026-12-31' })
 })

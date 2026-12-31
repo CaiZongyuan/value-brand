@@ -1,6 +1,14 @@
 .fioly-surface {
   contain: inline-size layout paint style;
+  container: fioly / inline-size;
   isolation: isolate;
+  --fioly-blue: #23569a;
+  --fioly-green: #14624c;
+  --fioly-amber: #864b08;
+  --fioly-rose: #a03358;
+  --fioly-violet: #65429d;
+  --fioly-lightness: 22%;
+  --fioly-ink: var(--accent);
   width: 100%;
   min-width: 0;
   max-width: 100%;
@@ -15,6 +23,14 @@
   font: var(--text-base)/1.5 var(--sans);
   text-align: start;
   white-space: normal;
+}
+:root:is([data-theme='dark']:not([data-scene]), [data-scene='night']) .fioly-surface {
+  --fioly-blue: #a0ceff;
+  --fioly-green: #8ae2c0;
+  --fioly-amber: #ffd184;
+  --fioly-rose: #ffafc6;
+  --fioly-violet: #d4baff;
+  --fioly-lightness: 13%;
 }
 .fioly-surface :where(h1, h2, h3, h4, h5, h6, p, ul, ol, dl, figure, section, article, fieldset, table) {
   margin: 0;
@@ -52,9 +68,9 @@
   color: var(--fg);
 }
 .fioly-surface textarea { resize: vertical }
-.fioly-surface input[type='range'] { padding-inline: 0; accent-color: var(--accent) }
+.fioly-surface input[type='range'] { padding-inline: 0; accent-color: var(--fioly-ink) }
 .fioly-surface [data-ui-button] { margin-block: var(--s1); white-space: normal }
-.fioly-surface :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.fioly-surface :focus-visible { outline: 2px solid var(--fioly-ink); outline-offset: 2px }
 .fioly-surface [data-slot='select-trigger'], .fioly-options [data-slot='select-item'] {
   display: flex;
   align-items: center;
@@ -90,9 +106,146 @@
   overflow: hidden;
   background: var(--wash);
 }
-.fioly-surface :is([data-slot='progress-indicator'], [data-slot='meter-indicator']) { display: block; height: 100%; background: var(--accent) }
+.fioly-surface :is([data-slot='progress-indicator'], [data-slot='meter-indicator']) { display: block; height: 100%; background: var(--fioly-ink) }
 .fioly-surface output { font-weight: 600; white-space: pre-wrap }
 .fioly-surface table { width: 100%; border-collapse: collapse; font-size: var(--text-sm) }
 .fioly-surface :is(th, td) { text-align: start; padding: var(--s2); border-block-end: 1px solid var(--line) }
 .fioly-surface th { background: var(--wash) }
-.fioly-surface > :last-child { margin-block-end: 0 }
+
+.fioly-surface [data-tone='blue'] { --fioly-ink: var(--fioly-blue); --fioly-light: #82d9ea }
+.fioly-surface [data-tone='green'] { --fioly-ink: var(--fioly-green); --fioly-light: #c1d983 }
+.fioly-surface [data-tone='amber'] { --fioly-ink: var(--fioly-amber); --fioly-light: #ffb285 }
+.fioly-surface [data-tone='rose'] { --fioly-ink: var(--fioly-rose); --fioly-light: #f9bd86 }
+.fioly-surface [data-tone='violet'] { --fioly-ink: var(--fioly-violet); --fioly-light: #d8a1e4 }
+.fioly-surface :where(h1, h2, h3, p, span, output, strong)[data-tone] { color: var(--fioly-ink) }
+
+.fioly-surface :is([data-ui='hero'], [data-ui='card'], [data-ui='grid'], [data-chart]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+  margin-block-end: var(--s3);
+}
+.fioly-surface :is([data-ui='hero'], [data-ui='card']) {
+  align-content: start;
+  padding: clamp(var(--s3), 3.5cqi, var(--s5));
+  border: 1px solid color-mix(in srgb, var(--fioly-ink) 16%, var(--panel));
+  border-radius: var(--r-lg);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+.fioly-surface [data-ui='hero'] {
+  --fioly-glow: color-mix(in srgb, var(--fioly-light, var(--sky, var(--brand))) var(--fioly-lightness), transparent);
+  --fioly-mist: color-mix(in srgb, var(--fioly-ink) 10%, transparent);
+  padding: clamp(var(--s4), 4.5cqi, var(--s7));
+  background:
+    radial-gradient(ellipse at 94% 8%, var(--fioly-glow), transparent 55%),
+    radial-gradient(ellipse at 66% 124%, var(--fioly-mist), transparent 62%),
+    linear-gradient(120deg, var(--panel), transparent),
+    color-mix(in srgb, var(--fioly-ink) 6%, var(--panel));
+  box-shadow: inset 0 1px 0 var(--glint, #ffffff26), var(--shadow);
+}
+.fioly-surface [data-ui='hero'] blockquote {
+  color: var(--fioly-ink);
+  font: 500 clamp(var(--text-lg), 4.5cqi, var(--s7))/1.5 var(--serif);
+  text-wrap: balance;
+}
+.fioly-surface [data-ui='grid'] { grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)) }
+.fioly-surface [data-ui='grid']:has(> label) { grid-template-columns: repeat(auto-fit, minmax(min(100%, 6.5rem), 1fr)) }
+.fioly-surface :is([data-ui='row'], [data-ui='actions']) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.fioly-surface [data-ui='actions'] > [data-ui-button] { flex: 1 1 auto; padding-inline: var(--s3) }
+.fioly-surface [data-ui='row'] > label:has(input:not([type='checkbox'])) { flex: 1 1 8rem }
+.fioly-surface :is([data-ui='hero'], [data-ui='card'], [data-ui='grid'], [data-ui='row'], [data-ui='actions'], [data-chart]) > * {
+  min-width: 0;
+  margin: 0;
+}
+.fioly-surface [data-ui='metric'] {
+  display: block;
+  color: var(--fioly-ink);
+  font-size: clamp(1.875rem, 7.5cqi, 3rem);
+  font-weight: 650;
+  line-height: 1.1;
+  letter-spacing: -.035em;
+  font-variant-numeric: tabular-nums;
+}
+.fioly-surface [data-ui='metric'] :is(small, [data-ui='muted']) { letter-spacing: normal; font-size: var(--text-sm) }
+.fioly-surface [data-ui='badge'] {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: var(--s1);
+  padding: var(--s1) var(--s3);
+  color: var(--fioly-ink);
+  background: color-mix(in srgb, var(--fioly-ink) 10%, var(--panel));
+  border-radius: var(--r-pill);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.fioly-surface [data-ui='muted'] { color: color-mix(in srgb, var(--fg) 25%, var(--muted)); font-size: var(--text-sm) }
+.fioly-surface [data-ui='card'] [data-slot$='-track'] { margin: 0; height: var(--s2) }
+.fioly-surface :is([data-ui='card'], [data-ui='hero']) :is(input, textarea, [data-slot='select-trigger']) {
+  border-color: color-mix(in srgb, var(--fioly-ink) 30%, var(--edge));
+  font-variant-numeric: tabular-nums;
+}
+.fioly-surface [data-ui='card'] input[type='range'] { margin: 0; border: 0 }
+.fioly-surface [data-ui='card'] input[type='range']:enabled { cursor: pointer }
+.fioly-surface [data-ui-button='primary'][data-ui='primary'],
+.fioly-surface [data-tone] [data-ui-button='primary'], .fioly-surface [data-ui-button='primary'][data-tone] {
+  background: var(--fioly-ink);
+  color: var(--panel);
+}
+.fioly-surface [data-ui-button='outline'][data-ui='secondary'] {
+  color: var(--fioly-ink);
+  border-color: color-mix(in srgb, var(--fioly-ink) 65%, var(--panel));
+}
+@media (hover: hover) {
+  .fioly-surface [data-ui-button='primary']:enabled:hover { background: color-mix(in srgb, var(--fioly-ink) 80%, var(--fg)) }
+  .fioly-surface [data-ui='secondary']:enabled:hover { background: color-mix(in srgb, var(--fioly-ink) 9%, var(--panel)) }
+}
+
+.fioly-surface [data-chart] { align-content: start; gap: var(--s2); font-variant-numeric: tabular-nums }
+.fioly-surface [data-chart] figcaption { color: var(--fioly-ink); font-size: var(--text-sm); font-weight: 600 }
+.fioly-surface .fioly-plot svg { display: block; width: 100%; color: var(--fioly-ink) }
+.fioly-surface .fioly-plot dl { display: grid; gap: var(--s3); min-width: 0; margin: 0; font-size: var(--text-sm) }
+.fioly-surface .fioly-plot dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(60%);
+  align-items: baseline;
+  gap: var(--s1) var(--s2);
+}
+.fioly-surface .fioly-plot dd { margin: 0; text-align: end; font-weight: 650 }
+.fioly-surface [data-chart='bar'] dd[aria-hidden] { grid-column: 1 / -1 }
+.fioly-surface [data-chart='bar'] svg { height: var(--s2); background: var(--wash); border-radius: var(--r-pill) }
+.fioly-surface [data-chart='line'] svg { height: clamp(6rem, 25cqi, 10rem); margin-block-end: var(--s2) }
+.fioly-surface [data-chart='line'] dl { grid-template-columns: repeat(auto-fit, minmax(min(100%, 4rem), 1fr)) }
+.fioly-surface [data-chart='line'] dl > div { display: block; text-align: center }
+.fioly-surface [data-chart='line'] dd { text-align: center; color: var(--fioly-ink) }
+.fioly-surface [data-chart='donut'] .fioly-plot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3) }
+.fioly-surface [data-chart='donut'] svg { width: clamp(5rem, 20cqi, 8rem); max-width: 100%; margin-inline: auto }
+.fioly-surface [data-chart='donut'] dl { flex: 1 1 7rem; gap: var(--s2) }
+.fioly-surface [data-chart='donut'] :is(g > circle, dl > div):nth-child(5n + 1) { --slice: var(--fioly-green) }
+.fioly-surface [data-chart='donut'] :is(g > circle, dl > div):nth-child(5n + 2) { --slice: var(--fioly-blue) }
+.fioly-surface [data-chart='donut'] :is(g > circle, dl > div):nth-child(5n + 3) { --slice: var(--fioly-amber) }
+.fioly-surface [data-chart='donut'] :is(g > circle, dl > div):nth-child(5n + 4) { --slice: var(--fioly-rose) }
+.fioly-surface [data-chart='donut'] :is(g > circle, dl > div):nth-child(5n) { --slice: var(--fioly-violet) }
+.fioly-surface [data-chart='donut'] g > circle { stroke: var(--slice) }
+.fioly-surface [data-chart='donut'] dt::before {
+  content: '';
+  display: inline-block;
+  width: .65em;
+  height: .65em;
+  margin-inline-end: var(--s2);
+  border-radius: 50%;
+  background: var(--slice);
+}
+@container fioly (width < 22rem) {
+  .fioly-surface [data-ui='actions'] > [data-ui-button] { padding-inline: var(--s2) }
+  .fioly-surface [data-chart='donut'] .fioly-plot { gap: var(--s2) }
+}
+.fioly-surface > :last-child, .fioly-surface [data-ui='grid']:last-child { margin-block-end: 0 }
