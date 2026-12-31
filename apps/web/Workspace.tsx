@@ -370,6 +370,7 @@ export function Workspace({
     revision: revision + viewRevision + personalRevision + (page === 'messages' ? roomRevision : cardRevision),
     messageRevision: revision + messageRevision,
     refreshMessages,
+    refreshRooms,
     pollRevision,
     agentRevision,
     refresh,

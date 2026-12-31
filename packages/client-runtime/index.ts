@@ -158,7 +158,7 @@ export function follow(
       let more = true
       let next = cursor
       while (more) {
-        const page = await api<SyncPage>('/api/sync?after=' + next, requestOptions())
+        const page = await api<SyncPage>('/api/sync?after=' + next + '&compact=1', requestOptions())
         if (!active()) return
         for (const change of page.changes) {
           let values = keys.get(change.kind)

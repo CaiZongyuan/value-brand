@@ -87,7 +87,7 @@ test('merge room keys across pages and skip replayed hints including those cover
   sync.mockResolvedValueOnce({ ...page(first), more: true }).mockReturnValueOnce(gate.promise)
   start()
   await tick()
-  expect(sync.mock.calls.map(([path]) => path)).toEqual(['/api/sync?after=0', '/api/sync?after=1'])
+  expect(sync.mock.calls.map(([path]) => path)).toEqual(['/api/sync?after=0&compact=1', '/api/sync?after=1&compact=1'])
   expect(localStorage.getItem(storageKey)).toBeNull()
   publish(2)
   publish(3)
@@ -116,7 +116,7 @@ test('a new sequence beyond the response queues one pull, a stale cursor resets,
   publish(6)
   gate.resolve(page({ seq: 4, kind: 'poll', key: 'poll' }))
   await tick(241)
-  expect(sync.mock.calls.map(([path]) => path)).toEqual(['/api/sync?after=90', '/api/sync?after=0', '/api/sync?after=4'])
+  expect(sync.mock.calls.map(([path]) => path)).toEqual(['/api/sync?after=90&compact=1', '/api/sync?after=0&compact=1', '/api/sync?after=4&compact=1'])
   stop()
   expect(sync.mock.calls[2][1]?.signal?.aborted).toBe(true)
   late.resolve(page({ seq: 6, kind: 'conversation', key: 'late' }))
@@ -136,7 +136,7 @@ test('native background publications still wake unread notifications without idl
   expect(change).toHaveBeenCalledOnce()
   visible(true)
   await tick()
-  expect(sync.mock.calls.at(-1)?.[0]).toBe('/api/sync?after=1')
+  expect(sync.mock.calls.at(-1)?.[0]).toBe('/api/sync?after=1&compact=1')
 })
 
 test('outage retries back off despite publication bursts, then a successful pull restores delivery', async () => {
@@ -155,5 +155,5 @@ test('outage retries back off despite publication bursts, then a successful pull
   expect(change).toHaveBeenCalledOnce()
   publish(3)
   await tick()
-  expect(sync.mock.calls.at(-1)?.[0]).toBe('/api/sync?after=2')
+  expect(sync.mock.calls.at(-1)?.[0]).toBe('/api/sync?after=2&compact=1')
 })

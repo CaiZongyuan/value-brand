@@ -29,6 +29,7 @@ export function createNotify(db: DatabaseSync): Notify {
 }
 
 const pageSize = 100
+const scanLimit = 2000
 
 export function mountRealtime(app: App, { db }: Base) {
   const secret = process.env.CENTRIFUGO_TOKEN_SECRET
@@ -36,6 +37,13 @@ export function mountRealtime(app: App, { db }: Base) {
   const changes = db.prepare(`
     SELECT seq, kind, key FROM auth_changes WHERE user_id = ? AND seq > ? ORDER BY seq LIMIT ?
   `)
+  // These clients invalidate by (kind, key). A removal must survive a later update of the same room.
+  const compact = db.prepare(`
+    SELECT max(seq) AS seq, kind, key FROM (
+      SELECT seq, kind, key FROM auth_changes WHERE user_id = ? AND seq > ? ORDER BY seq LIMIT ?
+    ) GROUP BY kind, key ORDER BY max(seq) LIMIT ?
+  `)
+  const hasMore = db.prepare('SELECT 1 FROM auth_changes WHERE user_id = ? AND seq > ? LIMIT 1')
   const hasCursor = db.prepare('SELECT 1 FROM auth_changes WHERE user_id = ? AND seq = ?')
 
   app.get('/api/me', c => {
@@ -67,9 +75,13 @@ export function mountRealtime(app: App, { db }: Base) {
     if (!/^\d+$/.test(raw) || !Number.isSafeInteger(after)) throw new UserError('无效的同步游标')
     const userId = c.get('user').id
     if (after && !hasCursor.get(userId, after)) throw new UserError('同步游标已失效，请重新同步', 409)
-    const page = changes.all(userId, after, pageSize + 1) as Change[]
-    const more = page.length > pageSize
-    if (more) page.pop()
-    return c.json({ changes: page, cursor: page.at(-1)?.seq ?? after, more } satisfies SyncPage)
+    const coalesce = c.req.query('compact') === '1'
+    const page = (coalesce ? compact.all(userId, after, scanLimit, pageSize + 1)
+      : changes.all(userId, after, pageSize + 1)) as Change[]
+    const overflow = page.length > pageSize
+    if (overflow) page.pop()
+    const cursor = page.at(-1)?.seq ?? after
+    const more = overflow || (coalesce && cursor - after >= scanLimit && !!hasMore.get(userId, cursor))
+    return c.json({ changes: page, cursor, more } satisfies SyncPage)
   })
 }

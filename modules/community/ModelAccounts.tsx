@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { Field, FieldDescription, FieldError, FieldLabel } from '@ui-sdk/react/field'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
-import { Meter, MeterIndicator, MeterTrack } from '@ui-sdk/react/meter'
+import { UsageRing, usagePercent } from '../../packages/agent-ui/UsageRing'
 import type { AccountPolicy, AccountReport, ModelAccount, ModelCost } from '../../packages/contracts/agent.ts'
 import { jsonPost, type ViewProps } from '../../packages/contracts/index.ts'
 import { Button, Input } from '../../packages/ui/controls'
@@ -248,9 +248,12 @@ function Accounts({ view }: { view: ViewProps }) {
     {rows.map(account => {
       const label = account.name + ' · ' + account.id
       const useMoney = account.monthlyBudgetMicros != null || (priced && account.monthlyTokens === null)
-      const limit = useMoney ? account.monthlyBudgetMicros ?? null : account.monthlyTokens
-      const used = useMoney ? account.usedMicros ?? 0 : account.usedTokens
-      const exhausted = (limit !== null && used >= limit) || (account.monthlyTokens !== null && account.usedTokens >= account.monthlyTokens)
+      const { monthlyTokens, monthlyBudgetMicros, usedTokens, usedMicros = 0 } = account
+      const percent = usagePercent(monthlyTokens, monthlyBudgetMicros, usedTokens, usedMicros)
+      const zero = monthlyBudgetMicros === 0 || monthlyTokens === 0
+      const exhausted = zero || percent === 100
+      const tokenBound = monthlyTokens != null && monthlyBudgetMicros != null &&
+        usedTokens * monthlyBudgetMicros > usedMicros * monthlyTokens
       const unconfigured = data.mode === 'new-api' && account.version === 0 && account.remainingQuota === null
       return <article className="cm-line cm-account" key={account.id}>
         <div>
@@ -263,16 +266,21 @@ function Accounts({ view }: { view: ViewProps }) {
             </details>
           ) : <p>{modelList(account.allowedModels)}</p>}
         </div>
-        <div>
-          <p className={exhausted ? 'cm-warning' : undefined}>{useMoney ? money(used) + ' / ' + money(limit) : number(used) + ' / ' + tokenLimit(limit) + ' Token'}</p>
-          {limit !== null && limit > 0 && <Meter value={used} max={limit} className="cm-budget" aria-label={t('月用量占比 · ', 'Monthly usage · ') + label}>
-            <MeterTrack className="cm-bar"><MeterIndicator /></MeterTrack>
-          </Meter>}
-          {exhausted && <p className="cm-warning">{t('已达月限额', 'Monthly limit reached')}</p>}
-          {useMoney && !!account.reservedMicros && <p className="cm-meta">{t('预留', 'Reserved')} · {money(account.reservedMicros)}</p>}
-          {useMoney && !!account.unpricedCalls && <p className="cm-meta">{number(account.unpricedCalls)} {t('次调用缺少价格', 'unpriced calls')}</p>}
-          {useMoney && account.monthlyTokens !== null && <p className="cm-meta">{number(account.usedTokens)} / {tokenLimit(account.monthlyTokens)} Token</p>}
-          {data.mode === 'new-api' && <p className="cm-meta">{balance(account.remainingQuota, data.quotaPerUnit)}</p>}
+        <div className="cm-budget" data-exhausted={exhausted || undefined}>
+          {percent !== null && !zero && <UsageRing percent={percent} label={t('月用量占比 · ', 'Monthly usage · ') + label} />}
+          <div>
+            {exhausted ? <p className="cm-warning">{t('已达月限额', 'Monthly limit reached')}</p>
+              : <p>{percent === null ? t('本月不限额', 'No monthly limit')
+                : tokenBound ? t('附加限额已用', 'Additional limit used') : t('本月已用', 'Used this month')}</p>}
+            {useMoney && <p className="cm-meta">{money(usedMicros)}{monthlyBudgetMicros != null && ' / ' + money(monthlyBudgetMicros)}</p>}
+            {useMoney && !!account.reservedMicros && <p className="cm-meta">{t('预留', 'Reserved')} · {money(account.reservedMicros)}</p>}
+            {useMoney && !!account.unpricedCalls && <p className="cm-meta">{number(account.unpricedCalls)} {t('次调用缺少价格', 'unpriced calls')}</p>}
+            {data.mode === 'new-api' && <p className="cm-meta">{balance(account.remainingQuota, data.quotaPerUnit)}</p>}
+            {(!useMoney || monthlyTokens != null) && <details className="cm-meta">
+              <summary>{t('用量明细', 'Usage details')}</summary>
+              {number(usedTokens)} / {tokenLimit(monthlyTokens)} Token
+            </details>}
+          </div>
         </div>
         <Button aria-label={t('配置账户 · ', 'Configure account · ') + label} onClick={() => setEditing(account)}>
           {unconfigured ? t('开通', 'Set up') : t('配置', 'Configure')}</Button>

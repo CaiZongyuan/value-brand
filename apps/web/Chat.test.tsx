@@ -167,13 +167,11 @@ test('侧栏、空列表和顶部新建话题直接进入输入框，首条消�
   for (const item of created) expect(item).toEqual({ kind: 'topic', clientRequestId: expect.any(String) })
 })
 
-test('按房间和变更类型同步，流式推送期间合并侧栏请求并在停顿时补拉终态', async () => {
+async function syncWorkspace(id: string) {
   const runtime = await import('../../packages/client-runtime')
   const follow = vi.spyOn(runtime, 'follow').mockReturnValue(() => {})
   const { Workspace } = await import('./Workspace')
   localStorage.setItem('vb-preset', 'classic')
-  const id = f.chat.main(f.alice)
-  f.hold()
   const requests: string[] = []
   const messages = '/api/conversations/' + id + '/messages'
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
@@ -187,6 +185,24 @@ test('按房间和变更类型同步，流式推送期间合并侧栏请求并�
   render(<Workspace session={{ server: 'http://localhost', serverId: 'demo', user: f.alice, token: 'test' }}
     info={{ id: 'demo', version: 1, name: 'Test', community: false, development: true, realtime: null, model: null }}
     signOut={vi.fn()} onPersonal={vi.fn()} />)
+  return { requests, messages, follow }
+}
+
+test('打开未读对话后仅刷新会话列表，已读回执不会重拉个人资料和消息', async () => {
+  const id = f.chat.main(f.alice)
+  f.chat.send(f.alice, id, { text: '未读测试', clientMessageId: 'source' })
+  await f.messages(id)
+  const { requests, messages } = await syncWorkspace(id)
+  await waitFor(() => expect(requests.filter(path => path === '/api/conversations')).toHaveLength(2))
+  for (const path of ['/api/me', '/api/profile', '/api/invitations', '/api/conversations/' + id + '/read', messages]) {
+    expect(requests.filter(item => item === path), path).toHaveLength(1)
+  }
+})
+
+test('按房间和变更类型同步，流式推送期间合并侧栏请求并在停顿时补拉终态', async () => {
+  const id = f.chat.main(f.alice)
+  f.hold()
+  const { requests, messages, follow } = await syncWorkspace(id)
   await screen.findByText('规划京都三日游')
   const notify = follow.mock.calls[0][3]
   const changed = (key: string) => notify(new Set(['conversation']), new Map([['conversation', new Set([key])]]))

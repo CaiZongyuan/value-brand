@@ -3,6 +3,7 @@ import type { Api, Message, ViewProps } from '../contracts/index.ts'
 export type ChatSyncView = ViewProps & {
   messageRevision?: number
   refreshMessages?: () => void
+  refreshRooms?: () => void
 }
 
 // Each workspace login owns a distinct Api. Only keep small histories across room switches.

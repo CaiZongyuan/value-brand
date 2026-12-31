@@ -1,0 +1,12 @@
+.vb-usage-ring {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--s16);
+  aspect-ratio: 1;
+  color: var(--fg);
+  font-weight: 600;
+  border-radius: 50%;
+  background: radial-gradient(circle closest-side, var(--bg) calc(100% - 5px), transparent calc(100% - 4px)),
+    conic-gradient(var(--ring, var(--accent)) var(--meter-value), var(--line) 0);
+}

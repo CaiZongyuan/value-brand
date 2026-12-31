@@ -210,6 +210,29 @@ test('默认无账号，生产需要部署方的管理员，账号和角色重�
   expect((await second.app.request('/api/me', { headers: { cookie: cookie.split(';')[0] } })).status).toBe(200)
 })
 
+test('按需合并连续同步中的重复通知，保留撤权、其他房间和准确的分页游标', async () => {
+  const host = await server()
+  const { user, headers } = await host.login()
+  const other = await host.login('user2@example.test')
+  host.notify(other.user.id, 'conversation', 'private')
+  host.notify(user.id, 'removed', 'group')
+  for (let i = 0; i < 592; i++) host.notify(user.id, 'conversation', 'group')
+  const pull = async (after: number) => (await host.app.request('/api/sync?compact=1&after=' + after, { headers })).json()
+  expect(await pull(0)).toEqual({ changes: [
+    { seq: 1, kind: 'removed', key: 'group' }, { seq: 593, kind: 'conversation', key: 'group' },
+  ], cursor: 593, more: false })
+  for (let i = 0; i < 2001; i++) host.notify(user.id, 'read', 'other')
+  const page = await pull(593)
+  expect(page.more).toBe(true)
+  expect(page.changes).toEqual([{ seq: page.cursor, kind: 'read', key: 'other' }])
+  expect(await pull(page.cursor)).toEqual({ changes: [{ seq: 2594, kind: 'read', key: 'other' }], cursor: 2594, more: false })
+  for (let i = 0; i < 101; i++) host.notify(user.id, 'conversation', String(i))
+  const rooms = await pull(2594)
+  expect(rooms.changes).toHaveLength(100)
+  expect(rooms.more).toBe(true)
+  expect(await pull(rooms.cursor)).toMatchObject({ changes: [{ key: '100' }], more: false })
+})
+
 test('变更、游标、待发提示与业务一同回滚，按账号分页并在重启后补齐', async () => {
   const path = join(temporaryDirectory(), 'auth.sqlite')
   const first = await server(path)

@@ -26,7 +26,7 @@ const PollDrafts = lazy(async () => ({ default: (await import('../../modules/com
 const ContextPanel = lazy(() => import('../../packages/agent-ui/context'))
 
 type Props = {
-  view: ViewProps
+  view: ChatSyncView
   client: ReturnType<typeof createClient>
   room: Conversation
   server: string
@@ -130,8 +130,8 @@ function useMessages(view: ChatSyncView, path: string) {
   return { entries, error, received, retry: () => load.current() }
 }
 
-function useFeed(entries: Message[] | undefined, room: Conversation, view: ViewProps) {
-  const { api, refresh } = view
+function useFeed(entries: Message[] | undefined, room: Conversation, view: ChatSyncView) {
+  const { api, refreshRooms = view.refresh } = view
   const feed = useRef<HTMLDivElement>(null)
   const [paused, pause] = useState<Map<string, number>>()
   const seq = entries?.at(-1)?.seq
@@ -180,13 +180,13 @@ function useFeed(entries: Message[] | undefined, room: Conversation, view: ViewP
     function markRead() {
       if (document.hidden) return
       void api('/api/conversations/' + encodeURIComponent(room.id) + '/read', jsonPost({ seq }))
-        .then(refresh)
+        .then(refreshRooms)
         .catch(() => {})
     }
     markRead()
     document.addEventListener('visibilitychange', markRead)
     return () => document.removeEventListener('visibilitychange', markRead)
-  }, [api, refresh, room.id, room.unread, seq, paused])
+  }, [api, refreshRooms, room.id, room.unread, seq, paused])
   return { feed, onScroll, latest, locate, holdPosition, paused, changed }
 }
 
@@ -323,7 +323,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
       received(sent)
       if (read && readGeneration.current === generation && !document.hidden) {
         setReadSource(sent.id)
-        retry()
+        if (!view.refreshMessages) retry()
       }
     }
     return sent
@@ -419,7 +419,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
             send: async readReply => {
               const read = !!readReply && automatic
               const sent = await deliver(read)
-              if (sent && !read) retry()
+              if (sent && !read && !view.refreshMessages) retry()
               return sent
             },
           } : undefined}

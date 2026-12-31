@@ -404,6 +404,21 @@ function modelView(mode: AccountReport['mode'] = 'new-api') {
   return { view, report, save, read }
 }
 
+test('账户圆环显示已结算的最高限额占比，零限额和不限额不会显示虚假百分比', async () => {
+  const { view, report } = modelView()
+  Object.assign(report.accounts[0], { monthlyBudgetMicros: 2000000, usedMicros: 500000, reservedMicros: 500000 })
+  Object.assign(report.accounts[2], { monthlyBudgetMicros: 500000, usedMicros: 10000, usedTokens: 90 })
+  render(<ModelAccounts view={view} />)
+  const monthly = await screen.findByRole('meter', { name: '月用量占比 · 林顾问 · user:lin' })
+  expect(monthly.textContent).toBe('25%')
+  expect(monthly.getAttribute('aria-valuetext')).toBe('25%')
+  expect(screen.getByRole('meter', { name: '月用量占比 · 公共助手 · community' }).textContent).toBe('90%')
+  expect(screen.getAllByRole('meter')).toHaveLength(2)
+  expect(screen.getByText('已达月限额')).toBeTruthy()
+  await step('搜索账户名称、编号或类型', 'setValue', '林顾问')
+  expect(screen.getAllByRole('meter')).toHaveLength(1)
+})
+
 test('金额预算按微美元提交，按网关单位一次补足差额，保留已有 Token 硬限额', async () => {
   const { view, report, save } = modelView()
   report.quotaPerUnit = 500000

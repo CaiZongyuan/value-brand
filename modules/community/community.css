@@ -247,7 +247,11 @@
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 32%) auto;
   gap: var(--s3) var(--s6); align-items: center; font-variant-numeric: tabular-nums;
 }
-.cm-account .cm-meta, .cm-budget { margin-block: var(--s1); }
+.cm-account .cm-meta { margin-block: var(--s1); }
+.cm-budget { display: flex; gap: var(--s3); align-items: center; }
+.cm-budget .vb-usage-ring { font-size: var(--text-sm); }
+.cm-budget[data-exhausted] { --ring: var(--danger); }
+.cm-budget summary { padding-block: 0; }
 .cm-review { display: grid; gap: var(--s3); font-variant-numeric: tabular-nums; }
 .cm-review dt { font-size: var(--text-sm); color: var(--muted); }
 
