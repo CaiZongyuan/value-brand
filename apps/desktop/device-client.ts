@@ -3,11 +3,15 @@ import type { LoopJob } from '../../packages/device-runtime/core.ts'
 
 type Start = { type: 'start'; job: LoopJob }
 type Request = Extract<RunnerEvent, { type: 'step' | 'local' }>
+type FetchInput = { url: string; method: 'POST' | 'GET'; body?: string; headers?: Record<string, string> }
+type FetchResult = { status: number; headers: Record<string, string>; body: string }
 
 interface DesktopDevice {
   command(key: string, command: Start): Promise<Exclude<RunnerEvent, Request>>
   command(key: string, command: Exclude<RunnerCommand, { type: 'start' }>): Promise<void>
   onEvent(key: string, callback: (event: Request) => void): () => void
+  fetch(key: string, input: FetchInput): Promise<FetchResult>
+  cancelFetch(key: string): Promise<void>
   chooseFolder(): Promise<string | null>
   forgetFolder(): Promise<void>
   listFolder(): Promise<string[]>
@@ -22,6 +26,25 @@ function desktop() {
   const host = globalThis.window?.vivianDevice
   if (!host) throw new Error('桌面设备服务不可用')
   return host
+}
+
+export async function deviceFetch(input: FetchInput, signal: AbortSignal): Promise<FetchResult> {
+  signal.throwIfAborted()
+  const host = desktop()
+  const key = crypto.randomUUID()
+  const page = new AbortController()
+  const active = AbortSignal.any([signal, page.signal])
+  const hide = () => page.abort()
+  const cancel = () => { void host.cancelFetch(key).catch(() => {}) }
+  active.addEventListener('abort', cancel, { once: true })
+  window.addEventListener('pagehide', hide, { once: true })
+  try {
+    return await host.fetch(key, input)
+  } finally {
+    window.removeEventListener('pagehide', hide)
+    active.removeEventListener('abort', cancel)
+    active.throwIfAborted()
+  }
 }
 
 export const runDesktop: DeviceRunner = async (job, _storageKey, hooks, signal) => {
