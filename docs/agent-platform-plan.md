@@ -135,6 +135,38 @@
 - **写入移交。** 按业务列出关联表、触发器、调度器和消费者。特别核对消息写入连接上的临时推送触发器。先排空旧任务，协调备份业务库、Pi 库、文件、密钥和已启用的网关卷。在副本演练升级和恢复。仅当旧版能读回新写入并接续未完成任务时直接回切，否则停写后前滚修复或按演练恢复点对账。[手机推送](../packages/auth/mobile-push.ts) · [部署与恢复](self-hosting.md#更新和恢复)
 - **集成验收。** 按同一数据、权限策略、模型模拟延迟与 4 核 4 GiB 限额，分别改变通知方式和控制面实现。先过旧端兼容、重复提交、撤权、费用和故障回归，再比较整机内存、CPU、P95/P99 与恢复时间。Hono 使用 CLI 复验，Axum 回放同一批契约，长连接另做进程级验证。分别记录 Web、Electron、Android 和 iOS 的构建、模拟环境与实机结果。[群聊回归](group-chat.md) · [移动端计划](native-mobile-plan.md)
 
+## 第三批与第四批集成记录
+
+2027-01-01。第三批从 `9cad083f57d30a6f686746830f01232df97755f6` 开始，第四批沿用同一批次契约和已合入的 Rust 模块。17 个独立工作树参与开发和整合。合并应用对话 `c17ba28` 与平台功能后，在 `bb8a40ff9435ca3a04bf11ce4b102e07cc3e6f22` 的独立源码快照复验客户端和镜像。以下记录是本次验收结果，上文列出的后续切换条件继续适用于仍由兼容进程处理的业务。
+
+### 第三批交付
+
+- **个人查价。** `6712411` 交付设备绑定、领取、开始检查和带版本回执。设备在本地访问报价，实例排期、核对资格和投递一次提醒。旧计划迁移时保留期限、历史和已有通知，等待本人指定设备。用受控报价服务和桌面桥测试适配器记录到设备请求 1 次、实例外部取价和模型调用均为 0。覆盖中途退出、迟到结果、回执重试、撤权和重启。[查价回归](../packages/light-apps/watches/index.test.ts) · [客户端](../packages/device-client/watch.ts)
+- **社群查票。** `f09d2a7` 交付独立设备凭据、活动授权和持久队列。测试管理员退出后，值守电脑向临时票务站发送一次请求，丢失回执后重启并续交。模拟模型用量分别计入会员和社群账户，各 30 Token。授权范围为指定活动的只读余票，租约 30 秒，等待上限 15 分钟。[社群设备](self-hosting.md#社群查票设备) · [测试](../packages/devices/tests/community.test.ts)
+- **客户端工具。** `d3e1ec7`、`b817557`、`ff8c6ef` 接通桌面 HTTPS、搜索、网页、只读 MCP、本机 QuickJS 和生成附件的确认流程。桌面适配器实测 Bing RSS、Microsoft Learn 网页和 MCP 查询。DuckDuckGo 返回 HTTP 202，当前网络仅验证了失败处理。Web 与手机受目标站点跨域策略约束。[外部工具](../packages/device-client/external.ts) · [设备交互](../packages/device-ui/device.test.tsx)
+- **渠道与结算。** `6d5f8bf` 交付多渠道直连、价格快照、逻辑调用编号与管理员回执核对。两家同名模型、直连有额度和无限额、New API 适配器、计划中断、设备接续、附件和轻应用重试均使用隔离的模拟供应商与测试账本。恢复实例时同时恢复 `model-channels.key`。[用量核对](../packages/model-gateway/README.md#多渠道直连和费用核对) · [计划恢复](../packages/model-gateway/scheduler.test.ts)
+- **可选 Linux。** `a48c459` 在 Windows 用 NDK 27.1 构建 ARM64 调试包，核验固定版本的 PRoot、加载器和 Alpine 资源。仅在应用打包、本人启用和运行探测都通过后登记离线文本或统计工具。标准包 26,127,171 字节，可选包 29,303,156 字节。x86_64 Linux 容器验证了八种预设 Shell 操作与 Python 求和。Android ARM64 设备实跑及发行条件待验，依赖安装关闭。iOS 已接入能力探测，iSH 启用仍需 Xcode 构建、真机隔离与发行验证。[Android 构建](../scripts/mobile-linux-android.mjs) · [iOS 检查](../scripts/mobile-linux-ios.mjs)
+
+### 第四批交付
+
+- **对话应用。** `b42e32d`、`dea855d`、`427522a`、`3283521` 合并原消息试用、开发话题、模拟检查、真实试用状态、版本恢复、本机函数和个人同步。多文件应用可分别选择应用、使用数据和开发记录。旧函数允许核对历史回执并迁移状态，新执行由设备沙箱处理。[原对话](../packages/light-apps/widgets/inline.tsx) · [个人同步](../packages/light-apps/projects/sync.test.ts) · [旧函数兼容](../tests/project-functions.jsonl)
+- **Android 16 模拟器。** 使用独立包名和本地测试实例，登录开发账号，从原生输入框发送「做一个旅行记账本」。在原对话试用录入午餐 68.50 元并保存 v1。发送「再记一笔车费 11.50 元」，合计 80.00 元。发送「加上多人分账」，核准发送的材料后试用并发布 v2，2 人各 40.00 元。停止实例，重启客户端，从登录页离线打开本机应用，看到唯一一本账本、两笔支出和相同分摊。业务库中本机应用指令 3 条、普通助手任务 0 条、模拟模型调用 2 次。
+- **跨角色审批。** `75e726e` 提供教练授权、发布时段、会员申请和审批，按钮、设备工具和隔离插件走同一业务接口。覆盖并发抢占、重复确认、授权变化、旧版本、停用和事务回滚。[业务服务](../modules/community/appointment-service.ts) · [授权回归](../modules/community/tests/appointments.test.ts)
+- **服务端。** `af97434`、`30ad4c9`、`2d2514c`、`8a8e069`、`8a8128a` 提供认证、共享写入、真人消息、注册邀请和本地附件。`e3d2062`、`e22da26`、`cced5e2` 汇入进程监管、SSE 和受限回环转发。默认镜像由 Axum 接受请求。纯真人会话的消息、历史、已读和本机应用指令由 Rust 处理。助手唤醒、混合群写入、社群业务、计量调度、Web 和 S3 仍由私有 Node 进程处理。`--serve` 可在已初始化的业务库上单独运行核心 API。[启动与回切](self-hosting.md#协作写入与回切)
+
+### 集成复验
+
+| 检查 | 结果 |
+| --- | --- |
+| huacnlee/cargo `0.103.0-6`，`cargo fmt --all --check`、锁定构建、Clippy 和测试 | 33 项 Rust 测试通过。Hono 和 Axum 只读对照 59/59，SQLite 快照逐字节一致 |
+| `pnpm exec tsx tests/compat/<场景>.ts` | `auth-http`、`registration`、`message-http`、`files-http`、`family`、`instance` 均通过。覆盖原 Cookie 和 Bearer、续签、撤销、跨实例、重启、成员可见区间、附件 Range 与同库回切。Linux 镜像强制中止私有工作进程后，核心继续读写，进程恢复后的重复提交返回原消息。[进程测试](../tests/compat/instance.ts) |
+| `CENTRIFUGO_TEST_DOCKER=1`、`TEST_NPM_REGISTRY=1`，`pnpm exec vitest run --maxWorkers=3` | 1,392 项通过，5 项跳过。跳过 4 项 macOS 专用测试和 1 项需要 RustFS 可执行文件的测试。类型检查、Web 构建、Windows x64 便携打包及 10 项发版脚本测试通过 |
+| Rust 写入模式 Hono CLI | 13 组 345 步全部通过。应用指令 15、清单条目 10、空间 51、手机 33、设备 20、核心 24、助手 26、会员 31、投票 37、轻应用 14、分享 24、工程 37、社群设备 23 |
+| 移动端构建 | 标准与可选 Linux 版 Android 各通过 136 项 JVM 测试及 APK v2 签名验证。Lint 0 错误、5 条警告。iOS 预览资源构建通过，Swift 6 Linux 容器完成全部 App 文件语法解析及聊天、导航、会话与 SQLite、推送四组逻辑测试 |
+| Linux amd64 部署 | 最终镜像摘要 `sha256:8c5368f6f4e5ea48ea6d2575ebca755ac5f072890f0cf784dcf42ed58c24e06a`。`deploy/test.sh` 在空白和社群模板上分别复验 SSE 新装、上版数据升级及旧 Centrifugo 安装升级。六组场景覆盖重入、并发锁、破坏性迁移失败恢复、手动回滚、损坏备份拒绝、空目录恢复，核对原会话、实例、消息、附件、待办和游标。[部署演练](../deploy/test.sh) |
+
+仍需分别验证公网 TLS 代理、真实付费账单、真实票务账号、手机后台唤醒、ARM64 Linux 和 iOS 签名实机。仓库保留兼容入口供旧客户端及原有网关实例接续。
+
 ## 第二批集成记录
 
 2026-12-31。以 `3e2aa59` 为基线，`aa3bc74` 固定条目操作和私有写入协议。三个独立工作树交付 Rust 事务 `c142f62`、通知和客户端同步 `8ff8eaa`、共享编辑器 `a753189`。Hono 入口与写入进程管理见 `615648f`。集成版本为 `4e2ca7d7c6519b13e2e48c3582a01e4e9dd8da61`。客户端和全量测试使用该提交的独立源码快照。

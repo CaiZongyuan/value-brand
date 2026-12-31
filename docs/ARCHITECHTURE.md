@@ -233,7 +233,7 @@ Web、Electron 和 Capacitor 共用语音会话。构建时可指定 Speech Runt
 ~~~mermaid
 sequenceDiagram
     participant C as 客户端
-    participant H as Hono
+    participant H as 实例业务入口
     participant B as 业务库
     participant Q as 后台调度
     participant N as 实例通知分发器
@@ -256,7 +256,7 @@ sequenceDiagram
 ~~~
 
 - **发送**。唯一键为会话、发送参与者和 `clientMessageId`。相同请求返回原记录，主动重新生成创建新执行并关联旧回复。业务提交完成即可确认，实时组件故障时保留待发记录，重试时重查收件人。
-- **通知**。一个分发器消费 `auth_outbox`。先按会话向 SSE 连接发送序号，再按原序号确认队列或异步发布到旧版个人频道 `personal:#<userId>`。分发器检查本地写入计数和 SQLite `data_version`，捕获 Rust 提交。慢连接的待发缓冲达到上限后关闭流，由客户端重连补拉。旧通道的退避期间继续分发 SSE。[分发器](../packages/auth/outbox.ts) · [事件流](../packages/auth/events.ts) · [客户端](../packages/client-runtime/events.ts)
+- **通知**。Axum 汇总本地写入计数和 SQLite `data_version` 的变化，按会话复核有效期并读取 `auth_changes` 中当前账号的最新序号。慢读者只保留最新提示。Node 分发器消费 `auth_outbox` 并兼顾旧版个人频道 `personal:#<userId>`，旧通道重试期间 SSE 继续工作。单独运行 Hono 时由同一分发器负责内置流。[Axum 事件流](../crates/control-plane/src/events.rs) · [兼容分发器](../packages/auth/outbox.ts) · [客户端](../packages/client-runtime/events.ts)
 - **恢复**。订阅建立后立即补拉，补拉期间继续合并新提示。按消息 ID 和版本去重，在本机写入整页结果后才前移游标。重连、切回前台、发现序号缺口和流式回复长时间无进展时执行对账。短暂丢失最后一条提示时，通过低频前台对账找回。删除和撤权用清理事件同步。
 - **退出**。撤销业务会话，停止签发连接令牌，断开对应设备的连接。每次补拉独立验权。过期通知不能换取正文。移动端进入后台后允许连接被回收。
 

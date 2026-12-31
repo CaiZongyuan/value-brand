@@ -10,7 +10,7 @@ pnpm exec vitest run apps/mobile/ios
 
 `pnpm build` 前可以设置 `VITE_SERVER_URL` 为实例的 HTTPS 站点，也可在登录页输入。同步脚本默认读取 `apps/web/dist`，可通过 `VALUE_BRAND_WEB_DIST` 指向同一构建的另一个输出目录。更新 Web 后重新同步。同步时会把 Fioly 的 1024 像素原色、深色、灰度着色图标写入 Xcode 的 AppIcon 资源目录。使用 Xcode 16 或更新版本在 iOS 18 及以上切换主屏幕外观核对三种效果。生成的 `App/public` 由 Xcode 作为文件夹打包，入口加入 CSP，脚本和样式沿用 Vite 产物。
 
-应用来源为 `app://localhost`，沿用 Hono、Better Auth 和 Centrifugo 现有许可。远端数据走 HTTPS 和 WSS，部署须使用设备信任的证书。系统浏览器打开用户点击的 HTTPS 外链。Keychain 项限制为当前设备解锁时访问。
+应用来源为 `app://localhost`，远端数据和 SSE 通过同一个 HTTPS 入口传输，旧实例使用 WSS。部署须使用设备信任的证书。系统浏览器打开用户点击的 HTTPS 外链。Keychain 项限制为当前设备解锁时访问。
 
 ## 在 Mac 编译和签名
 

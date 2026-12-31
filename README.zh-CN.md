@@ -59,19 +59,18 @@ macOS Intel 和 Apple Silicon 已通过打包演练，正式版等待 Apple 签�
 
 ## 本地运行
 
-准备 Node.js 24.18 或更高版本、pnpm 11 和 Docker Compose。在仓库根目录执行以下命令。
+准备 Node.js 24.18 或更高版本和 pnpm 11。在仓库根目录执行以下命令。
 
 ~~~sh
 pnpm install --frozen-lockfile
 node scripts/setup.mjs
-docker compose up -d realtime
 pnpm build
 pnpm dev
 ~~~
 
 打开 [本机 Fioly](http://127.0.0.1:4310)，点「用户一」填入开发账号，再点「登录」。发条消息即可看到开发回显。还没配置模型时，可以先试「应用 → 新建清单」，或用另一个浏览器配置文件登录「用户二」测试邀请。[开发账号](docs/connection-and-auth.md#开发阶段用邮箱和密码)
 
-初始化脚本首次运行时创建 `.env`，再次运行时沿用已有配置。Hono 提供 Web 客户端和 API，Centrifugo 负责实时通知，本地服务数据保存在 `.data/`。
+初始化脚本首次运行时创建 `.env`，再次运行时沿用已有配置。开发模式在一个进程里提供 Web、API 和 SSE，本地数据保存在 `.data/`。需要测试旧版 WebSocket 时，在新目录使用 `node scripts/setup.mjs --centrifugo` 并运行 `docker compose up -d realtime`。已配置旧版密钥的实例可用 `docker compose --profile legacy-realtime up -d` 启动两个服务。
 
 ### 接入模型
 
@@ -81,13 +80,13 @@ pnpm dev
 - **服务端直连**。在 `.env` 将 `MODEL_PROVIDER` 设为 `openai` 或 `anthropic`，填写 `MODEL_ID`、`MODEL_BASE_URL`、`MODEL_API_KEY`，再运行 `pnpm dev`。识读图片和 PDF 需要支持相应格式的公网 HTTPS 模型端点。
 - **使用 New API 网关**。按指南接入网关，再到「管理面板 → 模型账户」配置渠道、同步目录并分配模型。[网关接入](docs/self-hosting.md#在-fioly-中配置-new-api) · [模型与用量](packages/model-gateway/README.md)
 
-网页读取和搜索依赖公网 DNS 解析，搜索默认使用 Bing 和 DuckDuckGo。只读 MCP 需在服务端配置 `MCP_URL`、`MCP_TOOLS` 和可选的 `MCP_TOKEN`。[搜索和 MCP](packages/files/README.md#服务端配置)
+由选定设备读取公开 HTTPS 网页并搜索，默认使用 Bing 和 DuckDuckGo。在「应用 → 本机插件」连接只读 MCP，令牌只保存在该设备内存中。[搜索和 MCP](packages/files/README.md#设备上的搜索与-mcp)
 
 ## 选择执行位置
 
 在私人对话中点「执行位置」，选择本机、服务器或另一台在线设备。选择对本次应用会话中该对话的新消息生效。例如，要在电脑上问「我手机的日历里，明天哪些时段有安排？」，先在手机的「我的 → 偏好 → 本机与隐私」开启「接收我的其他设备委派」。在手机上预览结果后，再确认要发送的内容。
 
-连接实例时，模型调用、计量和消息投递经过服务端。Web 和 Android 使用 Worker 与临时 IndexedDB，桌面使用独立的 Electron 进程与 SQLite。开启「允许服务器接续」后，设备退到后台时可交由服务端继续符合条件的步骤。本机私有资料仍需原设备确认。群聊、运营和定时任务由服务端执行。[执行计划与边界](docs/m3-plan.md)
+连接实例时，模型调用、计量、排期和消息投递经过服务端。Web 和手机使用 Worker 与临时 IndexedDB，桌面使用独立的 Electron 进程与 SQLite。开启「允许服务器接续」后，设备退到后台时可交由服务端继续符合条件的步骤。本机私有资料仍需原设备确认。查价任务使用本人指定的设备，社群查票使用管理员配对的电脑。[社群查票设备](docs/self-hosting.md#社群查票设备)
 
 ## 个性化与用量
 
