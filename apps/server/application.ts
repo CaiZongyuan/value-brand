@@ -20,6 +20,7 @@ import { openNewApi } from '../../packages/new-api/index.ts'
 import { mountNewApi } from '../../packages/new-api/panel.ts'
 import { mountMembership } from '../../packages/membership/routes.ts'
 import { mountListShares } from '../../packages/light-apps/shares.ts'
+import { mountProjectFunctions } from '../../packages/light-apps/projects/function-routes.ts'
 import { mountSpaces } from '../../packages/light-apps/spaces.ts'
 import { mountWidgetPlugins } from '../../packages/light-apps/widgets/plugin-routes.ts'
 import { mountWatches } from '../../packages/light-apps/watches/index.ts'
@@ -99,7 +100,8 @@ export async function createApplication(dir: string, startWorkers = true) {
         polls: community, memberInvitations: true, membership: true, media: true, localOnly: true, listShares: true,
         messageReceipt: true,
         ...(mobilePush.length && { mobilePush }),
-        lightSpaces: true, widgetModel: true, widgetPlugins: true, lightWatches: true, ...(voices && { neuTts: true }),
+        lightSpaces: true, widgetModel: true, widgetPlugins: true, lightWatches: true, appProjects: true, projectFunctions: true,
+        ...(voices && { neuTts: true }),
       },
       community,
       development: process.env.NODE_ENV === 'development',
@@ -138,6 +140,7 @@ export async function createApplication(dir: string, startWorkers = true) {
   mountMembership(app, services, agent.accounts)
   services.respond = agent.respond
   mountWidgetPlugins(app, services)
+  mountProjectFunctions(app, services)
   const watches = mountWatches(app, services)
   const valid = services.chat.valid.bind(services.chat)
   services.chat.valid = (run) => (run.id.startsWith('plan:') ? personal.valid(run) : valid(run))

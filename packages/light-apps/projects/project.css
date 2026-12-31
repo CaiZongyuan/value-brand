@@ -1,0 +1,132 @@
+.project-page, .project-studio, .project-dialogue, .project-workbench, .project-installed, .project-surface {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.project-page {
+  container: project / inline-size;
+  color: var(--fg);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.project-page :is(h1, h2, p, ol) { margin: 0 }
+.project-page h1 { font: 600 var(--text-base)/1.4 var(--sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.project-page small, .project-version small { font-size: var(--text-xs); color: var(--muted); line-height: 1.5 }
+.project-topbar, .project-controls, .project-tabs, .project-actions, .project-preview-tools, .project-agent {
+  display: flex; align-items: center; gap: var(--s2);
+}
+.project-topbar, .project-controls { padding: var(--s2) var(--s3); border-top: 1px solid var(--line) }
+.project-topbar > div { flex: 1; min-width: 0 }
+.project-topbar small { display: block }
+.project-controls { border-bottom: 1px solid var(--line); justify-content: space-between; flex-wrap: wrap }
+.project-actions { margin-inline-start: auto; justify-content: flex-end; flex-wrap: wrap; gap: var(--s1) }
+.project-tabs { border-radius: var(--r-md); background: var(--wash); padding: 3px; gap: 0 }
+.project-tabs [data-slot='radio'] {
+  padding-inline: var(--s3);
+  min-height: var(--hit);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s1);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  border-radius: var(--r-sm);
+}
+.project-tabs [aria-checked='true'] { background: var(--panel); color: var(--fg); box-shadow: var(--shadow) }
+.project-controls [data-ui-button], .project-prompt [data-ui-button] { padding-inline: var(--s3); gap: var(--s1) }
+.project-panes {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(320px, 36%) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+}
+.project-log, .project-plugin, .project-placeholder { overflow: auto; overscroll-behavior: contain; padding: var(--gutter) }
+.project-log { flex: 1; display: flex; flex-direction: column; gap: var(--s6); font-size: var(--text-sm) }
+.project-intro { margin-block: auto; padding-block: var(--s2) }
+.project-intro svg, .project-agent svg, .project-example svg { color: var(--accent) }
+.project-page h2 { font: 600 var(--text-lg)/1.4 var(--sans); letter-spacing: -.02em }
+.project-intro h2 { margin: var(--s3) 0 var(--s2); font-size: var(--s6) }
+.project-intro p, .project-placeholder p, .project-log ol { color: var(--muted) }
+.project-log .project-question {
+  margin-inline-start: auto;
+  width: fit-content;
+  max-width: 95%;
+  padding: var(--s3) var(--s4);
+  border-radius: var(--r-lg) var(--r-lg) var(--s1) var(--r-lg);
+  background: var(--wash);
+  white-space: pre-wrap;
+}
+.project-agent { margin-block: var(--s4) var(--s2) }
+.project-agent time { margin-inline-start: auto; font-size: var(--text-xs); color: var(--muted) }
+.project-log ol { list-style: none; display: grid; gap: var(--s1); padding: 0; margin-block-end: var(--s1) }
+.project-log li { display: flex; gap: var(--s2) }
+.project-log li > :first-child { flex: none; width: 14px; text-align: center; color: var(--accent) }
+.project-log li svg { margin-top: var(--s1) }
+.project-log .project-confirmed { color: var(--success); margin-block-start: var(--s2) }
+.project-dock { padding: var(--s3) var(--s4) max(var(--s4), env(safe-area-inset-bottom)); overflow: auto; max-height: 70% }
+.project-dock > small { display: block; margin: var(--s2) var(--s2) 0 }
+.project-example { padding-inline: var(--s2); color: var(--accent); margin-block-end: var(--s2) }
+.project-prompt {
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  background: var(--panel);
+  border-radius: var(--r-xl);
+  padding: var(--s2);
+}
+.project-prompt:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus) }
+.project-prompt textarea[data-slot] {
+  padding: var(--s2);
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+  font-size: var(--text-base);
+  min-height: var(--s16);
+  max-height: 24dvh;
+  resize: vertical;
+}
+.project-workbench {
+  border-inline-start: 1px solid var(--line);
+  background: radial-gradient(ellipse at 100% 5%, var(--peach), transparent 72%), color-mix(in srgb, var(--bg) 70%, var(--sidebar));
+}
+.project-frame { min-height: 0; flex: 1; display: flex; background: white; overflow: hidden }
+.project-frame iframe { border: 0; width: 100%; height: 100%; flex: 1 }
+.project-probe { position: fixed; width: 390px; height: 740px; top: 0; left: -10000px; overflow: hidden; visibility: hidden; pointer-events: none }
+.project-probe iframe { width: 100%; height: 100% }
+.project-placeholder { margin: auto; display: grid; justify-items: center; text-align: center; gap: var(--s3) }
+.project-placeholder svg { color: var(--accent) }
+.project-preview-tools { justify-content: space-between; padding-inline: var(--s3); border-bottom: 1px solid var(--line) }
+.project-preview-tools button { font-size: var(--text-xs); color: var(--muted); padding-inline: var(--s1); min-height: var(--hit) }
+.project-page .vb-error { white-space: pre-wrap; overflow: auto; max-height: 25dvh; padding: var(--s3) }
+.project-log .vb-error { padding-inline: 0; max-height: none }
+.project-surface > p, .project-installed > p { padding: var(--s3) var(--gutter) }
+.project-version, .project-plugin { display: grid; align-content: start; gap: var(--s3) }
+.project-version { padding-block: var(--s4); border-block-end: 1px solid var(--line) }
+.project-version button, .project-plugin button { justify-self: start }
+.project-plugin code, .project-text { font: 14px/1.6 Consolas, monospace; overflow-wrap: anywhere; white-space: pre-wrap }
+.project-plugin textarea { display: block; font-size: var(--text-base); margin-block-start: var(--s2) }
+.project-text { max-height: 40dvh; overflow: auto; padding: var(--s3); border-radius: var(--r-md); background: var(--wash) }
+@media (prefers-reduced-motion: no-preference) {
+  .project-busy { animation: project-turn 1.2s linear infinite }
+}
+@keyframes project-turn { to { transform: rotate(360deg) } }
+@container project (width > 760px) {
+  .project-dock .project-example { display: none }
+  .project-tabs [data-slot='radio']:first-child { display: none }
+  .project-studio[data-pane='chat'] .project-tabs [data-slot='radio']:nth-child(2) { color: var(--fg); background: var(--panel); box-shadow: var(--shadow) }
+}
+@container project (width <= 760px) {
+  .project-panes { display: flex }
+  .project-studio[data-pane='chat'] .project-workbench, .project-studio:not([data-pane='chat']) .project-dialogue { display: none }
+  .project-workbench { border: 0 }
+  .project-topbar, .project-controls { gap: var(--s1); padding: var(--s1) var(--s2) }
+  .project-topbar [data-ui-button], .project-controls [data-ui-button], .project-tabs [data-slot='radio'] { padding-inline: var(--s2) }
+  .project-tabs svg, .project-controls [data-ui-button='primary'] svg { display: none }
+  .project-tabs { min-height: var(--hit) }
+  .project-actions { flex-wrap: wrap }
+  .project-controls .project-actions:has([data-ui-button='primary']) { gap: 0 }
+  .project-log { gap: var(--s4) }
+}

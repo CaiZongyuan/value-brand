@@ -1,4 +1,6 @@
 import { projectLimits, type PackageLock } from './contract.ts'
+import satisfies from 'semver/functions/satisfies.js'
+import { version as reactVersion } from 'react'
 import { readLimited, unpackPackage } from './npm-archive.ts'
 import { readArchive, saveArchive, type Archive } from './npm-cache.ts'
 
@@ -62,10 +64,9 @@ function checkManifest(manifest: Record<string, unknown>, id: PackageId, declare
   if (manifest.name !== id.name || manifest.version !== id.version) throw new Error('包名或版本与声明不符。')
   for (const key of ['dependencies', 'peerDependencies', 'optionalDependencies']) {
     for (const [name, spec] of Object.entries(object(manifest[key] ?? {}))) {
-      if (hostPackages.has(name)) continue
-      const version = declared.get(name)
+      const version = hostPackages.has(name) ? reactVersion : declared.get(name)
       if (!version) throw new Error('请显式声明子依赖 ' + name + ' 的精确版本。')
-      if (typeof spec !== 'string' || /[:/\\]/.test(spec) || (exactVersion.test(spec) && spec !== version)) {
+      if (typeof spec !== 'string' || spec.length > 512 || !satisfies(version, spec)) {
         throw new Error('子依赖 ' + name + ' 的来源或版本与声明不符。')
       }
     }

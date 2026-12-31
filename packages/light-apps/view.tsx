@@ -144,7 +144,7 @@ function AppList({ scope, previous, open, actions, widgets, hasWidgets, onImport
       if (file) {
         const raw = await file.text()
         if (!mounted.current) return
-        if (onImportWidget && JSON.parse(raw)?.type === 'fioly-widget') {
+        if (onImportWidget && ['fioly-widget', 'fioly-project'].includes(JSON.parse(raw)?.type)) {
           await onImportWidget(raw)
           return
         }
@@ -169,7 +169,7 @@ function AppList({ scope, previous, open, actions, widgets, hasWidgets, onImport
           <Button variant={actions ? 'outline' : 'primary'} disabled={busy} autoFocus={!!previous} onClick={() => create()}>
             <Plus aria-hidden="true" />{t('新建清单', 'New checklist')}
           </Button>
-          <FileInput aria-label={choose} value={[]} accept=".json,application/json" maxSize={(onImportWidget ? 2 : 1) * 1024 * 1024} disabled={busy}
+          <FileInput aria-label={choose} value={[]} accept=".json,application/json" maxSize={(onImportWidget ? 8 : 1) * 1024 * 1024} disabled={busy}
             onReject={() => setError('import')} onValueChange={files => { if (files[0]) void create(files[0]) }}>
             <FileInputTrigger data-ui-button="outline"><FileText size={18} aria-hidden="true" />{choose}</FileInputTrigger>
           </FileInput>

@@ -47,7 +47,7 @@ async function readModel(response: Response, signal: AbortSignal, onProgress: (c
 
 export function instanceHost(scope: string, session: Session, info: ServerInfo, api: Api, mobile = false,
   onUpgrade?: (info: ServerInfo) => void): WidgetHost {
-  const model = (purpose: 'develop' | 'ask'): WidgetModel => async (prompt, signal, onProgress) => {
+  const model = (purpose: 'develop' | 'ask' | 'project'): WidgetModel => async (prompt, signal, onProgress) => {
     const init: RequestInit = { ...jsonPost({ prompt, purpose }), signal, cache: 'no-store' }
     let result: { text: string }
     if (onProgress) {
@@ -61,18 +61,18 @@ export function instanceHost(scope: string, session: Session, info: ServerInfo, 
     if (!result?.text?.trim()) throw new Error(t('模型没有返回内容。', 'The model returned no content.'))
     return result.text
   }
-  async function recheckModel(signal: AbortSignal) {
+  async function recheckModel(signal: AbortSignal, project = false) {
     const current = await api<ServerInfo>('/api/server-info', { signal, cache: 'no-store' })
     signal.throwIfAborted()
     if (current.id !== session.serverId || current.version !== info.version) {
       throw new Error(t('实例已变更，请重新登录。', 'The server changed. Sign in again.'))
     }
-    if (!current.capabilities?.widgetModel) {
+    if (!(project ? current.capabilities?.appProjects : current.capabilities?.widgetModel)) {
       throw new Error(t('这台服务器仍未开通轻应用生成。请联系管理员升级，或连接自己的模型。',
         'App generation is still unavailable. Ask the administrator to update the server or connect your own model.'))
     }
     onUpgrade?.(current)
-    return { develop: model('develop'), modelLabel: session.server }
+    return { develop: model(project ? 'project' : 'develop'), modelLabel: session.server }
   }
   return {
     scope, server: session.server, instance: info.id, userId: session.user.id, api,
@@ -80,6 +80,8 @@ export function instanceHost(scope: string, session: Session, info: ServerInfo, 
     collaborative: !!info.capabilities?.lightSpaces,
     plugins: !!info.capabilities?.widgetPlugins,
     watches: !!info.capabilities?.lightWatches,
+    serverFunctions: !!info.capabilities?.projectFunctions,
+    ...(info.capabilities?.appProjects ? { projectDeveloper: model('project') } : { recheckModel }),
     ...(info.capabilities?.widgetModel ? { develop: model('develop'), model: model('ask'), modelLabel: session.server } : { recheckModel }),
   }
 }
@@ -132,15 +134,18 @@ export function personalDeveloper(session: PersonalSession) {
 
 export function personalHost(scope: string, session?: PersonalSession): WidgetHost {
   if (!session) return { scope }
-  return { scope, ...personalDeveloper(session), model: personalModel(session, 'ask') }
+  const developer = personalDeveloper(session)
+  return { scope, ...developer, projectDeveloper: developer.develop, model: personalModel(session, 'ask') }
 }
 
 export function appRequest(text: string): string | undefined {
   const prompt = text.trim()
   if (/^\/app(?:\s|$)/i.test(prompt)) return prompt.slice(4).trim()
+  if (/^\/(?:web|react|plugin)(?:\s|$)/i.test(prompt)) return prompt
   if (/不要|不用|不想|不必|如何|怎样|怎么|为什么|为何|哪里|在哪|没法|不能|不可用|只有示例|只有.{0,4}示例|尚未提供|介绍|讲解|解释|how (?:can|do|to)|do not|don't/i.test(prompt)) return
   const create = /(?:做|创[建作]|设计|生成|制作|写|搭建|开发)(?:出)?(?:一个|个|一款|一份)?[^。？\n]{0,45}(?:轻应用|小应用|小工具|小程序|计算器|交互图表|交互表单)/
   const namedApp = /(?:做|创建|设计|生成|制作|写|搭建|开发)(?:一个|个|一款|款)[^，。？\n]{0,28}(?:应用(?!题)|app\b)/i
   const english = /\b(?:build|create|make|design)\b.{0,60}\b(?:app|widget|calculator|interactive (?:chart|form))\b/i
-  if (create.test(prompt) || namedApp.test(prompt) || english.test(prompt)) return prompt
+  const project = /(?:制作|做|搭建|创建|写|开发|生成|build|create|make).{0,40}(?:网页|插件|React|TSX|web app|plugin)/i
+  if (create.test(prompt) || namedApp.test(prompt) || english.test(prompt) || project.test(prompt)) return prompt
 }

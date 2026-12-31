@@ -143,6 +143,7 @@ test('子依赖只从显式精确声明加载，恢复缓存时重新检查声�
   expect(result.demo.entry).toBe('lib/index.cjs')
   expect(result.child.entry).toBe('src.mjs')
   await expect(loadPackages(dependencies, offline)).rejects.toThrow(/显式声明子依赖 child/)
+  await expect(loadPackages({ ...dependencies, child: '2.0.0' }, offline)).rejects.toThrow(/子依赖 child 的来源或版本/)
   expect(fetch).toHaveBeenCalledTimes(6)
 })
 

@@ -49,9 +49,9 @@ class FiolyProjectFramePlugin : Plugin() {
         onUi(call, source) { id ->
             val bounds = bounds(call)
             current?.dispose("Project frame replaced")
-            val frame = Frame(ProjectFrameChannel(id), call)
+            val frame = Frame(ProjectFrameChannel(id), call, html)
             current = frame
-            frame.start(html, bounds)
+            frame.start(bounds)
         }
     }
 
@@ -119,7 +119,7 @@ class FiolyProjectFramePlugin : Plugin() {
     }
 
     @SuppressLint("MissingOnRenderProcessGone") // Implemented below, missed for the Kotlin inner class.
-    private inner class Frame(val channel: ProjectFrameChannel, var opening: PluginCall?) : WebViewClient() {
+    private inner class Frame(val channel: ProjectFrameChannel, var opening: PluginCall?, private val html: String) : WebViewClient() {
         val view = WebView(activity)
         private val content = activity.findViewById<FrameLayout>(android.R.id.content)
         private val timeout = Runnable { dispose("Project sandbox load timed out") }
@@ -127,7 +127,7 @@ class FiolyProjectFramePlugin : Plugin() {
         private var started = false
 
         @SuppressLint("SetJavaScriptEnabled")
-        fun start(html: String, bounds: ProjectFrameBounds) {
+        fun start(bounds: ProjectFrameBounds) {
             if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) ||
                 !WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
                 return dispose("Project isolation requires a newer Android System WebView")
@@ -187,7 +187,7 @@ class FiolyProjectFramePlugin : Plugin() {
             layout(bounds)
             if (paused) view.onPause()
             view.postDelayed(timeout, 15_000)
-            view.loadDataWithBaseURL(channel.url, html, "text/html", "UTF-8", channel.url)
+            view.loadUrl(channel.url)
         }
 
         @SuppressLint("RtlHardcoded") // CSS viewport x is measured from the physical left edge in both directions.
@@ -208,10 +208,15 @@ class FiolyProjectFramePlugin : Plugin() {
             view.visibility = View.VISIBLE
         }
 
-        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
+            request.isForMainFrame || request.url.toString() != "about:srcdoc"
 
-        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) =
-            WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), null)
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
+            if (request.isForMainFrame && request.method == "GET" && request.url.toString() == channel.url) {
+                return WebResourceResponse("text/html", "UTF-8", html.byteInputStream())
+            }
+            return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), null)
+        }
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
             if (started || url != channel.url) dispose("Unexpected project navigation")
@@ -232,7 +237,7 @@ class FiolyProjectFramePlugin : Plugin() {
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-            if (request.isForMainFrame) dispose("Project sandbox failed to load")
+            if (request.isForMainFrame) dispose("Project sandbox failed to load (" + error.errorCode + ")")
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {

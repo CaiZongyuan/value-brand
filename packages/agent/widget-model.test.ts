@@ -270,6 +270,20 @@ test('runs all three development examples in QuickJS and meters the mock plugin 
   privateStorage()
 })
 
+test('the project developer accepts multi-file sources separately from ordinary chat and retains no source', async () => {
+  vi.stubEnv('MODEL_CATALOG', JSON.stringify([{ id: 'fast', contextWindow: 1_000_000 }]))
+  const { post, privateStorage } = await server()
+  upstream.mockImplementation(async () => new Response(completion('private-result'), { headers: sse }))
+  const prompt = 'private-source ' + 'a'.repeat(200_000)
+  await post({ purpose: 'develop', prompt }, 413)
+  expect(await post({ purpose: 'project', prompt })).toEqual({ text: 'private-result' })
+  const { messages } = JSON.parse(String(upstream.mock.calls[0][1]?.body))
+  expect(messages[0].content).toContain('Fioly application developer')
+  expect(messages[1].content).toBe(prompt)
+  expect(upstream).toHaveBeenCalledOnce()
+  privateStorage()
+})
+
 test('sends only approved material to a loopback upstream and bills the selected model without archiving', async () => {
   let payload = ''
   let authorization: string | undefined

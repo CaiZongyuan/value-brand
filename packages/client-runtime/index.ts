@@ -16,6 +16,7 @@ export type ServerInfo = {
     neuTts?: boolean; localOnly?: boolean; membership?: boolean; listShares?: boolean; messageReceipt?: boolean
     mobilePush?: ('android' | 'ios')[]
     lightSpaces?: boolean; widgetModel?: boolean; widgetPlugins?: boolean; lightWatches?: boolean
+    appProjects?: boolean; projectFunctions?: boolean
   }
 }
 export type Session = { server: string; serverId: string; user: User; token: string }

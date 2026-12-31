@@ -7,17 +7,19 @@ import type { Reasoning } from '../contracts/agent.ts'
 import { type App, type Services, UserError } from '../contracts/server.ts'
 import { widgetProtocol } from '../light-apps/widgets/protocol.ts'
 import { widgetLimits } from '../light-apps/widgets/types.ts'
+import { projectInstructions } from '../light-apps/projects/protocol.ts'
 import type { Accounts } from '../model-gateway/accounts.ts'
 import { meter } from '../model-gateway/meter.ts'
 import { createModelAccess } from './insights.ts'
 import { createModel, modelFailure } from './model.ts'
 
 const requestBody = z.strictObject({
-  purpose: z.enum(['develop', 'ask']),
+  purpose: z.enum(['develop', 'project', 'ask']),
   prompt: z.string().refine(text => !!text.trim() && !/[\0\p{Cs}]/u.test(text)),
 })
-const limit = bodyLimit({ maxSize: 192 * 1024, onError: () => { throw new UserError('轻应用请求过大。', 413) } })
+const limit = bodyLimit({ maxSize: 1024 * 1024, onError: () => { throw new UserError('轻应用请求过大。', 413) } })
 const instructions = {
+  project: projectInstructions,
   develop: '按开发协议创建或修改 Fioly 轻应用。新建时返回完整单页 HTML，协议要求局部编辑时只返回精确替换的 JSON 补丁。保留已有状态字段。仅输出所要求的格式。',
   ask: '你是 Fioly 轻应用中的个人助手。仅根据本次提供的材料简洁回答用户的问题。',
 }
@@ -31,10 +33,13 @@ export function mountWidgetModel(app: App, { db }: Services, accounts: Accounts,
     const user = c.get('user')
     const session = c.get('authSession')
     if (!user || !session) throw new UserError('请重新登录', 401)
-    const body = requestBody.safeParse(await c.req.json().catch(() => null))
+    const raw = await c.req.text()
+    const payload = JSON.parse(raw)
+    if (payload?.purpose !== 'project' && Buffer.byteLength(raw) > 192 * 1024) throw new UserError('轻应用请求过大。', 413)
+    const body = requestBody.safeParse(payload)
     if (!body.success) throw new UserError('轻应用模型请求格式有误。')
     const { purpose, prompt } = body.data
-    if (Buffer.byteLength(prompt) > 160 * 1024) throw new UserError('轻应用提示词过长。', 413)
+    if (Buffer.byteLength(prompt) > (purpose === 'project' ? 640 : 160) * 1024) throw new UserError('轻应用提示词过长。', 413)
     if (active.size >= maxConcurrentRuns) throw new UserError('模型服务繁忙，请稍后重试。', 429)
 
     const live = db.prepare(`SELECT 1 FROM auth_session s JOIN auth_user u ON u.id=s.userId
@@ -62,8 +67,9 @@ export function mountWidgetModel(app: App, { db }: Services, accounts: Accounts,
     }
     if (signal.aborted) throw failure(signal.reason)
     check()
-    const mock = () => ({ text: purpose === 'develop' ? example(prompt) : '【开发示例 · 回显】' + prompt.slice(0, 500) })
-    const provider = createModel(mock, { ...access, widget: purpose }, check, error => stop.abort(error))
+    const mock = () => ({ text: purpose === 'project' ? projectSample(prompt)
+      : purpose === 'develop' ? example(prompt) : '【开发示例 · 回显】' + prompt.slice(0, 500) })
+    const provider = createModel(mock, { ...access, widget: purpose === 'ask' ? 'ask' : 'develop' }, check, error => stop.abort(error))
     async function run(onProgress?: Progress) {
       const recheck = setInterval(() => {
         try { check() } catch (error) { stop.abort(error) }
@@ -136,6 +142,16 @@ async function generate({ models, model }: ReturnType<typeof createModel>, syste
     return text
   }
   throw modelFailure('model_error', undefined)
+}
+
+function projectSample(prompt: string) {
+  const plugin = prompt.startsWith('FIOLY_PROJECT_V1\nBuild a working, polished plugin ')
+  const react = prompt.startsWith('FIOLY_PROJECT_V1\nBuild a working, polished react ')
+  const entry = plugin ? 'plugin.js' : react ? 'src/main.tsx' : 'index.html'
+  const contents = plugin ? 'function handle(input, db) { db.count = (db.count || 0) + 1; return db.count }'
+    : react ? 'import React from "react"; import {createRoot} from "react-dom/client"; createRoot(document.getElementById("root")!).render(<h1>React · 开发示例</h1>)'
+    : '<!doctype html><html><body><h1>Web · 开发示例</h1></body></html>'
+  return JSON.stringify({ title: '开发示例', entry, files: { [entry]: contents } })
 }
 
 function example(prompt: string) {

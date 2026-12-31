@@ -11,16 +11,16 @@ import { Button, IconButton, Input, Modal, Textarea } from '../../ui/controls'
 import { ChevronDown, FileText, PencilLine, Plus, Settings2, X } from '../../ui/icons'
 import { t, useLocale } from '../../ui/i18n'
 import { projectLimits, type Project, type ProjectTest } from './contract'
+import { relativePath, safeName } from './validate'
 import './files.css'
 
 type Props = { project: Project; onChange: (next: Project) => void; disabled: boolean }
 type FileNameProps = { project: Project; previous?: string; onChange: (next: Project, path: string) => void; close: () => void }
 const entries = { web: /\.html$/, react: /\.[jt]sx$/, plugin: /\.js$/ }
-const reserved = new Set(['__proto__', 'prototype', 'constructor'])
 const codeProps = { dir: 'ltr', autoCapitalize: 'off', autoComplete: 'off', autoCorrect: 'off', spellCheck: false } as const
 
 function pathError(project: Project, path: string, previous?: string) {
-  if (/[\\:?#\p{Cc}]/u.test(path) || path.split('/').some(part => !part || part === '.' || part === '..' || reserved.has(part))) {
+  if (!relativePath(path)) {
     return t('请输入工程内的相对路径，例如 src/main.js。', 'Enter a relative path such as src/main.js.')
   }
   if (previous !== path && Object.hasOwn(project.files, path)) return t('文件已存在。', 'This file already exists.')
@@ -54,7 +54,7 @@ function FileName({ project, previous, onChange, close }: FileNameProps) {
         <FieldLabel>{t('文件路径', 'File path')}</FieldLabel>
         <Input {...codeProps} value={name} onValueChange={setName} placeholder="src/main.js" />
         {previous && <FieldDescription>{t('重命名后，请同步修改源码中的引用。', 'Update references in your code after renaming.')}</FieldDescription>}
-        <FieldError match className="vb-error">{error}</FieldError>
+        {submitted && error && <FieldError match className="vb-error">{error}</FieldError>}
       </Field>
       <div className="vb-actions">
         <Button onClick={close}>{t('取消', 'Cancel')}</Button>
@@ -165,12 +165,13 @@ const exactVersion = /^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}(?:-([\da-zA-Z-]+(?:
 function bindingErrors(rows: Row<[string, string]>[], scripts?: string[]) {
   const names = new Set<string>()
   return rows.map(({ value: [name, target] }): Issue | undefined => {
-    if (!name || reserved.has(name) || /[\s\p{Cc}]/u.test(name)) {
+    if (!name || !safeName(name) || /[\s\p{Cc}]/u.test(name)) {
       return { field: 'name', message: t('请输入有效名称。', 'Enter a valid name.') }
     }
     if (names.has(name)) return { field: 'name', message: t('名称重复。', 'This name is already in use.') }
     names.add(name)
     if (scripts) {
+      if (!/^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u.test(name)) return { field: 'name', message: t('请使用有效的函数名。', 'Use a valid function name.') }
       if (name.length > 128) return { field: 'name', message: t('函数名最多 128 个字符。', 'Use up to 128 characters for the function name.') }
       if (!scripts.includes(target)) return { field: 'name', message: t('请选择工程中的 .js 文件。', 'Choose a .js file in the project.') }
       return
@@ -224,14 +225,15 @@ function ProjectSettings({ project, onChange, close }: Omit<Props, 'disabled'> &
     }}>
       <Field className="project-file-field" invalid={submitted && !title.trim()}>
         <FieldLabel>{t('工程标题', 'Project title')}</FieldLabel>
-        <Input value={title} onValueChange={setTitle} />
-        <FieldError match className="vb-error">{t('请输入工程标题。', 'Enter a project title.')}</FieldError>
+        <Input value={title} maxLength={160} onValueChange={setTitle} />
+        {submitted && !title.trim() && <FieldError match className="vb-error">{t('请输入工程标题。', 'Enter a project title.')}</FieldError>}
       </Field>
       <Field className="project-file-field">
         <FieldLabel>{t('入口文件', 'Entry file')}</FieldLabel>
         <Choice label={t('入口文件', 'Entry file')} value={entry} change={setEntry}
           options={paths.filter(path => entries[project.kind].test(path)).map(option)} />
       </Field>
+      {project.kind !== 'plugin' && <>
       <SettingsGroup title={t('npm 依赖', 'npm dependencies')} add={t('添加依赖', 'Add dependency')} remove={t('移除依赖', 'Remove dependency')}
         hint={t('React 和 ReactDOM 已内置。其他包需指定精确版本，下载前会征求确认。',
           'React and ReactDOM are built in. Pin other packages to exact versions. Downloads require confirmation.')}
@@ -266,6 +268,7 @@ function ProjectSettings({ project, onChange, close }: Omit<Props, 'disabled'> &
             placeholder={step.action === 'fill' ? t('填写内容', 'Input value') : t('预期文字', 'Expected text')} />}
         </>}
       </SettingsGroup>
+      </>}
       <div className="vb-actions">
         <Button onClick={close}>{t('取消', 'Cancel')}</Button>
         <Button variant="primary" type="submit">{t('应用设置', 'Apply settings')}</Button>

@@ -8,10 +8,15 @@ import { LocalApps } from '../view'
 import type { LocalList } from '../store'
 import { exportWidget, getWidget, importWidget, listWidgets, removeWidget, saveWidgetState, subscribeWidgets } from './store'
 import { forgetTopic, useDevelopmentTopics } from './topics'
+import { projectId, ProjectShelf, useProjects } from '../projects/library'
+import { requestedKind } from '../projects/protocol'
+import { importProject } from '../projects/store'
+import type { ProjectKind } from '../projects/contract'
 import type { ModelSetupProps, Widget, WidgetHost, WidgetState } from './types'
 import './widgets.css'
 
 const Studio = lazy(async () => ({ default: (await import('./Studio')).Studio }))
+const ProjectPage = lazy(async () => ({ default: (await import('../projects/ProjectPage')).ProjectPage }))
 const Runtime = lazy(async () => ({ default: (await import('./Runtime')).Runtime }))
 const Spaces = lazy(async () => ({ default: (await import('../Spaces.tsx')).Spaces }))
 const CreateSpace = lazy(async () => ({ default: (await import('../Spaces.tsx')).CreateSpace }))
@@ -21,6 +26,7 @@ const Watches = lazy(async () => ({ default: (await import('../watches/view')).W
 type Page = { kind: 'home' | 'plugins' | 'watches' } | { kind: 'spaces'; id?: string }
   | { kind: 'run'; value: Widget } | { kind: 'build'; id?: string; value?: Widget; request?: string }
   | { kind: 'resume'; id: string }
+  | { kind: 'project'; id?: string; create?: ProjectKind; prompt?: string; edit: boolean }
 
 export type HubProps = {
   host: WidgetHost
@@ -145,11 +151,15 @@ export function Hub({ host, revision = 0, onShare, initialPrompt, initialTopic, 
   useLocale()
   const { api, userId, server, scope } = host
   const [page, setPage] = useState<Page>(() => {
+    if (initialTopic && projectId(initialTopic)) return { kind: 'project', id: projectId(initialTopic), edit: true }
     if (initialTopic) return { kind: 'resume', id: initialTopic }
+    const create = initialPrompt && requestedKind(initialPrompt)
+    if (create) return { kind: 'project', create, edit: true, prompt: initialPrompt?.replace(/^\/(web|react|plugin)\b\s*/i, '') }
     if (initialPrompt !== undefined) return { kind: 'build', request: initialPrompt }
     return { kind: 'home' }
   })
   const topics = useDevelopmentTopics(scope)
+  const projects = useProjects(scope)
   const drafts = topics.filter(topic => !topic.version)
   const [widgets, setWidgets] = useState<Widget[]>([])
   const [error, setError] = useState('')
@@ -193,11 +203,18 @@ export function Hub({ host, revision = 0, onShare, initialPrompt, initialTopic, 
   const collaborate = api && server && userId && host.collaborative ? (source: LocalList | Widget) => setCopy(source) : undefined
 
   async function install(raw: string) {
+    if (JSON.parse(raw)?.type === 'fioly-project') {
+      const project = await importProject(scope, raw)
+      if (mounted.current) setPage({ kind: 'project', id: project.id, edit: true })
+      return
+    }
     const app = await importWidget(scope, raw)
     if (mounted.current) open(app)
   }
 
   function content() {
+    if (page.kind === 'project') return <ProjectPage host={host} modelSetup={modelSetup} onDevelopment={onDevelopment}
+      id={page.id} create={page.create} prompt={page.prompt} edit={page.edit} home={home} />
     if (page.kind === 'resume') return <p role="status">{t('正在打开开发话题…', 'Opening development topic…')}</p>
     if (page.kind === 'build') {
       const base = page.value
@@ -210,7 +227,8 @@ export function Hub({ host, revision = 0, onShare, initialPrompt, initialTopic, 
     if (page.kind === 'watches' && api && server) return <Watches api={api} server={server} revision={revision} onClose={home} />
     if (page.kind === 'spaces' && api && userId) return <Spaces api={api} userId={userId} revision={revision} initialId={page.id}
       onClose={home} renderWidget={input => <Runtime key={input.id} {...input} />} />
-    return <LocalApps scope={scope} onShare={onShare} onCollaborate={collaborate} hasWidgets={!!widgets.length || !!drafts.length}
+    return <LocalApps scope={scope} onShare={onShare} onCollaborate={collaborate}
+      hasWidgets={!!widgets.length || !!drafts.length || !!projects.records.length}
       onImportWidget={install} modalOpen={!!copy}
       actions={<Button variant="primary" onClick={() => setPage({ kind: 'build' })}><Sparkles />{t('制作轻应用', 'Build an app')}</Button>}
       widgets={<>
@@ -219,7 +237,9 @@ export function Hub({ host, revision = 0, onShare, initialPrompt, initialTopic, 
           <Button variant="ghost" onClick={() => setPage({ kind: 'plugins' })}><Settings2 />{t('应用插件', 'App plugins')}</Button>
           {host.watches && <Button variant="ghost" onClick={() => setPage({ kind: 'watches' })}><Clock3 />{t('查价任务', 'Price watches')}</Button>}
         </div>
-        {error && <p role="alert" className="vb-error">{error}</p>}
+        {(error || projects.error) && <p role="alert" className="vb-error">{error || projects.error}</p>}
+        <ProjectShelf records={projects.records} onCreate={create => setPage({ kind: 'project', edit: true, create })}
+          open={(id, edit) => setPage({ kind: 'project', id, edit })} />
         {drafts.length > 0 && <h2>{t('开发话题', 'Development topics')}</h2>}
         {drafts.map(topic => <div key={topic.id} className="dev-draft">
           <Button variant="plain" className="local-row" onClick={() => setPage({ kind: 'resume', id: topic.id })}

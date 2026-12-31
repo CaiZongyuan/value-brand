@@ -81,6 +81,7 @@ private final class ProjectPreview: NSObject, WKNavigationDelegate, WKUIDelegate
         [
           {"trigger":{"url-filter":".*"},"action":{"type":"block"}},
           {"trigger":{"url-filter":"^fioly-sandbox://local/fioly-sandbox[.]html$"},"action":{"type":"ignore-previous-rules"}},
+          {"trigger":{"url-filter":"^about:srcdoc$"},"action":{"type":"ignore-previous-rules"}},
           {"trigger":{"url-filter":"^data:"},"action":{"type":"ignore-previous-rules"}},
           {"trigger":{"url-filter":"^blob:"},"action":{"type":"ignore-previous-rules"}}
         ]
@@ -247,6 +248,11 @@ private final class ProjectPreview: NSObject, WKNavigationDelegate, WKUIDelegate
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
+        if isCurrent, webView === view, servedEntry, action.targetFrame?.isMainFrame == false,
+           action.sourceFrame.isMainFrame, action.request.url?.absoluteString == "about:srcdoc",
+           action.navigationType == .other, !action.shouldPerformDownload {
+            return decisionHandler(.allow)
+        }
         guard isCurrent, webView === view, !allowedEntry, action.targetFrame?.isMainFrame == true,
               action.request.url == Self.entry, action.navigationType == .other, !action.shouldPerformDownload else {
             return decisionHandler(.cancel)

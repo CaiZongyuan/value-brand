@@ -133,6 +133,7 @@ test('ui-sdk 识别并编辑选中文件，删除需另行确认并同步移除�
 test('同类型入口、精确依赖和函数绑定通过本地校验后一起应用', async () => {
   const { user, change, latest } = mount()
   await user.click(button('工程设置'))
+  expect(screen.queryByText('请输入工程标题。')).toBeNull()
   input('工程标题', '夏日旅行')
   await user.click(screen.getByRole('combobox', { name: '入口文件' }))
   const options = within(await screen.findByRole('dialog')).getAllByRole('option')

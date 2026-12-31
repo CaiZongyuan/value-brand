@@ -62,6 +62,8 @@ import { LocalApps } from './LocalLists'
 import { WidgetModelSetup } from './PersonalMode'
 import { instanceHost } from '../../packages/light-apps/widgets/client'
 import { stopDevelopment, useDevelopmentTopics } from '../../packages/light-apps/widgets/topics'
+import { projectKey, useProjects } from '../../packages/light-apps/projects/library'
+import { stopProjectJobs } from '../../packages/light-apps/projects/session'
 import { sharedListId } from '../../packages/light-apps/links'
 import type { ShareTarget } from './AppShares'
 import { useGardenScene } from './Garden'
@@ -161,8 +163,15 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   const [libraryVisit, visitLibrary] = useState(0)
   const [editingTopic, setEditingTopic] = useState<string>()
   const clientKey = JSON.stringify([session.server, info.id, user.id])
-  const developmentTopics = useDevelopmentTopics(clientKey)
-  useEffect(() => () => stopDevelopment(clientKey), [clientKey])
+  const widgetTopics = useDevelopmentTopics(clientKey)
+  const projects = useProjects(clientKey)
+  const developmentTopics = [...widgetTopics, ...projects.records.map(record => ({
+    id: projectKey(record.id), title: record.draftTitle, updatedAt: record.updatedAt, working: record.working,
+  }))]
+  useEffect(() => () => {
+    stopDevelopment(clientKey)
+    stopProjectJobs(clientKey)
+  }, [clientKey])
   const [updatedAppInfo, setUpdatedAppInfo] = useState<ServerInfo>()
   const appInfo = updatedAppInfo ?? info
   const [appRevision, refreshApps] = useState(0)

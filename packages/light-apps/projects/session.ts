@@ -1,0 +1,182 @@
+import { t } from '../../ui/i18n'
+import { newId } from '../widgets/store'
+import type { WidgetModel } from '../widgets/types'
+import { projectLimits, type PackageLock, type Project, type ProjectKind, type ProjectRecord, type ProjectTurn, type ProjectVersion } from './contract'
+import { developProject, failureText } from './developer'
+import type { Approve, CheckedProject } from './runner'
+import { saveProject } from './store'
+
+const entries = { web: 'index.html', react: 'src/main.tsx', plugin: 'plugin.js' }
+const starters = {
+  web: '<!doctype html><html><head><meta charset="utf-8"></head><body></body></html>',
+  react: 'import React from "react"\nimport { createRoot } from "react-dom/client"\ncreateRoot(document.getElementById("root")!).render(<main />)',
+  plugin: 'function handle(input, db) {\n  return input\n}',
+}
+
+export function emptyProject(kind: ProjectKind, prompt: string): ProjectRecord {
+  const entry = entries[kind]
+  const title = prompt.trim().slice(0, 40) || t('未命名工程', 'Untitled project')
+  return {
+    id: newId(), revision: 0, updatedAt: Date.now(), prompt, versions: [], turns: [],
+    draft: { format: 1, kind, title, entry, files: { [entry]: starters[kind] }, dependencies: {}, functions: {}, tests: [] },
+  }
+}
+
+export function isStarter(project: Project) {
+  return project.files[project.entry] === starters[project.kind] && Object.keys(project.files).length === 1 &&
+    !Object.keys(project.dependencies).length && !Object.keys(project.functions).length && !project.tests.length
+}
+
+type State = {
+  record: ProjectRecord
+  checked?: CheckedProject
+  working: boolean
+  error?: string
+  saving?: boolean
+  storageError?: string
+}
+const active = new Map<string, ProjectSession>()
+const getKey = (scope: string, id: string) => JSON.stringify([scope, id])
+
+export function openSession(scope: string, record: ProjectRecord) {
+  return active.get(getKey(scope, record.id)) ?? new ProjectSession(scope, record)
+}
+
+export function stopProjectJobs(scope: string) {
+  for (const job of active.values()) if (job.scope === scope) job.stop()
+}
+
+export class ProjectSession {
+  private snapshot: State
+  private readonly listeners = new Set<() => void>()
+  private readonly key: string
+  private task?: AbortController
+  private pending = Promise.resolve()
+  private timer?: ReturnType<typeof setTimeout>
+  private dirty = false
+  private previousLock?: PackageLock
+
+  constructor(readonly scope: string, record: ProjectRecord) {
+    const interrupted = record.turns.at(-1)?.status === 'running'
+    if (interrupted) {
+      const last = record.turns.at(-1)!
+      record = { ...record, prompt: record.prompt || last.request, turns: [...record.turns.slice(0, -1), { ...last, status: 'stopped' }] }
+    }
+    this.snapshot = { record, working: false }
+    this.key = getKey(scope, record.id)
+    this.dirty = interrupted || (!record.revision && !!record.prompt)
+  }
+
+  read = () => this.snapshot
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+  private set(patch: Partial<State>) {
+    this.snapshot = { ...this.snapshot, ...patch }
+    for (const listener of this.listeners) listener()
+  }
+  private update(patch: Partial<ProjectRecord>, persist = true) {
+    this.set({ record: { ...this.snapshot.record, ...patch } })
+    if (persist) {
+      this.dirty = true
+      clearTimeout(this.timer)
+      this.timer = setTimeout(() => void this.flush(), 300)
+    }
+  }
+  flush() {
+    clearTimeout(this.timer)
+    this.pending = this.pending.then(async () => {
+      if (!this.dirty) return
+      const record = this.snapshot.record
+      this.dirty = false
+      try {
+        const saved = await saveProject(this.scope, record)
+        this.set({ record: { ...this.snapshot.record, revision: saved.revision, updatedAt: saved.updatedAt }, storageError: undefined })
+      } catch (error) {
+        this.dirty = true
+        this.set({ storageError: failureText(error) })
+      }
+    })
+    return this.pending
+  }
+  edit(project: Project, lock?: PackageLock) {
+    if (this.task || this.snapshot.saving) return
+    this.previousLock = lock ?? this.snapshot.checked?.build.lock ?? this.previousLock
+    this.set({ checked: undefined, error: undefined })
+    this.update({ draft: project })
+  }
+  write(prompt: string) {
+    if (this.task || this.snapshot.saving) return
+    this.update({ prompt })
+  }
+  private progress(next: Partial<ProjectTurn>) {
+    const turns = this.snapshot.record.turns
+    this.update({ turns: [...turns.slice(0, -1), { ...turns.at(-1)!, ...next }] }, false)
+  }
+  stop() { this.task?.abort() }
+
+  async run(approve: Approve, options: { model?: WidgetModel; note?: string } = {}) {
+    if (this.task || this.snapshot.saving) return
+    const { record, checked } = this.snapshot
+    const { model } = options
+    const request = model ? record.prompt.trim() : options.note ?? t('运行检查', 'Run checks')
+    if (!request) return
+    const task = new AbortController()
+    const { signal } = task
+    this.task = task
+    active.set(this.key, this)
+    const turn: ProjectTurn = { startedAt: Date.now(), steps: [], status: 'running', request }
+    this.set({ working: true, error: undefined })
+    this.update({ turns: [...record.turns.slice(1 - projectLimits.turns), turn] })
+    const step = (text: string) => {
+      if (signal.aborted) return
+      const last = this.snapshot.record.turns.at(-1)!
+      this.progress({ steps: [...last.steps, text.slice(0, 240)].slice(-40) })
+    }
+    try {
+      await this.flush()
+      signal.throwIfAborted()
+      if (this.snapshot.storageError) throw new Error(this.snapshot.storageError)
+      const { checkProject, matchingLock } = await import('./runner')
+      const verify = (project: Project) => checkProject(project, checked?.build.lock ?? this.previousLock ?? matchingLock(record, project), signal, approve, step)
+      const result = model ? (await developProject({
+        model, kind: record.draft.kind, goal: request, previous: isStarter(record.draft) ? undefined : record.draft,
+        history: record.turns.filter(item => item.status === 'ready' && item.characters).map(item => item.request).slice(-3),
+        signal, step, progress: characters => this.progress({ characters }), verify,
+      })).result : await verify(record.draft)
+      signal.throwIfAborted()
+      this.set({ checked: result })
+      this.update({ draft: result.project, prompt: model ? '' : record.prompt })
+      this.progress({ status: 'ready' })
+    } catch (error) {
+      if (signal.aborted) this.progress({ status: 'stopped' })
+      else this.progress({ status: 'failed', error: failureText(error) })
+    } finally {
+      this.dirty = true
+      await this.flush()
+      active.delete(this.key)
+      this.task = undefined
+      this.set({ working: false })
+    }
+  }
+
+  async publish() {
+    if (this.task || this.snapshot.saving || !this.snapshot.checked) return
+    this.set({ saving: true, error: undefined })
+    try {
+      await this.flush()
+      const { record, checked, storageError } = this.snapshot
+      if (storageError || !checked || checked.project !== record.draft || record.turns.at(-1)?.status !== 'ready') return
+      const version: ProjectVersion = { project: record.draft, number: (record.versions.at(-1)?.number ?? 0) + 1,
+        createdAt: Math.max(Date.now(), record.versions.at(-1)?.createdAt ?? 0), lock: checked.build.lock }
+      const turns = record.turns.slice()
+      const last = turns.findLastIndex(item => item.status === 'ready' && !item.version)
+      if (last >= 0) turns[last] = { ...turns[last], version: version.number }
+      const saved = await saveProject(this.scope, { ...record, turns, versions: [...record.versions, version].slice(-projectLimits.versions) })
+      this.set({ record: saved, checked: { ...checked, project: saved.draft } })
+      return saved
+    } catch (error) { this.set({ error: failureText(error) }) }
+    finally { this.set({ saving: false }) }
+  }
+}

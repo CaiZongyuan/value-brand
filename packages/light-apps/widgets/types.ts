@@ -22,7 +22,9 @@ export type WidgetHost = {
   instance?: string
   model?: WidgetModel
   develop?: WidgetModel
-  recheckModel?: (signal: AbortSignal) => Promise<WidgetDeveloper>
+  projectDeveloper?: WidgetModel
+  serverFunctions?: boolean
+  recheckModel?: (signal: AbortSignal, project?: boolean) => Promise<WidgetDeveloper>
   calendar?: WidgetModel
   modelLabel?: string
   userId?: string

@@ -9,8 +9,8 @@ const encoder = new TextEncoder()
 
 async function compile(request: CompileRequest): Promise<BuildResult> {
   const { project } = request
-  const entry = project.kind === 'react' ? 'src/main.tsx' : 'index.html'
-  if (project.entry !== entry || !Object.hasOwn(project.files, entry)) throw new Error(`${entry}:1 缺少工程入口`)
+  const entry = project.entry
+  if (!Object.hasOwn(project.files, entry)) throw new Error(`${entry}:1 缺少工程入口`)
   const lock: PackageLock = Object.create(null)
   const files = projectFiles(request, lock)
   let initialized: Promise<void> | undefined
