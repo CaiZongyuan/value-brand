@@ -36,8 +36,8 @@ final class FiolySession: CAPPlugin, CAPBridgedPlugin {
             let result = await SessionVerifier.verify(login, caller: owner, isCurrent: {
                 SessionStore.current?.generation == generation
             }, load: { try await session.data(for: $0) })
-            let outcome: SessionVerification = Task.isCancelled || DispatchTime.now() >= deadline ? .offline : result
-            SessionStore.finishVerification(outcome, owner: owner, generation: generation) { current in
+            let timedOut = Task.isCancelled || DispatchTime.now() >= deadline
+            SessionStore.finishVerification(result, owner: owner, generation: generation, timedOut: timedOut) { current in
                 call.resolve(current.response)
             }
         }

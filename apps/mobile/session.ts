@@ -25,6 +25,7 @@ export async function verifySession(session: Session, server: string, signal: Ab
   const host = session.token && mobileSession()
   if (host) {
     const result = await host.verify({ server, serverId: session.serverId, userId: session.user.id })
+    if (result.status === 'expired' || result.status === 'changed') return result
     signal.throwIfAborted()
     if (result.status !== 'unavailable') return result
   }

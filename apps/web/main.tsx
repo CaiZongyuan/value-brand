@@ -1,8 +1,9 @@
 import { createRoot } from 'react-dom/client'
-import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
-import { defaultServerUrl, platform, readSession, saveSession } from '../mobile/bridge'
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
+import { defaultServerUrl, platform } from '../mobile/bridge'
 import { HttpError, serverUrl, type ServerInfo, type Session } from '../../packages/client-runtime'
 import { verifySession } from '../mobile/session'
+import { createSessionPersistence } from './sessionPersistence'
 import { Login } from './Login'
 import { PersonalMode } from './PersonalMode'
 import { OfflineApps } from './LocalLists'
@@ -31,18 +32,14 @@ function initialServer() {
   return preset
 }
 
-async function persist(value: Session | null) {
-  if (platform === 'web') {
-    if (value) sessionStorage.setItem('vb-session', JSON.stringify({ ...value, token: '' }))
-    else sessionStorage.removeItem('vb-session')
-  } else await saveSession(value ? JSON.stringify(value) : null)
-}
 function App() {
   const icon = usePreferences()
   return <BrandIcon value={icon}><SessionView /></BrandIcon>
 }
 
 function SessionView() {
+  const [persistence] = useState(createSessionPersistence)
+  const activeSession = useRef<Session | undefined>(undefined)
   const [restoring, setRestoring] = useState(true)
   const [personal, setPersonal] = useState(false)
   const [offline, setOffline] = useState<{ server: string; instance: string; owner: string }>()
@@ -53,27 +50,28 @@ function SessionView() {
     async function restore() {
       let saved: Session | undefined
       try {
-        const raw = platform === 'web' ? sessionStorage.getItem('vb-session') : await readSession()
-        if (!raw) return
-        const s: Session = JSON.parse(raw)
+        const s = await persistence.read()
+        if (!s) return
         const target = serverUrl(s.server)
         if (isLegacyDevelopmentServer(target)) return
-        if (platform !== 'web' && s.user?.id && s.serverId && s.token) saved = s
+        saved = s
         void loadWorkspace().catch(() => {})
         const signal = AbortSignal.timeout(6500)
         const result = await verifySession(s, target, signal)
         if (result.status === 'changed') return
         if (result.status === 'offline') throw new HttpError('offline', 0)
         if (result.status === 'verified' && result.info.id === s.serverId && result.info.version === 1 && result.user.id === s.user.id) {
-          setData({ session: { ...s, server: target, user: result.user }, info: result.info })
+          const session = { ...s, server: target, user: result.user }
+          activeSession.current = session
+          setData({ session, info: result.info })
         } else {
-          saved = undefined
-          await persist(null)
+          await persistence.clear(s)
         }
       } catch (error) {
         if (error instanceof HttpError && (error.status === 401 || error.status === 403)) {
-          await persist(null).catch(() => {})
-        } else if (saved && ((error instanceof HttpError && (!error.status || error.status >= 500)) ||
+          if (saved) await persistence.clear(saved)
+        } else if (platform !== 'web' && saved?.user?.id && saved.serverId && saved.token &&
+          ((error instanceof HttpError && (!error.status || error.status >= 500)) ||
           (error instanceof Error && error.name === 'TimeoutError'))) {
           setOffline({ server: saved.server, instance: saved.serverId, owner: JSON.stringify([saved.server, saved.serverId, saved.user.id]) })
         }
@@ -82,7 +80,7 @@ function SessionView() {
       }
     }
     void restore()
-  }, [])
+  }, [persistence])
   if (restoring)
     return (
       <main className="vb-loading" aria-busy="true" aria-label={t('正在恢复会话', 'Restoring session')}>
@@ -115,8 +113,10 @@ function SessionView() {
           {...data}
           onPersonal={() => setPersonal(true)}
           signOut={() => {
+            if (activeSession.current !== data.session) return
+            activeSession.current = undefined
+            void persistence.clear(data.session)
             setData(undefined)
-            void persist(null)
           }}
         />
       </Suspense>
@@ -131,18 +131,13 @@ function SessionView() {
         setPersonal(true)
       }}
       onLogin={async (session, info) => {
-        await persist(session)
+        const saved = await persistence.save(session)
         setOffline(undefined)
         localStorage.setItem('vb-server', session.server)
         if (platform !== 'web') localStorage.setItem('vb-server-preset', defaultServerUrl)
         setOrigin(session.server)
-        setData({
-          session: {
-            ...session,
-            token: platform === 'web' && session.server === location.origin ? '' : session.token,
-          },
-          info,
-        })
+        activeSession.current = saved
+        setData({ session: saved, info })
       }}
     />
   )
