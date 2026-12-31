@@ -11,6 +11,7 @@ import { agentContext } from './context.ts'
 import { assistantTemplates, saveTemplate, templateSchema } from './assistants.ts'
 import { recordUsage, usageReport, usageTrends } from './usage.ts'
 import { mountPolls } from './poll-service.ts'
+import { mountAppointments } from './appointment-service.ts'
 
 const version = z.int().nonnegative()
 const shortText = z.string().trim().min(1).max(80)
@@ -48,6 +49,7 @@ export function createCommunity(app: App, services: Services): Community {
     return user
   }
   const closePolls = mountPolls(app, services, current, read)
+  const appointments = mountAppointments(app, services, current, read)
   function broadcast(key: string, adminOnly = false) {
     for (const user of services.users()) {
       if (!adminOnly || user.role === 'admin') notify(user.id, 'community', key)
@@ -57,8 +59,9 @@ export function createCommunity(app: App, services: Services): Community {
   app.get('/api/community', c => {
     const user = current(c)
     const member = memberFor(db, user, services.users())
-    return c.json({ member, ...memberEvents(db, user.id), tickets: tickets(services, user, false),
-      entries: visibleEntries(db, 'private', member.groupName) } satisfies ServicesPage)
+    const page = { member, ...memberEvents(db, user.id), tickets: tickets(services, user, false),
+      entries: visibleEntries(db, 'private', member.groupName) } satisfies ServicesPage
+    return c.json({ ...page, appointments: appointments(user) })
   })
   app.post('/api/community/events/:id/book', async c => {
     const data = await read(c, z.strictObject({ seats: z.int().min(0).max(4), version }))
