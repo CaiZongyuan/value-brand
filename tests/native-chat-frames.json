@@ -17,5 +17,38 @@
     "rows": [
       { "id": "a", "seq": 2, "version": 3, "mine": false, "name": "Fio", "text": "好，查到了。", "status": "sent", "replyTo": "q", "canStop": false, "canRegenerate": true }
     ]
+  },
+  {
+    "protocol": 1, "pageId": "kyoto", "revision": 1, "ack": 0, "roomKind": "main",
+    "title": "Fio", "locale": "zh-CN", "dark": false, "garden": true,
+    "connection": "", "target": "本机", "earlier": false, "removed": [],
+    "draft": { "text": "", "pending": false, "retry": false },
+    "rows": [
+      { "id": "ask", "seq": 1, "version": 1, "mine": true, "name": "林", "text": "去京都五天要带什么？", "status": "sent", "canStop": false, "canRegenerate": false },
+      {
+        "id": "pack", "seq": 2, "version": 4, "mine": false, "name": "Fio", "status": "sent", "replyTo": "ask",
+        "text": "## 京都行李\n- [ ] 护照\n- [ ] 雨伞", "canStop": false, "canRegenerate": true,
+        "checklist": {
+          "state": "ready", "revision": 1, "title": "京都行李", "draft": "充电器", "saved": false, "pending": false,
+          "items": [{ "id": "pass", "text": "护照", "checked": false }, { "id": "rain", "text": "雨伞", "checked": false }]
+        }
+      }
+    ]
+  },
+  {
+    "protocol": 1, "pageId": "kyoto", "revision": 2, "base": 1, "ack": 1, "roomKind": "main",
+    "title": "Fio", "locale": "zh-CN", "dark": false, "garden": true,
+    "connection": "", "target": "本机", "earlier": false, "removed": [],
+    "draft": { "text": "", "pending": false, "retry": false },
+    "rows": [
+      {
+        "id": "pack", "seq": 2, "version": 4, "mine": false, "name": "Fio", "status": "sent", "replyTo": "ask",
+        "text": "## 京都行李\n- [ ] 护照\n- [ ] 雨伞", "canStop": false, "canRegenerate": true,
+        "checklist": {
+          "state": "ready", "revision": 2, "title": "京都行李", "draft": "充电器", "saved": false, "pending": false,
+          "items": [{ "id": "pass", "text": "护照", "checked": true }, { "id": "rain", "text": "雨伞", "checked": false }]
+        }
+      }
+    ]
   }
 ]
