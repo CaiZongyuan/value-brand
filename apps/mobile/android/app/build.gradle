@@ -40,6 +40,8 @@ android {
     }
     defaultConfig {
         applicationId = product.androidId
+        // Compose ships extra ABIs. Speech builds require both JNI libraries in the selected ABI.
+        if (deviceSpeech) ndk { abiFilters 'arm64-v8a' }
         buildConfigField 'boolean', 'DEVICE_SPEECH', deviceSpeech.toString()
         buildConfigField 'String', 'UPDATE_REPOSITORY', groovy.json.JsonOutput.toJson(product.repository)
         buildConfigField 'String', 'ASSET_PREFIX', groovy.json.JsonOutput.toJson(product.assetPrefix)
