@@ -45,6 +45,7 @@ private final class AppController: CAPBridgeViewController {
         bridge?.registerPluginInstance(FiolySession())
         bridge?.registerPluginInstance(FiolyPush.shared)
         bridge?.registerPluginInstance(FiolyChat())
+        bridge?.registerPluginInstance(FiolyProjectFrame())
     }
 
     // Only the public directory in this signed build may supply app code.
