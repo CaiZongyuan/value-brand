@@ -100,6 +100,8 @@ export async function createAuth(app: App, base: Base) {
 
   const authenticate: MiddlewareHandler<AppEnv> = async (c, next) => {
     const headers = sessionHeaders(c.req.raw)
+    // Better Auth may extend the login and issue a cookie as part of getSession.
+    if (c.req.header('X-Expected-User') && !await expectedSession(c, headers)) throw new UserError('请重新登录', 401)
     const result = await auth.api.getSession({ headers, returnHeaders: true })
     if (!headers.has('authorization')) copyCookies(c, result.headers)
     if (!result.response) throw new UserError('请重新登录', 401)

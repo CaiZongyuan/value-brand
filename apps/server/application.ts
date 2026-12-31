@@ -124,11 +124,6 @@ export async function createApplication(dir: string, startWorkers = true, behind
   const auth = await createAuth(app, base)
   if (community) mountCommunityDeviceRoutes(app, db)
   app.use('/api/*', auth.authenticate)
-  app.use('/api/*', async (c, next) => {
-    const expected = c.req.header('X-Expected-User')
-    if (expected && expected !== c.get('user').id) throw new UserError('当前账号已变更，请重新登录', 401)
-    await next()
-  })
   mountRealtime(app, base)
   mountListShares(app, db)
   const writer = behindAxum ? undefined : spaceWriter(dir, String(id))

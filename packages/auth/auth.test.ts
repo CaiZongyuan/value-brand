@@ -33,6 +33,26 @@ function temporaryDirectory() {
   return dir.path
 }
 
+test('a mismatched session cannot renew the replacement login or issue its cookie', async () => {
+  const { app, db, login } = await server()
+  const current = await login()
+  const nearExpiry = new Date(Date.now() + 60_000).toISOString()
+  db.prepare('UPDATE auth_session SET expiresAt=? WHERE token=?').run(nearExpiry, current.token)
+  const expiration = () => db.prepare('SELECT expiresAt FROM auth_session WHERE token=?').get(current.token)?.expiresAt
+  for (const credential of [{ cookie: current.cookie }, current.headers]) {
+    const headers = { ...credential, 'X-Expected-User': 'previous-account' }
+    const response = await app.request('/api/me', { headers })
+    expect(response.status).toBe(401)
+    expect(response.headers.getSetCookie()).toEqual([])
+    expect(expiration()).toBe(nearExpiry)
+  }
+  const headers = { cookie: current.cookie, 'X-Expected-User': current.user.id }
+  const allowed = await app.request('/api/me', { headers })
+  expect(allowed.status).toBe(200)
+  expect(allowed.headers.getSetCookie()).toHaveLength(1)
+  expect(expiration()).not.toBe(nearExpiry)
+})
+
 test('an old page cannot read the replacement login from Better Auth', async () => {
   const { app, login } = await server()
   const alice = await login()
