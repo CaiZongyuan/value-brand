@@ -39,14 +39,32 @@ internal fun ChatScreen(page: ChatPage, resumed: Boolean, keyboardVisible: Boole
     val input = remember { FocusRequester() }
     val rows = remember(frame.rows) { frame.rows.associateBy { it.id } }
     val active = resumed && LocalWindowInfo.current.isWindowFocused
-    MaterialTheme(colorScheme = chatColors(frame.garden, frame.dark)) {
-        BoxWithConstraints(Modifier.fillMaxSize().chatBackground(frame.garden, frame.dark), contentAlignment = Alignment.TopCenter) {
+    val home = frame.home
+    val motion = remember(page, home != null) { GardenMotion() }
+    val background = when {
+        home == null -> Modifier.chatBackground(frame.garden, frame.dark)
+        active && !home.reduced -> Modifier.gardenInput(page, motion)
+        else -> Modifier
+    }
+    val colors = remember(frame.garden, frame.dark, home?.phase) {
+        if (home != null) gardenColors(home.phase) else chatColors(frame.garden, frame.dark)
+    }
+    MaterialTheme(colorScheme = colors) {
+        BoxWithConstraints(Modifier.fillMaxSize().then(background), contentAlignment = Alignment.TopCenter) {
             val compact = maxHeight < 320.dp
+            val showPrompts = maxHeight >= 440.dp && page.canPrompt
+            val art = if (home != null) rememberGardenArt(home) else emptyMap()
+            if (home != null) GardenLandscape(home, art, motion, active && !page.closing)
             Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
-                ChatHeader(page, compact)
-                ChatHistory(page, rows, active, Modifier.weight(1f)) { id ->
-                    page.reply(id)
-                    input.requestFocus()
+                if (home != null) {
+                    GardenHero(page, home, art, motion, Modifier.weight(1f))
+                    if (showPrompts) GardenPrompts(page, home, input)
+                } else {
+                    ChatHeader(page, compact)
+                    ChatHistory(page, rows, active, Modifier.weight(1f)) { id ->
+                        page.reply(id)
+                        input.requestFocus()
+                    }
                 }
                 ChatComposer(page, rows[frame.draft.replyTo], input, compact)
                 if (!keyboardVisible && frame.tabs.isNotEmpty()) ChatNavigation(page)

@@ -53,6 +53,17 @@ internal fun chatColors(garden: Boolean, dark: Boolean) = when {
     else -> classic
 }
 
+internal fun gardenColors(phase: GardenMode) = when (phase) {
+    GardenMode.Night -> night.copy(surface = Color(0xFF242336), onSurface = Color(0xFFFFFAF4),
+        onSurfaceVariant = Color(0xFFE5E2F0), primary = Color(0xFFFFFAF4))
+    GardenMode.Dusk -> daylight.copy(surface = Color(0xFFFFF8FF), onSurface = Color(0xFF2A1C31),
+        onSurfaceVariant = Color(0xFF42324C), primary = Color(0xFF392440), primaryContainer = Color(0xFFF3DFEE))
+    GardenMode.Golden -> daylight.copy(surface = Color(0xFFFFFFEF), onSurface = Color(0xFF302815),
+        onSurfaceVariant = Color(0xFF483D24), primary = Color(0xFF392D19), primaryContainer = Color(0xFFF7E8C6))
+    else -> daylight.copy(surface = Color(0xFFFBFEFB), onSurface = Color(0xFF122927),
+        onSurfaceVariant = Color(0xFF304240), primary = Color(0xFF122927))
+}
+
 internal fun Modifier.chatBackground(garden: Boolean, dark: Boolean) = drawWithCache {
     val background = chatColors(garden, dark).background
     fun glow(color: Color, x: Float, y: Float) = Brush.radialGradient(
@@ -148,6 +159,109 @@ internal object ChatIcon {
         moveTo(6f, 9f)
         lineTo(12f, 15f)
         lineTo(18f, 9f)
+    }
+    val Menu = line("Menu") {
+        moveTo(3f, 6f)
+        horizontalLineTo(21f)
+        moveTo(3f, 12f)
+        horizontalLineTo(17f)
+        moveTo(3f, 18f)
+        horizontalLineTo(21f)
+    }
+    val Bell = line("Bell") {
+        moveTo(5f, 9f)
+        arcTo(7f, 7f, 0f, false, true, 19f, 9f)
+        curveTo(19f, 15f, 22f, 16f, 21f, 17f)
+        horizontalLineTo(3f)
+        curveTo(2f, 16f, 5f, 15f, 5f, 9f)
+        moveTo(10f, 20f)
+        quadTo(12f, 23f, 14f, 20f)
+    }
+    val NewTopic = line("NewTopic") {
+        moveTo(12f, 4f)
+        horizontalLineTo(6f)
+        quadTo(3f, 4f, 3f, 7f)
+        verticalLineTo(18f)
+        quadTo(3f, 21f, 6f, 21f)
+        horizontalLineTo(17f)
+        quadTo(20f, 21f, 20f, 18f)
+        verticalLineTo(12f)
+        moveTo(9f, 15f)
+        lineTo(10f, 11f)
+        lineTo(18f, 3f)
+        quadTo(19.5f, 1.5f, 21f, 3f)
+        quadTo(22.5f, 4.5f, 21f, 6f)
+        lineTo(13f, 14f)
+        close()
+    }
+    val Expand = line("Expand") {
+        moveTo(14f, 4f)
+        horizontalLineTo(20f)
+        verticalLineTo(10f)
+        moveTo(20f, 4f)
+        lineTo(4f, 20f)
+        verticalLineTo(14f)
+        moveTo(4f, 20f)
+        horizontalLineTo(10f)
+    }
+    val Sliders = line("Sliders") {
+        for ((x, y) in listOf(9f to 7f, 15f to 17f)) {
+            moveTo(3f, y)
+            horizontalLineTo(x - 3f)
+            arcTo(3f, 3f, 0f, false, true, x + 3f, y)
+            arcTo(3f, 3f, 0f, false, true, x - 3f, y)
+            moveTo(x + 3f, y)
+            horizontalLineTo(21f)
+        }
+    }
+    val Sun = line("Sun") {
+        moveTo(7f, 12f)
+        arcTo(5f, 5f, 0f, false, true, 17f, 12f)
+        arcTo(5f, 5f, 0f, false, true, 7f, 12f)
+        for (i in 0..7) {
+            val angle = i * Math.PI / 4
+            val x = kotlin.math.cos(angle).toFloat()
+            val y = kotlin.math.sin(angle).toFloat()
+            moveTo(12f + 8f * x, 12f + 8f * y)
+            lineTo(12f + 10f * x, 12f + 10f * y)
+        }
+    }
+    val Moon = line("Moon") {
+        moveTo(10f, 3f)
+        arcTo(9f, 9f, 0f, true, false, 21f, 14f)
+        arcTo(8f, 8f, 0f, false, true, 10f, 3f)
+    }
+    val Compass = line("Compass") {
+        moveTo(2f, 12f)
+        arcTo(10f, 10f, 0f, false, true, 22f, 12f)
+        arcTo(10f, 10f, 0f, false, true, 2f, 12f)
+        moveTo(16.5f, 7.5f)
+        lineTo(14f, 14f)
+        lineTo(7.5f, 16.5f)
+        lineTo(10f, 10f)
+        close()
+    }
+    val Pin = line("Pin") {
+        moveTo(12f, 22f)
+        curveTo(10f, 19f, 4f, 15f, 4f, 10f)
+        arcTo(8f, 8f, 0f, false, true, 20f, 10f)
+        curveTo(20f, 15f, 14f, 19f, 12f, 22f)
+        moveTo(9f, 10f)
+        arcTo(3f, 3f, 0f, false, true, 15f, 10f)
+        arcTo(3f, 3f, 0f, false, true, 9f, 10f)
+    }
+    val Calendar = line("Calendar") {
+        moveTo(3f, 5f)
+        horizontalLineTo(21f)
+        verticalLineTo(21f)
+        horizontalLineTo(3f)
+        close()
+        moveTo(3f, 10f)
+        horizontalLineTo(21f)
+        moveTo(8f, 3f)
+        verticalLineTo(7f)
+        moveTo(16f, 3f)
+        verticalLineTo(7f)
     }
     val Back = line("Back") {
         moveTo(20f, 12f)

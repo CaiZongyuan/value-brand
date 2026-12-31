@@ -108,6 +108,9 @@ tasks.withType(Test).configureEach {
     def frames = rootProject.file('../../../tests/native-chat-frames.json')
     inputs.file(frames)
     systemProperty 'fioly.chat.frames', frames.absolutePath
+    def garden = rootProject.file('../../../tests/native-garden.json')
+    inputs.file(garden)
+    systemProperty 'fioly.chat.garden', garden.absolutePath
 }
 
 def webDist = rootProject.file(findProperty('webDist') ?: '../../web/dist')

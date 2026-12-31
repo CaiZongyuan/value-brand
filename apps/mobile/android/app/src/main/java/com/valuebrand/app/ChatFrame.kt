@@ -17,6 +17,34 @@ internal enum class ComposerTool(val id: String) {
 
 internal data class ChatTab(val destination: MobileTab, val label: String, val selected: Boolean, val unread: Long)
 
+internal enum class GardenMode(val id: String) {
+    Auto("auto"), Morning("morning"), Golden("golden"), Dusk("dusk"), Night("night"), Cycle("cycle"),
+}
+
+internal data class GardenPrompt(val label: String, val text: String)
+
+internal data class GardenHome(
+    val date: String,
+    val greeting: String,
+    val phase: GardenMode,
+    val mode: GardenMode,
+    val sky: String,
+    val views: List<String>,
+    val left: String,
+    val right: String,
+    val weather: String,
+    val pet: String?,
+    val petName: String?,
+    val hint: String?,
+    val notice: String?,
+    val resume: String?,
+    val moving: Boolean,
+    val reduced: Boolean,
+    val prompts: List<GardenPrompt>,
+) {
+    val modes get() = GardenMode.entries.filterNot { reduced && it == GardenMode.Cycle }
+}
+
 internal const val CHECKLIST_ITEM_LENGTH = 240
 internal const val CHECKLIST_CAPACITY = 100
 
@@ -75,6 +103,7 @@ internal data class ChatFrame(
     val draft: ChatDraft,
     val ack: Long,
     val error: String?,
+    val home: GardenHome? = null,
 ) {
     val personal get() = roomKind == "main" || roomKind == "topic"
 
@@ -85,6 +114,7 @@ internal data class ChatFrame(
             val removed = getJSONArray("removed")
             val roomKind = optionalString("roomKind") ?: "main"
             require(roomKind in listOf("main", "topic", "direct", "group"))
+            val garden = get("garden") as Boolean
             val tabs = optionalArray("tabs").objects { tab ->
                 val id = tab.string("id")
                 ChatTab(
@@ -104,7 +134,7 @@ internal data class ChatFrame(
                 tabs = tabs,
                 locale = string("locale").also { require(it == "zh-CN" || it == "en") },
                 dark = get("dark") as Boolean,
-                garden = get("garden") as Boolean,
+                garden = garden,
                 connection = string("connection"),
                 target = string("target"),
                 earlier = get("earlier") as Boolean,
@@ -112,9 +142,39 @@ internal data class ChatFrame(
                     draft.get("retry") as Boolean, draft.optionalString("replyTo")),
                 ack = number("ack"),
                 error = optionalString("error"),
+                home = if (garden && roomKind == "main" && has("home")) decodeGarden(getJSONObject("home")) else null,
             )
         }
     }
+}
+
+private fun decodeGarden(json: JSONObject): GardenHome = with(json) {
+    fun mode(key: String): GardenMode {
+        val value = string(key)
+        return GardenMode.entries.first { it.id == value }
+    }
+    fun flower(key: String) = string(key).also {
+        require(it in listOf("cosmos", "flax", "chamomile", "tulips", "pink", "hydrangea", "none"))
+    }
+    val layers = getJSONArray("views")
+    val views = listOf("alpine", "forest", "lake")
+    require(layers.length() <= views.size)
+    val selected = List(layers.length()) { layers.get(it) as String }
+    val ordered = views.filter { it in selected }
+    require(ordered.size == selected.size)
+    GardenHome(
+        date = requiredString("date"), greeting = requiredString("greeting"),
+        phase = mode("phase").also { require(it != GardenMode.Auto && it != GardenMode.Cycle) },
+        mode = mode("mode"),
+        sky = string("sky").also { require(it in listOf("clear", "clouds", "cirrus", "stars")) },
+        views = ordered, left = flower("left"), right = flower("right"),
+        weather = string("weather").also { require(it in listOf("fair", "mist", "rain", "snow")) },
+        pet = optionalString("pet")?.also { require(it in listOf("bonbon", "dew", "iris", "coral")) },
+        petName = optionalString("petName"), hint = optionalString("hint"),
+        notice = optionalString("notice"), resume = optionalString("resume"),
+        moving = get("moving") as Boolean, reduced = get("reduced") as Boolean,
+        prompts = getJSONArray("prompts").objects { GardenPrompt(it.requiredString("label"), it.requiredString("text")) },
+    )
 }
 
 private fun decodeRow(json: JSONObject, personal: Boolean): ChatRow = with(json) {

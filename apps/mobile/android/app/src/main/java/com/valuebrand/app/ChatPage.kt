@@ -8,6 +8,10 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import org.json.JSONObject
 
+internal enum class GardenAction(val op: String) {
+    Continue("continue"), Style("style"), Profile("profile"), Follow("follow"), Topics("topics"), NewTopic("newTopic"), Pet("pet"),
+}
+
 internal class ChatPages(private val emit: (JSONObject) -> Unit) {
     private val retired = mutableSetOf<String>()
     var current: ChatPage? = null
@@ -77,6 +81,8 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
     private var lastEdit by mutableLongStateOf(0)
     private var submission by mutableLongStateOf(0)
     private var lastControl by mutableLongStateOf(0)
+    private var lastPrompt by mutableLongStateOf(0)
+    private var lastWake: Long? = null
     private var pagination by mutableLongStateOf(0)
     private var committed = initial.draft.text
     private var awaitingHandoff = false
@@ -88,8 +94,10 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
     val canCompose get() = !closing && !sending
     val canCall get() = canCompose && frame.personal && !retryingDraft && frame.draft.replyTo == null &&
         editor.text.isEmpty() && editor.composition == null && frame.rows.none { it.status == "streaming" }
-    val canControl get() = !closing && lastControl <= frame.ack
-    val canLoadEarlier get() = !closing && frame.earlier && pagination <= frame.ack
+    val canPrompt get() = frame.home != null && canCompose && !retryingDraft && lastPrompt <= frame.ack &&
+        editor.text.isEmpty() && editor.composition == null
+    val canControl get() = !closing && frame.home == null && lastControl <= frame.ack
+    val canLoadEarlier get() = !closing && frame.home == null && frame.earlier && pagination <= frame.ack
     val editingChecklist get() = checklists.values.any { it.focused }
 
     // Only a gap on the active page needs a replacement snapshot.
@@ -105,6 +113,7 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
             else -> merged
         }
         if (previous.rows !== frame.rows) checklists = bindChecklists(checklists)
+        if (previous.home?.moving != frame.home?.moving || previous.home?.reduced != frame.home?.reduced) lastWake = null
         // A successful handoff dismisses this page. An acknowledgement here means it was declined.
         if (awaitingHandoff && frame.ack == serial) {
             awaitingHandoff = false
@@ -146,7 +155,7 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
         private var lastCommand by mutableLongStateOf(0)
         private val itemActions = mutableMapOf<String, Long>()
 
-        private val active get() = !closing && checklists[id] === this
+        private val active get() = !closing && frame.home == null && checklists[id] === this
         val canAct get() = active && frame.ack >= lastCommand
         val canChange get() = active && ready != null && ready?.error == null
         val canEdit get() = canChange && ready?.full == false
@@ -255,7 +264,7 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
     }
 
     fun read(seq: Long) {
-        if (closing || seq <= lastRead) return
+        if (closing || frame.home != null || seq <= lastRead) return
         lastRead = seq
         emit(action("read").put("seq", seq))
     }
@@ -271,7 +280,7 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
     }
 
     fun reply(id: String?) {
-        if (closing || sending) return
+        if (closing || sending || (id != null && frame.home != null)) return
         if (id == null) emit(action("clearReply"))
         else if (frame.rows.any { it.id == id && it.status != "streaming" }) emit(action("reply").put("id", id))
     }
@@ -283,6 +292,34 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
         if (!allowed) return
         lastControl = serial + 1
         emit(action(if (stop) "stop" else "regenerate").put("id", id))
+    }
+
+    fun garden(command: GardenAction) {
+        val home = frame.home ?: return
+        if (closing || (command == GardenAction.Pet && home.pet == null)) return
+        if (command != GardenAction.Pet && editor.composition != null) edit(editor.copy(composition = null))
+        emit(action("garden").put("op", command.op))
+    }
+
+    fun light(mode: GardenMode) {
+        val home = frame.home ?: return
+        if (!closing && mode in home.modes) emit(action("garden").put("op", "light").put("mode", mode.id))
+    }
+
+    fun prompt(index: Int) {
+        val home = frame.home ?: return
+        if (!canPrompt || index !in home.prompts.indices) return
+        lastPrompt = serial + 1
+        emit(action("garden").put("op", "prompt").put("index", index))
+    }
+
+    fun wakeGarden(now: Long) {
+        val home = frame.home ?: return
+        if (closing || home.reduced) return
+        val interval = if (home.moving) 3000L else 500L
+        if (lastWake?.let { now - it < interval } == true) return
+        lastWake = now
+        emit(action("garden").put("op", "wake"))
     }
 
     fun navigate(tab: MobileTab) {
