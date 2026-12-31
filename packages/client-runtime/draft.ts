@@ -71,6 +71,11 @@ function encode(snapshot: Snapshot) {
   return JSON.stringify({ text, mentions, replyTo, attachments, clientMessageId, execution, voiceCall, nextText, localApp: snapshot.localApp })
 }
 
+// A native clear has a revision but no payload to hash.
+function clearStamp(revision: number) {
+  return revision + ':clear'
+}
+
 // Identify the exact native write without persisting a second copy of the message.
 async function writeStamp(revision: number, value: string) {
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
@@ -82,8 +87,22 @@ function storageError() {
     'Draft save failed. Sending paused. Copy your text and check the draft after reopening the app.'))
 }
 
-// An upload or receipt can arrive after switching away from this room and back.
-const sessions = new WeakMap<Api, Map<string, ReturnType<typeof createDraft>>>()
+// Rooms share the login lifetime. Leaving a room alone must not cancel its uploads.
+type DraftLifetime = { current: AbortController }
+const sessions = new WeakMap<Api, { lifetime: DraftLifetime; drafts: Map<string, ReturnType<typeof createDraft>> }>()
+
+function sessionFor(api: Api) {
+  let session = sessions.get(api)
+  if (!session || session.lifetime.current.signal.aborted) {
+    session = { lifetime: { current: new AbortController() }, drafts: new Map() }
+    sessions.set(api, session)
+  }
+  return session
+}
+
+export function draftLifetime(api: Api) {
+  return sessionFor(api).lifetime
+}
 
 export function draftKey(server: string, instance: string, user: string, room: string) {
   return ['vb', server, instance, user, room, 'draft'].join(':')
@@ -97,7 +116,7 @@ type FilePolicy = {
 }
 
 function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exceedsLimits }: FilePolicy,
-  connect?: () => DraftStorage) {
+  lifetime: DraftLifetime, connect?: () => DraftStorage) {
   let state: Snapshot = connect ? { ...empty(), restoring: true } : restore(key)
   let storage: DraftStorage | undefined
   let opening: Promise<void> | undefined
@@ -111,8 +130,11 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
   let delivering = false
   let checking: AbortSignal | undefined
   const listeners = new Set<() => void>()
+  function loginSignal() {
+    return storage?.signal ?? lifetime.current.signal
+  }
   function update(next: Snapshot) {
-    if (storage?.signal.aborted) return
+    if (loginSignal().aborted) return
     state = next
     listeners.forEach(listener => listener())
   }
@@ -138,11 +160,9 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
       while (!owner.signal.aborted && queued !== undefined && !failed) {
         const value = queued
         queued = undefined
-        if (value !== null) {
-          const stamp = await writeStamp(revision + 1, value)
-          if (owner.signal.aborted || failed) return
-          localStorage.setItem(pendingKey, stamp)
-        }
+        const stamp = value === null ? clearStamp(revision + 1) : await writeStamp(revision + 1, value)
+        if (owner.signal.aborted || failed) return
+        localStorage.setItem(pendingKey, stamp)
         const saved = await owner.save(token, revision, value)
         if (owner.signal.aborted) return
         if (saved.revision !== revision + 1) {
@@ -179,8 +199,8 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
       const value = encode(restored)
       // SQLite may have committed before the reply reached us. Only the submitted bytes can confirm that write.
       const pending = localStorage.getItem(pendingKey)
-      const committed = revision > 0 && opened.value != null && pending?.startsWith(revision + ':') &&
-        pending === await writeStamp(revision, opened.value)
+      const committed = revision > 0 && pending?.startsWith(revision + ':') &&
+        pending === (opened.value == null ? clearStamp(revision) : await writeStamp(revision, opened.value))
       if (owner.signal.aborted) return
       if (queued === undefined) {
         if (original === undefined) return pause(restored)
@@ -207,7 +227,7 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
     }
   }
   function save(next: Snapshot) {
-    if (storage?.signal.aborted) return
+    if (loginSignal().aborted) return
     const value = encode(next)
     if (connect) queued = value
     try {
@@ -254,6 +274,7 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
     }
   }
   async function renewDraft(signal: AbortSignal, onAppReceipt?: AppReceipt) {
+    if (lifetime.current.signal.aborted) return
     if (connect) {
       if (!storage || storage.signal.aborted) {
         storage = connect()
@@ -265,7 +286,7 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
       if (await reconcile(signal, onAppReceipt)) await durable()
     }
     for (const file of state.attachments.slice(0, fileLimit)) {
-      if (signal.aborted || storage?.signal.aborted || state.pending || state.clientMessageId) return
+      if (signal.aborted || loginSignal().aborted || state.pending || state.clientMessageId) return
       try {
         await api('/api/files/' + encodeURIComponent(file.id), { method: 'HEAD', signal })
       } catch (error) {
@@ -279,7 +300,8 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
     }
   }
   async function send(path: string, target?: Draft['execution'], intent?: LocalAppIntent) {
-    if (state.pending || state.uploading || state.uploadError || storage?.signal.aborted) return
+    const login = loginSignal()
+    if (state.pending || state.uploading || state.uploadError || login.aborted) return
     const { text, mentions, attachments, replyTo } = state
     if ((!text.trim() && !attachments.length) || exceedsLimits(attachments)) return
     const localApp = state.clientMessageId ? state.localApp : intent
@@ -297,14 +319,16 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
     }
     delivering = true
     try {
-      const message = await api<Message>(localApp ? path + '?localApp=1' : path, jsonPost(draft))
+      const message = await api<Message>(localApp ? path + '?localApp=1' : path, {
+        ...jsonPost(draft), signal: AbortSignal.any([login, AbortSignal.timeout(30000)]),
+      })
       delivering = false
-      if (owner?.signal.aborted || state.clientMessageId !== draft.clientMessageId) return
+      if (login.aborted || state.clientMessageId !== draft.clientMessageId) return
       save({ ...empty(), text: state.nextText ?? '' })
       return message
     } catch (sendError) {
       delivering = false
-      if (owner?.signal.aborted || state.clientMessageId !== draft.clientMessageId) return
+      if (login.aborted || state.clientMessageId !== draft.clientMessageId) return
       // A rejected target was never enqueued. A lost receipt must retry the exact original destination.
       if (draft.execution && sendError instanceof HttpError && [403, 409].includes(sendError.status)) {
         save({ ...state, pending: false, clientMessageId: undefined, execution: undefined, sendError })
@@ -317,17 +341,20 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
     }
   }
   async function upload(files: File[]) {
-    if (state.pending || state.uploading || storage?.signal.aborted) return
+    const login = loginSignal()
+    if (state.pending || state.uploading || login.aborted) return
     for (const [index, item] of files.entries()) {
       update({ ...state, uploading: item.name, uploadError: undefined })
       try {
         if (!item.size || item.size > byteLimit || state.attachments.length >= fileLimit) throw new Error(limits())
         const body = new FormData()
         body.append('file', item)
-        const file = await api<Attachment>('/api/files', { method: 'POST', body })
-        if (storage?.signal.aborted) return
+        const signal = AbortSignal.any([login, AbortSignal.timeout(30000)])
+        const file = await api<Attachment>('/api/files', { method: 'POST', body, signal })
+        if (login.aborted) return
         edit({ attachments: [...state.attachments, file] })
       } catch (reason) {
+        if (login.aborted) return
         update({ ...state, uploading: undefined, uploadError: { files: files.slice(index), reason } })
         return
       }
@@ -350,14 +377,10 @@ function createDraft(api: Api, key: string, { byteLimit, fileLimit, limits, exce
 }
 
 export function chatDraft(api: Api, key: string, files: FilePolicy, connect?: () => DraftStorage) {
-  let drafts = sessions.get(api)
-  if (!drafts) {
-    drafts = new Map()
-    sessions.set(api, drafts)
-  }
+  const { drafts, lifetime } = sessionFor(api)
   let store = drafts.get(key)
   if (!store) {
-    store = createDraft(api, key, files, connect)
+    store = createDraft(api, key, files, lifetime, connect)
     drafts.set(key, store)
   }
   return store
