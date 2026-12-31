@@ -16,8 +16,8 @@ M3 在同账号的终端中增加 Pi 执行器。Web 与 Capacitor 采用 Worker
 flowchart TB
     Web[Web] --> Client[React 应用与共享客户端]
     Desktop[Electron] --> Client
-    Mobile[Capacitor Android] --> Client
-    Mobile --- Device[Kotlin 设备工具]
+    Mobile[Capacitor Android 与 iOS] --> Client
+    Mobile --- Device[Kotlin 与 Swift 设备工具]
     Client -->|HTTPS 命令与同步| Hono
     Realtime -->|WSS 变更提示| Client
     subgraph Instance[独立 Server]
@@ -113,6 +113,8 @@ flowchart TB
 默认轻量部署只执行内置业务操作和声明式规则。可选的自定义脚本、npm 构建及 Chromium 测试交给有独立资源上限的执行节点。节点按需领取任务，初始并发为 1，进程退出后释放名额。节点未启用时保留本机版本并提示所需能力。远程模型、构建和外部请求分别计量、限频和设置超时，完成交付后释放临时目录，失败或无人领取的构建产物最迟 24 小时清理。
 
 ### 客户端适配
+
+**双端原生迁移目标。** Android 使用 Compose，iOS 使用 SwiftUI 与 UIKit。首先在已有安装包内让两端的原生主对话页接入同一份客户端接口。登录会话、同步游标、草稿提交与设备租约逐项移交，每项同时只有一个写入方。原生页面的进入和退出属于导航，应用前后台由宿主判定。设备执行继续遵循 A7，轻应用沿用独立脚本环境。当前实现与移交顺序见[双端实施计划](native-mobile-plan.md)和[架构决策](adr/0018-native-mobile.md)。
 
 三端的视觉契约由 [tokens.css](../packages/ui/tokens.css) 定义。组件从 [controls.tsx](../packages/ui/controls.tsx) 和 [Kubai Line 图标](../packages/ui/icons.tsx) 取用，业务模块只定义场景布局与组合。以 4px 为间距单位，嵌套圆角取外层半径减内缩距离，下限 4px。连续圆角按渲染引擎能力启用，胶囊和圆形保持圆弧。界面文案通过 [语言入口](../packages/ui/i18n.ts) 在渲染时选择，时间和数字复用同一地区设置。
 
