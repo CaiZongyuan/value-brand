@@ -73,6 +73,8 @@ struct ChatFrame: Decodable {
     let ack: Int
     let error: String?
 
+    var personal: Bool { roomKind == .main || roomKind == .topic }
+
     var supported: Bool {
         let tabs = tabs ?? []
         return self.protocol == 1 && !pageId.isEmpty && revision >= 0 && ack >= 0 &&
@@ -82,8 +84,10 @@ struct ChatFrame: Decodable {
 
 enum ChatAction: String {
     case edit, send, retry, reply, clearReply, stop, regenerate, read, earlier, refresh, back, full
-    case navigate
+    case navigate, compose
 }
+
+enum ComposeTool: String, CaseIterable { case add, voice, call, destination }
 
 struct ChatPage {
     enum Update { case ignored, resync, applied }
@@ -107,6 +111,17 @@ struct ChatPage {
     }
     var canLoadEarlier: Bool { frame.earlier && historySerial <= frame.ack }
     var controlling: Bool { controlSerial > frame.ack }
+
+    func canCompose(_ tool: ComposeTool) -> Bool {
+        guard !closing, !sending else { return false }
+        switch tool {
+        case .add: return true
+        case .voice, .destination: return frame.personal
+        case .call:
+            return frame.personal && text.isEmpty && frame.draft.replyTo == nil && !retrying && !controlling &&
+                !rows.values.contains { $0.status == .streaming || $0.canStop }
+        }
+    }
 
     init?(_ snapshot: ChatFrame) {
         guard snapshot.supported, snapshot.base == nil, snapshot.ack == 0 else { return nil }
@@ -147,7 +162,8 @@ struct ChatPage {
         return action(.edit)
     }
 
-    mutating func action(_ kind: ChatAction, id: String? = nil, seq: Int? = nil, tab: ChatTab.ID? = nil) -> [String: Any]? {
+    mutating func action(_ kind: ChatAction, id: String? = nil, seq: Int? = nil,
+                         tab: ChatTab.ID? = nil, tool: ComposeTool? = nil) -> [String: Any]? {
         guard !closing else { return nil }
         let number = serial + 1
         var payload: [String: Any] = ["pageId": frame.pageId, "serial": number, "kind": kind.rawValue]
@@ -183,6 +199,10 @@ struct ChatPage {
         case .navigate:
             guard let tab, frame.tabs?.contains(where: { $0.id == tab }) == true else { return nil }
             payload["tab"] = tab.rawValue
+            closing = true
+        case .compose:
+            guard let tool, canCompose(tool) else { return nil }
+            payload["tool"] = tool.rawValue
             closing = true
         case .refresh:
             break

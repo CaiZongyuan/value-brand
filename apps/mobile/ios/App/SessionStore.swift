@@ -79,8 +79,8 @@ enum SessionStore {
         }
     }
 
-    static func withDraftOwner<T>(_ owner: SessionOwner, generation: String? = nil,
-                                  perform: (UUID) throws -> T) throws -> T {
+    static func withVerifiedOwner<T>(_ owner: SessionOwner, generation: String? = nil,
+                                     perform: (UUID) throws -> T) throws -> T {
         try queue.sync {
             guard let identity = active, identity.verifiedOwner == owner,
                   generation == nil || generation == identity.generation.uuidString else { throw Failure.invalid }

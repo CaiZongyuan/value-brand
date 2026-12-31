@@ -106,6 +106,38 @@ enum ChatPageTests {
         }
         precondition(ChatPage(frame(0, ["tabs": tabs + [tabs[0]]])) == nil)
 
+        let emptyDraft: [String: Any] = ["text": "", "pending": false, "retry": false]
+        for kind in ["main", "topic", "direct", "group"] {
+            let room = frame(0, ["roomKind": kind, "rows": [rows[0]], "draft": emptyDraft])
+            for tool in ComposeTool.allCases {
+                var editor = ChatPage(room)!
+                let action = editor.action(.compose, tool: tool)
+                if tool == .add || kind == "main" || kind == "topic" {
+                    precondition(action?["kind"] as? String == "compose" && action?["tool"] as? String == tool.rawValue)
+                    precondition(action?["pageId"] as? String == room.pageId && action?["serial"] as? Int == 1)
+                    precondition(action?.count == 4 && editor.closing && editor.action(.send) == nil)
+                } else {
+                    precondition(action == nil && !editor.closing)
+                }
+            }
+        }
+        var editing = ChatPage(frame(0, ["roomKind": "main", "rows": [rows[0]], "draft": emptyDraft]))!
+        precondition(editing.edit("wan", composing: true) == nil)
+        precondition(editing.edit("晚安", composing: false)?["serial"] as? Int == 1)
+        precondition(!editing.canCompose(.call) && editing.canSubmit)
+        precondition(editing.action(.compose, tool: .call) == nil)
+        precondition(editing.action(.compose, tool: .voice)?["serial"] as? Int == 2)
+        let streaming = ChatPage(frame(0, ["roomKind": "main", "draft": emptyDraft]))!
+        precondition(!streaming.canCompose(.call))
+        var replyDraft = emptyDraft
+        replyDraft["replyTo"] = "q"
+        let quoting = ChatPage(frame(0, ["roomKind": "topic", "rows": [rows[0]], "draft": replyDraft]))!
+        precondition(!quoting.canCompose(.call) && quoting.canCompose(.add))
+        var busyDraft = emptyDraft
+        busyDraft["pending"] = true
+        let busy = ChatPage(frame(0, ["roomKind": "main", "rows": [rows[0]], "draft": busyDraft]))!
+        precondition(!ComposeTool.allCases.contains(where: busy.canCompose))
+
         let source = "**标题**\r\n\r\n```swift\r\nlet x = `a`\r\n```\r\n\r\n正文"
         let blocks = ChatMarkdown.blocks(source)
         precondition(blocks.map(\.code) == [false, true, false])

@@ -2,7 +2,9 @@ import SwiftUI
 import UIKit
 
 final class ChatComposer: UIStackView, UITextViewDelegate {
-    private let target = UILabel()
+    private let target = UIButton(type: .system)
+    private let add = UIButton(type: .system)
+    private let voice = UIButton(type: .system)
     private let quote = UILabel()
     private let cancelReply = UIButton(type: .system)
     private let editor = UITextView()
@@ -12,18 +14,25 @@ final class ChatComposer: UIStackView, UITextViewDelegate {
     private lazy var editorHeight = editor.heightAnchor.constraint(equalToConstant: 44)
     private var composing = false
     private var locked = false
+    private var showsCall = false
     var onEdit: ((String, Bool) -> Void)?
     var onAction: ((ChatAction) -> Void)?
+    var onCompose: ((ComposeTool) -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         axis = .vertical
         isLayoutMarginsRelativeArrangement = true
-        directionalLayoutMargins = .init(top: 8, leading: 16, bottom: 8, trailing: 8)
+        directionalLayoutMargins = .init(top: 8, leading: 8, bottom: 8, trailing: 8)
         layer.cornerCurve = .continuous
-        target.font = .preferredFont(forTextStyle: .caption1)
+        target.contentHorizontalAlignment = .leading
+        target.accessibilityIdentifier = "chat.destination"
+        target.addTarget(self, action: #selector(chooseDestination), for: .touchUpInside)
+        let targetHeight = target.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        targetHeight.priority = .defaultHigh
+        targetHeight.isActive = true
         quote.font = .preferredFont(forTextStyle: .footnote)
-        for label in [target, quote, placeholder] {
+        for label in [quote, placeholder] {
             label.adjustsFontForContentSizeCategory = true
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
@@ -39,6 +48,7 @@ final class ChatComposer: UIStackView, UITextViewDelegate {
         editor.adjustsFontForContentSizeCategory = true
         editor.textContainerInset = .init(top: 10, left: 0, bottom: 10, right: 0)
         editor.textContainer.lineFragmentPadding = 0
+        editor.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         editor.accessibilityIdentifier = "chat.message"
         editorHeight.isActive = true
         placeholder.font = editor.font
@@ -50,15 +60,25 @@ final class ChatComposer: UIStackView, UITextViewDelegate {
             placeholder.trailingAnchor.constraint(equalTo: editor.frameLayoutGuide.trailingAnchor),
             placeholder.centerYAnchor.constraint(equalTo: editor.frameLayoutGuide.centerYAnchor)
         ])
-        submit.addTarget(self, action: #selector(send), for: .touchUpInside)
-        submit.accessibilityIdentifier = "chat.submit"
-        for button in [cancelReply, submit] {
-            button.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        var plus = UIButton.Configuration.tinted()
+        plus.image = UIImage(systemName: "plus")
+        plus.cornerStyle = .capsule
+        add.configuration = plus
+        add.accessibilityIdentifier = "chat.add"
+        add.addTarget(self, action: #selector(addToConversation), for: .touchUpInside)
+        voice.setImage(UIImage(systemName: "mic"), for: .normal)
+        voice.accessibilityIdentifier = "chat.voice"
+        voice.addTarget(self, action: #selector(voiceInput), for: .touchUpInside)
+        submit.addTarget(self, action: #selector(tappedSubmit), for: .touchUpInside)
+        for button in [cancelReply, add, voice, submit] {
+            let width = button.widthAnchor.constraint(equalToConstant: 44)
+            width.priority = UILayoutPriority(999)
+            width.isActive = true
             button.heightAnchor.constraint(equalToConstant: 44).isActive = true
         }
-        let input = UIStackView(arrangedSubviews: [editor, submit])
+        let input = UIStackView(arrangedSubviews: [add, editor, voice, submit])
         input.alignment = .bottom
-        input.spacing = 8
+        input.spacing = 4
         addArrangedSubview(input)
     }
 
@@ -79,9 +99,28 @@ final class ChatComposer: UIStackView, UITextViewDelegate {
         backgroundColor = UIColor(style.paper)
         tintColor = UIColor(style.accent)
         layer.cornerRadius = style.garden ? 26 : 16
-        target.text = page.frame.target
-        target.isHidden = page.frame.target.isEmpty
-        target.textColor = UIColor(style.secondary)
+        var destination = UIButton.Configuration.plain()
+        destination.title = page.frame.target.isEmpty ? t("执行位置", "Run on") : page.frame.target
+        destination.titleLineBreakMode = .byTruncatingTail
+        destination.image = UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption2))
+        destination.imagePlacement = .trailing
+        destination.imagePadding = 6
+        destination.baseForegroundColor = UIColor(style.secondary)
+        destination.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { source in
+            var attributes = source
+            attributes.font = UIFont.preferredFont(forTextStyle: .footnote)
+            return attributes
+        }
+        target.configuration = destination
+        target.accessibilityLabel = t("执行位置", "Run on")
+        target.accessibilityValue = page.frame.target
+        target.isHidden = !page.frame.personal
+        target.isEnabled = page.canCompose(.destination)
+        add.accessibilityLabel = t("添加到对话", "Add to conversation")
+        add.isEnabled = page.canCompose(.add)
+        voice.accessibilityLabel = t("切换语音输入", "Switch to voice input")
+        voice.isHidden = !page.frame.personal
+        voice.isEnabled = page.canCompose(.voice)
         replyBar.isHidden = page.frame.draft.replyTo == nil
         if let id = page.frame.draft.replyTo {
             if let row = page.rows[id] {
@@ -109,24 +148,33 @@ final class ChatComposer: UIStackView, UITextViewDelegate {
         let style = ChatStyle(page.frame)
         let t = style.t
         let retry = page.retrying
+        let confirmed = editor.markedTextRange == nil && !composing
+        showsCall = confirmed && editor.text.isEmpty && page.canCompose(.call)
         placeholder.isHidden = !editor.text.isEmpty
         var config = UIButton.Configuration.filled()
         config.cornerStyle = .capsule
         config.baseBackgroundColor = UIColor(style.accent)
         config.baseForegroundColor = style.dark ? .black : .white
-        config.image = UIImage(systemName: retry ? "arrow.clockwise" : "arrow.up")
+        let icon = showsCall ? "waveform" : (retry ? "arrow.clockwise" : "arrow.up")
+        config.image = UIImage(systemName: icon)
         config.showsActivityIndicator = page.sending
         submit.configuration = config
-        submit.isEnabled = page.canSubmit && editor.markedTextRange == nil && !composing
-        submit.accessibilityLabel = page.sending ? t("正在发送", "Sending") :
-            (retry ? t("重试发送", "Retry send") : t("发送", "Send"))
+        submit.isEnabled = showsCall || (page.canSubmit && confirmed)
+        submit.accessibilityIdentifier = showsCall ? "chat.call" : "chat.submit"
+        if showsCall {
+            submit.accessibilityLabel = t("实时对话", "Voice conversation")
+        } else {
+            submit.accessibilityLabel = page.sending ? t("正在发送", "Sending") :
+                (retry ? t("重试发送", "Retry send") : t("发送", "Send"))
+        }
     }
 
     func focus() { editor.becomeFirstResponder() }
 
-    func commit() {
+    func commit() -> Bool {
         if editor.markedTextRange != nil { editor.unmarkText() }
         textViewDidChange(editor)
+        return !composing
     }
 
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
@@ -148,9 +196,21 @@ final class ChatComposer: UIStackView, UITextViewDelegate {
         onAction?(.clearReply)
     }
 
-    @objc func send() {
+    @objc private func chooseDestination() { onCompose?(.destination) }
+    @objc private func addToConversation() { onCompose?(.add) }
+    @objc private func voiceInput() { onCompose?(.voice) }
+
+    @objc private func tappedSubmit() {
         guard !locked, editor.markedTextRange == nil, !composing else { return }
-        commit()
+        if showsCall {
+            onCompose?(.call)
+        } else {
+            send()
+        }
+    }
+
+    func send() {
+        guard !locked, editor.markedTextRange == nil, !composing, commit() else { return }
         onAction?(.send)
     }
 }

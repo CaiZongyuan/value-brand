@@ -48,17 +48,17 @@ test('the host registers FiolyChat and exposes the native conversation contract'
   expect(plugin).toContain('guard let owner = SessionStore.current?.generation')
 })
 
-test('the host registers FiolySession with the verification and draft APIs', () => {
+test('the host registers FiolySession with the verification, draft and sync APIs', () => {
   const controller = readFileSync(join(app, 'App.swift'), 'utf8')
   const plugin = readFileSync(join(app, 'FiolySession.swift'), 'utf8')
   expect(controller).toContain('registerPluginInstance(FiolySession())')
   expect(plugin).toContain('let jsName = "FiolySession"')
-  for (const method of ['verify', 'openDraft', 'saveDraft']) {
+  for (const method of ['verify', 'openDraft', 'saveDraft', 'openSync', 'syncPage', 'commitSync']) {
     expect(plugin).toContain('CAPPluginMethod(name: "' + method + '", returnType: CAPPluginReturnPromise)')
     expect(plugin).toContain('@objc func ' + method + '(_ call: CAPPluginCall)')
   }
   expect(plugin).toContain('isExcludedFromBackup = true')
-  expect(plugin).toContain('SessionStore.withDraftOwner(owner, generation: generation)')
+  expect(plugin).toContain('SessionStore.withVerifiedOwner(owner, generation: generation)')
 })
 
 test('APNs is opt-in and delivers token changes and notification taps through the existing host', () => {
