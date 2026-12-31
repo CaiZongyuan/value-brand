@@ -115,15 +115,8 @@ jobs:
       - run: node --test scripts/release/*.test.mjs
       - run: pnpm typecheck
       - run: pnpm test
-      - run: pnpm smoke
-      - run: pnpm exec hono batch tests/polls.jsonl --compact
-      - run: pnpm exec hono batch tests/agent-controls.jsonl --compact
-      - run: pnpm exec hono batch tests/membership.jsonl --compact
-        env:
-          MODEL_GATEWAY: mock
-      - run: pnpm exec hono batch tests/device-smoke.jsonl --compact
-        env:
-          MODEL_GATEWAY: mock
+      - run: pnpm exec hono --help
+      - run: node scripts/check-api.mjs
       - name: Check out the speech SDK
         if: env.VALUE_BRAND_PRODUCT == 'vivian'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

@@ -1,0 +1,12 @@
+{"path":"/api/health","expect":{"status":200,"body":{"ok":true}}}
+{"path":"/api/ready","expect":{"status":200,"body":{"ok":true}}}
+{"path":"/api/server-info","expect":{"status":200,"body":{"community":false,"capabilities":{"polls":false,"communityAppointments":false}}}}
+{"path":"/api/login","method":"POST","body":{"email":"user2@example.test","password":"123qwe"},"expect":{"status":200},"save":{"friend":".user.id"}}
+{"path":"/api/logout","method":"POST","headers":{"origin":"http://localhost:4310"},"body":{},"expect":{"status":200}}
+{"path":"/api/login","method":"POST","body":{"email":"user1@example.test","password":"123qwe"},"expect":{"status":200}}
+{"path":"/api/conversations","method":"POST","body":{"kind":"direct","peerId":"{{friend}}"},"expect":{"status":200},"save":{"room":".id"}}
+{"path":"/api/conversations/{{room}}/messages","method":"POST","body":{"text":"你好","clientMessageId":"blank-message"},"expect":{"status":200,"body":{"seq":1}}}
+{"path":"/api/logout","method":"POST","headers":{"origin":"http://localhost:4310"},"body":{},"expect":{"status":200}}
+{"path":"/api/login","method":"POST","body":{"email":"user2@example.test","password":"123qwe"},"expect":{"status":200}}
+{"path":"/api/conversations/{{room}}/messages","expect":{"status":200,"body":[{"text":"你好","seq":1}]}}
+{"path":"/api/community/admin","expect":{"status":404}}
