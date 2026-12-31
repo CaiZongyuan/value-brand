@@ -20,4 +20,4 @@
 
 ## 界面约定
 
-示例品牌 Vivian，简体中文。背景 #faf9f6、前景 #2b2926、强调色 #ae5235、字体 Georgia 加中文宋体标题和系统无衬线正文。共用 CSS 变量 --bg、--panel、--fg、--muted、--line、--accent、--serif。视图填满其父级，自己负责内部纵向滚动和响应式。局部类名加前缀。api<T>(path,init) 自带身份、JSON 解析和错误处理，使用 jsonPost。revision 变化时刷新服务器数据，保护未提交草稿。
+示例应用 Fioly 默认使用「时光花园」，可切换「经典」预设。登录页和导航读取[产品配置](../../products/vivian.json)中的字标与图标。颜色和字体随[界面预设](../../apps/web/presets.css)及[主题变量](../ui/tokens.css)变化。共用 CSS 变量 --bg、--panel、--fg、--muted、--line、--accent、--serif。视图填满其父级，自己负责内部纵向滚动和响应式。局部类名加前缀。api<T>(path,init) 自带身份、JSON 解析和错误处理，使用 jsonPost。revision 变化时刷新服务器数据，保护未提交草稿。
