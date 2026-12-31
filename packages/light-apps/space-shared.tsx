@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import type { Api } from '../contracts/index.ts'
 import { Button } from '../ui/controls.tsx'
 import { t } from '../ui/i18n.ts'
@@ -18,6 +18,7 @@ export type Summary = {
 }
 export type Contact = { id: string; name: string }
 export type Detail = Summary & {
+  itemGrant?: string
   html?: string
   state: WidgetState
   members: (Contact & { role: Summary['role'] })[]
@@ -55,6 +56,7 @@ export function useSpaceData<T>(api: Api, path: string, revision: number, merge?
   const [data, setData] = useState<T>()
   const [error, setError] = useState<number>()
   const [attempt, setAttempt] = useState(0)
+  const [loaded, setLoaded] = useState<{ revision: number; attempt: number }>()
   const request = useRef<AbortController | null>(null)
 
   function fail(status: number) {
@@ -73,6 +75,7 @@ export function useSpaceData<T>(api: Api, path: string, revision: number, merge?
       if (controller.signal.aborted) return
       setData(previous => merge && previous !== undefined ? merge(previous, value) : value)
       setError(undefined)
+      setLoaded({ revision, attempt })
     }).catch(reason => {
       if (!controller.signal.aborted) fail(statusOf(reason))
     })
@@ -84,7 +87,19 @@ export function useSpaceData<T>(api: Api, path: string, revision: number, merge?
     setError(undefined)
     setAttempt(value => value + 1)
   }
-  return { data, setData, error, reload, fail }
+  const refresh = useEffectEvent(reload)
+  useEffect(() => {
+    const online = () => refresh()
+    const resume = () => { if (!document.hidden) refresh() }
+    window.addEventListener('online', online)
+    document.addEventListener('visibilitychange', resume)
+    return () => {
+      window.removeEventListener('online', online)
+      document.removeEventListener('visibilitychange', resume)
+    }
+  }, [])
+  const fresh = error === undefined && loaded?.revision === revision && loaded.attempt === attempt
+  return { data, setData, error, fresh, reload, fail }
 }
 
 export function ReadNotice({ data, error, reload }: { data?: unknown; error?: number; reload: () => void }) {
@@ -98,37 +113,43 @@ export function ReadNotice({ data, error, reload }: { data?: unknown; error?: nu
 export function useSpaceWrite(api: Api, onError?: (status: number) => void) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<number>()
-  const active = useRef(false)
+  const active = useRef<AbortController | null>(null)
   const writing = useRef(false)
   const last = useRef<{ payload: string; id: string }>(undefined)
   useLayoutEffect(() => {
-    active.current = true
-    return () => { active.current = false }
+    const controller = new AbortController()
+    active.current = controller
+    return () => {
+      controller.abort()
+      active.current = null
+    }
   }, [])
 
-  function identified(body: object) {
+  function identified<T extends object>(body: T) {
     const payload = JSON.stringify(body)
     if (last.current?.payload !== payload) last.current = { payload, id: crypto.randomUUID() }
     return { ...body, requestId: last.current.id }
   }
 
   function available() {
-    return active.current && !writing.current
+    return !!active.current && !writing.current
   }
 
   async function send<T>(path: string, init: RequestInit, done: (result: T) => void) {
-    if (!available()) return false
+    const controller = active.current
+    if (!controller || writing.current) return false
     writing.current = true
     setBusy(true)
     setError(undefined)
     try {
-      const result = await api<T>(path, init)
-      if (!active.current) return false
+      const signal = AbortSignal.any([controller.signal, init.signal ?? AbortSignal.timeout(30000)])
+      const result = await api<T>(path, { ...init, signal })
+      if (controller.signal.aborted) return false
       last.current = undefined
       done(result)
       return true
     } catch (reason) {
-      if (active.current) {
+      if (!controller.signal.aborted) {
         const status = statusOf(reason)
         setError(status)
         onError?.(status)
@@ -139,5 +160,5 @@ export function useSpaceWrite(api: Api, onError?: (status: number) => void) {
       if (active.current) setBusy(false)
     }
   }
-  return { send, identified, available, busy, error, clear: () => setError(undefined) }
+  return { send, identified, available, busy, error, setError, clear: () => setError(undefined) }
 }
