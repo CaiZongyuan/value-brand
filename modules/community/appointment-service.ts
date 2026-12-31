@@ -1,14 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto'
+import type { AssistantMessage } from '@earendil-works/pi-ai'
 import type { Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import type { z } from 'zod'
 import {
-  appointmentAdminPath, appointmentPath, appointmentReview, appointmentSettings, appointmentSubmission,
-  type AppointmentAdmin, type AppointmentCommand, type AppointmentPage, type AppointmentPublication,
+  appointmentAdminPath, appointmentIntent, appointmentPath, appointmentReview, appointmentSettings, appointmentSubmission,
+  appointmentToolName, type AppointmentAdmin, type AppointmentCommand, type AppointmentPage, type AppointmentPublication,
   type AppointmentReceipt, type AppointmentRecord, type AppointmentSettings,
 } from '../../packages/contracts/appointment.ts'
 import type { User } from '../../packages/contracts/index.ts'
 import { UserError, type App, type AppEnv, type Services } from '../../packages/contracts/server.ts'
+import { registeredDevice } from '../../packages/devices/registry.ts'
 import { membership, person, requireChange, write } from './database.ts'
 
 type Grant = { memberId: string; coachId: string; grantId: string; version: number }
@@ -164,6 +166,32 @@ export function mountAppointments(app: App, services: Services, current: (c: Con
     return { plugin, grant }
   }
 
+  function checkAssistant(user: User, sessionId: string, { source, command }: Review) {
+    if (source.kind !== 'assistant') return
+    // The device journal is created lazily on the first device run.
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_device_steps'").get()) throw denied()
+    const latest = db.prepare(`SELECT d.id AS deviceId, s.result FROM chat_runs r
+      JOIN chat_execution e ON e.sourceId=r.sourceId
+      JOIN device_registrations d ON d.id=e.deviceId AND d.userId=r.requesterId
+      JOIN agent_runs a ON a.runId=r.id AND a.requester=r.requesterId
+      JOIN agent_device_steps s ON s.runId=r.id AND s.step GLOB 'round:*'
+      WHERE r.id=? AND r.requesterId=? AND r.status='running' AND d.sessionId=?
+        AND json_extract(a.progress,'$.status')='running' AND json_extract(a.progress,'$.runtime')='device'
+        AND NOT EXISTS (SELECT 1 FROM agent_device_steps WHERE runId=r.id AND step IN ('finish','tool:' || ?))
+      ORDER BY s.rowid DESC LIMIT 1`).get(source.runId, user.id, sessionId, source.callId)
+    if (!latest?.result) throw denied()
+    const device = registeredDevice(db, user.id, String(latest.deviceId))
+    if (!device.online || !device.tools.includes(appointmentToolName)) throw denied()
+    const turn: AssistantMessage = JSON.parse(String(latest.result))
+    const call = turn.content.find(item => item.type === 'toolCall' && item.id === source.callId)
+    if (call?.type !== 'toolCall' || call.name !== appointmentToolName) throw denied()
+    const intent = appointmentIntent.safeParse(call.arguments)
+    if (!intent.success) throw denied()
+    const { action, appointmentId, contentVersion } = intent.data
+    if (action !== command.action || (appointmentId !== undefined && appointmentId !== command.appointmentId) ||
+        (contentVersion !== undefined && contentVersion !== command.contentVersion)) throw denied()
+  }
+
   function available({ plugin, grant }: ReturnType<typeof authorize>, command: AppointmentCommand) {
     if (command.action === 'apply') {
       if (command.appointmentId !== null || command.expectedVersion !== 0 || command.start !== plugin.start ||
@@ -215,6 +243,7 @@ export function mountAppointments(app: App, services: Services, current: (c: Con
       db.prepare('DELETE FROM community_appointment_operations WHERE receipt IS NULL AND expiresAt<=?').run(now)
       const { user, sessionId } = actor(c)
       available(authorize(user, review.command), review.command)
+      checkAssistant(user, sessionId, review)
       const pending = db.prepare('SELECT count(*) AS n FROM community_appointment_operations WHERE receipt IS NULL AND actorId=?').get(user.id)!
       if (Number(pending.n) >= 32) throw new UserError('插件请求过多，请稍后重试', 429)
       const ticket = { requestId: randomUUID(), expiresAt: now + 120_000 }
@@ -234,6 +263,7 @@ export function mountAppointments(app: App, services: Services, current: (c: Con
       if (ticket.receipt) return JSON.parse(String(ticket.receipt)) as AppointmentReceipt
       if (Number(ticket.expiresAt) <= Date.now()) throw denied()
       available(access, command)
+      checkAssistant(user, sessionId, { source, command })
       const receipt = apply(access.grant, command)
       db.prepare('UPDATE community_appointment_operations SET receipt=? WHERE requestId=?').run(JSON.stringify(receipt), requestId)
       return receipt
