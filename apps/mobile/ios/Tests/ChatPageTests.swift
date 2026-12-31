@@ -70,6 +70,14 @@ enum ChatPageTests {
         precondition(changed.edit("hello again", composing: false) != nil && !changed.retrying)
         precondition(changed.action(.stop, id: "a")?["id"] as? String == "a")
         precondition(changed.action(.full)?["kind"] as? String == "full" && changed.closing)
+        var rich = rows[1]
+        rich["attachments"] = [["id": "file", "name": "活动.pdf", "mime": "application/pdf", "size": 512]]
+        rich["toolSteps"] = [["name": "查询日程", "status": "done"], ["name": "整理", "status": "running"]]
+        var detail = ChatPage(frame(0, ["rows": [rows[0], rich]]))!
+        precondition(detail.rows["a"]?.attachments?.first?.name == "活动.pdf")
+        precondition(detail.rows["a"]?.toolSteps?.map(\.status) == [.done, .running])
+        let full = detail.action(.full)!
+        precondition(full["kind"] as? String == "full" && full.count == 3)
         print("ChatPage fixtures passed")
     }
 }

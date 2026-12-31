@@ -45,6 +45,20 @@ test('the host registers FiolyChat and exposes the native conversation contract'
   }
   expect(plugin).toContain('notifyListeners("action", data:')
   expect(plugin).toContain('call.resolve(["resync":')
+  expect(plugin).toContain('guard let owner = SessionStore.current?.generation')
+})
+
+test('the host registers FiolySession with the verification and draft APIs', () => {
+  const controller = readFileSync(join(app, 'App.swift'), 'utf8')
+  const plugin = readFileSync(join(app, 'FiolySession.swift'), 'utf8')
+  expect(controller).toContain('registerPluginInstance(FiolySession())')
+  expect(plugin).toContain('let jsName = "FiolySession"')
+  for (const method of ['verify', 'openDraft', 'saveDraft']) {
+    expect(plugin).toContain('CAPPluginMethod(name: "' + method + '", returnType: CAPPluginReturnPromise)')
+    expect(plugin).toContain('@objc func ' + method + '(_ call: CAPPluginCall)')
+  }
+  expect(plugin).toContain('isExcludedFromBackup = true')
+  expect(plugin).toContain('SessionStore.withDraftOwner(owner, generation: generation)')
 })
 
 test.runIf(process.platform === 'darwin')('Swift replays shared chat frames and guards late edits and actions', () => {
@@ -54,6 +68,19 @@ test.runIf(process.platform === 'darwin')('Swift replays shared chat frames and 
     execFileSync('xcrun', ['--sdk', 'macosx', 'swiftc', '-swift-version', '5',
       join(app, 'NativeChat.swift'), join(ios, 'Tests/ChatPageTests.swift'), '-o', binary])
     execFileSync(binary, [join(ios, '../../../tests/native-chat-frames.json')])
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+}, 60000)
+
+test.runIf(process.platform === 'darwin')('Swift checks instance identity, request isolation and SQLite revisions', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'fioly-session-'))
+  try {
+    const binary = join(temp, 'session-tests')
+    execFileSync('xcrun', ['--sdk', 'macosx', 'swiftc', '-swift-version', '5',
+      join(app, 'SessionVerification.swift'), join(app, 'DraftDatabase.swift'),
+      join(ios, 'Tests/SessionTests.swift'), '-lsqlite3', '-o', binary])
+    execFileSync(binary)
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }
