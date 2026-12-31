@@ -185,6 +185,7 @@ final class ChatController: UIViewController, UITableViewDelegate {
         let last = page.ids.last.flatMap { page.rows[$0] }
         let result = page.update(frame)
         guard result == .applied else { return result }
+        view.isUserInteractionEnabled = !page.closing
         if oldStyle != style || oldTabs != frame.tabs {
             navigation.rootView = tabBar
             updateTabVisibility()

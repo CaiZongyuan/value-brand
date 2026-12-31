@@ -264,7 +264,8 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     }
     switch (action.kind) {
       case 'compose':
-        if (!personal || document.hidden || current.pending || current.restoring || current.uploading || current.uploadError) return
+        if (!personal && action.tool !== 'add') return
+        if (document.hidden || current.pending || current.restoring || current.uploading || current.uploadError) return
         if (action.tool === 'destination' && !hasDestination) return
         if ((action.tool === 'voice' || action.tool === 'call') && (!entries || error || !canDictate(current))) return
         if (action.tool === 'call' && (working || !emptyDraft(current))) return

@@ -83,7 +83,7 @@ function ComposerMenu({ attach, record, disabled, count, openGroup, openHandoff,
   record: () => void
   disabled: boolean
   count: number
-  openGroup: () => void
+  openGroup?: () => void
   openHandoff?: () => void
   onBuild?: () => void
   onLastRun?: () => void
@@ -101,9 +101,9 @@ function ComposerMenu({ attach, record, disabled, count, openGroup, openHandoff,
           <Paperclip />
           <span>{addLabel} <small>{count} / {fileLimit} · {t('每件最多 8 MiB', '8 MiB per file')}</small></span>
         </MenuItem>
-        <MenuItem value="group" onSelect={openGroup}>
+        {openGroup && <MenuItem value="group" onSelect={openGroup}>
           <UserRoundPlus />{t('发起群聊', 'Start group chat')}
-        </MenuItem>
+        </MenuItem>}
         {onBuild && <MenuItem value="build" onSelect={onBuild} disabled={disabled}>
           <Sparkles />{t('制作轻应用', 'Build an app')}
         </MenuItem>}
@@ -136,6 +136,7 @@ export function ChatComposer({
   const composing = useRef(false)
   const context = useRef<HTMLDivElement>(null)
   const [menu] = useState(() => createTriggerMenuController())
+  const [openedAdd] = useState(initialTool === 'add')
   const [review, setReview] = useState<File[]>()
   const speech = useVoiceChat(voice, draft, input, view.toast, initialTool === 'voice')
   const callRequested = useRef(initialTool === 'call')
@@ -353,21 +354,22 @@ export function ChatComposer({
                 {phone.voiceMode ? phone.hold : field}
                 {!display && destination}
               </>}
-              {personal ? (
+              {personal || openedAdd ? (
                 <>
                   <VoiceRecorder disabled={busy || full} review={setReview} toast={view.toast}>
                     {record => <ComposerMenu defaultOpen={initialTool === 'add' && !busy && !full}
                       attach={() => picker.open()} record={record} disabled={busy || full} count={attachments.length}
-                      openGroup={openGroup} openHandoff={view.community ? openHandoff : undefined} onLastRun={onLastRun} onBuild={onBuild} />}
+                      openGroup={personal ? openGroup : undefined} openHandoff={personal && view.community ? openHandoff : undefined}
+                      onLastRun={personal ? onLastRun : undefined} onBuild={personal ? onBuild : undefined} />}
                   </VoiceRecorder>
-                  {!phone && destination}
+                  {personal && !phone && destination}
                 </>
               ) : (
                 <FileInputTrigger aria-label={addLabel} disabled={full} title={addLabel + ' · ' + limits()} data-ui-button="ghost" data-ui-icon="">
                   {uploading ? <LoaderCircle className="vb-spin" /> : <Paperclip />}
                 </FileInputTrigger>
               )}
-              {personal ? !phone && voice && !review && speech.dictate : <VoiceRecorder disabled={busy || full} review={setReview} toast={view.toast} />}
+              {personal ? !phone && voice && !review && speech.dictate : !openedAdd && <VoiceRecorder disabled={busy || full} review={setReview} toast={view.toast} />}
               {group && (
                 <IconButton aria-label={t('提及成员', 'Mention someone')} disabled={pending}
                   onMouseDown={event => event.preventDefault()} onClick={() => { void chooseMember() }}>

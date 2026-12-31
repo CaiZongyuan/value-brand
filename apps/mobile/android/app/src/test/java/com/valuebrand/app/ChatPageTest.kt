@@ -231,6 +231,15 @@ class ChatPageTest {
         assertEquals(listOf("navigate", "edit"), actions.map { it.getString("kind") })
     }
 
+    @Test fun declinedComposerHandoffUnlocksTheCurrentEditor() {
+        page.compose(ComposerTool.Voice)
+        assertTrue(page.closing)
+        page.update(patch.copy(ack = 1))
+        assertFalse(page.closing)
+        page.edit(TextFieldValue("继续编辑"))
+        assertEquals(listOf("compose", "edit"), actions.map { it.getString("kind") })
+    }
+
     @Test fun composerHandoffFinishesImeTextAndUsesOrderedPageActions() {
         for (tool in listOf(ComposerTool.Add, ComposerTool.Voice, ComposerTool.Destination)) {
             actions.clear()

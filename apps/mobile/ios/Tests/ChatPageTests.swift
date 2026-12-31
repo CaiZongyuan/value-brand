@@ -127,6 +127,8 @@ enum ChatPageTests {
         precondition(!editing.canCompose(.call) && editing.canSubmit)
         precondition(editing.action(.compose, tool: .call) == nil)
         precondition(editing.action(.compose, tool: .voice)?["serial"] as? Int == 2)
+        precondition(editing.update(frame(1, ["ack": 2])) == .applied)
+        precondition(!editing.closing && editing.canSubmit)
         let streaming = ChatPage(frame(0, ["roomKind": "main", "draft": emptyDraft]))!
         precondition(!streaming.canCompose(.call))
         var replyDraft = emptyDraft

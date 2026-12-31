@@ -136,6 +136,8 @@ struct ChatPage {
               next.base == nil || next.base == frame.revision else { return .resync }
         merge(next)
         frame = next
+        // A successful handoff dismisses the page. An acknowledged refusal leaves the editor here.
+        if closing && next.ack == serial { closing = false }
         if next.ack >= editSerial { text = next.draft.text }
         return .applied
     }

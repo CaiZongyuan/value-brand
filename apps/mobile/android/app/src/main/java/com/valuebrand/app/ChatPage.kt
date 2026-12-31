@@ -62,7 +62,7 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
     private var lastControl by mutableLongStateOf(0)
     private var pagination by mutableLongStateOf(0)
     private var committed = initial.draft.text
-    private var pendingTab: MobileTab? = null
+    private var awaitingHandoff = false
 
     val sending get() = frame.draft.pending || submission > frame.ack
     val retryingDraft get() = frame.draft.retry && lastEdit <= frame.ack
@@ -84,8 +84,9 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
             else -> next
         }
         frame = accepted.merged(frame.rows)
-        if (pendingTab != null && frame.ack == serial && frame.tabs.none { it.destination == pendingTab }) {
-            pendingTab = null
+        // A successful handoff dismisses this page. An acknowledgement here means it was declined.
+        if (awaitingHandoff && frame.ack == serial) {
+            awaitingHandoff = false
             closing = false
         }
         if (editor.composition == null && frame.ack >= lastEdit) {
@@ -161,7 +162,7 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
         if (closing) return
         if (editor.composition != null) edit(editor.copy(composition = null))
         closing = true
-        pendingTab = tab
+        awaitingHandoff = tab != null || tool != null
         val request = action(kind)
         if (tab != null) request.put("tab", tab.id)
         if (tool != null) request.put("tool", tool.id)
@@ -169,7 +170,7 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
     }
 
     fun retire() {
-        pendingTab = null
+        awaitingHandoff = false
         closing = true
     }
 }
