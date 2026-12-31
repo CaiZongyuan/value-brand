@@ -1,5 +1,7 @@
 import type { Message } from './index.ts'
 
+export type MobileTab = 'chat' | 'messages' | 'apps' | 'services' | 'me'
+
 // This is the local, trusted chat surface. Account, routing and execution credentials stay with the caller.
 export type NativeChatRow = Pick<Message, 'id' | 'seq' | 'version' | 'text' | 'status' | 'replyTo' | 'attachments' | 'toolSteps'> & {
   mine: boolean
@@ -18,6 +20,8 @@ export type NativeChatFrame = {
   rows: NativeChatRow[]
   removed: string[]
   title: string
+  roomKind?: 'main' | 'topic' | 'direct' | 'group'
+  tabs?: { id: MobileTab; label: string; selected: boolean; unread?: number }[]
   locale: 'zh-CN' | 'en'
   dark: boolean
   garden: boolean
@@ -35,6 +39,7 @@ export type NativeChatAction = { pageId: string; serial: number } & (
   | { kind: 'edit' | 'send'; text: string }
   | { kind: 'stop' | 'regenerate' | 'reply'; id: string }
   | { kind: 'read'; seq: number }
+  | { kind: 'navigate'; tab: MobileTab }
   | { kind: 'back' | 'full' | 'earlier' | 'clearReply' | 'retry' | 'refresh' }
 )
 

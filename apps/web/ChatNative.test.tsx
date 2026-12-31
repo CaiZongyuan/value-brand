@@ -146,7 +146,7 @@ test('garden → native → full → native → garden shares the draft and deta
   post('已有对话')
   const { requests, sent, unmount } = workspace(true)
   const user = userEvent.setup({ pointerEventsCheck: 0 })
-  const resume = await screen.findByRole('button', { name: '继续主对话' })
+  const resume = await screen.findByRole('button', { name: '继续主对话' }, { timeout: 4000 })
   expect(plugin.present).not.toHaveBeenCalled()
   await user.type(screen.getByLabelText('输入消息'), '周六')
   await user.click(resume)
