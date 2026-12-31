@@ -83,7 +83,7 @@
 
 ### 首批并行工作
 
-1. **手机原生清单。** 在主对话问「去京都五天要带什么」。当前已加载的个人清单会令原生对话回退。先用同一份清单内容与有限操作在四端呈现，分别跟踪消息版本、本机记录版本和页面更新序号。勾选、自填、重试保存、删除来源对话、断网重开后，只有一份保存记录。沿用已有登录、草稿和本机存储写入方。[当前入口](../apps/web/Chat.tsx) · [帧样例](../tests/native-chat-frames.json) · [本机存储](../packages/light-apps/store.ts)
+1. **手机原生清单。** 在主对话问「去京都五天要带什么」。四端用同一份清单内容和有限操作，分别跟踪消息版本、本机记录版本和页面更新序号。勾选、自填、重试保存、删除来源对话、断网重开后，只有一份保存记录。沿用已有登录、草稿和本机存储写入方。[对话入口](../apps/web/Chat.tsx) · [帧样例](../tests/native-chat-frames.json) · [本机存储](../packages/light-apps/store.ts)
 2. **服务端只读对照。** 由现有认证入口核验一次身份。对冻结快照上的同一账号比较 Hono 与 Axum 的 `GET /api/sync`，覆盖普通和压缩分页、撤权与更新共存、合法序号间隔、错误游标和过期游标。再核对发送者本人在当前成员区间查询消息回执。旧服务装配会重排执行中的任务，即使关闭后台工作也只能在隔离副本上启动。[同步](../packages/auth/sync.ts) · [任务恢复](../packages/messaging/runs.ts)
 
 ### 后续批次的移交条件
@@ -135,9 +135,29 @@
 - **写入移交。** 按业务列出关联表、触发器、调度器和消费者。特别核对消息写入连接上的临时推送触发器。先排空旧任务，协调备份业务库、Pi 库、文件、密钥和已启用的网关卷。在副本演练升级和恢复。仅当旧版能读回新写入并接续未完成任务时直接回切，否则停写后前滚修复或按演练恢复点对账。[手机推送](../packages/auth/mobile-push.ts) · [部署与恢复](self-hosting.md#更新和恢复)
 - **集成验收。** 按同一数据、权限策略、模型模拟延迟与 4 核 4 GiB 限额，分别改变通知方式和控制面实现。先过旧端兼容、重复提交、撤权、费用和故障回归，再比较整机内存、CPU、P95/P99 与恢复时间。Hono 使用 CLI 复验，Axum 回放同一批契约，长连接另做进程级验证。分别记录 Web、Electron、Android 和 iOS 的构建、模拟环境与实机结果。[群聊回归](group-chat.md) · [移动端计划](native-mobile-plan.md)
 
-## 现有实现复验
+## 第一批集成记录
 
-2026-12-31 在 Windows 的共享工作区复验，HEAD 为 `329149b`，当时另有进行中的轻应用改动。下列结果覆盖现有 Hono 和 TypeScript 路径。Axum、真实 SSE 连接、上游原生样例构建与实机升级仍待验证。
+2026-12-31。服务端对照以 `527c0d5` 为起点，清单契约和京都样例由 `3f61367` 固定。TypeScript 接入 `ad7e77a`、Rust `db9ef4b`、Android `612ae88`、iOS `fc4d05b` 均已合入 `2835feba229e8d0ff69cd697889a879ccb7b668e`。客户端复验使用该提交的独立源码快照。Rust 和 Hono 对照另在集成工作区复验。
+
+**客户端。** 原生预览以 `VITE_NATIVE_CHAT=1` 启用。首次遇到清单时检查宿主的 `checklist: 1` 能力，旧宿主回退到完整对话。清单只投影到本人的主对话和独立话题。其他设备收到的建议要先点「在本机使用清单」才会创建本地记录。原生控件只发送操作和本机版本，写入复用 Web 与 Electron 的单次在途保存队列。存储失败可重试，冲突后需核对并重新加载。[契约](../packages/contracts/native-chat.ts) · [客户端投影](../apps/web/useNativeChecklists.ts) · [写入队列](../packages/light-apps/list-writer.ts) · [Android](../apps/mobile/android/app/src/main/java/com/valuebrand/app/ChatChecklist.kt) · [iOS](../apps/mobile/ios/App/ChatChecklist.swift)
+
+**服务端。** 在仓库根目录运行 `pnpm exec tsx tests/compat/compare.ts`。脚本用临时实例完成登录、撤销和数据准备，再冻结 SQLite。Hono 每次核验一次会话，私有管道只向 Axum 传递已核验的身份和去掉凭据的请求。Axum 在同一只读快照回放健康检查、本人资料、同步和消息回执，生产流量继续由 Hono 处理。[路由](../crates/control-plane/src/lib.rs) · [对照脚本](../tests/compat/compare.ts) · [请求样例](../tests/compat/read.json)
+
+| 复验 | 结果 |
+| --- | --- |
+| `cargo fmt --all --check`、`cargo build --locked --workspace`、`cargo test --workspace --locked`、`cargo clippy --workspace --all-targets --locked -- -D warnings` | 均退出 0，Rust 测试 4 项通过。Hono 与 Axum 的 58 组状态码和响应体一致，快照逐字节一致 |
+| `pnpm typecheck`、`pnpm build`、`node --test scripts/release/release.test.mjs` | 均退出 0，发版脚本 10 项通过 |
+| `CENTRIFUGO_TEST_DOCKER=1` 下运行 `pnpm exec vitest run --maxWorkers=2` | 1,183 项通过，5 项跳过，涉及 macOS 专用测试、RustFS 与外部 npm 仓库。覆盖原生桥接、共享 React 渲染器、重试、换号、草稿和本机 JSON 导出恢复 |
+| `pnpm exec hono batch tests/<流程>.jsonl apps/server/index.ts --compact` | 9 组 259 步通过。核心 24、手机 33、设备 20、助手控制 26、会员 31、投票 37、分享 24、协作 51、轻应用 13 |
+| 京都清单隔离实验 | 真实登录、Hono 和 Pi 对接本机模拟流式模型，使用共享样例中的提问和回复。生成调用 1 次。勾选、自填、保存、重开、导出和导入期间，实例 SQLite 的 `total_changes()` 增量和新增模型调用均为 0 |
+| `pnpm native:android :app:testDebugUnitTest :app:lintDebug --offline --max-workers=3` | 调试预览包构建和签名校验通过。JVM 94 项通过，Lint 0 错误、5 项既有警告。Android 16 模拟器被其他会话占用，界面操作与离线冷启动待设备验收 |
+| `pnpm native:ios`、Swift 6.0.3 Linux 容器 | iOS 预览资源构建、Swift 源文件语法解析和聊天逻辑样例通过。SwiftUI/UIKit 的 Xcode 构建、签名与实机验收待 macOS 环境 |
+
+**本地构建缓存。** 此机使用 [huacnlee/cargo](https://huacnlee.github.io/cargo/) `0.103.0-6`。将主工作树的 `.cache/huacnlee-cargo` 放在当前进程 PATH 首位，用 `cargo -Vv` 验证。`cargo metadata --no-deps --format-version 1` 指向仓库共享构建目录。复验后该项目目录约 119.5 MiB，主树 `target` 约 9.1 MiB。两项按文件长度统计，跨项目依赖缓存单独计算。
+
+## 重构前基线
+
+2026-12-31 在 Windows 的共享工作区复验，HEAD 为 `329149b`，当时另有进行中的轻应用改动。下列结果覆盖当时的 Hono 和 TypeScript 路径。
 
 - Hono CLI 分别运行 `pnpm exec hono batch tests/<流程>.jsonl apps/server/index.ts --compact`，`mobile-native` 33 步、`membership` 31 步、`light-spaces` 51 步、`polls` 37 步，合计 152 步全部通过。[双端登录与补拉](../tests/mobile-native.jsonl) · [会员](../tests/membership.jsonl) · [协作](../tests/light-spaces.jsonl) · [投票](../tests/polls.jsonl)
 - `pnpm exec vitest run packages/auth packages/client-runtime/sync.test.ts packages/new-api packages/model-gateway packages/agent/agent.test.ts` 通过 11 个文件的 136 项测试，覆盖会话、旧通知适配、模型权限、网关操作和执行恢复。

@@ -50,6 +50,7 @@ M2 以 06ebaa1 为产品基线。先固定模型与网关接口，再并行推�
 
 | 阶段 | 进度 | 集成提交与证据 |
 | --- | --- | --- |
+| 跨端平台第一批 · 出行清单 | 已集成，设备验收待补 | `2835feb`。Android、iOS 原生清单与共享 React 编辑器回放京都样例。Axum 只读对照 58/58，快照一致。Vitest 1,183 项通过、5 项跳过，Hono 9 组 259 步通过，Android JVM 94 项通过。Android 设备交互、Xcode 构建和实机升级待验。[首批集成记录](agent-platform-plan.md#第一批集成记录) |
 | HTML 轻应用、协作和插件 | 第二批已集成 | `7652398`。八个独立工作树交付。类型、Web 构建、Windows 便携包、Android 独立调试包签名与 lint 通过。启用临时 Centrifugo 后全量 Vitest 通过 944 项，跳过需要 RustFS 的 1 项。六组 Hono 共 158 步，Android JVM 29 项。独立源码快照复验 230 项和 64 步接口。Android 16 模拟器走通生成、试用、修改、恢复、离线重开、创建空间、发送只读邀请和设备时间授权。开发模型和模拟上游用于联调，真机日历、外部生产服务和 iOS 实机待验。[交互测试](../packages/light-apps/widgets/Hub.test.tsx) · [协作](../tests/light-spaces.jsonl) · [资源测量](mobile-app-research.md#第二批集成测量) |
 | 本机轻应用与按需分享 | 首批清单已集成 | `3574f33`。清单生成、存储、界面和分享接口由四个独立工作树交付。按该提交的独立源码快照复验类型、Web 构建、181 项测试和 24 步分享流程。主工作区启用 Centrifugo 的全量测试通过 825 项，跳过需要 RustFS 程序的 1 项。Hono 分享、核心、设备和助手控制共 94 步通过。Android 独立包构建、签名检查和 29 项 JVM 测试通过。测试包已安装到模拟器，设备被其他会话占用，未完成界面操作。真实模型、手机持久化和真机资源指标待验。[交互测试](../packages/light-apps/view.test.tsx) · [权限与重试](../packages/light-apps/shares.test.ts) · [接口流程](../tests/light-app-shares.jsonl) |
 | 端侧语音、花园、客户端同步与会员方案 | 本地集成通过 | `aad2f50`。启用临时 Centrifugo 容器后 739 项测试通过，跳过需 RustFS 可执行文件的 1 项可选测试。五组 Hono 共 138 步、Android JVM 28 项、发布脚本 11 项、类型检查、Web 构建、Android lint 和 ARM64 体验包通过。Android 16 模拟器实测切换花景、对话展示、GLM 档位、注册方式、新用户注册、本人申请和管理员批准 30 天。隔离网关验证首次开通与补额恢复。[语音与同步测量](performance.md#android-streaming-speech) · [会员流程](../tests/membership.jsonl)。生产 IP、真机延迟和 iOS 待验。 |
