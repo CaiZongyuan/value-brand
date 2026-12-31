@@ -1,5 +1,6 @@
 import { externalTools, type DeviceCall } from '../contracts/device'
 import { externalTarget, mcpConnection, runExternal } from '../device-client/external'
+import type { Approval } from '../device-client/host'
 import { imageCard } from '../contracts/image-card'
 import { getLocale, t } from '../ui/i18n'
 import type { DeviceAdapters, DeviceDataProps } from './index'
@@ -41,7 +42,8 @@ function time(value: string) {
   return new Date(value).toISOString()
 }
 
-export function requestFor(call: DeviceCall, { adapters, storageKey, platform }: DeviceDataProps): Request | undefined {
+export function requestFor(call: DeviceCall, props: DeviceDataProps & Pick<Approval, 'authorizeExternal'>): Request | undefined {
+  const { adapters, storageKey, platform, authorizeExternal } = props
   const { name, args } = call
   if (!storageKey || call.completed || !args || typeof args !== 'object' || Array.isArray(args)) return
   const only = (key?: string) => Object.keys(args).every(arg => arg === key)
@@ -49,7 +51,7 @@ export function requestFor(call: DeviceCall, { adapters, storageKey, platform }:
   const { readToday, readBusy, listFolder, readFile } = adapters
   if (externalTools.some(tool => tool === name)) {
     const target = externalTarget(storageKey, name, args)
-    if (!target) return
+    if (!target || !authorizeExternal) return
     const connection = mcpConnection(storageKey)
     const detail = name === 'read_webpage' ? target : target + '\n' + JSON.stringify(args, null, 2)
     return {
@@ -57,10 +59,11 @@ export function requestFor(call: DeviceCall, { adapters, storageKey, platform }:
       detail: t('接收方和请求参数', 'Destination and input') + '\n' + detail,
       action: t('允许本次查询', 'Allow this query'),
       async read(signal) {
+        const active = await authorizeExternal(signal)
         if (connection !== mcpConnection(storageKey) || target !== externalTarget(storageKey, name, args)) {
           throw new Error('Connection changed')
         }
-        return { kind: 'file', text: await runExternal(storageKey, name, args, signal) }
+        return { kind: 'file', text: await runExternal(storageKey, name, args, active) }
       },
     }
   }

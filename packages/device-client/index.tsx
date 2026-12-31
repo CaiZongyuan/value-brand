@@ -1,4 +1,4 @@
-import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { createContext, lazy, Suspense, useContext, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
 import { Radio, RadioGroup } from '@ui-sdk/react/radio'
@@ -100,6 +100,16 @@ type Context = {
 }
 const DeviceContext = createContext<Context | null>(null)
 
+function deviceMode(key: string, supportsLocalOnly: boolean) {
+  const saved = localStorage.getItem(key)
+  // Older instances accept only explicit registration, which also enables delegation.
+  if (saved === 'on') return 'on'
+  if (!supportsLocalOnly || saved === 'off') return 'off'
+  if (saved !== null) return 'local'
+  const available = platform === 'desktop' || (navigator.locks && globalThis.indexedDB && globalThis.Worker && crypto.subtle)
+  return available ? 'local' : 'off'
+}
+
 export function DeviceProvider({
   view,
   storageKey,
@@ -116,14 +126,9 @@ export function DeviceProvider({
   children: ReactNode
 }) {
   const key = 'vb-device:' + storageKey
-  const [enabled, setEnabled] = useState(() => {
-    const saved = localStorage.getItem(key)
-    // Older instances accept only explicit registration, which also enables delegation.
-    if (!supportsLocalOnly) return saved === 'on'
-    if (saved !== null) return saved !== 'off'
-    return platform === 'desktop' || !!(navigator.locks && globalThis.indexedDB && globalThis.Worker && crypto.subtle)
-  })
-  const [acceptRemote, setAcceptRemote] = useState(() => localStorage.getItem(key) === 'on')
+  const [mode, setMode] = useState(() => deviceMode(key, supportsLocalOnly))
+  const enabled = mode !== 'off'
+  const acceptRemote = mode === 'on'
   const [name, setName] = useState(() => localStorage.getItem(key + ':name') || platformName(platform))
   const [state, change] = useState<HostState>({ status: 'offline' })
   // Missing means the client default. A null entry explicitly selects the server.
@@ -148,16 +153,19 @@ export function DeviceProvider({
       change({ status: 'offline' })
       return
     }
+    // A response can beat the storage event from the window that changed permission.
+    const isCurrent = () => deviceMode(key, supportsLocalOnly) === mode
     const client = createWatchClient(api, storageKey, platform === 'desktop' ? desktopSource(desktop) : undefined)
     watches.current = client
     const instance = createDeviceHost({
       api,
       identity: storageKey,
+      isCurrent,
       registration: { ...registration(name, capabilities, linux, !!connection), ...(!acceptRemote && { localOnly: true }) },
       runner,
       change(state) {
         change(state)
-        if (state.device && ['online', 'running', 'waiting'].includes(state.status)) void client.poll(state.device.id)
+        if (state.device && ['online', 'running', 'waiting'].includes(state.status)) void client.poll(state.device.id, isCurrent)
         else client.pause()
       },
       failed: (error) =>
@@ -170,15 +178,13 @@ export function DeviceProvider({
       client.pause()
       instance.close()
     }
-  }, [api, toast, enabled, acceptRemote, name, storageKey, capabilities, linux, connection])
+  }, [api, toast, mode, name, storageKey, supportsLocalOnly, capabilities, linux, connection])
   useEffect(() => {
     if (signal) host.current?.wake()
   }, [signal])
-  function update(next: boolean, value: string, remote = !supportsLocalOnly || acceptRemote) {
-    const clean = value.trim() || platformName(platform)
-    localStorage.setItem(key, next ? remote ? 'on' : 'local' : 'off')
-    localStorage.setItem(key + ':name', clean)
-    if (!next) {
+  function applyMode(next: typeof mode) {
+    if (enabled && next === 'off') {
+      host.current?.close()
       if (state.device) watches.current?.disable(state.device.id)
       setChoices(
         (current) =>
@@ -186,8 +192,27 @@ export function DeviceProvider({
       )
       if (platform === 'desktop') void adapters.forgetFolder?.().catch(() => {})
     }
-    setEnabled(next)
-    setAcceptRemote(next && remote)
+    setMode(next)
+  }
+  const syncMode = useEffectEvent(() => applyMode(deviceMode(key, supportsLocalOnly)))
+  useEffect(() => {
+    function sync(event: StorageEvent) {
+      if ((event.key === key || event.key === null) && (!event.storageArea || event.storageArea === localStorage)) syncMode()
+    }
+    window.addEventListener('storage', sync)
+    window.addEventListener('pageshow', syncMode)
+    syncMode()
+    return () => {
+      window.removeEventListener('storage', sync)
+      window.removeEventListener('pageshow', syncMode)
+    }
+  }, [key, supportsLocalOnly])
+  function update(next: boolean, value: string, remote = !supportsLocalOnly || acceptRemote) {
+    const clean = value.trim() || platformName(platform)
+    const selected = next ? remote ? 'on' : 'local' : 'off'
+    localStorage.setItem(key, selected)
+    localStorage.setItem(key + ':name', clean)
+    applyMode(selected)
     setName(clean)
   }
   function choose(room: string, choice?: Choice) {

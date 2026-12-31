@@ -61,8 +61,8 @@ export function createWatchClient(api: Api, identity: string, read?: ReadSource)
     localStorage.removeItem(key + ':result')
   }
 
-  async function poll(deviceId: string) {
-    if (active || unavailable || document.hidden) return
+  async function poll(deviceId: string, isCurrent = () => true) {
+    if (active || unavailable || document.hidden || !isCurrent()) return
     const controller = new AbortController()
     active = controller
     const { signal } = controller
@@ -86,13 +86,14 @@ export function createWatchClient(api: Api, identity: string, read?: ReadSource)
         localStorage.removeItem(key + ':result')
       }
       if (pending) await submit(pending, signal)
+      if (!isCurrent()) return
       const { job } = await post<{ job: Lease | null }>('claim', { deviceId, capability })
-      if (!job || job.deviceId !== deviceId || !lease.safeParse(job).success) return
+      if (!job || job.deviceId !== deviceId || !lease.safeParse(job).success || !isCurrent()) return
       signal.throwIfAborted()
       const start = Date.now()
       const { source, remainingMs } = await post<{ source: Source; remainingMs: number }>('begin', job)
       const budget = Math.min(8000, remainingMs - (Date.now() - start))
-      if (!Number.isFinite(budget) || budget <= 0 || document.hidden) return
+      if (!Number.isFinite(budget) || budget <= 0 || document.hidden || !isCurrent()) return
       signal.throwIfAborted()
       const timeout = AbortSignal.timeout(budget)
       const result = await checkQuote(source, AbortSignal.any([signal, timeout]), read)

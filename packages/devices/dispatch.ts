@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
 import { localToolNames, type DeviceJob, type DeviceStep, type DeviceStepResult } from '../contracts/device.ts'
 import type { DeviceSession } from '../contracts/device-server.ts'
 import { UserError, type Run, type Services } from '../contracts/server.ts'
-import { registeredDevice } from './registry.ts'
+import { registeredDevice, type DeviceGrant } from './registry.ts'
 
 const claimWindow = 25_000
 const leaseWindow = 20_000
@@ -32,13 +33,29 @@ function deviceFailure(reason: 'disabled' | 'failed') {
   return new UserError(reason === 'disabled' ? '目标设备已停用，请重新选择设备' : '设备执行失败，请重试或选择服务端', 409)
 }
 
+// Bind the initiating login inside the enqueue transaction. A retry can come from a different device.
+export function bindDeviceRun(db: DatabaseSync, runId: string, { deviceId, origin }: DeviceGrant) {
+  db.prepare("INSERT INTO device_dispatch (runId,deviceId,state,origin) VALUES (?,?,'waiting',?)")
+    .run(runId, deviceId, origin)
+}
+
 export function createDispatch(services: Services) {
   const { db } = services
   // A single server owns the chat queue. Leases die with the process, while server takeover and
   // acknowledged terminal decisions must survive a restart before chat publishes the final reply.
   db.exec(`CREATE TABLE IF NOT EXISTS device_dispatch (
-    runId TEXT PRIMARY KEY, deviceId TEXT NOT NULL, state TEXT NOT NULL, receipt TEXT
+    runId TEXT PRIMARY KEY, deviceId TEXT NOT NULL, state TEXT NOT NULL, receipt TEXT, origin TEXT
   )`)
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('device_dispatch') WHERE name='origin'").get()) {
+    db.exec('ALTER TABLE device_dispatch ADD COLUMN origin TEXT')
+  }
+  // Invalidate even queued runs in the same write. Re-enabling cannot restore a withdrawn grant.
+  db.exec(`CREATE INDEX IF NOT EXISTS device_pending ON device_dispatch(deviceId) WHERE state IN ('waiting','handoff');
+    CREATE TRIGGER IF NOT EXISTS device_restrict AFTER UPDATE OF localOnly,presence ON device_registrations
+    WHEN (OLD.localOnly=0 AND NEW.localOnly=1) OR NEW.presence='disabled' BEGIN
+      UPDATE device_dispatch SET origin=NULL WHERE deviceId=NEW.id AND state IN ('waiting','handoff')
+        AND (origin='remote' OR NEW.presence='disabled');
+    END;`)
   const active = new Map<string, Delivery>()
   let closed = false
 
@@ -48,22 +65,27 @@ export function createDispatch(services: Services) {
         run.source.sender.id !== run.requester.id || !services.chat.valid(run)) {
       throw new UserError('任务已停止或对话权限已变更', 403)
     }
-    return registeredDevice(db, run.requester.id, run.execution.deviceId)
+    const device = registeredDevice(db, run.requester.id, run.execution.deviceId)
+    const row = db.prepare('SELECT state,origin FROM device_dispatch WHERE runId=? AND deviceId=?').get(run.id, device.id)
+    const state = row?.state as State | undefined
+    const allowed = row?.origin === 'local' || (row?.origin === 'remote' && !device.localOnly)
+    if (state !== 'finished' && !allowed) {
+      throw new UserError('设备授权已变更，请在获准设备上重新生成', 403)
+    }
+    return { device, state }
   }
 
   function capabilities(run: Run) {
-    return run.execution ? target(run).tools : []
+    return run.execution ? target(run).device.tools : []
   }
 
   async function dispatch(run: Run, session: DeviceSession, signal: AbortSignal) {
     signal.throwIfAborted()
-    const device = target(run)
+    const { device, state: previous } = target(run)
     const deviceId = device.id
     const { allowHandoff } = run.execution!
     const runId = run.id
     if (active.has(deviceId)) throw new UserError('目标设备正在执行其他任务', 409)
-    const previous = db.prepare('SELECT state FROM device_dispatch WHERE runId=? AND deviceId=?')
-      .get(runId, deviceId)?.state as State | undefined
     if (previous === 'finished') return session.answer()
     if (previous === 'disabled' || previous === 'failed') throw deviceFailure(previous)
     const tools = session.tools.map(({ name, description, parameters, local }) => ({
@@ -79,9 +101,8 @@ export function createDispatch(services: Services) {
     let settle: (result: { answer: string } | { error: unknown }) => void
 
     function record(state: State, ack: string | null = null) {
-      db.prepare(`INSERT INTO device_dispatch (runId,deviceId,state,receipt) VALUES (?,?,?,?)
-        ON CONFLICT(runId) DO UPDATE SET state=excluded.state,receipt=excluded.receipt`)
-        .run(runId, deviceId, state, ack)
+      db.prepare('UPDATE device_dispatch SET state=?,receipt=? WHERE runId=? AND deviceId=?')
+        .run(state, ack, runId, deviceId)
     }
 
     function cancel() {
@@ -119,7 +140,7 @@ export function createDispatch(services: Services) {
     function check() {
       if (active.get(deviceId) !== delivery) return false
       try {
-        const current = target(run)
+        const { device: current } = target(run)
         const now = Date.now()
         if (now >= deadline) throw new UserError('设备任务执行超时，请重试', 504)
         if (!handoff) {

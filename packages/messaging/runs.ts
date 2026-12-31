@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import type { Message, Participant } from '../contracts/index.ts'
 import { topicReply } from '../contracts/reply.ts'
 import { topicHint } from './rooms.ts'
-import { requireOnlineDevice } from '../devices/registry.ts'
+import { bindDeviceRun } from '../devices/dispatch.ts'
+import { requireOnlineDevice, type DeviceGrant } from '../devices/registry.ts'
 import { createCommunityQueue } from '../devices/community-queue.ts'
 import { ticketScope } from '../contracts/community-device.ts'
 import { UserError, type Chat, type Run } from '../contracts/server.ts'
@@ -75,8 +76,11 @@ export function createRuns(store: Store) {
     return found
   }
 
-  function enqueue(room: Room, source: Message, agent: Participant, options: { retryOf?: string; parentReplyId?: string } = {}) {
+  function enqueue(room: Room, source: Message, agent: Participant, options: {
+    retryOf?: string; parentReplyId?: string; device?: DeviceGrant
+  } = {}) {
     const id = randomUUID()
+    if (options.device) bindDeviceRun(db, id, options.device)
     const waiting = active.size >= concurrency || db.prepare(`SELECT 1 FROM chat_runs WHERE roomId=? AND agentId=?
       AND status IN ('queued','running') LIMIT 1`).get(room.id, agent.id)
     let text = waiting ? '排队中…' : ''
@@ -169,9 +173,9 @@ export function createRuns(store: Store) {
       const result = store.command(userId, 'retry', { clientRequestId: clientRequestId ?? id, id }, () => {
         if (reply.status === 'streaming') throw new UserError('请先停止本次回复', 409)
         const source = store.message(room.id, work.sourceId, sharedFrom)
-        if (source.execution) requireOnlineDevice(db, userId, source.execution.deviceId, sessionId)
+        const device = source.execution && requireOnlineDevice(db, userId, source.execution.deviceId, sessionId)
         if (!members.some(m => m.participantId === work.agentId)) throw new UserError('助手已退出会话', 403)
-        return enqueue(room, source, store.available(work.agentId), { retryOf: id }).replyId
+        return enqueue(room, source, store.available(work.agentId), { retryOf: id, device }).replyId
       })
       return store.message(room.id, result, seat.startSeq)
     })
