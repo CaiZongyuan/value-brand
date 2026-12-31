@@ -27,13 +27,14 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function start(runner: DeviceRunner) {
+function start(runner: DeviceRunner, releasing?: Promise<void>) {
   const requests: { path: string; body: Record<string, unknown> }[] = []
   const states: HostState[] = []
   const failed = vi.fn()
   let claimed = false
   const api: Api = async <T>(path: string, init?: RequestInit) => {
     requests.push({ path, body: JSON.parse(String(init?.body)) })
+    if (path.endsWith('/release')) await releasing
     if (path.endsWith('/register'))
       return { ...registration, id: 'phone', online: true, lastSeen: Date.now() } as T
     if (path.endsWith('/claim')) {
@@ -74,6 +75,26 @@ test('runs once despite repeated wakeups, only dispatches declared local tools a
     },
   ])
   expect(failed).not.toHaveBeenCalled()
+})
+
+test('a quick unlock waits for the previous lease to end across duplicate visibility events', async () => {
+  let finish!: () => void
+  const releasing = new Promise<void>(resolve => { finish = resolve })
+  const { requests } = start(async (_job, _scope, hooks) => {
+    await hooks.local({ id: 'notes', name: 'device_notes', args: {} })
+  }, releasing)
+  await vi.advanceTimersByTimeAsync(1)
+  for (const visible of [false, true, false, true]) {
+    hidden = !visible
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.dispatchEvent(new Event(visible ? 'pageshow' : 'pagehide'))
+    host.wake()
+    await vi.advanceTimersByTimeAsync(20)
+  }
+  expect(requests.map(row => row.path.split('/').at(-1))).toEqual(['register', 'claim', 'release'])
+  finish()
+  await vi.advanceTimersByTimeAsync(5)
+  expect(requests.map(row => row.path.split('/').at(-1))).toEqual(['register', 'claim', 'release', 'claim'])
 })
 
 test('background cancels a pending preview and ignores its late confirmation', async () => {

@@ -39,18 +39,21 @@ export function createDeviceHost({ api, identity, registration, runner, change, 
   let lifetime: AbortController | undefined
   let next: ReturnType<typeof setTimeout> | undefined
   let polling = false
+  let leaving = false
   let ownsDevice = false
   let requested = false
   let stopped = false
 
   function release(job: DeviceJob, reason: 'background' | 'disabled' | 'failed') {
-    return api(route(job, 'release'), { ...jsonPost({ ...claim(job), reason }), keepalive: true }).catch(
+    return api(route(job, 'release'), {
+      ...jsonPost({ ...claim(job), reason }), keepalive: true, signal: AbortSignal.timeout(6500),
+    }).catch(
       () => {},
     )
   }
 
   function wake() {
-    if (!lifetime || !ownsDevice || stopped || active) return
+    if (!lifetime || !ownsDevice || stopped || active || leaving) return
     if (polling) {
       requested = true
       return
@@ -60,7 +63,7 @@ export function createDeviceHost({ api, identity, registration, runner, change, 
   }
 
   async function poll() {
-    if (!lifetime || !ownsDevice || polling || active || stopped) return
+    if (!lifetime || !ownsDevice || polling || active || stopped || leaving) return
     const { signal } = lifetime
     polling = true
     requested = false
@@ -186,12 +189,18 @@ export function createDeviceHost({ api, identity, registration, runner, change, 
     const previous = active
     active = undefined
     previous?.controller.abort()
-    if (previous) void release(previous.job, reason)
-    else if (device && owned)
-      void api('/api/devices/' + encodeURIComponent(device.id) + '/offline', {
-        ...jsonPost({}),
-        keepalive: true,
-      }).catch(() => {})
+    // A quick unlock must not reclaim the lease while its background release is in flight.
+    if (device && owned && !leaving) {
+      leaving = true
+      const released = previous ? release(previous.job, reason) : api(
+        '/api/devices/' + encodeURIComponent(device.id) + '/offline',
+        { ...jsonPost({}), keepalive: true, signal: AbortSignal.timeout(6500) },
+      ).catch(() => {})
+      void released.finally(() => {
+        leaving = false
+        wake()
+      })
+    }
     if (!stopped) change({ status: 'offline', device })
   }
   function visible() {
