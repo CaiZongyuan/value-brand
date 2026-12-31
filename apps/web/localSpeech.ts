@@ -1,6 +1,6 @@
 import { createContext } from 'react'
 import { speechLanguage } from '../../packages/contracts'
-import type { VoiceService } from './speechService'
+import type { SpeechClip, VoiceService } from './speechService'
 import { PcmOutput, PcmPlayback, wavLevels, type WatchLevel } from './pcmPlayback'
 import { speechSegment, spokenText } from './speechText'
 
@@ -62,8 +62,9 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
   let paused = false
   let current: SpeechSynthesisUtterance | undefined
   let player: HTMLAudioElement | PcmPlayback | undefined
+  let device: SpeechClip | undefined
   let output: PcmOutput | undefined
-  type Clip = { segment: string; wav?: Blob; pcm?: PcmPlayback; failed?: boolean }
+  type Clip = { segment: string; wav?: Blob; pcm?: PcmPlayback; native?: SpeechClip; ready?: boolean; failed?: boolean }
   let queued: Clip | undefined
 
   function releaseAudio() {
@@ -80,7 +81,10 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
     if (owner !== stop) return
     owner = undefined
     controller.abort()
+    queued?.native?.stop()
     queued = undefined
+    device?.stop()
+    device = undefined
     releaseAudio()
     output?.stop()
     if (current) {
@@ -123,7 +127,26 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
     try {
       const text = clip.segment.trim()
       const timeout = AbortSignal.any([signal, AbortSignal.timeout(50000)])
-      if (engine.onDevice) {
+      if (engine.onDevice && engine.openClip) {
+        const native = engine.openClip({ text, speaker }, type => {
+          if (signal.aborted) return
+          if (type === 'error' && queued === clip) {
+            clip.failed = true
+            return next()
+          }
+          if (device !== native) return
+          if (type === 'error') return finish(true)
+          if (type === 'ended') {
+            device = undefined
+            return ended()
+          }
+          if (type === 'playing' && !paused) audible?.(true, native.watchLevel)
+          else audible?.(false)
+        })
+        clip.native = native
+        await native.ready
+        clip.ready = true
+      } else if (engine.onDevice) {
         await engine.stream({ text, speaker }, timeout, samples => {
           if (signal.aborted || !samples.length) return
           if (queued !== clip && (!clip.pcm || player !== clip.pcm)) return
@@ -163,6 +186,12 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
   async function play(clip: Clip) {
     try {
       if (clip.failed) throw new Error()
+      if (clip.native) {
+        device = clip.native
+        device.pause(false)
+        next()
+        return
+      }
       if (clip.pcm) {
         player = clip.pcm
         if (!output) {
@@ -200,7 +229,8 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
     if (paused || current || signal.aborted) return
     // At most one clip ahead. Never commit a prefetched sentence until it still matches the visible text.
     if (queued) {
-      if (!queued.wav && !queued.pcm?.ready && !queued.failed) return
+      if (!queued.wav && !queued.pcm?.ready && !queued.ready && !queued.failed) return
+      if (device) return
       // Hand the next sentence to the same output clock before the last render block drains.
       if (player && !(player instanceof PcmPlayback && player.ending && queued.pcm?.ready && !queued.failed)) return
       const clip = queued
@@ -210,17 +240,18 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
         void play(clip)
         return
       }
+      clip.native?.stop()
     }
     const rest = body.slice(spoken.length)
     if (!rest.trim()) {
-      if (player) return
+      if (player || device) return
       if (final) finish()
       else playing(false)
       return
     }
     const segment = speechSegment(rest, final, !!audible, spoken.length)
     if (!segment) {
-      if (!player) playing(false)
+      if (!player && !device) playing(false)
       return
     }
     if (!/[\p{L}\p{N}]/u.test(segment)) {
@@ -246,7 +277,10 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
       if (signal.aborted || paused === value) return
       paused = value
       if (paused) audible?.(false)
-      if (output) {
+      if (device) {
+        device.pause(paused)
+        if (!paused) next()
+      } else if (output) {
         output.pause(paused)
         if (!paused) next()
       } else if (player && !(player instanceof PcmPlayback)) {

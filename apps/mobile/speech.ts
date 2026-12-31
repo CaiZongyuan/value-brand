@@ -1,19 +1,73 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { speechLanguage, type VoiceProfile } from '../../packages/contracts'
 import { getLocale } from '../../packages/ui/i18n'
-import type { VoiceService } from '../web/speechService'
+import type { ClipEvent, SpeechClip, VoiceService } from '../web/speechService'
 import { blobBase64 } from './bridge'
 
 type Job = { scope: string; job: string; language: string }
 type AudioChunk = { pcm: string } | { done: true }
+type PlaybackEvent = { type: 'ready' | 'playing' | 'waiting' | 'ended' } | { type: 'level'; rms: number }
 const speech = registerPlugin<{
   prepare(input: { scope: string; speaker: string; language: string }): Promise<void>
   stream(input: Job & { text: string; speaker: string }, callback: (event: AudioChunk, error?: Error) => void): Promise<string>
+  speak(input: Job & { text: string; speaker: string }, callback: (event: PlaybackEvent, error?: Error) => void): Promise<string>
+  playback(input: { job: string; paused: boolean }): Promise<void>
   cancel(input: { job: string }): Promise<void>
   list(input: { scope: string }): Promise<{ voices: VoiceProfile[] }>
   add(input: Job & VoiceProfile & { transcript: string; wav: string }): Promise<VoiceProfile>
   remove(input: { scope: string; id: string }): Promise<void>
 }>('VivianSpeech')
+
+function nativeClip(scope: string, text: string, speaker: string, event: (type: ClipEvent) => void): SpeechClip {
+  const job = crypto.randomUUID()
+  let stopped = false
+  let meter: ((level: number) => void) | undefined
+  let ready = false
+  let settle!: () => void
+  let reject!: (reason: unknown) => void
+  const prepared = new Promise<void>((resolve, fail) => { settle = resolve; reject = fail })
+  const timeout = setTimeout(() => fail(new Error('Speech timed out')), 50000)
+  function stop() {
+    if (stopped) return
+    stopped = true
+    clearTimeout(timeout)
+    meter = undefined
+    void speech.cancel({ job }).catch(() => {})
+    if (!ready) reject(new DOMException('Stopped', 'AbortError'))
+  }
+  function fail(reason: unknown) {
+    if (stopped) return
+    if (!ready) reject(reason)
+    stop()
+    if (ready) event('error')
+  }
+  void speech.speak({ scope, text, speaker, language: speechLanguage(text), job }, (data, error) => {
+    if (stopped) return
+    if (error || !data) return fail(error)
+    if (data.type === 'ready') {
+      ready = true
+      clearTimeout(timeout)
+      settle()
+    } else if (data.type === 'level') {
+      meter?.(data.rms)
+    } else {
+      if (data.type === 'ended') {
+        stopped = true
+        meter = undefined
+      }
+      event(data.type)
+    }
+  }).catch(fail)
+  return {
+    ready: prepared,
+    pause(paused) { if (!stopped) void speech.playback({ job, paused }).catch(fail) },
+    stop,
+    watchLevel(listener) {
+      meter = listener
+      return () => { if (meter === listener) meter = undefined }
+    },
+  }
+}
 
 async function run<T>(signal: AbortSignal, start: (job: string) => Promise<T>) {
   signal.throwIfAborted()
@@ -33,6 +87,9 @@ export function androidSpeech(scope: string): VoiceService | undefined {
   if (!Capacitor.isPluginAvailable('VivianSpeech')) return
   return {
     onDevice: true,
+    openClip: import.meta.env?.VITE_NATIVE_CHAT === '1'
+      ? ({ text, speaker = 'katy' }, event) => nativeClip(scope, text, speaker, event)
+      : undefined,
     prepare(speaker = 'katy') {
       void speech.prepare({ scope, speaker, language: getLocale() === 'en' ? 'en' : 'zh' }).catch(() => {})
     },

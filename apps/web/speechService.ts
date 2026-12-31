@@ -2,9 +2,17 @@ import { jsonPost, type SpeechInput, type VoiceProfile } from '../../packages/co
 import type { createClient } from '../../packages/client-runtime'
 import { androidSpeech } from '../mobile/speech'
 import { platform } from '../mobile/bridge'
+import type { WatchLevel } from './pcmPlayback'
 
 export type RequestAudio = ReturnType<typeof createClient>['request']
 export type VoiceSampleInput = VoiceProfile & { transcript: string; wav: Blob }
+export type SpeechClip = {
+  ready: Promise<void>
+  pause(paused: boolean): void
+  stop(): void
+  watchLevel: WatchLevel
+}
+export type ClipEvent = 'playing' | 'waiting' | 'ended' | 'error'
 export type VoiceService = {
   list(signal: AbortSignal): Promise<VoiceProfile[]>
   add(sample: VoiceSampleInput, signal: AbortSignal): Promise<VoiceProfile>
@@ -15,6 +23,7 @@ export type VoiceService = {
 } | {
   onDevice: true
   prepare(speaker?: string): void
+  openClip?(input: SpeechInput, event: (type: ClipEvent) => void): SpeechClip
   stream(input: SpeechInput, signal: AbortSignal, receive: (pcm: Float32Array) => void): Promise<void>
 })
 

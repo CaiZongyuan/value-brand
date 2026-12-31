@@ -8,6 +8,8 @@ import { createReader, SpeechService } from './localSpeech'
 import { voiceService } from './speechService'
 
 const plugin = vi.hoisted(() => ({
+  speak: vi.fn(async (_input: { job: string; text: string }, _callback: (data: { type: string; rms?: number }, error?: Error) => void) => 'native'),
+  playback: vi.fn(async (_input: { job: string; paused: boolean }) => {}),
   list: vi.fn(async () => ({ voices: [] })),
   stream: vi.fn(async (_input: unknown, _callback: (data: { pcm?: string; done?: boolean }) => void) => '1'),
   prepare: vi.fn(async () => {}),
@@ -29,6 +31,7 @@ function Reply() {
 
 afterEach(() => {
   cleanup()
+  vi.unstubAllEnvs()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
@@ -61,6 +64,60 @@ function audioDevice() {
 }
 
 const chunk = { pcm: btoa('a'.repeat(15360)) }
+
+test('native playback holds the next sentence until the first drains and never transfers PCM through JS', async () => {
+  vi.stubEnv('VITE_NATIVE_CHAT', '1')
+  const audio = audioDevice()
+  const done = vi.fn()
+  const level = vi.fn()
+  const reader = createReader(vi.fn(), done, {
+    service: voiceService('phone'), audible(active, watch) { if (active) watch?.(level) },
+  })
+  try {
+    reader.update('周六看展。几点出发？', true)
+    const [first, emit] = plugin.speak.mock.calls[0]
+    expect(first.text).toBe('周六看展。')
+    emit({ type: 'ready' })
+    await waitFor(() => expect(plugin.speak).toHaveBeenCalledTimes(2))
+    const [second, emitNext] = plugin.speak.mock.calls[1]
+    expect(second.text).toBe('几点出发？')
+    expect(plugin.playback).toHaveBeenCalledExactlyOnceWith({ job: first.job, paused: false })
+    emit({ type: 'playing' })
+    emit({ type: 'level', rms: 0.4 })
+    expect(level).toHaveBeenCalledExactlyOnceWith(0.4)
+    reader.pause(true)
+    expect(plugin.playback).toHaveBeenLastCalledWith({ job: first.job, paused: true })
+    emitNext({ type: 'ready' })
+    await Promise.resolve()
+    reader.pause(false)
+    expect(plugin.playback).toHaveBeenLastCalledWith({ job: first.job, paused: false })
+    emit({ type: 'ended' })
+    expect(plugin.playback).toHaveBeenLastCalledWith({ job: second.job, paused: false })
+    expect(done).not.toHaveBeenCalled()
+    emitNext({ type: 'ended' })
+    expect(done).toHaveBeenCalledExactlyOnceWith(false)
+    expect(audio.contexts).not.toHaveBeenCalled()
+    expect(plugin.stream).not.toHaveBeenCalled()
+  } finally { reader.stop() }
+})
+
+test('a replacement reader cancels both the playing and prefetched native jobs', async () => {
+  vi.stubEnv('VITE_NATIVE_CHAT', '1')
+  const done = vi.fn()
+  const first = createReader(vi.fn(), done, { service: voiceService('phone') })
+  first.update('第一句。第二句。', true)
+  plugin.speak.mock.calls[0][1]({ type: 'ready' })
+  await waitFor(() => expect(plugin.speak).toHaveBeenCalledTimes(2))
+  const other = createReader(vi.fn(), vi.fn())
+  try {
+    for (const [options, emit] of plugin.speak.mock.calls) {
+      expect(plugin.cancel).toHaveBeenCalledWith({ job: options.job })
+      emit({ type: 'ended' })
+    }
+    expect(done).toHaveBeenCalledExactlyOnceWith(false)
+    expect(plugin.playback).toHaveBeenCalledTimes(1)
+  } finally { other.stop() }
+})
 
 test('通话先合成短停顿，流式正文中的表情和波浪号只在朗读副本清除', async () => {
   const audio = audioDevice()

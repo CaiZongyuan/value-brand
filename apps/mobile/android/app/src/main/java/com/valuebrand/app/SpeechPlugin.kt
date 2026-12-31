@@ -20,7 +20,9 @@ class SpeechPlugin : Plugin() {
     private val engine by lazy { SpeechEngine(context.applicationContext) }
     private val session by lazy { SessionStore(context) }
     private val worker = Executors.newSingleThreadExecutor()
+    private val audio = Executors.newSingleThreadExecutor()
     private val jobs = ConcurrentHashMap<String, AtomicBoolean>()
+    private val clips = ConcurrentHashMap<String, SpeechPlayback>()
 
     private fun PluginCall.field(key: String, limit: Int): String {
         val value = getString(key).orEmpty().trim()
@@ -30,6 +32,11 @@ class SpeechPlugin : Plugin() {
 
     private fun PluginCall.language() = field("language", 2).also { require(it == "zh" || it == "en") }
 
+    private fun PluginCall.voiceDirectory(): File {
+        val key = MessageDigest.getInstance("SHA-256").digest(field("scope", 4096).toByteArray())
+        return File(context.noBackupFilesDir, "voices/" + Base64.encodeToString(key, Base64.URL_SAFE or Base64.NO_WRAP))
+    }
+
     private fun run(call: PluginCall, operation: (File, AtomicBoolean) -> JSObject) {
         val generation = session.generation
         val job = call.getString("job") ?: UUID.randomUUID().toString()
@@ -38,9 +45,7 @@ class SpeechPlugin : Plugin() {
         worker.execute {
             try {
                 check(!cancelled.get() && session.generation == generation)
-                val scope = call.field("scope", 4096)
-                val key = MessageDigest.getInstance("SHA-256").digest(scope.toByteArray())
-                val dir = File(context.noBackupFilesDir, "voices/" + Base64.encodeToString(key, Base64.URL_SAFE or Base64.NO_WRAP))
+                val dir = call.voiceDirectory()
                 val result = try {
                     operation(dir, cancelled)
                 } finally {
@@ -131,6 +136,57 @@ class SpeechPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun playback(call: PluginCall) {
+        val clip = clips[call.getString("job").orEmpty()] ?: return call.resolve()
+        clip.paused = call.getBoolean("paused", false) == true
+        clip.started = true
+        call.resolve()
+    }
+
+    @PluginMethod(returnType = PluginMethod.RETURN_CALLBACK)
+    fun speak(call: PluginCall) {
+        val job = call.getString("job") ?: return call.reject("Missing playback job")
+        val generation = session.generation
+        val cancelled = AtomicBoolean()
+        if (worker.isShutdown || audio.isShutdown || clips.size >= 4 || jobs.putIfAbsent(job, cancelled) != null) {
+            return call.reject("Speech queue unavailable")
+        }
+        val current = { session.generation == generation && !cancelled.get() }
+        val clip = SpeechPlayback(cancelled, current) { type, level ->
+            if (current()) call.resolve(JSObject().put("type", type).put("rms", level))
+        }
+        clips[job] = clip
+        call.setKeepAlive(true)
+        worker.execute {
+            try {
+                check(current())
+                val speaker = voice(call.voiceDirectory(), call.field("speaker", 36))
+                engine.synthesize(speaker, call.field("text", 320), call.language(), cancelled, clip::append)
+                clip.finishInput()
+            } catch (_: Exception) {
+                cancelled.set(true)
+            } catch (_: LinkageError) {
+                cancelled.set(true)
+            }
+        }
+        audio.execute {
+            val completed = try {
+                clip.play { AndroidSpeechOutput(context.applicationContext) { cancelled.set(true) } }
+                current()
+            } catch (_: Exception) {
+                false
+            } finally {
+                cancelled.set(true)
+                clips.remove(job, clip)
+                jobs.remove(job, cancelled)
+                call.setKeepAlive(false)
+            }
+            if (completed) call.resolve(JSObject().put("type", "ended"))
+            else call.reject("Device speech interrupted")
+        }
+    }
+
+    @PluginMethod
     fun cancel(call: PluginCall) {
         jobs[call.getString("job").orEmpty()]?.set(true)
         call.resolve()
@@ -143,6 +199,7 @@ class SpeechPlugin : Plugin() {
 
     override fun handleOnDestroy() {
         jobs.values.forEach { it.set(true) }
+        audio.shutdown()
         worker.execute { engine.close() }
         worker.shutdown()
     }
