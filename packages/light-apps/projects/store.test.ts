@@ -3,6 +3,7 @@ import { BroadcastChannel, locks } from 'node:worker_threads'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { projectLimits, type Project, type ProjectRecord } from './contract.ts'
 import { createProjectData, emptyData } from './data.ts'
+import { applicationCalls } from './operations.ts'
 import { openSession } from './session.ts'
 import {
   deleteProject, exportProject, getProject, importProject, listProjects, ProjectConflict, saveProject, subscribeProjects,
@@ -23,6 +24,12 @@ const initial: ProjectRecord = {
 
 function sdk(account = scope, id = initial.id, preview = false) {
   const call = createProjectData(account, id, preview)
+  return (op: string, ...args: unknown[]) => call({ op, args })
+}
+
+function openPage(record: ProjectRecord) {
+  const review = { modal: undefined, approve: vi.fn(), plugin: vi.fn() }
+  const call = applicationCalls({ scope }, record.id, record.versions.at(-1)!, review, new AbortController().signal)
   return (op: string, ...args: unknown[]) => call({ op, args })
 }
 
@@ -218,6 +225,36 @@ describe.each(['IndexedDB', 'localStorage'])('%s', backend => {
     await expect(two('db.put', '旅行', 'a', 1)).rejects.toBeInstanceOf(ProjectConflict)
     expect(await sdk()('db.list', '旅行')).toEqual([])
     expect(await sdk()('state.get')).toEqual({})
+  })
+
+  test('另一窗口发布新版后，旧页面不能覆盖新版本的账本', async () => {
+    const first = await saveProject(scope, initial)
+    const oldPage = openPage(first)
+    await oldPage('state.set', { total: 68.5 })
+    const second = await saveProject(scope, { ...first, versions: [...first.versions, { ...first.versions[0], number: 2 }] })
+    const newPage = openPage(second)
+    await newPage('state.set', { total: 80, people: 2 })
+    await expect.soft(oldPage('state.set', { total: 68.5 })).rejects.toBeInstanceOf(ProjectConflict)
+    await expect(oldPage('db.put', 'cost', 'taxi', 11.5)).rejects.toBeInstanceOf(ProjectConflict)
+    await expect(oldPage('files.write', 'receipt.txt', '旧票据')).rejects.toBeInstanceOf(ProjectConflict)
+    await expect(oldPage('state.get')).rejects.toBeInstanceOf(ProjectConflict)
+    expect(await newPage('state.get')).toEqual({ total: 80, people: 2 })
+    expect(await newPage('db.list', 'cost')).toEqual([])
+    expect(await newPage('files.list')).toEqual([])
+  })
+
+  test('编辑草稿期间正式页仍能写入，同号同版重装后尚未调用的旧页面也失效', async () => {
+    const first = await saveProject(scope, initial)
+    const active = openPage(first)
+    const idle = openPage((await getProject(scope, first.id))!)
+    const edited = await saveProject(scope, { ...first, prompt: '追加要求' })
+    await active('db.put', 'cost', 'lunch', 68.5)
+    expect(await openPage(edited)('db.get', 'cost', 'lunch')).toBe(68.5)
+    await deleteProject(scope, edited)
+    const replacement = await saveProject(scope, initial)
+    await expect(active('db.delete', 'cost', 'lunch')).rejects.toBeInstanceOf(ProjectConflict)
+    await expect(idle('files.write', 'memo.txt', '旧窗口')).rejects.toBeInstanceOf(ProjectConflict)
+    expect(await openPage(replacement)('files.list')).toEqual([])
   })
 
   test('导出版本、依赖锁、开发记录和本机数据，跨分区重复导入各自获得新 ID', async () => {

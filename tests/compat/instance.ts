@@ -90,12 +90,34 @@ async function check(origin: string) {
     change: { op: 'check', itemId: 'rain', checked: true } }
   const edit = () => request<{version:number}>(spaces + '/' + space.id + '/items', alice.auth, change)
   assert.equal((await edit()).version, 2)
-  assert.equal((await edit()).version, 2)
   const afterEdit = await next()
   assert.ok(afterEdit && afterEdit > afterCreate)
-  const message = await request<Message>(direct, bob.auth, { text: '准备出发', clientMessageId: randomUUID() })
+  const draft = { text: '准备出发', clientMessageId: randomUUID() }
+  const send = () => request<Message>(direct, bob.auth, draft)
+  const message = await send()
   assert.ok((await next())! > afterEdit)
-  assert.ok((await request<Message[]>(direct, alice.auth)).some(entry => entry.id === message.id))
+
+  // The space retry holds Rust's connection while waiting for SQLite. Routing the
+  // message retry needs that connection too, but health must complete before release.
+  const blocker = new DatabaseSync(join(directory.path, 'app.sqlite'))
+  try {
+    blocker.exec('BEGIN IMMEDIATE')
+    const [edited, resent, latency] = await Promise.all([
+      edit(),
+      wait(350).then(send),
+      wait(450).then(async () => {
+        const start = performance.now()
+        assert.equal((await health()).assistant, true)
+        return performance.now() - start
+      }),
+      wait(1500).then(() => blocker.exec('ROLLBACK')),
+    ])
+    console.log('Health during SQLite contention (ms)', latency.toFixed(1))
+    assert.equal(edited.version, 2)
+    assert.equal(resent.id, message.id)
+    assert.ok(latency < 500, 'health blocked while a write held the shared connection')
+  } finally { blocker.close() }
+  assert.equal((await request<Message[]>(direct, alice.auth)).filter(entry => entry.id === message.id).length, 1)
   await request(rooms + '/' + room.id + '/read', alice.auth, { seq: message.seq })
   await request(rooms + '/' + room.id + '/messages?localApp=1', alice.auth,
     { text: '个人应用', clientMessageId: randomUUID() }, 403)

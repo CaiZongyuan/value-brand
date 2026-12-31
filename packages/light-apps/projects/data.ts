@@ -151,11 +151,17 @@ export function createPreviewData(onWrite?: (data: ProjectData) => void, initial
 export function createProjectData(scope: string, id: string, preview: boolean, onWrite?: (data: ProjectData) => void,
   initial?: ProjectData): (call: ProjectCall) => Promise<unknown> {
   if (preview) return createPreviewData(onWrite, initial).call
+  return createInstalledData(scope, id)
+}
+
+export function createInstalledData(scope: string, id: string, check?: (record: unknown, generation: number) => void) {
   let generation: number | undefined
-  return async input => {
+  return async (input: ProjectCall) => {
     const { call, writing } = parseCall(input)
-    const result = await access(scope, id, writing ? 'readwrite' : 'readonly', ['data'], ({ data }, write) => {
+    const mode = writing ? 'readwrite' : 'readonly'
+    const result = await access(scope, id, mode, check ? ['record', 'data'] : ['data'], ({ record, data }, write) => {
       const current = storedData(data)
+      check?.(record, current.generation)
       // An open frame belongs to the original installation even if the same id is created again.
       generation ??= current.generation
       if (generation !== current.generation) throw new ProjectConflict()

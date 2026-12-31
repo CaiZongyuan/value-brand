@@ -3,21 +3,15 @@ import { t } from '../../ui/i18n'
 import { WidgetError } from '../widgets/engine'
 import type { WidgetHost } from '../widgets/types'
 import { invokeAppointment } from './appointment'
-import type { ProjectCall, ProjectRecord, ProjectVersion } from './contract'
-import { createProjectData, parseData, storedData } from './data'
+import type { ProjectCall, ProjectVersion } from './contract'
+import { createInstalledData, parseData, storedData } from './data'
 import { runLocalFunction } from './functions'
 import { access, notifyData, ProjectConflict } from './storage'
-import { getProject, listProjects, storedRecord } from './store'
+import { checkVersion, getProject, listProjects, storedRecord } from './store'
 import { builtIns, entrySource, projectFunction } from './runner'
 import type { useApprovals } from './approvals'
 
 type Approvals = ReturnType<typeof useApprovals>
-
-function checkVersion(record: ProjectRecord | undefined, version: ProjectVersion) {
-  const current = record?.versions.at(-1)
-  if (!current || current.number !== version.number || current.createdAt !== version.createdAt ||
-      JSON.stringify(current.project) !== JSON.stringify(version.project)) throw new ProjectConflict()
-}
 
 async function invokeLocal(scope: string, id: string, version: ProjectVersion, input: unknown, signal: AbortSignal,
   fn?: { name: string; source: string; requiresMigration: boolean }) {
@@ -25,8 +19,8 @@ async function invokeLocal(scope: string, id: string, version: ProjectVersion, i
     signal.throwIfAborted()
     const initial = await access(scope, id, 'readonly', ['record', 'data'], row => {
       const record = storedRecord(row.record, id)
-      checkVersion(record, version)
       const data = storedData(row.data)
+      checkVersion(record, version, data.generation)
       if (fn?.requiresMigration && !data.localFunctions) {
         throw new WidgetError(t('请先在「管理应用」核对旧函数数据和回执。', 'Review legacy function data and receipts in Manage app first.'))
       }
@@ -61,7 +55,10 @@ export function invokePlugin(scope: string, id: string, version: ProjectVersion,
 
 export function applicationCalls(host: WidgetHost, id: string, version: ProjectVersion, review: Approvals, signal: AbortSignal) {
   const { project } = version
-  const data = createProjectData(host.scope, id, false)
+  const data = createInstalledData(host.scope, id, (record, generation) => {
+    if (signal.aborted) throw new ProjectConflict()
+    checkVersion(storedRecord(record, id), version, generation)
+  })
   const valid = async () => {
     signal.throwIfAborted()
     checkVersion(await getProject(host.scope, id), version)

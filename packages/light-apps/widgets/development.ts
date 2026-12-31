@@ -4,9 +4,21 @@ import { checkSize } from './engine'
 import { controlsFor, parseMarkup, type MarkupNode } from './markup'
 import { applyWidgetEdits } from './patch'
 import { widgetProtocol } from './protocol'
-import { widgetLimits, type WidgetEvent, type WidgetModel, type WidgetRunner, type WidgetSource } from './types'
+import { widgetLimits, type WidgetEvent, type WidgetModel, type WidgetRunner, type WidgetSource, type WidgetState } from './types'
 
 export const initialize: WidgetEvent = { type: 'init', name: '', value: null }
+
+// The first edit persists the result of init. Allow new fields, but keep every old
+// value at its original position, including duplicate rows and nested data.
+export function preservesRecords(before: unknown, after: unknown): boolean {
+  if (before === after) return true
+  if (!before || typeof before !== 'object' || !after || typeof after !== 'object') return false
+  if (Array.isArray(before)) {
+    return Array.isArray(after) && before.every((item, index) => preservesRecords(item, after[index]))
+  }
+  return !Array.isArray(after) && Object.entries(before).every(([key, value]) =>
+    Object.hasOwn(after, key) && preservesRecords(value, (after as WidgetState)[key]))
+}
 
 function unfence(raw: string) {
   const cleaned = raw.trim()

@@ -1,5 +1,5 @@
 import { expenseCommand } from '../guidance'
-import { initialize } from './development'
+import { initialize, preservesRecords } from './development'
 import { parseMarkup } from './markup'
 import { runWidget } from './sandbox'
 import { getWidget, saveWidgetState } from './store'
@@ -28,8 +28,9 @@ export async function recordExpense(scope: string, id: string, text: string) {
   const state = app?.state ?? topic.trial ?? {}
   let result = await runWidget(html, state, initialize)
   const entries = result.state.entries
-  if (state.entries && JSON.stringify(entries) !== JSON.stringify(state.entries)) return false
   if (!Array.isArray(entries) || result.state.amount || result.state.category) return false
+  if (state.entries && (!Array.isArray(state.entries) || entries.length !== state.entries.length ||
+      !preservesRecords(state.entries, entries))) return false
   for (const [name, value] of Object.entries(input)) {
     if (!value) continue
     const { controls } = parseMarkup(result.html)

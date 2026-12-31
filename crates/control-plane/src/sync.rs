@@ -52,6 +52,17 @@ pub(super) async fn page(
     };
     let after = cursor(first("after").as_deref().unwrap_or("0"))?;
     let compact = first("compact").as_deref() == Some("1");
+    tokio::task::spawn_blocking(move || read_page(&state, &user, after, compact))
+        .await
+        .map_err(|_| crate::INTERNAL_ERROR)?
+}
+
+fn read_page(
+    state: &Snapshot,
+    user: &User,
+    after: i64,
+    compact: bool,
+) -> Result<Json<Page>, ApiError> {
     let db = state.connection()?;
     if after != 0
         && !db

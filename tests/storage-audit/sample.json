@@ -1,0 +1,415 @@
+{
+  "startedAt": "2026-12-31T20:22:48.483Z",
+  "cpus": "15-16",
+  "nodeImage": "sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202",
+  "postgresImage": "sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8",
+  "runtime": {
+    "node": "v24.24.0",
+    "sqlite": "3.54.1",
+    "pg": "8.16.3",
+    "server": "postgres (PostgreSQL) 17.12 (Debian 17.12-1.pgdg12+1)"
+  },
+  "sqlite": {
+    "prepare": {
+      "authorizationDenied": 3,
+      "rollback": true,
+      "casWinners": 1,
+      "duplicateReplays": 3
+    },
+    "disconnect": {
+      "uncommittedRolledBack": true,
+      "hintsDiscarded": 2
+    },
+    "unavailable": "SQLITE_CANTOPEN",
+    "recovery": {
+      "committedOnce": true,
+      "noHintAfter1": [
+        2,
+        3
+      ],
+      "revoked": 404,
+      "held100msLockMs": 103.57,
+      "finalVersion": 7,
+      "finalSeq": 10,
+      "lease": {
+        "contenders": 4,
+        "initialClaims": 1,
+        "takeovers": 1,
+        "staleRejected": true,
+        "completions": 1
+      }
+    },
+    "warmup": 16,
+    "trials": [
+      {
+        "writers": 1,
+        "shared": false,
+        "connections": 1,
+        "writes": 200,
+        "writesPerSec": 707.622,
+        "nodeCpuMs": 133.628,
+        "reads": 236,
+        "syncMs": [
+          0.095,
+          0.136,
+          0.183,
+          0.211
+        ],
+        "writeMs": [
+          1.409,
+          1.89,
+          2.589,
+          7.135
+        ],
+        "queueMs": [
+          0.004,
+          0.008,
+          0.011,
+          0.038
+        ],
+        "lockMs": [
+          0.006,
+          0.011,
+          0.02,
+          0.053
+        ],
+        "notifyMs": [
+          0.123,
+          0.169,
+          0.24,
+          0.265
+        ]
+      },
+      {
+        "writers": 4,
+        "shared": false,
+        "connections": 4,
+        "writes": 800,
+        "writesPerSec": 771.237,
+        "nodeCpuMs": 396.354,
+        "reads": 889,
+        "syncMs": [
+          0.083,
+          0.12,
+          0.162,
+          0.418
+        ],
+        "writeMs": [
+          0.816,
+          1.797,
+          3.215,
+          831.816
+        ],
+        "queueMs": [
+          0.003,
+          0.008,
+          0.015,
+          0.029
+        ],
+        "lockMs": [
+          0.006,
+          0.011,
+          0.029,
+          829.156
+        ],
+        "notifyMs": [
+          0.125,
+          0.177,
+          0.228,
+          0.715
+        ]
+      },
+      {
+        "writers": 4,
+        "shared": false,
+        "connections": 1,
+        "writes": 800,
+        "writesPerSec": 1022.375,
+        "nodeCpuMs": 350.566,
+        "reads": 668,
+        "syncMs": [
+          0.09,
+          0.13,
+          0.187,
+          0.286
+        ],
+        "writeMs": [
+          3.698,
+          5.686,
+          7.311,
+          11.039
+        ],
+        "queueMs": [
+          2.782,
+          4.337,
+          5.777,
+          10.252
+        ],
+        "lockMs": [
+          0.006,
+          0.008,
+          0.015,
+          0.034
+        ],
+        "notifyMs": [
+          0.12,
+          0.171,
+          0.202,
+          0.272
+        ]
+      },
+      {
+        "writers": 4,
+        "shared": true,
+        "connections": 4,
+        "writes": 800,
+        "writesPerSec": 768.235,
+        "nodeCpuMs": 388.156,
+        "reads": 876,
+        "syncMs": [
+          0.108,
+          0.158,
+          0.194,
+          0.261
+        ],
+        "writeMs": [
+          0.841,
+          1.655,
+          2.561,
+          831.683
+        ],
+        "queueMs": [
+          0.003,
+          0.004,
+          0.008,
+          0.023
+        ],
+        "lockMs": [
+          0.005,
+          0.008,
+          0.029,
+          829.285
+        ],
+        "notifyMs": [
+          0.116,
+          0.161,
+          0.199,
+          0.764
+        ]
+      },
+      {
+        "writers": 4,
+        "shared": true,
+        "connections": 1,
+        "writes": 800,
+        "writesPerSec": 996.247,
+        "nodeCpuMs": 318.729,
+        "reads": 678,
+        "syncMs": [
+          0.105,
+          0.14,
+          0.195,
+          0.284
+        ],
+        "writeMs": [
+          3.806,
+          5.664,
+          9.156,
+          16.604
+        ],
+        "queueMs": [
+          2.841,
+          4.121,
+          7.16,
+          13.644
+        ],
+        "lockMs": [
+          0.005,
+          0.006,
+          0.013,
+          0.046
+        ],
+        "notifyMs": [
+          0.108,
+          0.14,
+          0.171,
+          0.301
+        ]
+      }
+    ],
+    "nodePeakRssKiB": 136112,
+    "synchronous": 2,
+    "autoCheckpointPages": 1000,
+    "syncPlan": [
+      "SEARCH auth_changes USING PRIMARY KEY (user_id=? AND seq>?)"
+    ],
+    "walBytes": 4177712,
+    "checkpoint": {
+      "busy": 0,
+      "log": 558,
+      "checkpointed": 558,
+      "ms": 2.236
+    }
+  },
+  "postgres": {
+    "prepare": {
+      "authorizationDenied": 3,
+      "rollback": true,
+      "casWinners": 1,
+      "duplicateReplays": 3
+    },
+    "disconnect": {
+      "uncommittedRolledBack": true,
+      "hintsDiscarded": 2
+    },
+    "unavailable": "ECONNREFUSED",
+    "recovery": {
+      "committedOnce": true,
+      "noHintAfter1": [
+        2,
+        3
+      ],
+      "revoked": 404,
+      "held100msLockMs": 104.047,
+      "finalVersion": 7,
+      "finalSeq": 10,
+      "lease": {
+        "contenders": 4,
+        "initialClaims": 1,
+        "takeovers": 1,
+        "staleRejected": true,
+        "completions": 1
+      }
+    },
+    "warmup": 16,
+    "trials": [
+      {
+        "writers": 1,
+        "shared": false,
+        "connections": 1,
+        "writes": 200,
+        "writesPerSec": 436.184,
+        "nodeCpuMs": 275.988,
+        "reads": 330,
+        "syncMs": [
+          0.234,
+          0.608,
+          0.943,
+          2.835
+        ],
+        "writeMs": [
+          2.181,
+          2.919,
+          4.561,
+          9.923
+        ],
+        "queueMs": [
+          0.003,
+          0.005,
+          0.007,
+          0.097
+        ],
+        "lockMs": [
+          0.119,
+          0.222,
+          0.371,
+          0.885
+        ],
+        "notifyMs": [
+          0.491,
+          0.733,
+          1.222,
+          2.405
+        ]
+      },
+      {
+        "writers": 4,
+        "shared": false,
+        "connections": 4,
+        "writes": 800,
+        "writesPerSec": 897.098,
+        "nodeCpuMs": 843.084,
+        "reads": 546,
+        "syncMs": [
+          0.313,
+          0.896,
+          2.084,
+          8.481
+        ],
+        "writeMs": [
+          4.013,
+          7.121,
+          11.514,
+          32.096
+        ],
+        "queueMs": [
+          0.004,
+          0.008,
+          0.058,
+          1.235
+        ],
+        "lockMs": [
+          0.154,
+          0.561,
+          1.186,
+          3.93
+        ],
+        "notifyMs": [
+          0.873,
+          1.87,
+          3.271,
+          6.816
+        ]
+      },
+      {
+        "writers": 4,
+        "shared": true,
+        "connections": 4,
+        "writes": 800,
+        "writesPerSec": 671.229,
+        "nodeCpuMs": 872.885,
+        "reads": 767,
+        "syncMs": [
+          0.331,
+          0.673,
+          1.108,
+          2.93
+        ],
+        "writeMs": [
+          5.487,
+          9.219,
+          13.057,
+          18.86
+        ],
+        "queueMs": [
+          0.004,
+          0.006,
+          0.018,
+          0.429
+        ],
+        "lockMs": [
+          0.138,
+          0.447,
+          1.04,
+          3.397
+        ],
+        "notifyMs": [
+          2.963,
+          6.067,
+          9.125,
+          15.583
+        ]
+      }
+    ],
+    "nodePeakRssKiB": 220204,
+    "settings": {
+      "fsync": "on",
+      "synchronous_commit": "on"
+    },
+    "database": {
+      "beforeKiB": 26296,
+      "afterKiB": 27776,
+      "cpuMs": 2490.19
+    }
+  }
+}
