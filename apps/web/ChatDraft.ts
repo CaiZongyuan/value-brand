@@ -1,7 +1,7 @@
-import { createContext, createElement, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react'
+import { createContext, createElement, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import type { Api, Conversation } from '../../packages/contracts'
 import type { ServerInfo, Session } from '../../packages/client-runtime'
-import { chatDraft, draftKey, type AppReceipt, type DraftStorage } from '../../packages/client-runtime/draft'
+import { chatDraft, draftKey, draftLifetime, type AppReceipt, type DraftStorage } from '../../packages/client-runtime/draft'
 import { mobileDrafts } from '../mobile/draft'
 import * as files from './attachmentFiles'
 
@@ -12,12 +12,13 @@ const Storage = createContext<Map<string, () => DraftStorage> | undefined>(undef
 export function SessionDrafts({ api, session, info, rooms, children }: {
   api: Api; session: Session; info: ServerInfo; rooms: Conversation[]; children: ReactNode
 }) {
-  const lifetime = useRef<AbortController>(null)
+  const lifetime = useMemo(() => draftLifetime(api), [api])
   useLayoutEffect(() => {
-    const active = new AbortController()
-    lifetime.current = active
+    // React can reconnect layout effects on the same mounted provider.
+    if (lifetime.current.signal.aborted) lifetime.current = new AbortController()
+    const active = lifetime.current
     return () => active.abort()
-  }, [api])
+  }, [lifetime])
   const drafts = useMemo(() => {
     const mobile = mobileDrafts(session, info)
     if (!mobile) return
@@ -25,10 +26,10 @@ export function SessionDrafts({ api, session, info, rooms, children }: {
     for (const room of rooms) {
       if (room.ownerId !== session.user.id || (room.kind !== 'main' && room.kind !== 'topic')) continue
       const key = draftKey(session.server, info.id, session.user.id, room.id)
-      stores.set(key, () => mobile(room.id, lifetime.current!.signal))
+      stores.set(key, () => mobile(room.id, lifetime.current.signal))
     }
     return stores
-  }, [session, info, rooms])
+  }, [session, info, rooms, lifetime])
   return createElement(Storage, { value: drafts }, children)
 }
 

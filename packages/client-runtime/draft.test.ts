@@ -88,7 +88,7 @@ test('a native tombstone wins over the rollback copy and cannot resurrect an old
 })
 
 async function interruptAfterCommit(text = 'A') {
-  const first = setup(1)
+  const first = setup(1, JSON.stringify({ text: '先前草稿' }))
   await first.renew()
   const committed = deferred<{ revision: number; value?: string }>()
   const response = deferred<{ revision: number }>()
@@ -99,17 +99,19 @@ async function interruptAfterCommit(text = 'A') {
   first.store.editText(text)
   const native = await committed.promise
   expect(native.revision).toBe(2)
-  expect(JSON.parse(native.value!).text).toBe(text)
+  if (text) expect(JSON.parse(native.value!).text).toBe(text)
+  else expect(native.value).toBeUndefined()
   first.store.editText('AB')
   first.lifetime.abort()
   return native
 }
 
-test('reopening keeps edits made after the native commit when its response was lost', async () => {
-  const native = await interruptAfterCommit()
+test.each(['A', ''])('reopening keeps edits after committing "%s" when the response was lost', async text => {
+  const native = await interruptAfterCommit(text)
   const reopened = setup(native.revision, native.value)
   await reopened.renew()
   expect(reopened.store.snapshot().text).toBe('AB')
+  expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ text: 'AB' })
   expect(reopened.save).toHaveBeenCalledExactlyOnceWith('login', 2,
     JSON.stringify({ text: 'AB', mentions: [], attachments: [] }))
   expect(reopened.request).not.toHaveBeenCalled()
@@ -142,10 +144,12 @@ test('recovery metadata is scoped to the owner and keeps no copy of the replaced
 
 test.each([
   { kind: 'a tombstone', revision: 2, value: undefined },
+  { kind: 'a later tombstone after a clear', edit: '', revision: 3, value: undefined },
+  { kind: 'another write at the expected clear revision', edit: '', revision: 2, value: { text: '新内容', mentions: [], attachments: [] } },
   { kind: 'a different reply with the same text', revision: 2, value: { text: 'A', mentions: [], replyTo: 'other', attachments: [] } },
   { kind: 'a later revision with identical contents', revision: 3, value: { text: 'A', mentions: [], attachments: [] } },
-])('an interrupted write cannot override $kind', async ({ revision, value }) => {
-  await interruptAfterCommit()
+])('an interrupted write cannot override $kind', async ({ edit, revision, value }) => {
+  await interruptAfterCommit(edit)
   const reopened = setup(revision, JSON.stringify(value))
   await reopened.renew()
   expect(reopened.store.snapshot()).toMatchObject(value ?? { text: '' })
@@ -243,12 +247,14 @@ test('a retry keeps its original delivery mode and never sends the device app id
   await reopened.renew()
   reopened.request.mockRejectedValue(new HttpError('offline', 0))
   await reopened.store.send(path, target)
-  expect(reopened.request.mock.calls[0]).toEqual([url, init])
+  expect(init?.signal?.aborted).toBe(true)
+  const liveSignal = expect.objectContaining({ aborted: false })
+  expect(reopened.request.mock.calls[0]).toEqual([url, { ...init, signal: liveSignal }])
   reopened.store.editText('普通消息')
   await reopened.store.send(path)
   await reopened.store.send(path, target, intent)
   expect(reopened.request.mock.calls[1][0]).toBe(path)
-  expect(reopened.request.mock.calls[2]).toEqual(reopened.request.mock.calls[1])
+  expect(reopened.request.mock.calls[2]).toEqual([path, { ...reopened.request.mock.calls[1][1], signal: liveSignal }])
 })
 
 test('a missing or mismatched receipt keeps a manual retry and an interrupted retry is checked once', async () => {
