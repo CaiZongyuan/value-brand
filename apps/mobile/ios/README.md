@@ -4,8 +4,7 @@
 
 ~~~sh
 pnpm install --frozen-lockfile
-pnpm build
-node apps/mobile/ios.mjs
+pnpm native:ios
 pnpm exec vitest run apps/mobile/ios
 ~~~
 

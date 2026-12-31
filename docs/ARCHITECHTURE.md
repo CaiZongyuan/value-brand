@@ -146,7 +146,7 @@ Web 和 React 工程通过独立 Worker 按需加载 esbuild WASM。构建器只
 
 ### 客户端适配
 
-**双端原生迁移目标。** Android 使用 Compose，iOS 使用 SwiftUI 与 UIKit。首先在已有安装包内让两端的原生主对话页接入同一份客户端接口。登录会话、同步游标、草稿提交与设备租约逐项移交，每项同时只有一个写入方。原生页面的进入和退出属于导航，应用前后台由宿主判定。设备执行继续遵循 A7，轻应用沿用独立脚本环境。当前实现与移交顺序见[双端实施计划](native-mobile-plan.md)和[架构决策](adr/0018-native-mobile.md)。
+**双端原生预览。** Android 使用 Compose，iOS 使用 SwiftUI 与 UIKit。宿主按能力启用原生主对话、话题、真人私聊、群聊、花园、清单、听写与通话。花园只收到当页可见的问候、场景键和控件状态。构建时生成包内图片索引，原生按实际显示尺寸读取。消息目录、应用、服务和设置使用原生底栏，页面按实测高度预留空间。当宿主拒绝挂载、出现模态界面或键盘时，原生底栏让出位置。每次页面挂载使用独立页面编号和操作序号，切换登录后旧操作失效。同步与草稿写入分别按登录代次和版本核对。设备执行继续遵循 A7，轻应用沿用独立脚本环境。[对话与花园](../packages/contracts/native-chat.ts) · [导航](../packages/contracts/native-navigation.ts) · [双端实施计划](native-mobile-plan.md) · [架构决策](adr/0018-native-mobile.md)
 
 三端的视觉契约由 [tokens.css](../packages/ui/tokens.css) 定义。组件从 [controls.tsx](../packages/ui/controls.tsx) 和 [Kubai Line 图标](../packages/ui/icons.tsx) 取用，业务模块只定义场景布局与组合。以 4px 为间距单位，嵌套圆角取外层半径减内缩距离，下限 4px。连续圆角按渲染引擎能力启用，胶囊和圆形保持圆弧。界面文案通过 [语言入口](../packages/ui/i18n.ts) 在渲染时选择，时间和数字复用同一地区设置。
 
@@ -159,7 +159,7 @@ Web 和 React 工程通过独立 Worker 按需加载 esbuild WASM。构建器只
 
 ### 本机语音
 
-Fioly Android ARM64 通过 Capacitor 的 VivianSpeech 直接调用 NeuTTS Mini 1，端侧分支在读取实例语音能力前选定。打开音色或通话、发送待朗读消息时准备 Q8 模型和当前音色，按语言复用。音色编码器在新增音色时解包。JNI 按 24 kHz PCM16 分块返回，Web Audio 顺序调度，预取下一句。取消信号到达合成回调，应用退到后台时释放模型。自建音色在本机编码，按实例地址、实例 ID 和账号隔离保存编码文件与原文。手机语音引擎关闭遥测。[原生插件](../apps/mobile/android/app/src/main/java/com/valuebrand/app/SpeechPlugin.kt) · [端侧合成](../apps/mobile/android/app/src/main/cpp/speech.cpp) · [语音路由](../apps/web/speechService.ts)
+Fioly Android ARM64 通过 Capacitor 的 VivianSpeech 直接调用 NeuTTS Mini 1，端侧分支在读取实例语音能力前选定。打开音色或通话、发送待朗读消息时准备 Q8 模型和当前音色，按语言复用。音色编码器在新增音色时解包。JNI 按 24 kHz PCM16 分块返回。原生预览使用 AudioTrack 有界队列，正常预缓冲 240 ms。预取下一句后由共享朗读器复核可见文本，再允许播放。界面接收播放进度与音量，普通构建继续用 Web Audio。取消信号到达合成回调，应用退到后台时释放模型。自建音色在本机编码，按实例地址、实例 ID 和账号隔离保存编码文件与原文。手机语音引擎关闭遥测。[原生播放](../apps/mobile/android/app/src/main/java/com/valuebrand/app/SpeechPlayback.kt) · [原生插件](../apps/mobile/android/app/src/main/java/com/valuebrand/app/SpeechPlugin.kt) · [端侧合成](../apps/mobile/android/app/src/main/cpp/speech.cpp) · [语音路由](../apps/web/speechService.ts)
 
 Web、Electron 和 Capacitor 共用语音会话。构建时可指定 Speech Runtime，Vite 仅发布 Web SDK、WASM 和已准备的 TinyASR 语言资源。客户端按语言从同源载入，SDK 验证模型与识别 Worker。AudioWorklet 采集单声道音频并转换为 16 kHz，按 100 ms 分块顺序交给 Worker，积压超过三秒时结束采集。未打包对应语言时仅接受浏览器确认已安装、支持 `processLocally` 的识别器。[资源装配](../apps/web/speechAssets.ts) · [采集](../apps/web/tinyAsr.ts)
 
@@ -167,7 +167,7 @@ Web、Electron 和 Capacitor 共用语音会话。构建时可指定 Speech Runt
 
 实例设置 `VALUE_BRAND_NEUTTS=1` 且成功加载私有目录的 Katy、Rick 样本和原文后声明 `capabilities.neuTts`。私人助手分句提交可见正文和音色 ID。Hono 从预置目录或当前账号的 `speech_voices` 取得参考音频与原文，按原文判定参考语言，通过 multipart 请求交给宿主回环地址的常驻 NeuTTS Mini 1 服务。自建样本在客户端转成 24 kHz 单声道 PCM16 WAV，服务端复核格式、时长和归属。客户端取消时中止请求、停止播放并回收音频 URL。[合成接口](../apps/server/speech.ts) · [新增音色](../apps/web/VoiceSample.tsx) · [播放队列](../apps/web/localSpeech.ts)
 
-桌面和普通 Web 使用窗口内的 Alt + S 和指针手势，长按阈值为 320 ms。Android、iOS 与窄屏触控 Web 使用指针捕获，按住 280 ms 开始听写，松手时按位移选择发送、取消或编辑。仅空草稿可在识别完成后自动走原有发送路径。输入框的声波按 100 ms PCM 块的均方根能量平滑变化，浏览器内置识别器使用语音起止事件。通话页以播放器的发声事件驱动宠物，字幕开关独立于合成。自动朗读只匹配本窗口发送回执及对应回复，页面隐藏和切换会话时注销待播目标。[手机输入](../apps/web/PhoneInput.tsx) · [听写](../apps/web/VoiceInput.tsx) · [通话](../apps/web/VoiceCall.tsx) · [偏好](../apps/web/VoiceSettings.tsx)
+桌面和普通 Web 使用窗口内的 Alt + S 和指针手势，长按阈值为 320 ms。Android 和 iOS 原生预览使用平台手势，窄屏触控 Web 使用指针捕获，按住 280 ms 开始听写，松手时按位移选择发送、取消或编辑。仅空草稿可在识别完成后自动走原有发送路径。输入框的声波按 100 ms PCM 块的均方根能量平滑变化，浏览器内置识别器使用语音起止事件。通话页以播放器的发声事件驱动宠物，字幕开关独立于合成。自动朗读只匹配本窗口发送回执及对应回复，页面隐藏和切换会话时注销待播目标。[原生语音投影](../apps/web/NativeVoice.tsx) · [手机输入](../apps/web/PhoneInput.tsx) · [听写](../apps/web/VoiceInput.tsx) · [通话](../apps/web/VoiceCall.tsx) · [偏好](../apps/web/VoiceSettings.tsx)
 
 本机 [NeuTTS 启动入口](../scripts/serve-neutts.py) 预载两款预置音色及英文发音配置，仅在参考录音字节与原文都匹配时复用。自建音色由原服务按请求加载和释放。Web 端播放时最多提前准备下一句。轮到播放时再次比对当前正文，跳过已修订的片段。暂停保持队列，停止释放正在播放和已预取的音频。
 

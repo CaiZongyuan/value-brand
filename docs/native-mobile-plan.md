@@ -154,7 +154,21 @@ PM 先冻结共享契约和合成样例。启动每一批时按 [工作树约定
 | N7 | `0fce8f2` | [前后台释放与重新领取](../packages/device-client/host.ts)、现有设备工具、[隔离应用](adr/0017-widget-runtime.md) | 快速锁屏再解锁时先等旧租约释放。手机保留 Pi Worker 与轻应用脚本运行环境，原生页交还完整页处理需要本人确认的操作 |
 | N8 | `fd8e8d9` | Android ARM64 独立预览包，iOS 原生工程与预览资源 | 已用调试签名在 Android 16 模拟器完成覆盖升级。正式签名、设备回归和 Apple 构建单独验收 |
 
-### 最终预览验收
+### 花园与语音预览验收
+
+2026-12-31，以 `70a689e` 的独立源码快照构建，沿用 0.7.0 的预览应用身份。三条工作线分别从 `3d7a3ee`、`40ee96d`、`5b8dd20` 出发，集成后复验。花园、语音、清单、对话和跨页面底栏由两端原生绘制。装扮编辑器、消息目录、服务、设置、管理面板和应用开发等仍使用安装包内的 Web 页面，识别与话轮复用共享客户端。Android NeuTTS 使用系统 AudioTrack 播放，取消和换号会停止当前句和预取的下一句。
+
+| 检查 | 实际结果 |
+| --- | --- |
+| Android | `Fioly-Garden-0.7.0-arm64.apk`，234223589 字节，包名 `com.valuebrand.app.nativepreview`，版本码 700999。调试证书与上一轮相同。APK v2 签名验证和 16 KB 对齐通过。126 项 JVM 测试通过，Lint 0 错误、5 条警告 |
+| iOS | `Fioly-iOS-0.7.0-Xcode.zip`，87406206 字节。含 26 个应用 Swift 文件、App 资源、共享 scheme 和本地 Capacitor Swift 包。Swift 6.0.3 在 Linux 上完成语法解析和聊天语音、会话与 SQLite、导航、推送四套测试。Mac 离线，Apple SDK 编译、签名和真机验证待做 |
+| 资源 | 两端各检查 24 个本地 WebP 键及文件头。语音版包含中英文 TinyASR 识别包，Android 另含 ARM64 NeuTTS、JNI 动态库及模型 |
+| 交互 | 在独立构建目录以 Robolectric 4.18.1、API 35 和原生图形模式运行真实 Compose 代码。检查清晨、夜晚、320dp 限高、实时通话和清单。用合成手势核对继续对话、选择快捷短句、切换应用、长按后上滑取消和挂断。限高时减淡背景并收起大号伙伴后复测通过 |
+| 接口和回归 | 类型检查、Web 构建、双端预览构建、10 项发行脚本测试、11 组 Hono CLI 共 296 步通过。启用 Centrifugo 容器的全量 Vitest 通过 1261 项，跳过 6 项。真实 npm 仓库测试另行通过。余下为 RustFS 和 4 项 macOS 平台测试 |
+
+Android 模拟器在本轮由其他会话占用。渲染图使用共享测试数据，真实麦克风首次授权、连续通话、设备发声延迟、键盘和推送送达仍需硬件验证。此前模拟器记录对应下方旧版。测试入口见[花园样例](../tests/native-garden.json)、[语音样例](../tests/native-voice.json)、[导航测试](../apps/mobile/Navigation.test.tsx)和[正常入口回归](../apps/web/ChatNative.test.tsx)。
+
+### 首轮预览验收
 
 在 `fd8e8d9` 的独立源码快照运行 `pnpm install --offline --frozen-lockfile`、`pnpm typecheck`、`pnpm build`、`pnpm native:ios` 和 `pnpm native:android :app:testDebugUnitTest :app:lintDebug --offline`，均退出 0。Android 使用 JBR 25.0.2、SDK 37、NDK 27.1.12297006。应用 ID 为 `com.valuebrand.app.nativepreview`，版本码 700999。语音版限制为 ARM64，避免系统按 Compose 的图形库选择缺少 NeuTTS 的架构。
 
