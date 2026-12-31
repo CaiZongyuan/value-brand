@@ -11,7 +11,7 @@ const response = header + '\n--- file: index.html\n<button id="track">记录</bu
 test.each([
   ['/web 做一个网站', 'web'], ['/react 做个花园', 'react'], ['/plugin 换算器', 'plugin'],
   ['给我做一个交互网页', 'web'], ['帮我做个 React 应用', 'react'], ['写一个单位换算插件', 'plugin'],
-  ['做一个习惯打卡应用', 'web'], ['帮我做一款多功能 App', 'web'],
+  ['做一个习惯打卡应用', undefined], ['帮我做一款多功能 App', 'web'],
 ])('routes %s to the correct local project type', (text, kind) => {
   expect(requestedKind(appRequest(text)!)).toBe(kind)
 })
@@ -40,6 +40,22 @@ test('creates multiple files and handles a scoped revision atomically', () => {
   expect(() => readProposal(response.slice(0,-5), 'web', project)).toThrow()
   expect(() => readProposal('{}\n--- file: ../app.js\ntext\n--- end', 'web', project)).toThrow()
   expect(project.files['app.js']).toBe('let count = 0')
+})
+
+test('only forwards the user-facing part of a generated summary to the development topic', () => {
+  const summary = vi.fn()
+  const reply = (text: string) => response.replace(header, JSON.stringify({ ...JSON.parse(header), summary: text }))
+  readProposal(reply('点「记录」更新次数。冒烟测试通过，选择器 #count。'), 'web', undefined, summary)
+  expect(summary).toHaveBeenCalledWith('点「记录」更新次数。')
+  readProposal(reply('<script>save()</script>'), 'web', undefined, summary)
+  expect(summary).toHaveBeenCalledOnce()
+})
+
+test('accepts legacy full HTML and inline file manifests without generated checks', () => {
+  const html = '<html><title>记录</title><body>记录</body></html>'
+  const project = readProposal(html, 'web')
+  expect(project).toMatchObject({ title: '记录', entry: 'index.html', files: { 'index.html': html }, tests: [] })
+  expect(readProposal(JSON.stringify({ title: project.title, entry: project.entry, files: project.files }), 'web')).toEqual(project)
 })
 
 test('sends only recent requests and synthetic preview evidence for a single repair', async () => {

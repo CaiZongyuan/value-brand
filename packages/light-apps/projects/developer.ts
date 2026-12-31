@@ -1,4 +1,5 @@
 import { t } from '../../ui/i18n'
+import { appSummary } from '../app-chat'
 import type { WidgetModel } from '../widgets/types'
 import type { Project, ProjectKind } from './contract'
 import { projectPrompt } from './protocol'
@@ -36,7 +37,10 @@ export function readProposal(raw: string, kind: ProjectKind, previous?: Project,
     files, dependencies: header.dependencies ?? previous?.dependencies ?? {}, functions: header.functions ?? previous?.functions ?? {},
     tests: header.tests ?? previous?.tests ?? [] })
   if (previous && JSON.stringify(project) === JSON.stringify(previous)) throw new Error(t('本轮未产生修改。', 'No changes were generated.'))
-  if (typeof header.summary === 'string') onSummary?.(header.summary.trim().slice(0, 400))
+  if (typeof header.summary === 'string') {
+    const summary = appSummary(header.summary)
+    if (summary) onSummary?.(summary)
+  }
   return project
 }
 
