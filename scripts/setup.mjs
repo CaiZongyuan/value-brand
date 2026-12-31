@@ -8,8 +8,10 @@ if (existsSync('.env')) {
     'NODE_ENV=development',
     'BETTER_AUTH_URL=http://127.0.0.1:4310',
     'BETTER_AUTH_SECRET=' + secret(),
-    'CENTRIFUGO_TOKEN_SECRET=' + secret(),
-    'CENTRIFUGO_API_KEY=' + secret(),
+    ...(process.argv.includes('--centrifugo') ? [
+      'CENTRIFUGO_TOKEN_SECRET=' + secret(),
+      'CENTRIFUGO_API_KEY=' + secret(),
+    ] : []),
     'MODULES=community',
     'MODEL_PROVIDER=development',
     'MODEL_ID=',

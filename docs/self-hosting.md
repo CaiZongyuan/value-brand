@@ -41,11 +41,19 @@ bash deploy/vivian.sh status
 
 ### 协作写入与回切
 
-从本仓库 [Dockerfile](../Dockerfile) 构建的镜像默认设置 `VALUE_BRAND_SPACE_WRITER=rust`。应用启动时会检查内置的 `value-brand-control` 和业务库。协作写入通过本机管道进行，公网入口沿用 App。镜像内已有可执行文件，部署主机只需 Docker。
+从本仓库 [Dockerfile](../Dockerfile) 构建的镜像默认运行 `value-brand-control --instance`。Axum 监听 4310，处理认证、邀请、注册、协作空间、本地附件、同步、消息回执和 SSE。容器内的 Node 子进程使用随机回环端口，负责初始化、Web、助手、完整聊天和其他业务。它退出时，Rust 继续处理已登录用户与新登录用户的真人消息、同步和清单，同时自动重启进程。`/api/health` 的 `ok` 表示核心服务就绪，`assistant` 表示应用进程正在服务。模型接入状态由账号配置决定。
 
 源码启动默认使用 `hono`。本机开发在仓库根目录用 [huacnlee/cargo](https://huacnlee.github.io/cargo/) 执行 `cargo -Vv` 和 `cargo build --locked -p value-brand-control`，在启动环境中设置 `VALUE_BRAND_SPACE_WRITER=rust`，再运行 `pnpm dev`。开发模式默认查找 `target/debug`，生产模式查找 `target/release`。运行其他路径下的构建时，用 `VALUE_BRAND_SPACE_BINARY` 指向可执行文件。
 
-切换前暂停新的协作提交，等待在途请求结束。使用本版镜像回切时，在 `$VIVIAN_HOME/current/app.env` 中设置 `VALUE_BRAND_SPACE_WRITER=hono`，运行 `bash deploy/vivian.sh install` 和 `bash deploy/vivian.sh status`。两种模式共用原有 SQLite 表和回执。核对已有账号能读取最新清单、旧请求重试只生效一次、已移除的成员仍无法打开。恢复 Rust 时改回 `rust` 并重复以上步骤。[移交演练](agent-platform-plan.md#第二批集成记录)
+切换前暂停新提交并等待在途请求结束。使用本版镜像回切时，在 `$VIVIAN_HOME/current/app.env` 中设置 `VALUE_BRAND_SPACE_WRITER=hono`，运行 `bash deploy/vivian.sh install` 和 `bash deploy/vivian.sh status`。镜像将用 Hono 启动整个服务。两种模式共用 SQLite、账号、附件和回执。核对已有账号能读取最新清单、旧请求重试只生效一次、已移除的成员仍无法打开。恢复 Rust 时改回 `rust` 并重复以上步骤。[回切验证](../tests/compat/instance.ts)
+
+在维护窗口独立运行核心服务时，先停止完整实例。以原环境变量执行 `value-brand-control --serve /data/app.sqlite 127.0.0.1:4310`。此模式需要已初始化的数据库、原登录密钥和附件目录。完整的 Web 页面、模型、计划任务、远端对象存储和社群扩展随完整实例恢复。升级前备份整个数据卷，保存多渠道直连配置的实例须同时恢复同一份 `model-channels.key` 和业务库。
+
+### 社群查票设备
+
+管理员打开「管理面板 → 社群执行设备」，选择活动、设备和票务账号别名，取得一次性配对码。在值守电脑的仓库目录安装依赖，将 `FIOLY_COMMUNITY_SERVER` 设为实例 HTTPS 源，`FIOLY_COMMUNITY_ACCOUNT` 设为相同的账号别名。`FIOLY_COMMUNITY_TICKETS_URL` 指向票务 HTTPS 接口，`FIOLY_COMMUNITY_TICKETS_TOKEN` 由值守电脑本地提供。该接口接收 `GET ?eventId=…`，返回形如 `{"remaining":3}` 的 JSON。
+
+执行 `pnpm exec tsx scripts/community-device.ts pair` 输入配对码，再执行 `pnpm exec tsx scripts/community-device.ts run` 持续值守。`once` 只检查一次。设备凭据和未确认回执默认保存在该电脑的 `~/.fioly/community/device.sqlite`。同机多台登记设备分别指定 `FIOLY_COMMUNITY_STATE`。管理员退出个人账号后设备继续值守，可在原面板暂停或撤权。活动开场后授权到期。[设备入口](../scripts/community-device.ts)
 
 ### 可选的腾讯云公网 IP 直连
 

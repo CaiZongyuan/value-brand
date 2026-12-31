@@ -4,7 +4,7 @@
 
 ## 生产首启
 
-1. 使用独立的数据目录，设置 `NODE_ENV=production` 和站点的 HTTPS 地址 `BETTER_AUTH_URL`。每个实例为 `BETTER_AUTH_SECRET` 生成 32 个随机字节，编码为十六进制保存。使用现有 Compose 或单独启用旧版连接时，为 `CENTRIFUGO_TOKEN_SECRET` 和 `CENTRIFUGO_API_KEY` 分别生成独立密钥。重启沿用同一组密钥。
+1. 使用独立的数据目录，设置 `NODE_ENV=production` 和站点的 HTTPS 地址 `BETTER_AUTH_URL`。每个实例为 `BETTER_AUTH_SECRET` 生成 32 个随机字节，编码为十六进制保存。启用旧版连接时，为 `CENTRIFUGO_TOKEN_SECRET` 和 `CENTRIFUGO_API_KEY` 分别生成独立密钥。重启沿用同一组密钥。
 2. 在仅部署方和服务进程可读的临时文件中写入 UTF-8 JSON 数组，设置 `AUTH_BOOTSTRAP_FILE` 为其绝对路径。每条记录有 `email`、`name`、`role` 和 `password`，邮箱唯一，角色取 `user` 或 `admin`，密码 12 至 128 位。首次至少提供一个管理员。启动时 Better Auth 处理密码并创建缺少的账号。
 3. 验证登录后移除该环境变量和临时文件。增加管理员可再次导入，普通会员由管理员邀请。已有邮箱的密码和角色以当前数据库记录为准。启用过开发账号的数据库会被生产进程拒绝。
 

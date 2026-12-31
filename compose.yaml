@@ -11,19 +11,20 @@ services:
     environment:
       CENTRIFUGO_API_URL: http://realtime:8000
     networks: [default, gateway]
-    depends_on: [realtime]
+    stop_grace_period: 60s
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4310/api/health').then(r=>process.exit(r.ok ? 0 : 1))"]
       interval: 15s
       timeout: 5s
       retries: 4
   realtime:
+    profiles: [legacy-realtime]
     image: centrifugo/centrifugo:v6.10.6
     command: centrifugo -c /centrifugo/config.json
     restart: unless-stopped
     environment:
-      CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY: ${CENTRIFUGO_TOKEN_SECRET:?run node scripts/setup.mjs}
-      CENTRIFUGO_HTTP_API_KEY: ${CENTRIFUGO_API_KEY:?run node scripts/setup.mjs}
+      CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY: ${CENTRIFUGO_TOKEN_SECRET:-}
+      CENTRIFUGO_HTTP_API_KEY: ${CENTRIFUGO_API_KEY:-}
     volumes:
       - ./infra/centrifugo/config.json:/centrifugo/config.json:ro
     ports:

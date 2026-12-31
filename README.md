@@ -57,19 +57,18 @@ Community administrators can also run a group poll, limit voting to checked-in a
 
 ## Quick start
 
-Use Node.js 24.18 or later, pnpm 11 and Docker Compose. Start in the repository root.
+Use Node.js 24.18 or later and pnpm 11. Start in the repository root.
 
 ~~~sh
 pnpm install --frozen-lockfile
 node scripts/setup.mjs
-docker compose up -d realtime
 pnpm build
 pnpm dev
 ~~~
 
 Open [Fioly on localhost](http://127.0.0.1:4310). Choose **外观 · 中文 / EN → English**, select **User 1**, then **Sign in**. Send a message to see the development echo response. Try **Apps → New checklist** without a model key, or sign in as **User 2** in a separate browser profile to test an invitation. [Development accounts](docs/connection-and-auth.md#开发阶段用邮箱和密码)
 
-The setup script creates `.env` on first run and preserves existing settings. Hono serves the web client and API, Centrifugo delivers live updates, and the server stores local data in `.data/`.
+The setup script creates `.env` on first run and preserves existing settings. Development mode serves the web client, API and SSE updates from one process and stores local data in `.data/`. For an older WebSocket client, set up a new working directory with `node scripts/setup.mjs --centrifugo` and start `docker compose up -d realtime`. With an existing pair of realtime secrets, use `docker compose --profile legacy-realtime up -d` to start both services.
 
 ### Connect a model
 
@@ -79,13 +78,13 @@ Stop the development server before switching providers. Choose one setup.
 - **Direct connection.** In `.env`, set `MODEL_PROVIDER` to `openai` or `anthropic`. Set `MODEL_ID`, `MODEL_BASE_URL` and `MODEL_API_KEY`, then run `pnpm dev`. Image and PDF analysis requires a compatible public HTTPS endpoint.
 - **New API gateway.** After connecting the gateway, configure channels, sync the catalog and assign models in **Admin → Model accounts**. [Gateway setup](docs/self-hosting.md#在-fioly-中配置-new-api) · [Model access and usage](packages/model-gateway/README.md)
 
-Web search and page reads require public DNS resolution. Search defaults to Bing and DuckDuckGo. For read-only MCP tools, set `MCP_URL`, `MCP_TOOLS` and optionally `MCP_TOKEN` on the server. [Search and MCP](packages/files/README.md#服务端配置)
+Your chosen device performs web searches and reads public HTTPS pages. Connect a read-only MCP server in **Apps → Plugins on this device**. The credential stays in memory on that device. [Search and MCP](packages/files/README.md#设备上的搜索与-mcp)
 
 ## Choose where to run a task
 
 In a private chat, open **Run on** to select this device, the server or another online device. The choice applies to new messages in this conversation for the current session. For example, to check tomorrow’s availability on your phone from your laptop, enable **Profile → Device and privacy → Accept tasks from my other devices** on the phone. Review the requested data there before sharing it.
 
-In server-connected chats, model requests, metering and message delivery go through the server. Web and Android run local steps in a Worker with temporary IndexedDB storage. Electron uses a utility process with SQLite. **Allow server handoff** lets eligible steps continue when a device leaves the foreground. Private data still requires approval on that device. Group chats, operations and scheduled tasks run on the server. [Execution and limits](docs/m3-plan.md)
+In connected chats the instance handles model requests, metering, scheduling and message delivery. Web and mobile clients run the assistant loop in a Worker with temporary IndexedDB storage. Electron uses a utility process with SQLite. **Allow server handoff** lets eligible steps continue when a device leaves the foreground. Private data still requires approval on that device. A price watch uses the device chosen for the watch. Community ticket queries use a computer paired by an administrator. [Device pairing](docs/self-hosting.md#社群查票设备)
 
 ## Make the assistant yours
 
