@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { enroll, membershipPolicy } from '../../membership/store.ts'
+import { fixture } from '../../messaging/tests/fixture.ts'
 import { createAccounts } from '../../model-gateway/accounts.ts'
 import { meter } from '../../model-gateway/meter.ts'
 import { openNewApi } from '../index.ts'
@@ -40,7 +41,8 @@ function remote(prefix = '') {
     const path = new URL(url).pathname.slice(prefix.length)
     const body = JSON.parse(String(options.body ?? '{}'))
     const auth = new Headers(options.headers).get('authorization')
-    const expected = ['/api/user/login', '/api/status'].includes(path) ? null : path.startsWith('/api/token/') ? 'Bearer private-session' : 'Bearer admin-secret'
+    const session = path.startsWith('/api/token/') || path === '/api/log/self'
+    const expected = ['/api/user/login', '/api/status'].includes(path) ? null : session ? 'Bearer private-session' : 'Bearer admin-secret'
     if (auth !== expected || options.redirect !== 'error') throw new Error('unexpected authentication')
     switch (options.method + ' ' + path) {
       case 'GET /api/status': return success({ quota_per_unit: 500000 })
@@ -66,10 +68,16 @@ function remote(prefix = '') {
         break
       case 'POST /api/token/77/key': return success({ key })
       case 'DELETE /api/token/77': token = undefined; break
+      case 'GET /api/log/self': {
+        const request_id = new URL(url).searchParams.get('request_id')
+        const op = { action: 'user.quota_add', params: { target_user_id: user.id, quota: 30 } }
+        return success({ total: 1, items: [{ request_id, user_id: user.id, type: 1, other: JSON.stringify({ op }) }] })
+      }
       case 'POST /api/user/manage':
         if (state.fault === 'busy') return new Response('sensitive', { status: 429 })
         state.grants++
         user.quota += body.mode === 'subtract' ? -body.value : body.value
+        if (state.fault === 'body') return new Response('', { headers: { 'X-Oneapi-Request-Id': '1'.repeat(39) } })
         break
       default: throw new Error('unexpected route')
     }
@@ -264,6 +272,79 @@ it('blocks a lost adjustment even across adapter restarts and new operation IDs,
   expect(state.grants).toBe(1)
   expect(await gateway.balance(subject)).toBe(30)
   await expect(gateway.credentials(subject, 'm')).rejects.toMatchObject({ status: 403 })
+})
+
+function adminHost() {
+  vi.stubEnv('MODEL_ID', 'm')
+  vi.stubEnv('MODEL_PROVIDER', 'openai')
+  vi.stubEnv('MODEL_CATALOG', '')
+  const host = fixture(db)
+  createAccounts(host.services, host.app, openNewApi)
+  const path = 'admin/model-accounts/' + subject.id
+  return { ...host, save: (input: object, status = 200) => host.request(host.admin, path, input, status) }
+}
+
+const grant = { ...policy, monthlyTokens: 5000, version: 0 }
+const disable = { ...grant, operationId: 'stop', enabled: false, quotaDelta: 0 }
+
+it.each([disable, { ...disable, enabled: true, allowedModels: [] }])('permits revocation after a lost adjustment, enabled=$enabled', async revoke => {
+  const { state, network } = remote()
+  const first = adminHost()
+  state.fault = 'body'
+  await first.save(grant, 503)
+  first.chat.close()
+  const next = adminHost()
+  state.fault = ''
+  try {
+    await next.request(next.alice, 'admin/model-accounts/alice', revoke, 403)
+    await next.save({ ...revoke, quotaDelta: 1 }, 409)
+    await next.save({ ...grant, operationId: 'again' }, 409)
+    const [result, duplicate] = await Promise.all([next.save(revoke), next.save(revoke)])
+    expect(result).toMatchObject({ enabled: revoke.enabled, allowedModels: revoke.allowedModels, version: 1 })
+    expect(duplicate).toEqual(result)
+    expect(await next.save(revoke)).toEqual(result)
+    expect(db.prepare('SELECT token_id FROM new_api_accounts').get()?.token_id).toBeNull()
+    expect(db.prepare("SELECT phase FROM new_api_operations WHERE operation_id='grant'").get()?.phase).toBe('adjusting')
+    await next.save({ ...grant, version: 1, operationId: 'another' }, 409)
+    await next.save({ ...revoke, version: 1, operationId: 'revoke-again' }, 409)
+    expect(await next.save(grant)).toEqual(result)
+    expect(await next.save(grant)).toEqual(result)
+    expect(db.prepare("SELECT phase FROM new_api_operations WHERE operation_id='grant'").get()?.phase).toBe('done')
+    expect(await next.request(next.alice, 'agent/settings')).toMatchObject({ enabled: false, remainingQuota: 30 })
+    await expect(openNewApi(db).credentials(subject, 'm')).rejects.toMatchObject({ status: 403 })
+    expect(state).toMatchObject({ tokens: 1, grants: 1 })
+    expect(network.mock.calls.filter(([, init]) => init.method === 'DELETE')).toHaveLength(1)
+    await next.save({ ...grant, quotaDelta: 0, version: 1, operationId: 'enable' })
+    expect(state).toMatchObject({ tokens: 2, grants: 1 })
+  } finally {
+    next.chat.close()
+  }
+})
+
+it('resumes a torn revocation before the original adjustment and never assumes a missing receipt was paid', async () => {
+  const { state, network } = remote()
+  const first = adminHost()
+  state.fault = '/api/user/manage'
+  await first.save(grant, 503)
+  state.fault = '/api/token/77'
+  await first.save(disable, 503)
+  first.chat.close()
+  const next = adminHost()
+  state.fault = ''
+  try {
+    await next.save(grant, 409)
+    await next.save({ ...disable, monthlyTokens: 123 }, 409)
+    await next.save({ ...disable, operationId: 'other' }, 409)
+    expect(await next.save(disable)).toMatchObject({ enabled: false, version: 1 })
+    await next.save(grant, 503)
+    await next.save({ ...grant, operationId: 'again', version: 1 }, 409)
+    expect(await next.request(next.alice, 'agent/settings')).toMatchObject({ enabled: false, remainingQuota: 30 })
+    expect(db.prepare('SELECT operationId FROM agent_policy_changes WHERE result IS NULL').all()).toEqual([{ operationId: 'grant' }])
+    expect(state).toMatchObject({ grants: 1, tokens: 1 })
+    expect(network.mock.calls.filter(([, init]) => init.method === 'DELETE')).toHaveLength(1)
+  } finally {
+    next.chat.close()
+  }
 })
 
 it('retries a definite rejection, shares concurrent writes and rejects stale credentials', async () => {

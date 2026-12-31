@@ -20,6 +20,8 @@ export type MemberFunding = {
 }
 declare module '../contracts/gateway.ts' {
   interface ModelGateway {
+    // Only a recorded, possibly sent adjustment can be reconciled without reissuing a grant.
+    hasAdjustment?(subject: GatewaySubject, operationId: string): boolean
     // Return null only for a known shortfall, throw when the balance is unavailable.
     prepareCall?(subject: GatewaySubject, model: string, minQuota: number, funding?: MemberFunding): Promise<Credentials | null>
   }
@@ -83,6 +85,9 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
       request TEXT NOT NULL, createdAt INTEGER NOT NULL, result TEXT
     );
     CREATE UNIQUE INDEX IF NOT EXISTS agent_pending_change ON agent_policy_changes(subject) WHERE result IS NULL;
+    CREATE TABLE IF NOT EXISTS agent_pending_revocations(
+      operationId TEXT PRIMARY KEY, subject TEXT NOT NULL UNIQUE, actor TEXT NOT NULL, request TEXT NOT NULL, createdAt INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS agent_model_calls(
       id INTEGER PRIMARY KEY, runId TEXT NOT NULL, subject TEXT NOT NULL, period TEXT NOT NULL, version INTEGER NOT NULL,
       startedAt INTEGER NOT NULL, turn TEXT NOT NULL, state TEXT NOT NULL, reserved INTEGER NOT NULL,
@@ -215,8 +220,8 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
     return db.prepare(`SELECT coalesce(sum(totalTokens),0) AS usedTokens, coalesce(sum(reserved),0) AS reservedTokens,
         coalesce(sum(costMicros),0) AS usedMicros, coalesce(sum(reservedMicros),0) AS reservedMicros,
         count(*) FILTER (WHERE state='settled' AND costMicros IS NULL
-          OR (?=1 AND state IN ('reserved','unknown') AND pricing IS NULL)) AS unpricedCalls
-        FROM agent_model_calls WHERE subject=? AND ${filter}`).get(Number(!monthly), id, ...bounds) as {
+          OR (state IN ('reserved','unknown') AND pricing IS NULL)) AS unpricedCalls
+        FROM agent_model_calls WHERE subject=? AND ${filter}`).get(id, ...bounds) as {
       usedTokens: number; reservedTokens: number; usedMicros: number; reservedMicros: number; unpricedCalls: number
     }
   }
@@ -310,11 +315,33 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
   }
 
   const configuring = new Map<string, Promise<ModelAccount>>()
+  function conflict() {
+    return new UserError('上一笔账号变更待核对。', 409)
+  }
+
+  // Keep the original intent blocking grants and calls until the adjustment itself is confirmed.
+  function beginChange(actor: User, subject: Subject, input: AccountPolicy, request: string) {
+    const { mode } = catalog()
+    const { operationId, enabled, allowedModels, quotaDelta, version } = input
+    const inserted = db.prepare(`INSERT OR IGNORE INTO agent_policy_changes(operationId,subject,actor,mode,request,createdAt)
+      VALUES (?,?,?,?,?,?)`).run(operationId, subject.id, actor.id, mode, request, Date.now())
+    if (inserted.changes) return
+    if (mode !== 'new-api' || quotaDelta || (enabled && allowedModels.length)) throw conflict()
+    const pending = db.prepare(`SELECT operationId FROM agent_policy_changes WHERE subject=? AND mode=? AND result IS NULL
+      AND json_extract(request,'$.version')=?`).get(subject.id, mode, version)
+    const id = pending?.operationId
+    if (typeof id !== 'string' || configuring.has(id) || !adapter?.hasAdjustment?.(subject, id)) throw conflict()
+    const revoke = db.prepare('INSERT OR IGNORE INTO agent_pending_revocations VALUES(?,?,?,?,?)')
+    if (!revoke.run(operationId, subject.id, actor.id, request, Date.now()).changes) throw conflict()
+  }
+
   async function configure(actor: User, subject: Subject, input: AccountPolicy): Promise<ModelAccount> {
     const { mode } = catalog()
     const { operationId, quotaDelta, allowedModels, version } = input
     const request = JSON.stringify(input)
-    const prior = db.prepare('SELECT * FROM agent_policy_changes WHERE operationId=?').get(operationId)
+    const prior = db.prepare(`SELECT subject,actor,mode,request,result FROM agent_policy_changes WHERE operationId=?
+      UNION ALL SELECT subject,actor,'new-api',request,NULL FROM agent_pending_revocations WHERE operationId=?`)
+      .get(operationId, operationId)
     if (prior) {
       if (prior.request !== request || prior.subject !== subject.id || prior.actor !== actor.id || prior.mode !== mode) {
         throw new UserError('操作编号已用于其他请求。', 409)
@@ -323,18 +350,21 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
       const active = configuring.get(operationId)
       if (active) return active
     }
-    if (policy(subject).version !== version) throw new UserError('配置已变更，请刷新后重试。', 409)
-    if (new Set(allowedModels).size !== allowedModels.length || allowedModels.some(id => !byId.has(id))) {
+    const current = policy(subject)
+    // After a successful revocation the old adjustment may only confirm its receipt. Never restore its permissions.
+    const receiptOnly = prior && current.version === version + 1 && (!current.enabled || !current.allowedModels.length) &&
+      adapter?.hasAdjustment?.(subject, operationId)
+    if (current.version !== version && !receiptOnly) throw new UserError('配置已变更，请刷新后重试。', 409)
+    if (!receiptOnly && (new Set(allowedModels).size !== allowedModels.length || allowedModels.some(id => !byId.has(id)))) {
       throw new UserError('请选择目录中的可用模型。')
     }
     if (mode !== 'new-api' && quotaDelta !== undefined) throw new UserError('只有网关模式可调整加权额度。')
     if (mode === 'new-api' && !adapter) throw unavailable()
-    if (!prior) {
-      const inserted = db.prepare(`INSERT OR IGNORE INTO agent_policy_changes(operationId,subject,actor,mode,request,createdAt)
-        VALUES (?,?,?,?,?,?)`).run(operationId, subject.id, actor.id, mode, request, Date.now())
-      if (!inserted.changes) throw new UserError('上一笔账号变更待核对。', 409)
+    if (prior && db.prepare('SELECT 1 FROM agent_pending_revocations WHERE subject=? AND operationId<>?').get(subject.id, operationId)) {
+      throw conflict()
     }
-    const work = applyPolicy(actor, subject, input)
+    if (!prior) beginChange(actor, subject, input, request)
+    const work = applyPolicy(actor, subject, input, !!receiptOnly)
     configuring.set(operationId, work)
     try {
       return await work
@@ -343,7 +373,7 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
     }
   }
 
-  async function applyPolicy(actor: User, subject: Subject, input: AccountPolicy): Promise<ModelAccount> {
+  async function applyPolicy(actor: User, subject: Subject, input: AccountPolicy, receiptOnly: boolean): Promise<ModelAccount> {
     const { operationId, quotaDelta, allowedModels, enabled, monthlyTokens, version } = input
     // An uncertain remote write retains the intent. Only that exact operation may resume it.
     if (adapter) {
@@ -353,13 +383,28 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
         throw unavailable()
       }
     }
-    const monthlyBudgetMicros = input.monthlyBudgetMicros === undefined ? policy(subject).monthlyBudgetMicros : input.monthlyBudgetMicros
+    const report = await account(subject, period())
+    if (receiptOnly) {
+      db.prepare('UPDATE agent_policy_changes SET result=? WHERE operationId=?').run(JSON.stringify(report), operationId)
+      return report
+    }
+    const monthlyBudgetMicros = input.monthlyBudgetMicros === undefined ? report.monthlyBudgetMicros : input.monthlyBudgetMicros
     const next: Policy = { enabled, monthlyTokens, monthlyBudgetMicros, allowedModels, version: version + 1 }
-    const result = { ...await account(subject, period()), ...next }
+    const result = { ...report, ...next }
     db.exec('BEGIN IMMEDIATE')
     try {
+      if (policy(subject).version !== version) throw conflict()
+      const revoking = db.prepare('SELECT operationId FROM agent_pending_revocations WHERE subject=?').get(subject.id)
+      if (revoking && revoking.operationId !== operationId) throw conflict()
       db.prepare('INSERT OR REPLACE INTO agent_policies(subject,policy) VALUES (?,?)').run(subject.id, JSON.stringify(next))
-      db.prepare('UPDATE agent_policy_changes SET result=? WHERE operationId=?').run(JSON.stringify(result), operationId)
+      if (revoking) {
+        db.prepare(`INSERT INTO agent_policy_changes(operationId,subject,actor,mode,request,createdAt,result)
+          SELECT operationId,subject,actor,'new-api',request,createdAt,? FROM agent_pending_revocations WHERE operationId=?`)
+          .run(JSON.stringify(result), operationId)
+        db.prepare('DELETE FROM agent_pending_revocations WHERE operationId=?').run(operationId)
+      } else {
+        db.prepare('UPDATE agent_policy_changes SET result=? WHERE operationId=?').run(JSON.stringify(result), operationId)
+      }
       if (subject.kind === 'user') services.notify(subject.id, 'agent', 'settings')
       if (subject.id !== actor.id) services.notify(actor.id, 'agent', 'model-accounts')
       db.exec('COMMIT')

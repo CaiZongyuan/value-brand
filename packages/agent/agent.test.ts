@@ -599,6 +599,78 @@ it('settles cached input, output and fixed-price rounds in microdollars across r
   expect(request).toHaveBeenCalledTimes(2)
 })
 
+it.each(['settled', 'unknown'] as const)('blocks monthly USD admission after an unpriced %s call under a token policy', async state => {
+  const models = [{ id: 'flat', cost: { input: 0, output: 0, requestUsd: 0.01 } }]
+  const host = await api('direct', undefined, models)
+  await host.configure(policy)
+  request.mockResolvedValueOnce(state === 'settled' ? metered() : response('no usage'))
+  await host.ask(personal('unpriced'))
+  const cap = { ...policy, operationId: 'cap', version: 1, monthlyTokens: null, monthlyBudgetMicros: 10_000, allowedModels: ['flat'] }
+  await host.configure(cap)
+  const reopened = await api('direct', undefined, models)
+  request.mockResolvedValueOnce(metered())
+  await expect(reopened.ask(personal('after-cap'))).rejects.toMatchObject({ code: 'account_not_ready', message: expect.stringContaining('本月') })
+  expect(await reopened.send(member, settingsPath)).toMatchObject({ unpricedCalls: 1 })
+  expect(request).toHaveBeenCalledOnce()
+  if (state === 'unknown') {
+    const [call] = pendingCalls(fixture.services.db)
+    expect(call.reserved).toBeGreaterThan(0)
+    const receipt = { attemptId: call.attemptId, receiptId: 'proof', outcome: 'not-charged' }
+    await reopened.send(user, '/api/admin/model-receipts', receipt)
+    await reopened.send(user, '/api/admin/model-receipts', receipt)
+  } else {
+    fixture.services.db.prepare("UPDATE agent_model_calls SET period='2000-01'").run()
+  }
+  await reopened.ask(personal('cleared'))
+  expect(await reopened.send(member, settingsPath)).toMatchObject({ unpricedCalls: 0, usedMicros: 10_000 })
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('counts an unpriced in-flight reservation when switching to a monthly budget', async () => {
+  const host = await api('direct', undefined, [{ id: 'flat', cost: { input: 0, output: 0, requestUsd: 0.01 } }])
+  let finish!: (value: Response) => void
+  request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const running = host.ask(personal('in-flight'))
+  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce())
+  await host.configure({ ...policy, allowedModels: ['fast', 'flat'], monthlyBudgetMicros: 10_000 })
+  await host.send(member, settingsPath, { model: 'flat', reasoning: 'off' })
+  try {
+    await expect(host.ask(personal('competing'))).rejects.toMatchObject({ code: 'account_not_ready' })
+    expect(await host.send(member, settingsPath)).toMatchObject({ unpricedCalls: 1 })
+  } finally {
+    finish(response('no usage'))
+    await running
+  }
+  const [call] = pendingCalls(fixture.services.db)
+  const receipt = { attemptId: call.attemptId, receiptId: 'charge', outcome: 'charged', input: 20, output: 10, costMicros: 5 }
+  await host.send(user, '/api/admin/model-receipts', receipt)
+  await host.send(user, '/api/admin/model-receipts', receipt)
+  expect(await host.send(member, settingsPath)).toMatchObject({ usedMicros: 5, unpricedCalls: 0, reservedTokens: 0 })
+  await expect(host.ask(personal('insufficient'))).rejects.toMatchObject({ code: 'quota_exhausted' })
+  expect(request).toHaveBeenCalledOnce()
+})
+
+it('reserves the prompt and tool descriptions once in the Pi request', async () => {
+  const host = await api()
+  const holds: number[] = []
+  request.mockImplementation(async () => {
+    const row = fixture.services.db.prepare("SELECT reserved FROM agent_model_calls WHERE state='reserved'").get()!
+    holds.push(Number(row.reserved))
+    return metered()
+  })
+  const prompt = '额外系统指令'.repeat(80)
+  const description = '扩展工具说明'.repeat(50)
+  await host.ask(personal('base'))
+  fixture.personal.mockReturnValue({ instructions: '偏好标记' + prompt, tools: [fixture.memory] })
+  await host.ask(personal('more'))
+  fixture.memory.description += description
+  await host.ask(personal('tool'))
+  expect(payload(2).messages[0].content).toContain(prompt)
+  expect(JSON.stringify(payload(2).tools)).toContain(description)
+  expect(holds[1] - holds[0]).toBe(Buffer.byteLength(prompt))
+  expect(holds[2] - holds[1]).toBe(Buffer.byteLength(description))
+})
+
 it('retains unconfirmed charges after restart and releases gateway holds on preflight failure', async () => {
   const remote = gateway()
   const models = [{ id: 'flat', cost: { input: 0, output: 0, requestUsd: 0.04 } }]
@@ -876,7 +948,7 @@ it('separates public assistants, operations and personal group delegations from 
 
 function gateway() {
   return {
-    balance: vi.fn(async () => 91 as number | null), configure: vi.fn(async () => {}),
+    balance: vi.fn<ModelGateway['balance']>(async () => 91), configure: vi.fn(async () => {}),
     credentials: vi.fn(async () => ({ apiKey: 'gateway-secret', baseUrl: 'https://private-gateway.test/v1' })),
   } satisfies ModelGateway
 }
@@ -905,6 +977,68 @@ it.each([
     chat.chat.close()
     chat.db.close()
   }
+})
+
+it('admits one call at the default floor of 1 and blocks the next after a simulated charge of 5', async () => {
+  vi.stubEnv('NEW_API_MIN_QUOTA', undefined)
+  const remote = gateway()
+  const host = await api('new-api', () => remote)
+  let balance = 1
+  remote.balance.mockImplementation(async () => balance)
+  request.mockImplementationOnce(async () => {
+    balance -= 5
+    return metered()
+  })
+  await host.ask(personal('one'))
+  expect(await host.send(member, settingsPath)).toMatchObject({ remainingQuota: -4, usedTokens: 30 })
+  await expect(host.ask(personal('two'))).rejects.toMatchObject({ code: 'quota_exhausted' })
+  expect(request).toHaveBeenCalledOnce()
+  expect(await host.send(member, settingsPath)).toMatchObject({ remainingQuota: -4, reservedTokens: 0 })
+})
+
+it('shares one gateway slot across concurrent collaboration turns and admits another payer independently', async () => {
+  vi.stubEnv('NEW_API_MIN_QUOTA', undefined)
+  const remote = gateway()
+  const host = await api('new-api', () => remote)
+  const root: Run = { ...personal('root'), scope: 'group', collaborationRootId: 'root' }
+  const child: Run = { ...root, id: 'summary', agent: { id: 'agent:events', kind: 'agent', name: '活动' } }
+  const balances = new Map([[member.id, 5], [peer.id, 5]])
+  remote.balance.mockImplementation(async ({ id }) => balances.get(id) ?? null)
+  let finish!: (value: Response) => void
+  request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve })).mockResolvedValueOnce(metered())
+  const pending = host.ask(root)
+  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce())
+  try {
+    await expect(host.ask(child)).rejects.toMatchObject({ code: 'rate_limited' })
+    await host.ask(personal('other', peer))
+    balances.set(member.id, 0)
+  } finally {
+    finish(metered())
+    await pending
+  }
+  await expect(host.ask({ ...child, id: 'after' })).rejects.toMatchObject({ code: 'quota_exhausted' })
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(fixture.services.db.prepare('SELECT subject,state,reserved FROM agent_model_calls ORDER BY id').all()).toEqual([
+    { subject: member.id, state: 'settled', reserved: 0 }, { subject: peer.id, state: 'settled', reserved: 0 },
+    { subject: member.id, state: 'rejected', reserved: 0 },
+  ])
+})
+
+it('keeps an unknown gateway hold across restart and blocks replay even if the balance still looks sufficient', async () => {
+  const remote = gateway()
+  const host = await api('new-api', () => remote)
+  const job = personal('plan:delayed-charge')
+  request.mockRejectedValueOnce(new Error('receipt lost')).mockResolvedValueOnce(metered())
+  await expect(host.ask(job)).rejects.toMatchObject({ code: 'settlement_unknown' })
+  const [call] = pendingCalls(fixture.services.db)
+  const reopened = await api('new-api', () => remote)
+  await expect(reopened.ask({ ...job, id: job.id + ':retry:1' })).rejects.toMatchObject({ code: 'settlement_unknown' })
+  expect(remote.balance).toHaveBeenCalledOnce()
+  expect(request).toHaveBeenCalledOnce()
+  await reopened.ask(personal('independent'))
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(pendingCalls(fixture.services.db)).toEqual([call])
+  expect(await reopened.send(member, settingsPath)).toMatchObject({ usedTokens: 30, reservedTokens: call.reserved })
 })
 
 it('holds the gateway slot while checking the live Quota floor and releases preflight failures', async () => {
