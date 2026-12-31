@@ -1,0 +1,188 @@
+//! Opt-in HTTP entry point for an initialized, cold-switched app.sqlite.
+use std::{env, error::Error, net::SocketAddr, path::Path, sync::Arc};
+
+use axum::{
+    Json, Router,
+    extract::{Request, State},
+    http::{
+        HeaderValue, Method, StatusCode, Uri,
+        header::{AUTHORIZATION, COOKIE, ORIGIN, REFERER},
+    },
+    middleware::{self, Next},
+    response::Response,
+    routing::get,
+};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tower_http::cors::CorsLayer;
+
+use crate::{ApiError, Snapshot, auth, no_store, read_routes};
+
+fn setting(name: &str) -> Option<String> {
+    env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+fn origin(value: &str) -> Option<HeaderValue> {
+    let uri = value.parse::<Uri>().ok()?;
+    let scheme = uri.scheme_str()?;
+    let authority = uri.authority()?.as_str();
+    if !matches!(scheme, "http" | "https" | "app") || authority.contains('@') {
+        return None;
+    }
+    HeaderValue::from_str(&format!("{scheme}://{authority}")).ok()
+}
+
+fn origins(base: &str, development: bool) -> Result<Vec<HeaderValue>, &'static str> {
+    let extra = setting("TRUSTED_ORIGINS").unwrap_or_default();
+    let mut allowed = vec![base, "https://localhost", "app://localhost"];
+    allowed.extend(extra.split(',').map(str::trim).filter(|s| !s.is_empty()));
+    if development {
+        allowed.extend([
+            "http://localhost",
+            "http://localhost:4310",
+            "http://127.0.0.1:4310",
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+        ]);
+    }
+    allowed
+        .into_iter()
+        .map(|value| origin(value).ok_or("invalid authentication origin"))
+        .collect()
+}
+
+async fn check_origin(
+    State(allowed): State<Arc<Vec<HeaderValue>>>,
+    request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    if !matches!(
+        *request.method(),
+        Method::GET | Method::HEAD | Method::OPTIONS
+    ) {
+        let headers = request.headers();
+        let forbidden = ApiError(StatusCode::FORBIDDEN, "请使用本实例的客户端访问");
+        if headers.get_all(ORIGIN).iter().count() > 1
+            || headers
+                .get(ORIGIN)
+                .is_some_and(|value| !allowed.contains(value))
+        {
+            return Err(forbidden);
+        }
+        let path = request.uri().path();
+        let login = matches!(path, "/api/login" | "/api/auth/sign-in/email");
+        let cookie_logout = matches!(path, "/api/logout" | "/api/auth/sign-out")
+            && headers.contains_key(COOKIE)
+            && !headers.contains_key(AUTHORIZATION);
+        if login
+            && headers
+                .get("sec-fetch-site")
+                .is_some_and(|v| v == "cross-site")
+            && headers
+                .get("sec-fetch-mode")
+                .is_some_and(|v| v == "navigate")
+        {
+            return Err(forbidden);
+        }
+        if !headers.contains_key(ORIGIN)
+            && (cookie_logout || (login && headers.contains_key(REFERER)))
+        {
+            let source = headers
+                .get(REFERER)
+                .and_then(|h| h.to_str().ok())
+                .and_then(origin);
+            if !source.is_some_and(|value| allowed.contains(&value)) {
+                return Err(forbidden);
+            }
+        }
+    }
+    Ok(next.run(request).await)
+}
+
+fn server_version() -> String {
+    // In an installation use the product release, otherwise report the standalone binary version.
+    std::fs::read("package.json")
+        .ok()
+        .and_then(|data| serde_json::from_slice::<Value>(&data).ok())
+        .filter(|package| package["name"] == "value-brand")
+        .and_then(|package| package["version"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
+}
+
+fn router(path: &Path) -> Result<Router, Box<dyn Error>> {
+    let development = setting("NODE_ENV").as_deref() == Some("development");
+    let base = setting("BETTER_AUTH_URL").unwrap_or_else(|| "http://127.0.0.1:4310".into());
+    let allowed = origins(&base, development)?;
+    let cors = CorsLayer::new()
+        .allow_origin(allowed.clone())
+        .allow_credentials(true)
+        .allow_methods([
+            Method::GET,
+            Method::HEAD,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([
+            AUTHORIZATION,
+            axum::http::header::CONTENT_TYPE,
+            "x-expected-user".parse()?,
+            axum::http::header::RANGE,
+            axum::http::header::IF_RANGE,
+        ])
+        .expose_headers([axum::http::header::RETRY_AFTER]);
+    let (product, default_community) = match setting("VALUE_BRAND_PRODUCT").as_deref() {
+        Some("blank") => ("Value Brand", false),
+        Some("vivian") | None => ("Fioly", true),
+        _ => return Err("unknown VALUE_BRAND_PRODUCT".into()),
+    };
+    let community = setting("MODULES").map_or(default_community, |modules| modules != "empty");
+    let state = Snapshot::writable(path, community)?;
+    let info = json!({
+        "id": state.instance_id, "name": setting("APP_NAME").as_deref().unwrap_or(product),
+        "version": 1, "serverVersion": server_version(), "protocolVersion": 1,
+        "community": community, "development": development, "realtime": null, "model": null,
+        "capabilities": { "messageReceipt": true }
+    });
+
+    // Merge business routers here, before applying the shared session middleware.
+    let authenticated: Router = read_routes().with_state(state.clone());
+    Ok(
+        auth::mount(&state, base.starts_with("https://"), authenticated)?
+            .route(
+                "/api/health",
+                get(|| async { Json(json!({"ok":true, "assistant":false})) }),
+            )
+            .route("/api/server-info", get(move || async move { Json(info) }))
+            .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "请求的接口不存在") })
+            .layer(middleware::from_fn_with_state(
+                Arc::new(allowed),
+                check_origin,
+            ))
+            .layer(cors)
+            .layer(middleware::from_fn(no_store)),
+    )
+}
+
+pub async fn serve(path: &Path, address: Option<&str>) -> Result<(), Box<dyn Error>> {
+    let app = router(path)?;
+    let listener = match address {
+        Some(address) => TcpListener::bind(address.parse::<SocketAddr>()?).await?,
+        None => {
+            let host = setting("HOST").unwrap_or_else(|| "127.0.0.1".into());
+            let port = setting("PORT")
+                .unwrap_or_else(|| "4310".into())
+                .parse::<u16>()?;
+            TcpListener::bind((host.as_str(), port)).await?
+        }
+    };
+    println!("{}", json!({"address":listener.local_addr()?.to_string()}));
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
+    Ok(())
+}

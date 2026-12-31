@@ -1,4 +1,4 @@
-// Both modes use private pipes from Hono.
+// Only --serve opens a socket. Replay and the space writer use private pipes.
 use std::{
     collections::HashMap,
     env,
@@ -14,7 +14,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tower::ServiceExt;
-use value_brand_control::{VerifiedIdentity, router, run_space_writer};
+use value_brand_control::{VerifiedIdentity, router, run_space_writer, server};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,12 +47,17 @@ impl Replay {
 async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let (path, community) = match args.as_slice() {
+        [flag, path] if flag == "--serve" => return server::serve(Path::new(path), None).await,
+        [flag, path, address] if flag == "--serve" => {
+            let address = address.to_str().ok_or("invalid listen address")?;
+            return server::serve(Path::new(path), Some(address)).await;
+        }
         [flag, path] if flag == "--space-writer" => return run_space_writer(Path::new(path)),
         [path] => (path, false),
         [path, flag] if flag == "--community" => (path, true),
         _ => {
             return Err(
-                "usage: value-brand-control SNAPSHOT [--community] | --space-writer APP_DB".into(),
+                "usage: value-brand-control SNAPSHOT [--community] | --space-writer APP_DB | --serve APP_DB [IP:PORT]".into(),
             );
         }
     };
