@@ -42,6 +42,10 @@ export function openSession(scope: string, record: ProjectRecord) {
   return active.get(getKey(scope, record.id)) ?? new ProjectSession(scope, record)
 }
 
+export function developing(scope: string, id: string) {
+  return active.has(getKey(scope, id))
+}
+
 export function stopProjectJobs(scope: string) {
   for (const job of active.values()) if (job.scope === scope) job.stop()
 }

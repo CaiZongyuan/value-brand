@@ -247,7 +247,7 @@ function ProjectSettings({ project, onChange, close }: Omit<Props, 'disabled'> &
         </>}
       </SettingsGroup>
       <SettingsGroup title={t('函数绑定', 'Function bindings')} add={t('绑定函数', 'Bind function')} remove={t('解除绑定', 'Unbind function')}
-        hint={!scripts.length ? t('请先创建 .js 文件。', 'Create a .js file first.') : undefined}
+        hint={!scripts.length ? t('请先创建 .js 文件。', 'Create a .js file first.') : t('函数在本机沙箱中运行，每次调用都需确认。', 'Functions run in a local sandbox with approval for each call.')}
         rows={bindings} update={setBindings} empty={['', scripts[0]]} errors={submitted ? bindingIssues : undefined} disabled={!scripts.length}>
         {([name, file], { change, index, autoFocus, validity }) => <>
           <Input {...codeProps} {...validity('name')} aria-label={t('函数名 ', 'Function name ') + index} placeholder={t('函数名', 'Name')} autoFocus={autoFocus}

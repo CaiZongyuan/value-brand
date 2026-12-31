@@ -1,10 +1,13 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { Button } from '../../ui/controls'
 import { ChevronRight, FileText, Globe, LayoutDashboard, Workflow } from '../../ui/icons'
 import { t } from '../../ui/i18n'
+import type { WidgetHost } from '../widgets/types'
 import type { ProjectKind, ProjectRecord } from './contract'
 import { listProjects, subscribeProjects } from './store'
 import './library.css'
+
+const SyncShelf = lazy(async () => ({ default: (await import('./ProjectSync')).SyncShelf }))
 
 export const projectKey = (id: string) => 'project:' + id
 export const projectId = (key: string) => key.startsWith('project:') ? key.slice(8) : undefined
@@ -42,7 +45,8 @@ export function useProjects(scope: string) {
   return result?.owner === scope ? result : { records: [], error: undefined }
 }
 
-export function ProjectShelf({ records, onCreate, open }: {
+export function ProjectShelf({ records, onCreate, open, host }: {
+  host?: WidgetHost & { projectSync?: boolean }
   records: Summary[]
   onCreate: (kind: ProjectKind) => void
   open: (id: string, edit: boolean) => void
@@ -59,6 +63,7 @@ export function ProjectShelf({ records, onCreate, open }: {
         <Icon /><strong>{kindName(kind)}</strong><small>{detail}</small>
       </Button>)}
     </div>
+    {host?.projectSync && <Suspense><SyncShelf key={host.scope} host={host} ids={records.map(item => item.id)} open={open} /></Suspense>}
     {!!records.length && <h2>{t('我的工程', 'My projects')}</h2>}
     {records.map(record => {
       const { title, version } = record

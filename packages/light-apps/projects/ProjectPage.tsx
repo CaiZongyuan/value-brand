@@ -9,7 +9,8 @@ import { useApprovals } from './approvals'
 import type { BuildResult, ProjectKind, ProjectRecord, ProjectVersion } from './contract'
 import { failureText } from './developer'
 import { kindName, projectKey } from './library'
-import { applicationCalls, clearFunctions } from './operations'
+import { applicationCalls } from './operations'
+import { ProjectSync, useProjectSync } from './ProjectSync'
 import { buildProject } from './runner'
 import { emptyProject, openSession, type ProjectSession } from './session'
 import { deleteProject, exportProject, getProject } from './store'
@@ -27,6 +28,10 @@ export type ProjectProps = {
 type OpenProps = ProjectProps & { id?: string; create?: ProjectKind; prompt?: string; edit: boolean }
 
 export function ProjectPage(props: OpenProps) {
+  return <ProjectView key={JSON.stringify([props.host.scope, props.id, props.create])} {...props} />
+}
+
+function ProjectView(props: OpenProps) {
   useLocale()
   const { id, create, prompt, home, host } = props
   const [session, setSession] = useState(() => create ? openSession(host.scope, emptyProject(create, prompt ?? '')) : undefined)
@@ -55,6 +60,7 @@ function Workspace({ session, host, edit, home, modelSetup, onDevelopment }: Ope
   const busy = working || !!saving
   const title = studio ? record.draft.title : installed.project.title
   const [problem, setProblem] = useState('')
+  const syncIssue = useProjectSync(host, record, manage)
   const mounted = useRef(false)
   useEffect(() => {
     mounted.current = true
@@ -91,6 +97,7 @@ function Workspace({ session, host, edit, home, modelSetup, onDevelopment }: Ope
       <IconButton aria-label={t('管理工程', 'Manage project')} disabled={busy || !record.revision}
         onClick={() => { setProblem(''); showManage(true) }}><Settings2 /></IconButton>
     </header>
+    {syncIssue && <p role="status" className="vb-error">{syncIssue}</p>}
     {studio ? <ProjectStudio host={host} modelSetup={modelSetup} session={session} home={() => void back()}
       published={() => { if (mounted.current) setEditing(false) }} />
       : <Published host={host} id={record.id} version={installed} />}
@@ -104,7 +111,6 @@ function Management({ session, host, record, close, error, report, home }: {
   error: string; report: (text: string) => void; home: () => void
 }) {
   const [copy, setCopy] = useState('')
-  const [notice, setNotice] = useState('')
   useDirectoryBack(true, close)
   async function download() {
     report('')
@@ -129,23 +135,16 @@ function Management({ session, host, record, close, error, report, home }: {
     <div className="vb-actions">
       <Button onClick={() => void download()} data-agent-confirm={t('导出工程和本机数据', 'Export project and local data')}>
         <Download />{t('导出工程', 'Export project')}</Button>
-      {host.serverFunctions && record.versions.some(version => Object.keys(version.project.functions).length > 0) &&
-        <Confirm label={t('清除服务器数据', 'Clear server data')} title={t('清除此工程的服务器函数数据', 'Clear this project’s server data')}
-          detail={t('清除当前账号下的函数状态和回执，操作不可撤销。', 'Erase your function state and receipts permanently.')} disabled={false}
-          onConfirm={async () => {
-            try { await clearFunctions(host, record.id); setNotice(t('已清除服务器数据。', 'Server data cleared.')) }
-            catch (reason) { report(failureText(reason)) }
-          }} />}
       {session.read().storageError && <Confirm label={t('放弃修改', 'Discard changes')} title={t('放弃未保存的修改并返回', 'Discard unsaved changes and leave')}
         detail={t('只保留上次成功保存的内容。', 'Only the last saved copy will be kept.')} disabled={false} onConfirm={async () => home()} />}
       <Confirm label={t('删除工程', 'Delete project')} title={t('删除本机工程', 'Delete local project')} disabled={!record.revision || !!session.read().storageError}
-        detail={t('永久删除本机的源码、所有版本、开发记录和应用数据。服务器函数数据请先单独清除。',
-          'Permanently delete local source, versions, development history and data. Clear server data separately first.')} onConfirm={remove} />
+        detail={t('永久删除本机的源码、所有版本、开发记录和应用数据。实例副本可在个人同步中单独清除。',
+          'Permanently delete local source, versions, development history and data. Manage instance copies separately in Personal sync.')} onConfirm={remove} />
     </div>
+    <ProjectSync host={host} session={session} home={home} />
     {copy && <Textarea aria-label={t('复制工程备份', 'Copy project backup')} readOnly value={copy} data-agent-hidden rows={6}
       onFocus={event => event.currentTarget.select()} />}
     {error && <p role="alert" className="vb-error">{error}</p>}
-    {notice && <p role="status">{notice}</p>}
   </Modal>
 }
 

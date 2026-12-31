@@ -1,0 +1,236 @@
+import { randomUUID } from 'node:crypto'
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
+import { testServer } from '../../auth/testing.ts'
+import { jsonPost, type Api } from '../../contracts/index.ts'
+import type { Services } from '../../contracts/server.ts'
+import { mountListShares } from '../shares.ts'
+import { createProjectData, emptyData } from './data.ts'
+import { mountProjectFunctions } from './function-routes.ts'
+import { migrateFunctions, reviewLegacy } from './legacy-functions.ts'
+import { applicationCalls } from './operations.ts'
+import { emptyProject } from './session.ts'
+import { getProject, saveProject } from './store.ts'
+import { changeCopy, listCopies, localCopy, restoreCopy, supportsSync, syncChanges, type SyncHost } from './sync.ts'
+import { syncPath, type Part } from './sync-contract.ts'
+
+const signal = new AbortController().signal
+const id = 'trip'
+function device() {
+  const rows = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => rows.get(key) ?? null,
+    setItem: (key: string, value: string) => rows.set(key, value),
+  }
+  return { rows, use: () => vi.stubGlobal('localStorage', storage) }
+}
+
+beforeEach(() => {
+  vi.stubEnv('NODE_ENV', 'development')
+  vi.stubEnv('BETTER_AUTH_URL', 'http://127.0.0.1:4310')
+  vi.stubEnv('BETTER_AUTH_SECRET', undefined)
+  vi.stubGlobal('indexedDB', undefined)
+  vi.stubGlobal('BroadcastChannel', undefined)
+})
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs() })
+
+async function setup() {
+  const server = await testServer()
+  onTestFinished(server.close)
+  const { app, db, instanceId: instance } = server
+  mountListShares(app, db)
+  mountProjectFunctions(app, { db } as Services)
+  const { user, headers } = await server.login()
+  const address = 'https://example.test'
+  const scope = JSON.stringify([address, instance, user.id])
+  const sent: { path: string; body: string }[] = []
+  const api: Api = async <T>(path: string, init?: RequestInit) => {
+    sent.push({ path, body: String(init?.body ?? '') })
+    const auth = new Headers(init?.headers)
+    auth.set('Authorization', headers.authorization)
+    const response = await app.request(path, { ...init, headers: auth })
+    if (!response.ok) throw new Error(String(response.status))
+    return await response.json() as T
+  }
+  const host: SyncHost = { server: address, instance, userId: user.id, scope, api, projectSync: true }
+  const local = async () => (await localCopy(scope, id))!
+  const remote = async (part: Part) => (await listCopies(host, signal, id)).find(item => item.part === part)!
+  return { server, db, host, local, remote, scope, sent, headers: { ...headers, 'X-Expected-User': user.id } }
+}
+
+function trip() {
+  const record = { ...emptyProject('web', 'private goal'), id }
+  record.draft.title = 'Trip'
+  record.draft.files['index.html'] = '<p>private page</p>'
+  record.draft.files['counter.js'] = 'function handle(i,db) { return db.count }'
+  record.draft.functions = { count: 'counter.js' }
+  record.versions = [{ number: 1, project: record.draft, lock: {}, createdAt: 1 }]
+  record.turns = [{ request: 'private turn', startedAt: 1, steps: ['checked'], status: 'ready' }]
+  return record
+}
+
+test('explicitly selected scopes round-trip independently and offline changes resume on two installations', async () => {
+  const { host, scope, local, remote, sent, db } = await setup()
+  const a = device()
+  const b = device()
+  a.use()
+  const original = await saveProject(scope, trip())
+  const data = () => createProjectData(scope, id, false)
+  await data()({ op: 'state.set', args: [{ cost: 19 }] })
+  await syncChanges(host, id, signal, true)
+  expect(sent).toHaveLength(0)
+  expect(supportsSync({ ...host, userId: 'other' })).toBe(false)
+  expect(supportsSync({ ...host, instance: 'other' })).toBe(false)
+  expect(supportsSync({ ...host, scope: 'vb.personal:' + scope })).toBe(false)
+  await changeCopy(host, await local(), 'development', 'start', undefined, signal)
+  expect(sent[0].body).toContain('private turn')
+  expect(sent[0].body).not.toMatch(/private page|counter.js|cost|authorization/i)
+  const history = await remote('development')
+  b.use()
+  const initial = await restoreCopy(host, history, undefined, signal)
+  expect(initial.prompt).toBe(original.prompt)
+  expect(initial.turns).toEqual(original.turns)
+  expect(initial.versions).toEqual([])
+  expect(await data()({ op: 'state.get', args: [] })).toEqual({})
+  a.use()
+  await changeCopy(host, await local(), 'project', 'start', undefined, signal)
+  expect(sent.at(-1)?.body).not.toMatch(/private turn|private goal|cost/)
+  await changeCopy(host, await local(), 'data', 'start', undefined, signal)
+  expect(sent.at(-1)?.body).not.toMatch(/private|counter.js/)
+  b.use()
+  await restoreCopy(host, await remote('project'), await local(), signal)
+  await restoreCopy(host, await remote('data'), await local(), signal)
+  expect((await local()).record).toMatchObject({ id, draft: original.draft, versions: original.versions, turns: original.turns })
+  expect(await data()({ op: 'state.get', args: [] })).toEqual({ cost: 19 })
+  await data()({ op: 'state.set', args: [{ cost: 25 }] })
+  const offline: SyncHost = { ...host, api: async () => { throw new Error('offline') } }
+  await expect(syncChanges(offline, id, signal, true)).rejects.toThrow('offline')
+  expect((await local()).data.value.state).toEqual({ cost: 25 })
+  await syncChanges(host, id, signal, true)
+  a.use()
+  await syncChanges(host, id, signal, true)
+  expect((await local()).data.value.state).toEqual({ cost: 25 })
+  expect((await remote('data')).version).toBe(2)
+  expect(db.prepare('SELECT * FROM light_project_sync').all()).toHaveLength(3)
+  await changeCopy(host, await local(), 'data', 'pause', await remote('data'), signal)
+  expect((await remote('data')).grant).toBe(0)
+  await changeCopy(host, await local(), 'data', 'start', await remote('data'), signal)
+  b.use()
+  await data()({ op: 'state.set', args: [{ cost: 30 }] })
+  sent.length = 0
+  await syncChanges(host, id, signal, true)
+  expect(sent.some(request => request.body)).toBe(false)
+  expect((await local()).links.data).toBeUndefined()
+  expect((await local()).data.value.state).toEqual({ cost: 30 })
+  expect((await remote('data')).version).toBe(4)
+  expect((await remote('project')).version).toBe(1)
+})
+
+test('conflicting edits and late restores preserve both versions and reject private material before transmission', async () => {
+  const { host, scope, local, remote, sent } = await setup()
+  const a = device()
+  const b = device()
+  a.use()
+  await saveProject(scope, trip())
+  await changeCopy(host, await local(), 'data', 'start', undefined, signal)
+  b.use()
+  await restoreCopy(host, await remote('data'), undefined, signal)
+  const data = () => createProjectData(scope, id, false)
+  await data()({ op: 'state.set', args: [{ cost: 50 }] })
+  await syncChanges(host, id, signal, true)
+  a.use()
+  const original = await local()
+  await data()({ op: 'state.set', args: [{ cost: 40 }] })
+  await expect(syncChanges(host, id, signal, true)).rejects.toThrow('其他设备')
+  const current = await remote('data')
+  await expect(restoreCopy(host, current, original, signal)).rejects.toThrow()
+  expect((await local()).data.value.state).toEqual({ cost: 40 })
+  for (const secret of [{ pluginGrants: ['calendar'] }, { user: [{ apiKey: 'key' }] }, { x: 'Bearer hidden' }]) {
+    await data()({ op: 'state.set', args: [secret] })
+    sent.length = 0
+    await expect(changeCopy(host, await local(), 'data', 'update', current, signal)).rejects.toThrow('凭据')
+    expect(sent).toHaveLength(0)
+  }
+  await restoreCopy(host, current, await local(), signal)
+  expect((await local()).data.value.state).toEqual({ cost: 50 })
+  expect((await getProject(scope, id))?.prompt).toBe('private goal')
+})
+
+test('CAS, strict envelopes, account isolation, shared byte limits and bounded replay across pause and clear', async () => {
+  const { server, db, host, headers } = await setup()
+  const path = syncPath + '/' + id + '/data?instance=' + host.instance
+  const value = { kind: 'web', data: emptyData() }
+  const first = { requestId: randomUUID(), version: 0, action: 'start', value }
+  const call = (body: unknown, auth = headers) => server.app.request(path, { ...jsonPost(body), headers: auth })
+  for (const extra of [{ ownerId: 'other' }, { requestId: 'short' }, { version: -1 },
+    { value: { ...value, permissions: {} } }, { value: { ...value, data: { ...value.data, state: { credentials: {} } } } },
+    { value: { ...value, data: { ...value.data, functions: { x: { huge: 'x'.repeat(70000) } } } } },
+    { value: { ...value, data: { ...value.data, state: { ['__proto__']: 'bad' } } } },
+    { value: { draft: trip().draft, versions: [] } }]) expect((await call({ ...first, ...extra })).status).toBe(400)
+  expect((await call({ ...first, value: 'x'.repeat(3 * 1024 * 1024) })).status).toBe(413)
+  expect((await call(first, { ...headers, 'X-Expected-User': 'other' })).status).toBe(401)
+  expect((await server.app.request(path + '&version=1', { headers })).status).toBe(404)
+  const results = await Promise.all([call(first), call(first)])
+  for (const response of results) expect(await response.json()).toEqual({ version: 1, grant: 1 })
+  expect((await call({ ...first, value: { ...value, kind: 'plugin' } })).status).toBe(409)
+  const { user, headers: admin } = await server.login('admin@example.test')
+  const other = { ...admin, 'X-Expected-User': user.id }
+  expect((await server.app.request(path + '&version=1', { headers: other })).status).toBe(404)
+  expect((await call({ requestId: randomUUID(), version: 1, action: 'pause' }, other)).status).toBe(409)
+  const usage = db.prepare('SELECT bytes FROM light_app_share_usage WHERE ownerId=?')
+  const set = db.prepare('UPDATE light_app_share_usage SET bytes=? WHERE ownerId=?')
+  const row = db.prepare('SELECT * FROM light_project_sync').get()!
+  for (const [owner, mb] of [[host.userId, 2], ['', 128]] as const) {
+    expect(usage.get(owner)?.bytes).toBe(row.bytes)
+    set.run(mb * 1024 * 1024, owner)
+    const larger = { ...value, data: { ...value.data, files: { a: '花'.repeat(400) } } }
+    expect((await call({ ...first, requestId: randomUUID(), version: 1, action: 'update', value: larger })).status).toBe(413)
+    expect((await server.app.request(path + '&version=1', { headers })).status).toBe(200)
+    expect(db.prepare('SELECT * FROM light_project_sync').get()).toEqual(row)
+    set.run(row.bytes, owner)
+  }
+  for (let version = 1; version < 10; version++) {
+    expect((await call({ ...first, requestId: randomUUID(), version, action: 'update' })).status).toBe(200)
+  }
+  expect((await call(first)).status).toBe(409)
+  const clear = { requestId: randomUUID(), version: 11, action: 'clear' }
+  expect((await call({ ...clear, version: 10 })).status).toBe(409)
+  expect((await call({ requestId: randomUUID(), version: 10, action: 'pause' })).status).toBe(200)
+  expect((await call(clear)).status).toBe(200)
+  expect((await call(clear)).status).toBe(200)
+  expect((await call({ ...first, requestId: randomUUID() })).status).toBe(409)
+  expect((await listCopies(host, signal))).toEqual([])
+  const deleted = db.prepare('SELECT * FROM light_project_sync').get()!
+  expect(deleted).toMatchObject({ value: null, digest: null, version: 12, grant: 0 })
+  expect(JSON.parse(String(deleted.receipts)).length).toBeLessThanOrEqual(8)
+  expect(usage.get(host.userId)?.bytes).toBe(deleted.bytes)
+  db.exec('DELETE FROM auth_session')
+  expect((await call(clear)).status).toBe(401)
+})
+
+test('old installs require reviewed, version-bound state and receipts before switching locally', async () => {
+  const { host, scope, db, sent, local } = await setup()
+  const old = device()
+  old.use()
+  const record = await saveProject(scope, trip())
+  const key = [...old.rows.keys()].find(name => name.endsWith(id))!
+  const stored = JSON.parse(old.rows.get(key)!)
+  delete stored.data.localFunctions
+  old.rows.set(key, JSON.stringify(stored))
+  const receipts = [{ requestId: randomUUID(), digest: 'a'.repeat(64), result: 8 }]
+  db.prepare('INSERT INTO light_project_functions VALUES (?,?,?,?,?,?,?)')
+    .run(host.userId, id, 'count', 'v1', '{"count":8}', JSON.stringify(receipts), 320)
+  const review = { modal: undefined, approve: vi.fn(), plugin: vi.fn() }
+  const call = applicationCalls(host, id, record.versions[0], review, signal)
+  await expect(call({ op: 'server', args: ['count', null] })).rejects.toThrow('核对旧函数')
+  expect(sent).toHaveLength(0)
+  const prior = await reviewLegacy(host, id, signal)
+  expect(prior.functions[0].receipts).toEqual(receipts)
+  db.exec("UPDATE light_project_functions SET revision='v2'")
+  await expect(migrateFunctions(host, record, prior.version, signal)).rejects.toThrow()
+  const reviewed = await reviewLegacy(host, id, signal)
+  await migrateFunctions(host, record, reviewed.version, signal)
+  await expect(migrateFunctions(host, record, reviewed.version, signal)).rejects.toThrow()
+  expect((await local()).data.value.functions).toEqual({ count: { count: 8 } })
+  expect(sent.every(item => !item.body)).toBe(true)
+  expect((await reviewLegacy(host, id, signal)).functions[0].receipts).toEqual(receipts)
+})

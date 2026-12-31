@@ -104,7 +104,7 @@ export async function checkProject(project: Project, previous: PackageLock | und
   const validated = parseProject(project)
   if (validated.kind === 'plugin') {
     if (Object.keys(validated.dependencies).length || Object.keys(validated.functions).length || validated.tests.length) {
-      throw new Error(t('本地插件使用独立的 JS 入口，请移除网页依赖、服务器函数和页面测试。', 'A local plugin needs a standalone JS entry without web dependencies, server functions or DOM tests.'))
+      throw new Error(t('本地插件使用独立的 JS 入口，请移除网页依赖、函数绑定和页面测试。', 'A local plugin needs a standalone JS entry without web dependencies, function bindings or DOM tests.'))
     }
     step(t('在独立虚拟机中试运行插件', 'Testing plugin in isolation'))
     const result = await runLocalFunction(entrySource(validated), {}, {}, signal)
