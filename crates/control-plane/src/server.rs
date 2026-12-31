@@ -132,7 +132,13 @@ fn router(path: &Path) -> Result<Router, Box<dyn Error>> {
             axum::http::header::RANGE,
             axum::http::header::IF_RANGE,
         ])
-        .expose_headers([axum::http::header::RETRY_AFTER]);
+        .expose_headers([
+            axum::http::header::ETAG,
+            axum::http::header::ACCEPT_RANGES,
+            axum::http::header::CONTENT_RANGE,
+            axum::http::header::CONTENT_DISPOSITION,
+            axum::http::header::RETRY_AFTER,
+        ]);
     let (product, default_community) = match setting("VALUE_BRAND_PRODUCT").as_deref() {
         Some("blank") => ("Value Brand", false),
         Some("vivian") | None => ("Fioly", true),
@@ -144,11 +150,14 @@ fn router(path: &Path) -> Result<Router, Box<dyn Error>> {
         "id": state.instance_id, "name": setting("APP_NAME").as_deref().unwrap_or(product),
         "version": 1, "serverVersion": server_version(), "protocolVersion": 1,
         "community": community, "development": development, "realtime": null, "model": null,
-        "capabilities": { "messageReceipt": true }
+        "capabilities": { "messageReceipt": true, "realtimeSse": true, "lightSpaces": true }
     });
 
-    // Merge business routers here, before applying the shared session middleware.
-    let authenticated: Router = read_routes().with_state(state.clone());
+    let authenticated = read_routes()
+        .merge(crate::spaces::routes())
+        .merge(crate::messaging::routes())
+        .with_state(state.clone())
+        .merge(crate::events::routes(&state));
     Ok(
         auth::mount(&state, base.starts_with("https://"), authenticated)?
             .route(

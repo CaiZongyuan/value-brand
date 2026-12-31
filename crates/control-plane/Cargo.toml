@@ -12,6 +12,9 @@ futures-util = "0.3"
 getrandom = "0.4"
 hex = "0.4"
 hmac = "0.13"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+multer = "3"
 percent-encoding = "2"
 rusqlite = { version = "0.44", features = ["bundled", "serde_json"] }
 ryu-js = "1"
@@ -24,6 +27,7 @@ tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["cors"] }
 unicode-normalization = "0.1"
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]

@@ -1,4 +1,6 @@
 mod auth;
+mod events;
+mod messaging;
 mod receipt;
 pub mod server;
 mod spaces;
@@ -157,7 +159,8 @@ async fn no_store(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     response
         .headers_mut()
-        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        .entry(CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     response
 }
 
