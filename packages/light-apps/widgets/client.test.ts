@@ -33,9 +33,26 @@ test('issuer capability gates development, agent, collaboration and watch entry 
   await expect(host.develop!('Make a widget',signal)).resolves.toBe('ok')
   await expect(host.model!('Explain this',signal)).resolves.toBe('ok')
   expect(api.mock.calls.map(([url, options]) => [url,JSON.parse(options.body),options.signal])).toEqual([
-    ['/api/light-apps/model', { purpose: 'develop', prompt: 'Make a widget' }, signal],
-    ['/api/light-apps/model', { purpose: 'ask', prompt: 'Explain this' }, signal],
+    [expect.stringMatching(/^\/api\/light-apps\/model\?requestId=.+/), { purpose: 'develop', prompt: 'Make a widget' }, signal],
+    [expect.stringMatching(/^\/api\/light-apps\/model\?requestId=.+/), { purpose: 'ask', prompt: 'Explain this' }, signal],
   ])
+})
+
+test('a lost widget response reuses its private request identifier across reconnect, then starts a fresh call', async () => {
+  const ids = new Map<string, string>()
+  vi.stubGlobal('localStorage', { getItem: (key: string) => ids.get(key), setItem: (key: string, value: string) => ids.set(key, value),
+    removeItem: (key: string) => ids.delete(key) })
+  const api = vi.fn().mockRejectedValueOnce(new Error('lost')).mockResolvedValue({ text: 'ok' })
+  const send = () => instanceHost('demo', session, ready, api).develop!('private-source', new AbortController().signal)
+  await expect(send()).rejects.toThrow('lost')
+  expect(JSON.stringify([...ids])).not.toContain('private-source')
+  expect(ids.size).toBe(1)
+  expect(await send()).toBe('ok')
+  expect(ids.size).toBe(0)
+  expect(await send()).toBe('ok')
+  const [first, retry, next] = api.mock.calls.map(([path]) => path)
+  expect(retry).toBe(first)
+  expect(next).not.toBe(first)
 })
 
 test('the authenticated developer receives counts before completion across split lines and split UTF-8', async () => {
@@ -58,7 +75,7 @@ test('the authenticated developer receives counts before completion across split
   expect(progress.mock.calls).toEqual([[1], [3]])
   expect(api).not.toHaveBeenCalled()
   const [url, init] = request.mock.calls[0]
-  expect(url).toBe(server + '/api/light-apps/model')
+  expect(url).toContain(server + '/api/light-apps/model?requestId=')
   expect(init).toMatchObject({ signal, method: 'POST', cache: 'no-store', redirect: 'error' })
   expect(init.headers.get('Accept')).toContain('application/x-ndjson')
   expect(init.headers.get('X-Expected-User')).toBe(session.user.id)

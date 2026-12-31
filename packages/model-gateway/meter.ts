@@ -1,3 +1,4 @@
+import { hash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Usage } from '@earendil-works/pi-ai'
 import type { ModelCost, RunInsights } from '../contracts/agent.ts'
@@ -5,6 +6,7 @@ import type { GatewaySubject } from '../contracts/gateway.ts'
 import type { User } from '../contracts/index.ts'
 import { dayStart } from '../membership/store.ts'
 import { type Accounts, type MemberFunding, ModelError, period } from './accounts.ts'
+import { billedMicros, charge, logicalCall, logicalRun } from './settlement.ts'
 
 function insufficient(daily = false) {
   if (daily) return new ModelError('quota_exhausted', '今日剩余额度不足，请缩小请求或在北京时间零点重置后重试。', 429)
@@ -19,23 +21,12 @@ function inputPrice(cost: ModelCost) {
   return Math.max(cost.input, cost.cacheRead ?? 0, cost.cacheWrite ?? 0)
 }
 
-function billedMicros(amount: number, unit?: number) {
-  if (!unit || amount === 0) return Math.ceil(amount)
-  // New API rounds each request to whole weighted units, with a minimum charge of one unit.
-  const quota = Math.max(1, Math.round(amount * unit / 1_000_000))
-  return Math.ceil(quota * 1_000_000 / unit)
+export function pendingCharge() {
+  return new ModelError('settlement_unknown', '费用待核对，请联系管理员核实上游回执。', 409)
 }
 
-function charge(pricing: string | null, usage: RawUsage) {
-  if (usage.cost?.totalFromProvider) {
-    const actual = Math.ceil(usage.cost.total * 1_000_000)
-    if (Number.isSafeInteger(actual) && actual >= 0) return actual
-  }
-  if (!pricing) return null
-  const cost: ModelCost = JSON.parse(pricing)
-  const amount = (cost.requestUsd ?? 0) * 1_000_000 + cost.input * usage.input + cost.output * usage.output +
-    (cost.cacheRead ?? cost.input) * usage.cacheRead + (cost.cacheWrite ?? cost.input) * usage.cacheWrite
-  return billedMicros(amount, cost.quotaPerUnit)
+export function missingResult() {
+  return new ModelError('model_error', '模型调用已计费，结果缺失，投递状态待核对。', 409)
 }
 
 export function meter(db: DatabaseSync, accounts: Accounts, runId: string, subject: GatewaySubject & { role?: User['role'] }) {
@@ -47,14 +38,18 @@ export function meter(db: DatabaseSync, accounts: Accounts, runId: string, subje
       const day = dayStart(at)
       const current = accounts.check(subject, model, at)
       const { monthlyTokens, monthlyBudgetMicros, version, plan } = current
-      const gateway = accounts.catalog().mode === 'new-api'
-      const cost = accounts.catalog().models.find(item => item.id === model)?.cost
-      // A crash after the provider call but before Pi committed its reply must not trigger a second charge.
-      const previous = db.prepare(`SELECT state FROM agent_model_calls WHERE runId=? AND turn=?
-        AND state<>'rejected' ORDER BY id DESC LIMIT 1`).get(runId, turn)
-      if (previous && (previous.state === 'settled' || gateway || plan || monthlyTokens !== null || monthlyBudgetMicros != null)) {
-        throw new ModelError('settlement_unknown', '上次模型调用结果待核对，请联系管理员。', 409)
-      }
+      const { mode, models } = accounts.catalog()
+      const gateway = mode === 'new-api'
+      const selected = models.find(item => item.id === model)!
+      const { cost } = selected
+      const callId = logicalCall(runId, subject.id, turn)
+      const previous = db.prepare(`SELECT state FROM agent_model_calls WHERE callId=?
+        AND state<>'rejected' ORDER BY id DESC LIMIT 1`).get(callId)
+      if (previous?.state === 'unknown' || previous?.state === 'reserved') throw pendingCharge()
+      if (previous) throw missingResult()
+      if (runId.startsWith('plan:') && db.prepare(`SELECT 1 FROM agent_model_calls
+        WHERE logicalRun=? AND subject=? AND runId<>? AND state IN ('unknown','reserved')`)
+        .get(logicalRun(runId), subject.id, runId)) throw pendingCharge()
       if (gateway && db.prepare("SELECT 1 FROM agent_model_calls WHERE subject=? AND state='reserved'").get(subject.id)) {
         throw new ModelError('rate_limited', '此账号已有模型请求在执行，请稍后重试。', 429)
       }
@@ -91,9 +86,14 @@ export function meter(db: DatabaseSync, accounts: Accounts, runId: string, subje
       if (gateway && plan && !cost?.quotaPerUnit) {
         throw new ModelError('account_not_ready', '模型缺少网关价格，请管理员同步 New API 定价。', 503)
       }
-      const result = db.prepare(`INSERT INTO agent_model_calls(runId,subject,period,version,startedAt,turn,state,reserved,reservedMicros,pricing)
-        VALUES (?,?,?,?,?,?,'reserved',?,?,?)`).run(runId, subject.id, month, version, at, turn,
-          inputBound + maxTokens, hold, cost ? JSON.stringify(cost) : null)
+      const attemptId = randomUUID()
+      const pricing = cost ? JSON.stringify(cost) : null
+      const priceVersion = pricing && hash('sha256', pricing, 'base64url')
+      const result = db.prepare(`INSERT INTO agent_model_calls(runId,subject,period,version,startedAt,turn,state,reserved,reservedMicros,pricing,
+        logicalRun,callId,attemptId,mode,model,channelId,channel,upstream,api,priceVersion)
+        VALUES (?,?,?,?,?,?,'reserved',?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(runId, subject.id, month, version, at, turn,
+          inputBound + maxTokens, hold, pricing, logicalRun(runId), callId, attemptId, mode, model, selected.channelId ?? null,
+          selected.channelName ?? mode, selected.upstream ?? model, selected.api, priceVersion)
       const id = result.lastInsertRowid
       let funding: MemberFunding | undefined
       if (gateway && today && cost?.quotaPerUnit) {
@@ -116,7 +116,7 @@ export function meter(db: DatabaseSync, accounts: Accounts, runId: string, subje
         }
       }
       db.exec('COMMIT')
-      return { id, maxTokens, funding }
+      return { id, attemptId, maxTokens, funding }
     } catch (error) {
       db.exec('ROLLBACK')
       throw error
@@ -124,30 +124,32 @@ export function meter(db: DatabaseSync, accounts: Accounts, runId: string, subje
   }
 
   function reject(id: number | bigint) {
-    db.prepare("UPDATE agent_model_calls SET state='rejected',reserved=0,reservedMicros=0 WHERE id=? AND state='reserved'").run(id)
+    db.prepare("UPDATE agent_model_calls SET state='rejected',reserved=0,reservedMicros=0 WHERE id=? AND runId=? AND state='reserved'").run(id, runId)
   }
 
-  function record(id: number | bigint, usage: RawUsage, state: 'reserved' | 'unknown') {
+  function record(id: number | bigint, usage: RawUsage, state: 'reserved' | 'unknown', hasResult = false) {
     const row = db.prepare('SELECT pricing FROM agent_model_calls WHERE id=? AND runId=? AND state=?').get(id, runId, state)
     if (!row) return
     const input = usage.input + usage.cacheRead + usage.cacheWrite
     const micros = charge(row.pricing as string | null, usage)
     db.prepare(`UPDATE agent_model_calls SET state='settled',reserved=0,reservedMicros=0,costMicros=?,
-      inputTokens=?,outputTokens=?,totalTokens=? WHERE id=? AND state=?`)
-      .run(micros, input, usage.output, usage.totalTokens || input + usage.output, id, state)
+      inputTokens=?,outputTokens=?,totalTokens=?,hasResult=max(hasResult,?) WHERE id=? AND state=?`)
+      .run(micros, input, usage.output, usage.totalTokens || input + usage.output, Number(hasResult), id, state)
   }
 
-  function settle(id: number | bigint, usage?: RawUsage, httpStatus?: number) {
+  function settle(id: number | bigint, usage?: RawUsage, httpStatus?: number, hasResult = false) {
     // Pi normalizes cached input out of usage.input and includes reasoning in usage.output.
     const input = usage ? usage.input + usage.cacheRead + usage.cacheWrite : 0
     const output = usage?.output ?? 0
     const total = usage?.totalTokens || input + output
     if (usage && [usage.input, usage.cacheRead, usage.cacheWrite, input, output, total].every(n => Number.isSafeInteger(n) && n >= 0) && total > 0) {
-      record(id, usage, 'reserved')
+      record(id, usage, 'reserved', hasResult)
     } else if (httpStatus && [400, 401, 403, 404, 422, 429].includes(httpStatus)) {
       reject(id)
     } else {
-      db.prepare("UPDATE agent_model_calls SET state='unknown' WHERE id=? AND state='reserved'").run(id)
+      db.prepare("UPDATE agent_model_calls SET state='unknown',hasResult=? WHERE id=? AND runId=? AND state='reserved'")
+        .run(Number(hasResult), id, runId)
+      return 'unknown'
     }
   }
 

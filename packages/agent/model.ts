@@ -5,6 +5,8 @@ import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.l
 import { clampMaxTokensToContext } from '@earendil-works/pi-ai/api/simple-options'
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import { UserError } from '../contracts/server.ts'
+import { directKey } from '../model-gateway/catalog.ts'
+import { pendingCharge } from '../model-gateway/meter.ts'
 import { interruptible } from './context.ts'
 import type { createModelAccess, Insight } from './insights.ts'
 
@@ -17,7 +19,8 @@ const developmentLimit = 16384
 
 function configuredProvider(mock: MockReply, run: ModelRun): Provider {
   const choice = run.check()
-  const { mode, apiKey, disableThinking } = run.catalog
+  const { mode, disableThinking } = run.catalog
+  const apiKey = directKey(run.catalog, choice)
   if (mode === 'mock') {
     const { text, tokensPerSecond } = mock()
     const dev = fauxProvider({ provider: 'development', tokensPerSecond })
@@ -34,9 +37,10 @@ function configuredProvider(mock: MockReply, run: ModelRun): Provider {
     throw new UserError('尚未配置模型服务密钥，请联系管理员。', 503)
   }
   const thinking = choice.levels.some(level => level !== 'off')
-  const glm = api === 'openai-completions' && /(?:^|\/)glm[-_.0-9]/i.test(id)
+  const upstream = choice.upstream ?? id
+  const glm = api === 'openai-completions' && /(?:^|\/)glm[-_.0-9]/i.test(upstream)
   const useTemplate = api === 'openai-completions' && !glm && !thinking && (disableThinking === '1' || disableThinking === 'true' ||
-    (!disableThinking && (/qwen/i.test(id) || ['localhost', '127.0.0.1', '[::1]'].includes(host))))
+    (!disableThinking && (/qwen/i.test(upstream) || ['localhost', '127.0.0.1', '[::1]'].includes(host))))
   const maxTokens = run.widget === 'develop' && choice.usesDefaultMaxTokens
     ? Math.max(choice.maxTokens, developmentLimit) : choice.maxTokens
   const model: Model<typeof api> = {
@@ -67,7 +71,7 @@ function configuredProvider(mock: MockReply, run: ModelRun): Provider {
 }
 
 export function createModel(mock: MockReply, run: ModelRun, authorize: () => void, refuse: (error: unknown) => void,
-  beforeStream?: () => void) {
+  beforeStream?: (id: number | bigint) => void) {
   const provider = configuredProvider(mock, run)
   const models = createModels()
   // Gate the actual provider stream. Pi's extension hooks alone are advisory.
@@ -77,7 +81,8 @@ export function createModel(mock: MockReply, run: ModelRun, authorize: () => voi
       let attempt: ReturnType<ModelRun['attempt']> | undefined
       let round: ReturnType<Insight['beginRound']> | undefined
       let status: number | undefined
-      let credential = run.catalog.apiKey
+      let credential: string | undefined
+      let sent = false
       return lazyStream(model, async () => {
         try {
           if (run.catalog.mode === 'new-api') {
@@ -94,8 +99,10 @@ export function createModel(mock: MockReply, run: ModelRun, authorize: () => voi
             if (outputLimit <= 1) throw new UserError('轻应用内容超出模型上下文，请精简源码或切换模型。', 422)
           }
           attempt = run.attempt(transcript, outputLimit)
+          const selected = run.check()
+          credential = directKey(run.catalog, selected)
           let { baseUrl } = model
-          let apiKey = options?.apiKey
+          let apiKey = credential || options?.apiKey
           if (run.catalog.mode === 'new-api') {
             // Pi resolves provider auth before streamSimple. Reading quota there races the previous settlement.
             const pending = run.credentials(attempt.funding)
@@ -107,10 +114,21 @@ export function createModel(mock: MockReply, run: ModelRun, authorize: () => voi
             credential = apiKey
           }
           // A denied reservation or credential lookup never started a billable provider request.
-          beforeStream?.()
+          beforeStream?.(attempt.id)
           round = run.beginRound?.(transcript, attempt.id, apiKey)
-          return provider.streamSimple({ ...model, baseUrl, maxTokens: attempt.maxTokens }, transcript, {
+          const attemptId = attempt.attemptId
+          return provider.streamSimple({ ...model, id: selected.upstream ?? model.id, baseUrl, maxTokens: attempt.maxTokens }, transcript, {
             ...options, apiKey, maxTokens: attempt.maxTokens, maxRetries: 0,
+            headers: { ...options?.headers, 'X-Client-Request-Id': attemptId },
+            async fetch(url, init) {
+              authorize()
+              options?.signal?.throwIfAborted()
+              if (sent) throw pendingCharge()
+              sent = true
+              const response = await fetch(url, { ...init, redirect: 'error' })
+              status = response.status
+              return response
+            },
             onProviderStreamEvent(event, selected) {
               round?.providerEvent(event)
               return options?.onProviderStreamEvent?.(event, selected)
@@ -122,7 +140,8 @@ export function createModel(mock: MockReply, run: ModelRun, authorize: () => voi
           })
         } catch (error) {
           if (attempt) {
-            run.reject(attempt.id)
+            if (sent) run.settle(attempt.id)
+            else run.reject(attempt.id)
             attempt = undefined
           }
           refuse(error)
@@ -132,7 +151,15 @@ export function createModel(mock: MockReply, run: ModelRun, authorize: () => voi
         onEvent(event) {
           if (attempt && (event.type === 'done' || event.type === 'error')) {
             const message = event.type === 'done' ? event.message : event.error
-            run.settle(attempt.id, message.usage, status)
+            if (!sent && event.type === 'error') run.reject(attempt.id)
+            else {
+              // A broken stream can carry the initial input count without a final billing receipt.
+              const usage = event.type === 'done' || message.usage.cost.totalFromProvider ? message.usage : undefined
+              const state = run.settle(attempt.id, usage, status, event.type === 'done')
+              if (state === 'unknown' && event.type === 'error' && !options?.signal?.aborted) {
+                refuse(pendingCharge())
+              }
+            }
             if (run.widget && credential && event.type === 'done' && contentText(message.content).includes(credential)) {
               refuse(modelFailure('model_error', undefined))
             }

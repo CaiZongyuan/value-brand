@@ -5,7 +5,7 @@ import { type App, type Run, type Services, UserError } from '../contracts/serve
 import { describeFile } from '../files/media.ts'
 import type { RunUsage } from './index.ts'
 import { type Accounts, billingSubject, denied, type MemberFunding, ModelError } from '../model-gateway/accounts.ts'
-import type { CatalogModel } from '../model-gateway/catalog.ts'
+import { directKey, type CatalogModel } from '../model-gateway/catalog.ts'
 import { meter } from '../model-gateway/meter.ts'
 import { digest, interruptible, personalRun } from './context.ts'
 import { measureContext, promptSources, responseSummary, type ToolMeasurements } from './measurements.ts'
@@ -27,6 +27,9 @@ export function createModelAccess(accounts: Accounts, subject: Parameters<Accoun
     if (!catalog.models.length) throw new UserError('尚未配置助手模型，请管理员设置 MODEL_ID。', 503)
     if (!model?.levels.includes(reasoning)) throw denied()
     accounts.check(subject, model.id)
+    if (model.channelId && accounts.catalog().models.find(item => item.id === model.id)?.channelVersion !== model.channelVersion) {
+      throw new ModelError('account_not_ready', '模型渠道已变更，请重新选择模型。', 409)
+    }
     return model
   }
   function credentials(funding?: MemberFunding) {
@@ -58,10 +61,32 @@ export function createInsights(services: Pick<Services, 'db'> & { dir?: string }
     startedAt INTEGER NOT NULL, binding TEXT NOT NULL, progress TEXT NOT NULL
   )`)
   app?.get('/api/agent/runs/:runId', c => {
-    const row = db.prepare('SELECT startedAt,progress FROM agent_runs WHERE runId=? AND requester=?')
+    const row = db.prepare('SELECT startedAt,progress,subject FROM agent_runs WHERE runId=? AND requester=?')
       .get(c.req.param('runId'), c.get('user').id)
     if (!row) throw new UserError('执行记录不存在。', 404)
     const info = publicRun(String(row.progress), Number(row.startedAt), true)
+    if (info.errorCode === 'settlement_unknown' || info.errorCode === 'model_error') {
+      const calls = db.prepare(`SELECT id,state,inputTokens,outputTokens,costMicros,totalTokens,hasResult,reviewedAt
+        FROM agent_model_calls WHERE runId=? AND subject=?`).all(info.runId, row.subject)
+      const progress: Progress = JSON.parse(String(row.progress))
+      for (const round of info.rounds ?? []) {
+        const id = progress.rounds?.find(item => item.index === round.index)?.callId
+        const call = calls.find(item => item.id === id && item.reviewedAt && item.state === 'settled')
+        if (!call) continue
+        round.inputTokens = Number(call.inputTokens)
+        round.outputTokens = Number(call.outputTokens)
+        if (typeof call.costMicros === 'number') round.costUsd = call.costMicros / 1_000_000
+      }
+      if (calls.some(item => item.reviewedAt) && calls.every(item => item.state === 'settled' || item.state === 'rejected')) {
+        if (info.errorCode === 'settlement_unknown') delete info.errorCode
+        for (const field of ['inputTokens', 'outputTokens', 'totalTokens'] as const) {
+          info[field] = calls.reduce((sum, call) => sum + Number(call[field]), 0)
+        }
+        if (calls.some(item => item.reviewedAt && !item.hasResult && item.state === 'settled')) {
+          info.summary = '模型调用已计费，结果缺失。'
+        }
+      }
+    }
     if (c.req.query('content') === '1' && info.runId === c.req.param('runId')) content.attachDetails(info, c.get('user').id)
     return c.json(info)
   })
@@ -86,10 +111,10 @@ export function createInsights(services: Pick<Services, 'db'> & { dir?: string }
       steps: {}, rounds: [], summary: '正在准备上下文',
     }
     if (run.execution && progress.status === 'stopped') throw new DOMException('已停止回复', 'AbortError')
-    const resuming = run.execution && progress.status === 'failed'
+    const resuming = progress.status === 'failed' && (run.execution || progress.errorCode === 'settlement_unknown')
     if (resuming) {
       progress.status = 'running'
-      progress.summary = '正在恢复设备执行'
+      progress.summary = run.execution ? '正在恢复设备执行' : '正在准备上下文'
       delete progress.errorCode
     }
     if (!previous) {
@@ -194,7 +219,8 @@ export function createInsights(services: Pick<Services, 'db'> & { dir?: string }
     const attachments = new Map<string, Promise<string>>()
     function attachmentRoute(signal: AbortSignal, funding: () => MemberFunding | undefined) {
       if (catalog.mode === 'new-api') return { mode: catalog.mode, credentials: () => interruptible(credentials(funding()), signal) }
-      if (catalog.mode === 'direct' && catalog.apiKey) return { mode: catalog.mode, apiKey: catalog.apiKey }
+      const apiKey = directKey(catalog, check())
+      if (catalog.mode === 'direct' && apiKey) return { mode: catalog.mode, apiKey }
       throw new UserError('当前模型接入方式暂不支持图片或 PDF 识读，请提供文字版。', 403)
     }
     const readAttachment: NonNullable<Run['readAttachment']> = async (id, mime, data, access) => {
@@ -208,11 +234,14 @@ export function createInsights(services: Pick<Services, 'db'> & { dir?: string }
       let result = attachments.get(id)
       if (!result) {
         let funding: MemberFunding | undefined
+        let callId: number | bigint
         const route = attachmentRoute(access.signal, () => funding)
-        result = describeFile(mime, data, { signal: access.signal, check: authorize }, selected, route, () => {
+        const upstream = selected.upstream ? { ...selected, id: selected.upstream } : selected
+        result = describeFile(mime, data, { signal: access.signal, check: authorize }, upstream, route, () => {
           // Encoded size cannot bound page count or visual tokens. Hold the configured input window.
           const attempt = usage.reserve(selected.id, 'attachment:' + digest(id), selected.contextWindow,
             Math.min(selected.maxTokens, 2500), 1)
+          callId = attempt.id
           funding = attempt.funding
           return {
             maxTokens: attempt.maxTokens,
@@ -223,10 +252,12 @@ export function createInsights(services: Pick<Services, 'db'> & { dir?: string }
               save()
             },
           }
+        }).then(text => {
+          db.prepare('UPDATE agent_model_calls SET hasResult=1 WHERE id=? AND runId=?').run(callId, run.id)
+          return text
         })
         attachments.set(id, result)
-        // The gateway meter permits retrying a rejected attempt and blocks an uncertain one.
-        if (route.mode === 'new-api') result.catch(() => attachments.delete(id))
+        result.catch(() => attachments.delete(id))
       }
       const text = await result
       authorize()

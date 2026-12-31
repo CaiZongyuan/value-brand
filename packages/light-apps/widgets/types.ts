@@ -12,7 +12,8 @@ export type Widget = {
   versions: WidgetVersion[]
   state: WidgetState
 }
-export type WidgetModel = (prompt: string, signal: AbortSignal, onProgress?: (characters: number) => void) => Promise<string>
+export type WidgetModel = (prompt: string, signal: AbortSignal, onProgress?: (characters: number) => void,
+  sourceId?: string) => Promise<string>
 export type WidgetDeveloper = { develop: WidgetModel; modelLabel: string }
 export type ModelSetupProps = { server: string; onConnect: (model: WidgetDeveloper) => void; onCancel: () => void }
 export type WidgetHost = {

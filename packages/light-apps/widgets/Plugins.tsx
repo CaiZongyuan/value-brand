@@ -226,7 +226,7 @@ function Review({ host, appId, appTitle, call, onClose, onResult }: ApprovalProp
       } else if (name === 'calendar' && host.calendar) {
         value = await host.calendar(input, controller.signal)
       } else if (name === 'agent' && host.model) {
-        value = await host.model(input, controller.signal)
+        value = host.instance ? await host.model(input, controller.signal, undefined, appId) : await host.model(input, controller.signal)
       } else if (api && (address || query)) {
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)])
         const request = { appId, name, input: address ?? JSON.stringify(query), connection: info?.connection }

@@ -3,6 +3,7 @@ import { createClient, HttpError, type ServerInfo, type Session } from '../../cl
 import { modelLines, personalReply, type PersonalSession } from '../../client-runtime/personal'
 import { localizeError } from '../../ui/errors'
 import { t } from '../../ui/i18n'
+import { newId } from './store'
 import { widgetLimits, type WidgetHost, type WidgetModel } from './types'
 
 const modelPath = '/api/light-apps/model'
@@ -47,18 +48,31 @@ async function readModel(response: Response, signal: AbortSignal, onProgress: (c
 
 export function instanceHost(scope: string, session: Session, info: ServerInfo, api: Api, mobile = false,
   onUpgrade?: (info: ServerInfo) => void): WidgetHost {
-  const model = (purpose: 'develop' | 'ask' | 'project'): WidgetModel => async (prompt, signal, onProgress) => {
+  const pending = new Map<string, string>()
+  const model = (purpose: 'develop' | 'ask' | 'project'): WidgetModel => async (prompt, signal, onProgress, sourceId) => {
+    const input = JSON.stringify([scope, session.server, session.serverId, session.user.id, sourceId, purpose, prompt])
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input))
+    const key = 'fioly.widget-call:' + Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('')
+    signal.throwIfAborted()
+    let requestId = pending.get(key)
+    try { requestId ??= localStorage.getItem(key) ?? undefined } catch { /* Private storage can be disabled. */ }
+    requestId ??= newId()
+    pending.set(key, requestId)
+    try { localStorage.setItem(key, requestId) } catch { /* Keep the in-memory association. */ }
+    const path = modelPath + '?requestId=' + encodeURIComponent(requestId)
     const init: RequestInit = { ...jsonPost({ prompt, purpose }), signal, cache: 'no-store' }
     let result: { text: string }
     if (onProgress) {
       const { request } = createClient(session.server, session.token, undefined, session.user.id)
       const headers = new Headers(init.headers)
       headers.set('Accept', ndjson + ', application/json')
-      const response = await request(modelPath, { ...init, headers })
+      const response = await request(path, { ...init, headers })
       result = await readModel(response, signal, onProgress)
-    } else result = await api(modelPath, init)
+    } else result = await api(path, init)
     signal.throwIfAborted()
     if (!result?.text?.trim()) throw new Error(t('模型没有返回内容。', 'The model returned no content.'))
+    pending.delete(key)
+    try { if (localStorage.getItem(key) === requestId) localStorage.removeItem(key) } catch { /* Storage is optional. */ }
     return result.text
   }
   async function recheckModel(signal: AbortSignal, project = false) {
