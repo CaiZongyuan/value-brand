@@ -1,8 +1,8 @@
 import { createRoot } from 'react-dom/client'
 import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { defaultServerUrl, platform, readSession, saveSession } from '../mobile/bridge'
-import { createClient, HttpError, serverUrl, type ServerInfo, type Session } from '../../packages/client-runtime'
-import type { User } from '../../packages/contracts'
+import { HttpError, serverUrl, type ServerInfo, type Session } from '../../packages/client-runtime'
+import { verifySession } from '../mobile/session'
 import { Login } from './Login'
 import { PersonalMode } from './PersonalMode'
 import { OfflineApps } from './LocalLists'
@@ -61,15 +61,12 @@ function SessionView() {
         if (platform !== 'web' && s.user?.id && s.serverId && s.token) saved = s
         void loadWorkspace().catch(() => {})
         const signal = AbortSignal.timeout(6500)
-        const info = await createClient(target).api<ServerInfo>('/api/server-info', { signal })
-        if (info.id !== s.serverId || info.version !== 1) {
-          saved = undefined
-          await persist(null)
-          return
-        }
-        const user = await createClient(target, s.token).api<User>('/api/me', { signal })
-        if (user.id === s.user.id) setData({ session: { ...s, server: target, user }, info })
-        else {
+        const result = await verifySession(s, target, signal)
+        if (result.status === 'changed') return
+        if (result.status === 'offline') throw new HttpError('offline', 0)
+        if (result.status === 'verified' && result.info.id === s.serverId && result.info.version === 1 && result.user.id === s.user.id) {
+          setData({ session: { ...s, server: target, user: result.user }, info: result.info })
+        } else {
           saved = undefined
           await persist(null)
         }
