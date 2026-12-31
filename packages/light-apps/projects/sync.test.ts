@@ -8,8 +8,8 @@ import { createProjectData, emptyData } from './data.ts'
 import { mountProjectFunctions } from './function-routes.ts'
 import { migrateFunctions, reviewLegacy } from './legacy-functions.ts'
 import { applicationCalls } from './operations.ts'
-import { emptyProject } from './session.ts'
-import { getProject, saveProject } from './store.ts'
+import { emptyProject, openSession } from './session.ts'
+import { deleteProject, getProject, ProjectConflict, saveProject } from './store.ts'
 import { changeCopy, listCopies, localCopy, restoreCopy, supportsSync, syncChanges, type SyncHost } from './sync.ts'
 import { syncPath, type Part } from './sync-contract.ts'
 
@@ -123,6 +123,108 @@ test('explicitly selected scopes round-trip independently and offline changes re
   expect((await local()).data.value.state).toEqual({ cost: 30 })
   expect((await remote('data')).version).toBe(4)
   expect((await remote('project')).version).toBe(1)
+})
+
+test('pre-upgrade drafts keep trials local until publication and data opt-in, source updates retain device data', async () => {
+  const { host, scope, local, remote, sent, db } = await setup()
+  const a = device()
+  const b = device()
+  a.use()
+  const app = trip()
+  const oldDraft = { ...app, revision: 3, versions: [] }
+  const key = 'vb-light-projects:' + JSON.stringify(scope) + ':' + id
+  a.rows.set(key, JSON.stringify({ record: oldDraft, data: { generation: 1, value: emptyData(), localFunctions: true } }))
+  const session = openSession(scope, (await getProject(scope, id))!)
+  expect(await session.restoreTrial()).toBeUndefined()
+  const trial = { state: { input: 'local-entry' }, tables: { trip: { a: 19 } }, files: { 'receipt.txt': 'local-file' } }
+  session.saveTrial(trial)
+  await session.flush()
+  expect(JSON.stringify(await local())).not.toMatch(/local-entry|local-file/)
+  for (const part of ['project', 'development', 'data'] as const) {
+    await changeCopy(host, await local(), part, 'start', undefined, signal)
+  }
+  expect(JSON.stringify(sent)).not.toMatch(/local-entry|local-file/)
+  expect(JSON.stringify(db.prepare('SELECT * FROM light_project_sync').all())).not.toMatch(/local-entry|local-file/)
+  await changeCopy(host, await local(), 'data', 'pause', await remote('data'), signal)
+  const published = await saveProject(scope, { ...oldDraft, versions: app.versions })
+  expect((await local()).data.value).toEqual(trial)
+  await syncChanges(host, id, signal, true)
+  expect((await remote('project')).version).toBe(2)
+  expect((await remote('development')).version).toBe(1)
+  expect(JSON.stringify(sent)).not.toMatch(/local-entry|local-file/)
+  b.use()
+  const restored = await restoreCopy(host, await remote('project'), undefined, signal)
+  expect(restored).toMatchObject({ id, versions: published.versions, turns: [], prompt: '' })
+  expect((await local()).data.value).toEqual(emptyData())
+  await createProjectData(scope, id, false)({ op: 'state.set', args: [{ onDeviceB: true }] })
+  a.use()
+  const draft = { ...published.draft, title: 'Trip 2' }
+  const versions = [...published.versions, { ...published.versions[0], project: draft, number: 2, createdAt: 3 }]
+  await saveProject(scope, { ...published, draft, versions })
+  await syncChanges(host, id, signal, true)
+  expect(JSON.stringify(sent)).not.toMatch(/local-entry|local-file/)
+  b.use()
+  await syncChanges(host, id, signal, true)
+  expect((await local()).record.versions).toEqual(versions)
+  expect((await local()).data.value.state).toEqual({ onDeviceB: true })
+  a.use()
+  const before = await remote('data')
+  const lost: SyncHost = { ...host, api: async (path, init) => {
+    await host.api(path, init)
+    throw new Error('lost response')
+  } }
+  await expect(changeCopy(lost, await local(), 'data', 'start', before, signal)).rejects.toThrow('lost response')
+  await changeCopy(host, await local(), 'data', 'start', before, signal)
+  expect(sent.at(-1)?.body).toBe(sent.at(-2)?.body)
+  expect((await remote('data')).version).toBe(before.version + 1)
+  b.use()
+  await restoreCopy(host, await remote('data'), await local(), signal)
+  expect((await local()).data.value).toEqual(trial)
+  expect((await local()).record.versions).toEqual(versions)
+})
+
+test('a source refresh or stale confirmation cannot silently discard a local trial or change a new installation', async () => {
+  const { host, scope, local, remote, sent } = await setup()
+  const a = device()
+  const b = device()
+  a.use()
+  const app = trip()
+  const draft = await saveProject(scope, { ...app, versions: [] })
+  await changeCopy(host, await local(), 'project', 'start', undefined, signal)
+  b.use()
+  const record = await restoreCopy(host, await remote('project'), undefined, signal)
+  const stale = await local()
+  const session = openSession(scope, record)
+  const trial = { ...emptyData(), state: { memo: 'local-only' } }
+  session.saveTrial(trial)
+  await session.flush()
+  a.use()
+  await saveProject(scope, { ...draft, versions: app.versions })
+  await syncChanges(host, id, signal, true)
+  const current = await remote('project')
+  b.use()
+  const changedScope = JSON.stringify([host.server, host.instance, 'bob'])
+  const switched: SyncHost = { ...host, api: async <T>(path: string, init?: RequestInit) => {
+    const result = await host.api<T>(path, init)
+    switched.userId = 'bob'
+    switched.scope = changedScope
+    return result
+  } }
+  await expect(restoreCopy(switched, current, undefined, signal)).rejects.toBeInstanceOf(ProjectConflict)
+  expect(await getProject(changedScope, id)).toBeUndefined()
+  await expect(syncChanges(host, id, signal, true)).rejects.toBeInstanceOf(ProjectConflict)
+  await expect(restoreCopy(host, current, stale, signal)).rejects.toBeInstanceOf(ProjectConflict)
+  expect(await session.restoreTrial()).toEqual(trial)
+  const restored = await restoreCopy(host, current, await local(), signal)
+  expect(restored.versions).toEqual(app.versions)
+  expect([...b.rows.values()].join()).not.toContain('local-only')
+  expect(JSON.stringify(sent)).not.toContain('local-only')
+  const old = await local()
+  await deleteProject(scope, restored)
+  await saveProject(scope, app)
+  sent.length = 0
+  await expect(changeCopy(host, old, 'project', 'pause', current, signal)).rejects.toBeInstanceOf(ProjectConflict)
+  expect(sent).toHaveLength(0)
 })
 
 test('conflicting edits and late restores preserve both versions and reject private material before transmission', async () => {

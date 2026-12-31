@@ -3,9 +3,10 @@ import { newId } from '../widgets/store'
 import { answerAppQuestion, asksAboutApp } from '../app-chat'
 import type { WidgetModel } from '../widgets/types'
 import { projectLimits, type PackageLock, type Project, type ProjectData, type ProjectKind, type ProjectRecord, type ProjectTurn, type ProjectVersion } from './contract'
+import { parseData } from './data'
 import { developProject, failureText } from './developer'
 import type { Approve, CheckedProject } from './runner'
-import { saveProject } from './store'
+import { accessTrial, getProject, ProjectConflict, saveProject } from './store'
 
 const entries = { web: 'index.html', react: 'src/main.tsx', plugin: 'plugin.js' }
 const starters = {
@@ -60,6 +61,8 @@ export class ProjectSession {
   private timer?: ReturnType<typeof setTimeout>
   private dirty = false
   private previousLock?: PackageLock
+  private trial: { revision?: number; pending?: ProjectData } = {}
+  private storedTrial = this.trial
 
   constructor(readonly scope: string, record: ProjectRecord) {
     const interrupted = record.turns.at(-1)?.status === 'running'
@@ -82,6 +85,7 @@ export class ProjectSession {
     for (const listener of this.listeners) listener()
   }
   private update(patch: Partial<ProjectRecord>, persist = true) {
+    if (patch.draft && JSON.stringify(patch.draft) !== JSON.stringify(this.snapshot.record.draft)) this.trial = {}
     this.set({ record: { ...this.snapshot.record, ...patch } })
     if (persist) {
       this.dirty = true
@@ -92,18 +96,54 @@ export class ProjectSession {
   flush() {
     clearTimeout(this.timer)
     this.pending = this.pending.then(async () => {
-      if (!this.dirty) return
-      const record = this.snapshot.record
-      this.dirty = false
+      if (this.dirty) {
+        this.dirty = false
+        try {
+          // A source replacement also removes the previous trial. Check for edits from another preview first.
+          const trial = this.trial
+          const replacing = trial !== this.storedTrial
+          const saved = await saveProject(this.scope, this.snapshot.record, undefined, replacing ? this.storedTrial.revision : undefined)
+          this.storedTrial = trial
+          this.set({ record: { ...this.snapshot.record, revision: saved.revision, updatedAt: saved.updatedAt }, storageError: undefined })
+        } catch (error) {
+          this.dirty = true
+          this.set({ storageError: failureText(error) })
+          return
+        }
+      }
+      const trial = this.trial
+      const value = trial.pending
+      if (!value || this.dirty) return
       try {
-        const saved = await saveProject(this.scope, record)
-        this.set({ record: { ...this.snapshot.record, revision: saved.revision, updatedAt: saved.updatedAt }, storageError: undefined })
+        const saved = await accessTrial(this.scope, this.snapshot.record, { revision: trial.revision ?? 0, value })
+        trial.revision = saved.revision
+        if (trial.pending === value) trial.pending = undefined
+        if (this.snapshot.storageError) this.set({ storageError: undefined })
       } catch (error) {
-        this.dirty = true
         this.set({ storageError: failureText(error) })
       }
     })
     return this.pending
+  }
+  saveTrial = (data: ProjectData): void => {
+    const { record, saving } = this.snapshot
+    if (saving || record.versions.length) return
+    try { this.trial.pending = parseData(data) }
+    catch { throw new Error(t('试用数据无效或过大。', 'Invalid or oversized preview data.')) }
+    if (!record.revision) this.dirty = true
+    void this.flush()
+  }
+  async restoreTrial(): Promise<ProjectData | undefined> {
+    if (this.snapshot.record.versions.length) return
+    const trial = this.trial
+    await this.flush()
+    const { record, storageError } = this.snapshot
+    if (storageError) throw new Error(storageError)
+    if (!record.revision || trial !== this.trial || record.versions.length) return
+    const saved = await accessTrial(this.scope, record)
+    if (trial !== this.trial || trial.pending || this.snapshot.saving) return
+    trial.revision = saved.revision
+    return saved.value
   }
   edit(project: Project, lock?: PackageLock) {
     if (this.task || this.snapshot.saving) return
@@ -193,13 +233,19 @@ export class ProjectSession {
       await this.flush()
       const { record, checked, storageError } = this.snapshot
       if (storageError || !checked || checked.project !== record.draft || record.turns.at(-1)?.status !== 'ready') return
+      if (JSON.stringify(record.versions.at(-1)?.project) === JSON.stringify(record.draft)) {
+        if ((await getProject(this.scope, record.id))?.revision !== record.revision) throw new ProjectConflict()
+        return record
+      }
       const version: ProjectVersion = { project: record.draft, number: (record.versions.at(-1)?.number ?? 0) + 1,
         createdAt: Math.max(Date.now(), record.versions.at(-1)?.createdAt ?? 0), lock: checked.build.lock }
       const turns = record.turns.slice()
       const last = turns.findLastIndex(item => item.status === 'ready' && !item.answer && !item.version)
       if (last >= 0) turns[last] = { ...turns[last], version: version.number }
       const saved = await saveProject(this.scope, { ...record, turns, versions: [...record.versions, version].slice(-projectLimits.versions) },
-        record.versions.length ? undefined : trial)
+        record.versions.length ? undefined : trial, this.trial.revision)
+      this.trial = {}
+      this.storedTrial = this.trial
       this.set({ record: saved, checked: { ...checked, project: saved.draft } })
       return saved
     } catch (error) { this.set({ error: failureText(error) }) }

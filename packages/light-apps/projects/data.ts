@@ -53,8 +53,8 @@ export function emptyData(): ProjectData {
 }
 
 export function parseData(input: unknown): ProjectData {
-  encode(input)
-  const parsed = dataSchema.parse(input)
+  // Pending writes must own their nested state and table values, even before storage opens.
+  const parsed = dataSchema.parse(JSON.parse(encode(input)))
   for (const db of Object.values(parsed.functions ?? {})) encodeState(db)
   return parsed
 }
@@ -113,23 +113,47 @@ function execute(data: ProjectData, { op, args }: z.infer<typeof command>) {
   return null
 }
 
-export function createProjectData(scope: string, id: string, preview: boolean, onWrite?: (data: ProjectData) => void): (call: ProjectCall) => Promise<unknown> {
-  let memory = JSON.stringify(emptyData())
+function parseCall(input: ProjectCall) {
+  const parsed = command.safeParse(JSON.parse(encode(input)))
+  if (!parsed.success) throw new Error('工程数据操作或参数无效。')
+  const call = parsed.data
+  const writing = ['state.set', 'db.put', 'db.delete', 'files.write', 'files.remove'].includes(call.op)
+  return { call, writing }
+}
+
+export function createPreviewData(onWrite?: (data: ProjectData) => void, initial?: ProjectData) {
+  let memory = JSON.stringify(initial === undefined ? emptyData() : parseData(initial))
+  const read = (): ProjectData => JSON.parse(memory)
+  function commit(draft: ProjectData) {
+    const next = encode(draft)
+    onWrite?.(draft)
+    memory = next
+  }
+  return {
+    async call(input: ProjectCall) {
+      const { call, writing } = parseCall(input)
+      const draft = read()
+      const result = execute(draft, call)
+      if (writing) commit(draft)
+      return result
+    },
+    functionState(name: string) { return read().functions?.[name] ?? {} },
+    saveFunction(name: string, db: Record<string, unknown>) {
+      // A page write can complete while the function worker is running.
+      const draft = read()
+      draft.functions ??= {}
+      draft.functions[name] = db
+      commit(parseData(draft))
+    },
+  }
+}
+
+export function createProjectData(scope: string, id: string, preview: boolean, onWrite?: (data: ProjectData) => void,
+  initial?: ProjectData): (call: ProjectCall) => Promise<unknown> {
+  if (preview) return createPreviewData(onWrite, initial).call
   let generation: number | undefined
   return async input => {
-    const parsed = command.safeParse(JSON.parse(encode(input)))
-    if (!parsed.success) throw new Error('工程数据操作或参数无效。')
-    const call = parsed.data
-    const writing = ['state.set', 'db.put', 'db.delete', 'files.write', 'files.remove'].includes(call.op)
-    if (preview) {
-      const draft = JSON.parse(memory)
-      const result = execute(draft, call)
-      if (writing) {
-        memory = encode(draft)
-        onWrite?.(draft)
-      }
-      return result
-    }
+    const { call, writing } = parseCall(input)
     const result = await access(scope, id, writing ? 'readwrite' : 'readonly', ['data'], ({ data }, write) => {
       const current = storedData(data)
       // An open frame belongs to the original installation even if the same id is created again.

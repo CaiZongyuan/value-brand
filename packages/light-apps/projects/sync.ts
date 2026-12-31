@@ -5,7 +5,7 @@ import type { ProjectData, ProjectRecord } from './contract'
 import { emptyData, storedData } from './data'
 import { developing, emptyProject } from './session'
 import { access, notify, ProjectConflict } from './storage'
-import { nextRecord, storedRecord } from './store'
+import { nextRecord, storedRecord, trialRevision } from './store'
 import {
   catalog, confirmation, detail, links, parseSnapshot, parts, projectId, syncPath,
   type Action, type Part, type Snapshot, type Summary, type SyncLinks,
@@ -19,6 +19,7 @@ export function supportsSync(host?: WidgetHost): host is SyncHost {
 
 export async function request(host: SyncHost, path: string, signal: AbortSignal, init: RequestInit = {}) {
   if (!supportsSync(host)) throw new Error(t('请重新登录原实例。', 'Sign back in to the original instance.'))
+  const { scope } = host
   signal.throwIfAborted()
   const headers = new Headers(init.headers)
   headers.set('X-Expected-User', host.userId)
@@ -27,6 +28,7 @@ export async function request(host: SyncHost, path: string, signal: AbortSignal,
     ...init, headers, cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
   })
   signal.throwIfAborted()
+  if (scope !== host.scope || !supportsSync(host)) throw new ProjectConflict()
   return result
 }
 
@@ -56,10 +58,10 @@ function snapshot(record: ProjectRecord, data: ProjectData, part: Part): Snapsho
 }
 
 export function localCopy(scope: string, id: string) {
-  return access(scope, id, 'readonly', ['record', 'data', 'sync'], row => {
+  return access(scope, id, 'readonly', ['record', 'data', 'sync', 'trial'], row => {
     const record = storedRecord(row.record, id)
     if (!record) return
-    return { scope, record, data: storedData(row.data), links: links.parse(row.sync ?? {}) }
+    return { scope, record, data: storedData(row.data), links: links.parse(row.sync ?? {}), trialRevision: trialRevision(row.trial) }
   })
 }
 export type LocalCopy = NonNullable<Awaited<ReturnType<typeof localCopy>>>
@@ -99,17 +101,15 @@ export async function changeCopy(host: SyncHost, local: LocalCopy, part: Part, a
   }
   const digest = value ? await hash(value) : ''
   const requestId = await hash([id, part, action, version, digest])
-  if (value) {
-    const current = await localCopy(host.scope, id)
-    if (!current || current.record.revision !== local.record.revision || current.data.generation !== local.data.generation ||
-      (part === 'data' && JSON.stringify(current.data) !== JSON.stringify(local.data)) ||
-      JSON.stringify(current.links[part]) !== JSON.stringify(local.links[part])) throw new ProjectConflict()
-  }
+  const current = await localCopy(local.scope, id)
+  if (!current || local.scope !== host.scope || current.record.revision !== local.record.revision ||
+    current.data.generation !== local.data.generation || (value && part === 'data' && JSON.stringify(current.data) !== JSON.stringify(local.data)) ||
+    JSON.stringify(current.links[part]) !== JSON.stringify(local.links[part])) throw new ProjectConflict()
   const result = confirmation.parse(await request(host, endpoint(id, part), signal,
     jsonPost({ requestId, version, action, value })))
   const expectedGrant = action === 'start' ? version + 1 : action === 'update' ? remote?.grant : 0
   if (result.version !== version + 1 || result.grant !== expectedGrant) throw new ProjectConflict()
-  await saveLink(host.scope, local, part, result.version, result.grant, digest, signal)
+  await saveLink(local.scope, local, part, result.version, result.grant, digest, signal)
 }
 
 export async function readSnapshot(host: SyncHost, remote: Summary, signal: AbortSignal) {
@@ -123,22 +123,29 @@ export async function readSnapshot(host: SyncHost, remote: Summary, signal: Abor
   return value
 }
 
-export async function restoreCopy(host: SyncHost, remote: Summary, local: LocalCopy | undefined, signal: AbortSignal) {
+export async function restoreCopy(host: SyncHost, remote: Summary, local: LocalCopy | undefined, signal: AbortSignal, automatic = false) {
+  const { scope } = host
   const { projectId: id, part, version, digest, grant } = remote
-  if (!digest || (local && (local.scope !== host.scope || local.record.id !== id))) throw new ProjectConflict()
+  if (!digest || (local && (local.scope !== scope || local.record.id !== id))) throw new ProjectConflict()
   if (local) checkMigration(local, part)
   const value = await readSnapshot(host, remote, signal)
   const kind = 'draft' in value ? value.draft.kind : value.kind
-  const saved = await access(host.scope, id, 'readwrite', ['record', 'data', 'sync'], (row, write) => {
+  const saved = await access(scope, id, 'readwrite', ['record', 'data', 'sync', 'trial'], (row, write) => {
     const current = storedRecord(row.record, id)
     const bindings = links.parse(row.sync ?? {})
-    if (signal.aborted || developing(host.scope, id) || current?.revision !== local?.record.revision ||
+    if (signal.aborted || host.scope !== scope || developing(scope, id) || current?.revision !== local?.record.revision ||
       JSON.stringify(bindings[part]) !== JSON.stringify(local?.links[part])) throw new ProjectConflict()
     const record = current ?? { ...emptyProject(kind, ''), id }
     if (record.draft.kind !== kind) throw new ProjectConflict()
     const data = current ? storedData(row.data) : { generation: 0, value: emptyData(), localFunctions: true }
     if ('data' in value && local && JSON.stringify(data) !== JSON.stringify(local.data)) throw new ProjectConflict()
+    let discardTrial = !current
     if ('draft' in value) {
+      discardTrial = !current || !!value.versions.length || JSON.stringify(record.draft) !== JSON.stringify(value.draft)
+      // A private trial is intentionally absent from the source digest. Never discard newer inputs on a late restore.
+      if (discardTrial && row.trial !== undefined && (automatic || trialRevision(row.trial) !== local?.trialRevision)) {
+        throw new ProjectConflict()
+      }
       record.draft = value.draft
       record.versions = value.versions
     } else if ('data' in value) data.value = value.data
@@ -149,38 +156,40 @@ export async function restoreCopy(host: SyncHost, remote: Summary, local: LocalC
     const previous = typeof row.record === 'number' ? row.record : record.revision
     const next = nextRecord(record, previous, record.updatedAt)
     if (!current || part !== 'development') data.generation = next.revision
-    write({ record: next, data, sync: withLink(bindings, part, version, grant, digest) })
+    write({ record: next, data, sync: withLink(bindings, part, version, grant, digest), ...(discardTrial && { trial: undefined }) })
     return next
   })
-  notify(host.scope)
+  notify(scope)
   return saved
 }
 
 export async function syncChanges(host: SyncHost, id: string, signal: AbortSignal, allowRestore: boolean) {
-  const bound = await access(host.scope, id, 'readonly', ['sync'], row => links.parse(row.sync ?? {}))
-  if (!parts.some(part => bound[part]) || developing(host.scope, id)) return
+  const { scope } = host
+  const bound = await access(scope, id, 'readonly', ['sync'], row => links.parse(row.sync ?? {}))
+  if (!parts.some(part => bound[part]) || host.scope !== scope || developing(scope, id)) return
   const copies = await listCopies(host, signal, id)
   let failure: unknown
   for (const part of parts) {
     if (!bound[part]) continue
     signal.throwIfAborted()
     try {
-      const local = await localCopy(host.scope, id)
+      const local = await localCopy(scope, id)
+      if (host.scope !== scope) throw new ProjectConflict()
       const link = local?.links[part]
       if (!link || !local || link.version !== bound[part].version) continue
       const remote = copies.find(copy => copy.part === part)
       if (!remote?.grant || remote.grant !== link.grant) {
-        await saveLink(host.scope, local, part, 0, 0, '', signal)
+        await saveLink(scope, local, part, 0, 0, '', signal)
         continue
       }
       if (remote.version < link.version || (remote.version === link.version && remote.digest !== link.digest)) throw new ProjectConflict()
       const digest = await hash(snapshot(local.record, local.data.value, part))
       if (digest === remote.digest) {
-        if (link.version !== remote.version) await saveLink(host.scope, local, part, remote.version, remote.grant, digest, signal)
+        if (link.version !== remote.version) await saveLink(scope, local, part, remote.version, remote.grant, digest, signal)
       } else if (remote.version === link.version) {
         await changeCopy(host, local, part, 'update', remote, signal)
       } else if (allowRestore && digest === link.digest) {
-        await restoreCopy(host, remote, local, signal)
+        await restoreCopy(host, remote, local, signal, true)
       } else throw new Error(t('其他设备有更新，请在「管理应用」中核对。', 'Review changes from another device in Manage app.'))
     } catch (error) {
       failure ??= error

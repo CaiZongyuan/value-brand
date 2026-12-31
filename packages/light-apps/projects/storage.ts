@@ -12,6 +12,7 @@ const sender = newId()
 type Row = {
   record: ProjectRecord
   data: { generation: number; value: ProjectData; localFunctions?: boolean }
+  trial: { revision: number; value: ProjectData }
   sync: SyncLinks
 }
 type Field = keyof Row
@@ -138,10 +139,14 @@ export async function access<T>(scope: string, id: string, mode: IDBTransactionM
         if (typeof change === 'number') {
           store.put(change, [scope, 'record', id])
           store.delete([scope, 'data', id])
+          store.delete([scope, 'trial', id])
           store.delete([scope, 'sync', id])
           return
         }
-        for (const [field, value] of Object.entries(change)) store.put(value, [scope, field, id])
+        for (const [field, value] of Object.entries(change)) {
+          if (value === undefined) store.delete([scope, field, id])
+          else store.put(value, [scope, field, id])
+        }
       })
     })
   }
