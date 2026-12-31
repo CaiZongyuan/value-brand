@@ -118,7 +118,7 @@
   mask-image: linear-gradient(#000 56%, transparent 98%);
 }
 .garden-flax:not([data-flower='flax']), .garden-cosmos[data-flower='flax'] { scale: -1 1; transform-origin: center bottom }
-.garden-clouds, .garden-horizon, .garden-stars { position: absolute; pointer-events: none }
+.garden-clouds, .garden-distance, .garden-stars { position: absolute; pointer-events: none }
 .garden-clouds {
   width: max(110cqw, 82cqh);
   max-width: none;
@@ -126,17 +126,34 @@
   right: -6%;
   opacity: .72;
 }
-.garden-horizon {
-  width: 100%;
-  height: 47%;
-  top: 34%;
-  object-fit: cover;
+.garden-distance {
+  inset: 29% 0 16%;
   opacity: .8;
+}
+.garden-horizon {
+  position: absolute;
+  width: 100%;
+  height: 86%;
+  top: 5%;
+  object-fit: cover;
   mask-image: linear-gradient(transparent, #000 19%, #000 68%, transparent);
 }
-.garden-horizon[data-view='alpine'] { object-position: 56% center; top: 32% }
-.garden-horizon[data-view='forest'] { object-position: 75% center; top: 37% }
-.garden-horizon[data-view='lake'] { height: 50%; top: 29% }
+.garden-horizon[data-view='alpine'] { object-position: 56% 32% }
+.garden-horizon[data-view='forest'] { object-position: 75% center; top: 14% }
+.garden-horizon[data-view='lake'] { object-position: center 63%; height: 91%; top: 0 }
+.garden-distance[data-layered] [data-view='alpine'] { top: 0; height: 74% }
+.garden-distance[data-layered] [data-view='forest'] {
+  top: 18%;
+  height: 70%;
+  object-position: 8% center;
+  mask-image: linear-gradient(transparent, #000 40%, #000 68%, transparent);
+}
+/* The lake texture has its own mountains. Only blend in the shore and water over other views. */
+.garden-distance[data-layered] [data-view='lake'] {
+  top: 15%;
+  height: 85%;
+  mask-image: linear-gradient(transparent 40%, #000 63%, #000 75%, transparent);
+}
 .garden-stars {
   inset: 0 0 38%;
   background: radial-gradient(1.7px 1.7px at 18px 29px,#fff9cd,transparent) 0 0/93px 71px,
@@ -144,12 +161,12 @@
     radial-gradient(3px 3px at 22px 44px,#ffecbc,transparent) 0 0/181px 157px;
   mask-image: linear-gradient(#0006, #000 52%, transparent);
 }
-:is(.garden-landscape,.garden-sample)[data-light='night'] :is(.garden-horizon,.garden-clouds) { opacity: .36; filter: saturate(.6) hue-rotate(26deg) }
-:is(.garden-landscape,.garden-sample)[data-light='golden'] :is(.garden-horizon,.garden-clouds) { filter: sepia(.52) saturate(1.22) }
-:is(.garden-landscape,.garden-sample)[data-light='dusk'] :is(.garden-horizon,.garden-clouds) { filter: hue-rotate(63deg) saturate(.76); opacity: .58 }
-.garden-landscape[data-light='golden'] :is(.garden-cosmos, .garden-flax) { filter: sepia(.26) saturate(1.25) }
-.garden-landscape[data-light='dusk'] :is(.garden-cosmos, .garden-flax) { filter: sepia(.2) hue-rotate(-38deg) }
-.garden-landscape[data-light='night'] :is(.garden-cosmos, .garden-flax) {
+:is(.garden-landscape,.garden-sample)[data-light='night'] :is(.garden-distance,.garden-clouds) { opacity: .36; filter: saturate(.6) hue-rotate(26deg) }
+:is(.garden-landscape,.garden-sample)[data-light='golden'] :is(.garden-distance,.garden-clouds) { filter: sepia(.52) saturate(1.22) }
+:is(.garden-landscape,.garden-sample)[data-light='dusk'] :is(.garden-distance,.garden-clouds) { filter: hue-rotate(63deg) saturate(.76); opacity: .58 }
+:is(.garden-landscape,.garden-sample)[data-light='golden'] :is(.garden-cosmos, .garden-flax) { filter: sepia(.26) saturate(1.25) }
+:is(.garden-landscape,.garden-sample)[data-light='dusk'] :is(.garden-cosmos, .garden-flax) { filter: sepia(.2) hue-rotate(-38deg) }
+:is(.garden-landscape,.garden-sample)[data-light='night'] :is(.garden-cosmos, .garden-flax) {
   opacity: .76;
   filter: saturate(.72) hue-rotate(9deg) brightness(.88);
 }
@@ -159,10 +176,11 @@
   .garden-flax { width: min(56cqw, 43cqh); right: -27%; bottom: 23% }
   .garden-flax:not([data-flower='flax'],[data-flower='cosmos']) { right: -17%; width: min(53cqw, 32cqh); bottom: 27% }
   .garden-cosmos:not([data-flower='flax'],[data-flower='cosmos']) { left: -16%; width: min(57cqw, 35cqh); bottom: 23% }
-  .garden-horizon { opacity: .68 }
+  .garden-distance { opacity: .68 }
+  .garden-horizon[data-view='alpine'] { object-position: 64% 32% }
 }
 @container landscape (aspect-ratio > 1.7) {
-  .garden-horizon { height: 58%; top: 29% }
+  .garden-distance { inset-block: 26% 12% }
 }
 .garden-date-row { display: flex; align-items: center; gap: var(--s2) }
 .garden-date-row [data-ui-icon] { color: var(--garden-ink); margin-inline-start: auto; background: var(--garden-orb); border-radius: 50% }

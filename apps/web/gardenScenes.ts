@@ -12,18 +12,31 @@ import clouds from './garden/cumulus.webp'
 import cirrus from './garden/cirrus.webp'
 
 export const skies = { clear: '', clouds, cirrus, stars: '' }
-export const views = { meadow: '', alpine, lake, forest }
+export const views = { alpine, forest, lake }
+export type GardenView = keyof typeof views
+export const viewOrder = Object.keys(views) as GardenView[]
 export const flowers = { cosmos, flax, chamomile, tulips, pink, hydrangea, none: '' }
 export const weatherEffects = ['fair', 'mist', 'rain', 'snow'] as const
 export type GardenWeather = typeof weatherEffects[number]
 export type GardenLayers = {
   sky: keyof typeof skies
   weather: GardenWeather
-  view: keyof typeof views
+  view: 'meadow' | GardenView | GardenView[]
   left: keyof typeof flowers
   right: keyof typeof flowers
 }
 export type Scene = GardenLayers & { daily: boolean; speak: boolean }
+
+export function selectedViews(view: GardenLayers['view']): GardenView[] {
+  if (view === 'meadow') return []
+  return Array.isArray(view) ? view : [view]
+}
+
+// Keep the v0.6.2 value for bare meadow and single views. Paint stacks back to front.
+export function sceneView(selection: GardenView[]): GardenLayers['view'] {
+  const layers = viewOrder.filter(view => selection.includes(view))
+  return layers.length > 1 ? layers : layers[0] ?? 'meadow'
+}
 
 export const gardens = {
   meadow: { sky: 'clear', weather: 'fair', view: 'meadow', left: 'cosmos', right: 'flax' },
@@ -50,7 +63,7 @@ export function sceneForWeather(code: number): { layers: GardenLayers; label: st
 export function layerNames() {
   return {
     clear: t('晴空', 'Clear'), clouds: t('白云', 'Clouds'), cirrus: t('流云', 'Wisps'), stars: t('繁星', 'Stars'),
-    meadow: t('草地', 'Meadow'), alpine: t('雪山', 'Snow'), lake: t('湖畔', 'Lake'), forest: t('松林', 'Pines'),
+    alpine: t('雪山', 'Snow peak'), lake: t('湖畔', 'Lake'), forest: t('松林', 'Pines'),
     cosmos: t('秋英', 'Cosmos'), flax: t('亚麻', 'Flax'), chamomile: t('雏菊', 'Daisy'), tulips: t('郁金香', 'Tulip'),
     pink: t('洋牡丹', 'Ranunculus'), hydrangea: t('绣球', 'Hydrangea'), none: t('无', 'None'),
   }
@@ -60,9 +73,11 @@ export function readScene(key: string): Scene {
   const initial: Scene = { ...gardens.calm, daily: false, speak: false }
   try {
     const value = JSON.parse(localStorage.getItem(key) ?? 'null')
-    if (!value || !Object.hasOwn(skies, value.sky) || !Object.hasOwn(views, value.view) ||
+    if (!value || !Object.hasOwn(skies, value.sky) ||
       !Object.hasOwn(flowers, value.left) || !Object.hasOwn(flowers, value.right)) return initial
-    return { sky: value.sky, view: value.view, left: value.left, right: value.right,
+    const { view } = value
+    if (!Array.isArray(view) && view !== 'meadow' && !viewOrder.includes(view)) return initial
+    return { sky: value.sky, view: Array.isArray(view) ? sceneView(view) : view, left: value.left, right: value.right,
       weather: weatherEffects.includes(value.weather) ? value.weather : 'fair',
       daily: value.daily === true, speak: value.speak === true }
   } catch {
@@ -72,15 +87,24 @@ export function readScene(key: string): Scene {
 
 export function shuffleScene(seed = Math.random() * 0x100000000): GardenLayers {
   let state = seed >>> 0
+  function random() {
+    state = (Math.imul(1664525, state) + 1013904223) >>> 0
+    return state / 0x100000000
+  }
   function pick<K extends string>(items: Record<K, string>, skip?: K) {
     const choices = (Object.keys(items) as K[]).filter(item => item !== skip)
-    state = (Math.imul(1664525, state) + 1013904223) >>> 0
-    return choices[Math.floor(state / 0x100000000 * choices.length)]
+    return choices[Math.floor(random() * choices.length)]
   }
   const left = pick(flowers, 'none')
   const sky = pick(skies)
-  const view = pick(views)
+  const view = sceneView(viewOrder.filter(() => random() < .5))
   const right = pick(flowers, left)
   const weather = sky === 'stars' ? 'fair' : weatherEffects[state % weatherEffects.length]
   return { sky, view, left, right, weather }
+}
+
+export function sceneForDay(scene: Scene, now: Date): Scene {
+  if (!scene.daily) return scene
+  const day = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000
+  return { ...scene, ...shuffleScene(Math.imul(day, 2654435761)) }
 }

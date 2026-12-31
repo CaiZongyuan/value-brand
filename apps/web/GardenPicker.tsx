@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
+import { Checkbox, CheckboxGroup, CheckboxIndicator } from '@ui-sdk/react/checkbox'
 import { Radio, RadioGroup } from '@ui-sdk/react/radio'
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch'
 import CloudFog from 'kubai-icons-react/line/icons/cloud-fog'
@@ -8,23 +9,46 @@ import Sun from 'kubai-icons-react/line/icons/sun'
 import { Button, Input, Modal } from '../../packages/ui/controls'
 import { Check, RefreshCw } from '../../packages/ui/icons'
 import { getLocale, t } from '../../packages/ui/i18n'
-import { flowers, gardens, layerNames, sceneForWeather, shuffleScene, skies, views, weatherEffects,
-  type GardenLayers, type GardenWeather, type Scene } from './gardenScenes'
+import { flowers, gardens, layerNames, sceneForDay, sceneForWeather, sceneView, selectedViews, shuffleScene,
+  skies, viewOrder, views, weatherEffects, type GardenLayers, type GardenView, type GardenWeather, type Scene } from './gardenScenes'
 import './garden-picker.css'
 import './garden-weather.css'
 
 const weatherIcons = { fair: Sun, mist: CloudFog, rain: CloudRain, snow: CloudSnow }
 
-export function Scenery({ layers }: { layers: GardenLayers }) {
+export const Scenery = memo(function Scenery({ layers }: { layers: GardenLayers }) {
   const { sky, view, left, right } = layers
+  const landscape = selectedViews(view)
   return <>
     {skies[sky] && <img alt="" className="garden-clouds" src={skies[sky]} />}
     {sky === 'stars' && <div className="garden-stars" />}
-    {views[view] && <img alt="" className="garden-horizon" data-view={view} src={views[view]} />}
+    {landscape.length > 0 && <div className="garden-distance" data-layered={landscape.length > 1 || undefined}>
+      {landscape.map(id => <img key={id} alt="" className="garden-horizon" data-view={id} src={views[id]} decoding="async" />)}
+    </div>}
     {flowers[left] && <img alt="" className="garden-cosmos" data-flower={left} src={flowers[left]} />}
     {flowers[right] && <img alt="" className="garden-flax" data-flower={right} src={flowers[right]} />}
     {layers.weather !== 'fair' && <div className="garden-atmosphere" data-weather={layers.weather} />}
   </>
+})
+
+function LandscapeChoices({ view, select }: { view: GardenLayers['view']; select(view: GardenLayers['view']): void }) {
+  const names = layerNames()
+  const label = t('远景', 'Landscape')
+  return <div>
+    <strong>{label}</strong> <small>{t('可多选', 'Choose any')}</small>
+    <CheckboxGroup<GardenView> className="garden-options garden-views" aria-label={label}
+      value={selectedViews(view)} onValueChange={selection => select(sceneView(selection))}>
+      {viewOrder.map(id => <label key={id}>
+        <img src={views[id]} alt="" loading="lazy" decoding="async" />
+        <span>
+          <Checkbox value={id}>
+            <CheckboxIndicator><Check size={14} /></CheckboxIndicator>
+          </Checkbox>
+          {names[id]}
+        </span>
+      </label>)}
+    </CheckboxGroup>
+  </div>
 }
 
 function LayerChoices<K extends keyof ReturnType<typeof layerNames>>({ label, choices, current, select }: {
@@ -97,12 +121,13 @@ function Weather({ apply }: { apply(layers: GardenLayers): void }) {
   </div>
 }
 
-export function GardenPicker({ scene, light, close, save, pet, moving }: {
-  scene: Scene; light: string; close(): void; save(scene: Scene): void; pet?: string; moving: boolean
+export function GardenPicker({ scene, now, light, close, save, pet, moving }: {
+  scene: Scene; now: Date; light: string; close(): void; save(scene: Scene): void; pet?: string; moving: boolean
 }) {
-  const [draft, setDraft] = useState(scene)
+  const [selection, setSelection] = useState(scene)
+  const draft = sceneForDay(selection, now)
   function apply(change: Partial<GardenLayers>) {
-    setDraft(previous => ({ ...previous, ...change, daily: false }))
+    setSelection(previous => ({ ...sceneForDay(previous, now), ...change, daily: false }))
   }
   const moods = { meadow: t('原初', 'Classic'), fresh: t('清新', 'Fresh'), bright: t('元气', 'Bright'),
     calm: t('宁静', 'Calm'), dreamy: t('星夜', 'Dreamy') }
@@ -129,15 +154,15 @@ export function GardenPicker({ scene, light, close, save, pet, moving }: {
         </RadioGroup>
       </div>
       <LayerChoices label={t('天空', 'Sky')} choices={skies} current={draft.sky} select={sky => apply({ sky })} />
-      <LayerChoices label={t('远景', 'Landscape')} choices={views} current={draft.view} select={view => apply({ view })} />
+      <LandscapeChoices view={draft.view} select={view => apply({ view })} />
       <LayerChoices label={t('左侧花枝', 'Left flowers')} choices={flowers} current={draft.left} select={left => apply({ left })} />
       <LayerChoices label={t('右侧花枝', 'Right flowers')} choices={flowers} current={draft.right} select={right => apply({ right })} />
       <Weather apply={apply} />
       <label>{t('每天换一景', 'New scene each day')}
-        <Switch aria-label={t('每天换一景', 'New scene each day')} checked={draft.daily} onCheckedChange={daily => setDraft({ ...draft, daily })}><SwitchThumb /></Switch>
+        <Switch aria-label={t('每天换一景', 'New scene each day')} checked={draft.daily} onCheckedChange={daily => setSelection({ ...draft, daily })}><SwitchThumb /></Switch>
       </label>
       {pet && <label>{t('让宠物偶尔出声问候', 'Occasional spoken greetings')}
-        <Switch aria-label={t('让宠物偶尔出声问候', 'Occasional spoken greetings')} checked={draft.speak} onCheckedChange={speak => setDraft({ ...draft, speak })}
+        <Switch aria-label={t('让宠物偶尔出声问候', 'Occasional spoken greetings')} checked={draft.speak} onCheckedChange={speak => setSelection({ ...draft, speak })}
           data-agent-confirm={draft.speak ? undefined : t('允许宠物主动出声', 'Allow spoken greetings')}><SwitchThumb /></Switch>
       </label>}
       <footer>

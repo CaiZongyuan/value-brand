@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Menu, MenuContent, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, MenuTrigger } from '@ui-sdk/react/menu'
 import { Companion, useCompanion } from '../../packages/companion'
@@ -10,7 +10,7 @@ import { getLocale, t } from '../../packages/ui/i18n'
 import { Bloom } from './ui'
 import { syncBars, usePreset } from './Preferences'
 import { GardenPicker, Scenery } from './GardenPicker'
-import { readScene, shuffleScene, type Scene } from './gardenScenes'
+import { readScene, sceneForDay, type Scene } from './gardenScenes'
 import { createReader, isReading, localVoice } from './localSpeech'
 import { useVoicePreferences } from './VoiceSettings'
 import './garden.css'
@@ -233,8 +233,7 @@ export function Garden({ controls, view, room, header, latest, typing, covered, 
   const [scene, setScene] = useState(() => readScene(key))
   const [picking, setPicking] = useState(false)
   const { phase: light, mode, moving, still, visible, previewMotion, now, landscape } = useGardenLight(controls, reduced, covered, picking)
-  const day = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000
-  const layers = scene.daily ? shuffleScene(Math.imul(day, 2654435761)) : scene
+  const layers = useMemo(() => sceneForDay(scene, now), [scene, now])
   const phase = layers.sky === 'stars' && mode === 'auto' ? 'night' : light
   const pet = useCompanion()
   const greetingLine = useGardenGreeting(!!pet && visible && !typing, scene.speak)
@@ -261,7 +260,7 @@ export function Garden({ controls, view, room, header, latest, typing, covered, 
     + ' · ' + now.toLocaleDateString(getLocale(), { weekday: 'long' })
   const name = view.profile.nickname || view.user.name
   return <>
-    {createPortal(<div ref={landscape} className="garden-landscape" data-light={phase}
+    {createPortal(<div ref={picking ? null : landscape} className="garden-landscape" data-light={phase}
       data-moving={moving || undefined} aria-hidden="true">
       <Sky phase={phase} moving={moving} />
       <Scenery layers={layers} />
@@ -306,7 +305,7 @@ export function Garden({ controls, view, room, header, latest, typing, covered, 
         <Companion size="hero" state={typing ? 'listening' : greetingLine ? 'done' : 'idle'} reduced={!visible} fallback={<Bloom />} />
       </div>
     </div>
-    {picking && createPortal(<GardenPicker scene={{ ...scene, ...layers }} light={light} save={save} pet={pet?.image}
+    {picking && createPortal(<GardenPicker scene={scene} now={now} light={light} save={save} pet={pet?.image}
       moving={previewMotion} close={() => setPicking(false)} />, document.body)}
   </>
 }
