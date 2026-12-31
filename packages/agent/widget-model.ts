@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { contentText } from '@earendil-works/pi-ai'
 import { bodyLimit } from 'hono/body-limit'
+import { stream } from 'hono/streaming'
 import { z } from 'zod'
 import type { Reasoning } from '../contracts/agent.ts'
 import { type App, type Services, UserError } from '../contracts/server.ts'
@@ -22,6 +23,8 @@ const instructions = {
 }
 
 type Capacity = { active: Map<string, Promise<string>>; maxConcurrentRuns: number; shutdown: AbortSignal }
+type Progress = (characters: number) => void
+const ndjson = 'application/x-ndjson'
 
 export function mountWidgetModel(app: App, { db }: Services, accounts: Accounts, { active, maxConcurrentRuns, shutdown }: Capacity) {
   app.post('/api/light-apps/model', limit, async c => {
@@ -50,49 +53,83 @@ export function mountWidgetModel(app: App, { db }: Services, accounts: Accounts,
       if (!live.get(session.id, user.id, user.role, new Date().toISOString())) throw new UserError('请重新登录', 401)
       access.check()
     }
-    const recheck = setInterval(() => {
-      try { check() } catch (error) { stop.abort(error) }
-    }, 1000)
-    try {
-      check()
-      const mock = () => ({ text: purpose === 'develop' ? example(prompt) : '【开发示例 · 回显】' + prompt.slice(0, 500) })
-      const provider = createModel(mock, access, check, error => stop.abort(error))
-      const work = generate(provider, instructions[purpose], prompt, access.reasoning, signal, stop)
-      active.set(runId, work)
-      const text = await work
-      check()
-      return c.json({ text })
-    } catch (error) {
-      if (client.aborted) throw new UserError('已取消轻应用请求。', 499)
-      if (shutdown.aborted) throw new UserError('服务正在关闭，请稍后重试。', 503)
-      if (timeout.aborted) throw new UserError('模型响应超时，请稍后重试。', 504)
-      if (stop.signal.reason instanceof UserError) throw stop.signal.reason
-      if (error instanceof UserError) throw error
-      throw modelFailure('model_error', undefined)
-    } finally {
-      clearInterval(recheck)
-      active.delete(runId)
+    function failure(error: unknown) {
+      if (client.aborted) return new UserError('已取消轻应用请求。', 499)
+      if (shutdown.aborted) return new UserError('服务正在关闭，请稍后重试。', 503)
+      if (timeout.aborted) return new UserError('模型响应超时，请稍后重试。', 504)
+      if (stop.signal.reason instanceof UserError) return stop.signal.reason
+      return error instanceof UserError ? error : modelFailure('model_error', undefined)
     }
+    if (signal.aborted) throw failure(signal.reason)
+    check()
+    const mock = () => ({ text: purpose === 'develop' ? example(prompt) : '【开发示例 · 回显】' + prompt.slice(0, 500) })
+    const provider = createModel(mock, { ...access, widget: purpose }, check, error => stop.abort(error))
+    async function run(onProgress?: Progress) {
+      const recheck = setInterval(() => {
+        try { check() } catch (error) { stop.abort(error) }
+      }, 1000)
+      try {
+        const work = generate(provider, instructions[purpose], prompt, access.reasoning, signal, stop, onProgress)
+        active.set(runId, work)
+        const text = await work
+        check()
+        return text
+      } finally {
+        clearInterval(recheck)
+        active.delete(runId)
+      }
+    }
+    if (!c.req.header('Accept')?.split(',').some(type => type.trim() === ndjson)) {
+      try {
+        return c.json({ text: await run() })
+      } catch (error) {
+        throw failure(error)
+      }
+    }
+    c.header('Content-Type', ndjson + '; charset=utf-8')
+    c.header('X-Accel-Buffering', 'no')
+    return stream(c, async output => {
+      output.onAbort(() => stop.abort(new UserError('已取消轻应用请求。', 499)))
+      // A slow reader must not block cancellation, settlement or shutdown on a progress write.
+      let writing = false
+      try {
+        const text = await run(characters => {
+          if (writing) return
+          writing = true
+          void output.writeln(JSON.stringify({ characters })).finally(() => { writing = false })
+        })
+        await output.writeln(JSON.stringify({ text }))
+      } catch (error) {
+        const { message, status } = failure(error)
+        await output.writeln(JSON.stringify({ error: message, status }))
+      }
+    })
   })
 }
 
 async function generate({ models, model }: ReturnType<typeof createModel>, systemPrompt: string, prompt: string,
-  reasoning: Reasoning, signal: AbortSignal, stop: AbortController) {
+  reasoning: Reasoning, signal: AbortSignal, stop: AbortController, onProgress?: Progress) {
   const events = models.streamSimple(model, {
     systemPrompt, messages: [{ role: 'user', content: prompt, timestamp: Date.now() }],
   }, { signal, timeoutMs: 60_000, cacheRetention: 'none', ...(reasoning === 'off' ? {} : { reasoning }) })
-  const tooLong = new UserError('模型输出过长，请精简需求后重试。', 422)
+  const tooLong = new UserError('生成内容超过 128 KiB，请精简应用后重试。', 422)
   let bytes = 0
+  let characters = 0
   for await (const event of events) {
-    if (event.type === 'text_delta') {
+    if (event.type === 'text_delta' && event.delta) {
       bytes += Buffer.byteLength(event.delta)
       // Let the provider finish cancellation and settle the reservation before releasing the slot.
       if (bytes > widgetLimits.html) stop.abort(tooLong)
+      else if (onProgress && !signal.aborted) {
+        characters += [...event.delta].length
+        onProgress(characters)
+      }
     }
     if (event.type === 'error') throw modelFailure(event.reason, event.error.errorMessage)
     if (event.type !== 'done') continue
     const text = contentText(event.message.content)
-    if (event.reason === 'length' || Buffer.byteLength(text) > widgetLimits.html) throw tooLong
+    if (Buffer.byteLength(text) > widgetLimits.html) throw tooLong
+    if (event.reason === 'length') throw new UserError('模型已达到本次输出上限，内容未生成完整。请切换模型或分步修改。', 422)
     if (event.reason !== 'stop' || event.message.content.some(block => block.type === 'toolCall') || !text.trim()) {
       throw new UserError('模型未返回可用内容，请重试。', 502)
     }

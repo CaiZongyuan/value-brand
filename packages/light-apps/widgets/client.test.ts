@@ -5,6 +5,8 @@ import { appRequest, instanceHost, personalHost } from './client'
 const server = 'https://demo.example.test'
 const session: Session = { token: 'local', server, serverId: 'sample', user: { id: 'alice', name: 'Alice', role: 'user', email: 'a@example.test' } }
 const info: ServerInfo = { id: 'sample', name: 'Example', version: 1, community: false, development: true, realtime: null, model: null }
+const ready = { ...info, capabilities: { widgetModel: true } }
+const ndjson = { 'Content-Type': 'application/x-ndjson; charset=utf-8' }
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -36,6 +38,74 @@ test('issuer capability gates development, agent, collaboration and watch entry 
   ])
 })
 
+test('the authenticated developer receives counts before completion across split lines and split UTF-8', async () => {
+  const api = vi.fn()
+  let source!: ReadableStreamDefaultController<Uint8Array>
+  const body = new ReadableStream<Uint8Array>({ start(controller) { source = controller } })
+  const request = vi.fn().mockResolvedValue(new Response(body, { headers: ndjson }))
+  vi.stubGlobal('fetch', request)
+  const signal = new AbortController().signal
+  const progress = vi.fn()
+  const pending = instanceHost('demo', session, ready, api).develop!('太简单了', signal, progress)
+  source.enqueue(Buffer.from('{"charac'))
+  source.enqueue(Buffer.from('ters":1}\n{"characters":3}\r\n'))
+  await vi.waitFor(() => expect(progress.mock.calls).toEqual([[1], [3]]))
+  const final = Buffer.from('{"text":"你好🌸"}\n')
+  source.enqueue(final.subarray(0, 11))
+  source.enqueue(final.subarray(11))
+  source.close()
+  await expect(pending).resolves.toBe('你好🌸')
+  expect(progress.mock.calls).toEqual([[1], [3]])
+  expect(api).not.toHaveBeenCalled()
+  const [url, init] = request.mock.calls[0]
+  expect(url).toBe(server + '/api/light-apps/model')
+  expect(init).toMatchObject({ signal, method: 'POST', cache: 'no-store', redirect: 'error' })
+  expect(init.headers.get('Accept')).toContain('application/x-ndjson')
+  expect(init.headers.get('X-Expected-User')).toBe(session.user.id)
+  expect(init.headers.get('Authorization')).toBe('Bearer ' + session.token)
+  expect(JSON.parse(init.body)).toEqual({ purpose: 'develop', prompt: '太简单了' })
+})
+
+test('a legacy JSON reply reports its final size without a second generation request', async () => {
+  const request = vi.fn().mockResolvedValueOnce(Response.json({ text: '应用🌸' }))
+    .mockResolvedValueOnce(Response.json({ error: '今日剩余额度不足' }, { status: 429 }))
+  vi.stubGlobal('fetch', request)
+  const host = instanceHost('demo', session, ready, vi.fn())
+  const signal = new AbortController().signal
+  const progress = vi.fn()
+  await expect(host.develop!('edit', signal, progress)).resolves.toBe('应用🌸')
+  expect(progress.mock.calls).toEqual([[3]])
+  expect(request).toHaveBeenCalledOnce()
+  await expect(host.develop!('edit', signal, progress)).rejects.toMatchObject({ message: '今日剩余额度不足', status: 429 })
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+test('an interrupted, invalid or refused stream never succeeds with a partial document or retries', async () => {
+  const prefix = '{"characters":5}\n'
+  const request = vi.fn().mockResolvedValueOnce(new Response(prefix, { headers: ndjson }))
+    .mockResolvedValueOnce(new Response(prefix + 'private-fragment', { headers: ndjson }))
+    .mockResolvedValueOnce(new Response(prefix + '{"error":"模型达到输出上限","status":422}\n', { headers: ndjson }))
+  vi.stubGlobal('fetch', request)
+  const host = instanceHost('demo', session, ready, vi.fn())
+  const generate = () => host.develop!('edit', new AbortController().signal, vi.fn())
+  await expect(generate()).rejects.toThrow(/中断/)
+  await expect(generate()).rejects.toThrow(/格式异常/)
+  await expect(generate()).rejects.toMatchObject({ message: '模型达到输出上限', status: 422 })
+  expect(request).toHaveBeenCalledTimes(3)
+})
+
+test('stopping progress cancels the pending response reader', async () => {
+  const cancel = vi.fn()
+  const body = new ReadableStream({
+    start(controller) { controller.enqueue(Buffer.from('{"characters":5}\n')) }, cancel,
+  })
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { headers: ndjson })))
+  const host = instanceHost('demo', session, ready, vi.fn())
+  const stop = new AbortController()
+  await expect(host.develop!('edit', stop.signal, () => stop.abort())).rejects.toMatchObject({ name: 'AbortError' })
+  await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce())
+})
+
 test('direct model requests include only explicitly supplied material and no previous personal messages', async () => {
   const request = vi.fn().mockResolvedValue(Response.json({ choices: [{ message: { content: 'ok' } }] }))
   vi.stubGlobal('fetch', request)
@@ -52,11 +122,35 @@ test('direct model requests include only explicitly supplied material and no pre
   expect(request).toHaveBeenCalledOnce()
 })
 
+test('a direct model reports real progress and surfaces truncation without disclosing a key or unfinished app', async () => {
+  let source!: ReadableStreamDefaultController<Uint8Array>
+  const body = new ReadableStream<Uint8Array>({ start(controller) { source = controller } })
+  const request = vi.fn().mockResolvedValueOnce(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }))
+    .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'private-partial' }, finish_reason: 'length' }] }))
+    .mockResolvedValueOnce(new Response('private-error', { status: 401 }))
+  vi.stubGlobal('fetch', request)
+  const host = personalHost('alice', {
+    config: { provider: 'openai', model: 'model', baseUrl: 'https://provider.test/chat/completions' },
+    turns: [], secret: 'fake-secret-key',
+  })
+  const signal = new AbortController().signal
+  const progress = vi.fn()
+  const pending = host.develop!('edit', signal, progress)
+  source.enqueue(Buffer.from('data: {"choices":[{"delta":{"content":"你🌸"}}]}\n\n'))
+  await vi.waitFor(() => expect(progress.mock.calls).toEqual([[2]]))
+  source.enqueue(Buffer.from('data: {"choices":[{"delta":{"content":"fake-secret-key"}}]}\n\ndata: [DONE]\n\n'))
+  source.close()
+  await expect(pending).resolves.toBe('你🌸•••')
+  expect(progress.mock.calls).toEqual([[2], [17]])
+  await expect(host.develop!('edit', signal, progress)).rejects.toThrow(/输出上限/)
+  await expect(host.develop!('edit', signal, progress)).rejects.toThrow(/认证失败/)
+  expect(request).toHaveBeenCalledTimes(3)
+})
+
 test('rechecking a legacy server requires the same instance and sends no draft', async () => {
   const api = vi.fn()
   const host = instanceHost('demo', session, info, api)
   const signal = new AbortController().signal
-  const ready = { ...info, capabilities: { widgetModel: true } }
   api.mockResolvedValueOnce(info).mockResolvedValueOnce({ ...ready, id: 'another' }).mockResolvedValueOnce(ready)
   await expect(host.recheckModel!(signal)).rejects.toThrow(/升级/)
   await expect(host.recheckModel!(signal)).rejects.toThrow(/变更/)

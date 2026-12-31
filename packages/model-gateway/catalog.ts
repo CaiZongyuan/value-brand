@@ -12,6 +12,8 @@ const entry = z.object({
   name: z.string().optional(),
   contextWindow: z.int().positive().optional(),
   maxTokens: z.int().positive().optional(),
+  // Local Pi serializes the normalized catalog before the server loads it again.
+  usesDefaultMaxTokens: z.boolean().optional(),
   minQuota: z.int().positive().optional(),
   cost: z.object({ input: price, output: price, cacheRead: price.optional(), cacheWrite: price.optional(),
     requestUsd: price.optional(), quotaPerUnit: z.int().positive().optional() }).optional(),
@@ -32,6 +34,7 @@ const entry = z.object({
 export type CatalogModel = ModelOption & Pick<z.infer<typeof entry>, 'thinkingLevelMap' | 'baseUrl' | 'compat' | 'cost'> & {
   api: NonNullable<z.infer<typeof entry>['api']>
   maxTokens: number
+  usesDefaultMaxTokens?: boolean
   minQuota?: number
 }
 export type Catalog = {
@@ -127,11 +130,13 @@ export function loadCatalog(env: NodeJS.ProcessEnv = process.env): Catalog {
       }
     }
     const label = item.label || item.name || item.id
+    const defaultMaxTokens = supported.some(level => level !== 'off') ? 32768 : 2048
     const model: CatalogModel = {
       id: item.id, label: label.includes('://') || label === apiKey ? item.id : label,
       api, baseUrl, levels: supported, contextWindow: item.contextWindow ?? 32768,
       ...(mode === 'new-api' && { minQuota: Math.max(floor, item.minQuota ?? 1) }),
-      maxTokens: item.maxTokens ?? (supported.some(level => level !== 'off') ? 32768 : 2048),
+      maxTokens: item.maxTokens ?? defaultMaxTokens,
+      usesDefaultMaxTokens: item.maxTokens === undefined || (item.usesDefaultMaxTokens === true && item.maxTokens === defaultMaxTokens),
       thinkingLevelMap: item.thinkingLevelMap, compat: item.compat, cost: item.cost,
     }
     if (item.id === defaultId) models.unshift(model)

@@ -1,16 +1,64 @@
 import { jsonPost, type Api } from '../../contracts/index.ts'
-import type { ServerInfo, Session } from '../../client-runtime'
-import { personalReply, type PersonalSession } from '../../client-runtime/personal'
+import { createClient, HttpError, type ServerInfo, type Session } from '../../client-runtime'
+import { modelLines, personalReply, type PersonalSession } from '../../client-runtime/personal'
+import { localizeError } from '../../ui/errors'
 import { t } from '../../ui/i18n'
-import type { WidgetHost, WidgetModel } from './types'
+import { widgetLimits, type WidgetHost, type WidgetModel } from './types'
+
+const modelPath = '/api/light-apps/model'
+const ndjson = 'application/x-ndjson'
+
+function incompleteMessage() {
+  return t('模型回复中断或格式异常，请重试。', 'The model reply was interrupted or invalid. Try again.')
+}
+
+async function readModel(response: Response, signal: AbortSignal, onProgress: (characters: number) => void) {
+  let characters = 0
+  function complete(text: unknown) {
+    if (typeof text !== 'string') throw new Error(incompleteMessage())
+    if (new TextEncoder().encode(text).length > widgetLimits.html) {
+      throw new HttpError(t('生成内容超过 128 KiB，请精简应用后重试。', 'The app exceeded 128 KiB. Simplify it and try again.'), 422)
+    }
+    const length = [...text].length
+    if (length > characters) onProgress(length)
+    return { text }
+  }
+  // Servers predating the progress stream can answer the same request with a single JSON object.
+  if (!response.headers.get('content-type')?.includes(ndjson)) {
+    const reply = await response.json().catch(() => null)
+    signal.throwIfAborted()
+    return complete(reply?.text)
+  }
+  try {
+    for await (const line of modelLines(response, signal)) {
+      const event = JSON.parse(line)
+      if (typeof event?.error === 'string') throw new HttpError(localizeError(event.error), event.status || 502)
+      if (typeof event?.text === 'string') return complete(event.text)
+      if (!Number.isSafeInteger(event?.characters) || event.characters < characters || event.characters > widgetLimits.html) break
+      if (event.characters > characters) onProgress(event.characters)
+      characters = event.characters
+    }
+  } catch (error) {
+    if (error instanceof HttpError) throw error
+  }
+  signal.throwIfAborted()
+  throw new Error(incompleteMessage())
+}
 
 export function instanceHost(scope: string, session: Session, info: ServerInfo, api: Api, mobile = false,
   onUpgrade?: (info: ServerInfo) => void): WidgetHost {
-  const model = (purpose: 'develop' | 'ask'): WidgetModel => async (prompt, signal) => {
-    const result = await api<{ text: string }>('/api/light-apps/model', {
-      ...jsonPost({ prompt, purpose }), signal, cache: 'no-store',
-    })
-    if (!result.text?.trim()) throw new Error(t('模型没有返回内容。', 'The model returned no content.'))
+  const model = (purpose: 'develop' | 'ask'): WidgetModel => async (prompt, signal, onProgress) => {
+    const init: RequestInit = { ...jsonPost({ prompt, purpose }), signal, cache: 'no-store' }
+    let result: { text: string }
+    if (onProgress) {
+      const { request } = createClient(session.server, session.token, undefined, session.user.id)
+      const headers = new Headers(init.headers)
+      headers.set('Accept', ndjson + ', application/json')
+      const response = await request(modelPath, { ...init, headers })
+      result = await readModel(response, signal, onProgress)
+    } else result = await api(modelPath, init)
+    signal.throwIfAborted()
+    if (!result?.text?.trim()) throw new Error(t('模型没有返回内容。', 'The model returned no content.'))
     return result.text
   }
   async function recheckModel(signal: AbortSignal) {
@@ -53,21 +101,38 @@ function readCalendar(session: Session): WidgetModel {
   }
 }
 
-export function personalDeveloper(session: PersonalSession) {
+function personalModel(session: PersonalSession, mode: 'widget' | 'ask'): WidgetModel {
   const { config, secret } = session
-  const model: WidgetModel = async (prompt, signal) => {
+  return async (prompt, signal, onProgress) => {
     if (secret.length >= 8 && prompt.includes(secret)) throw new Error(t('请先移除密钥。', 'Remove the API key first.'))
-    const result = await personalReply(config, secret, [{ id: 'widget', prompt }], signal, () => {}, 'widget')
-    if ('issue' in result) throw new Error(t('自选模型调用失败，请核对配置或稍后重试。', 'Check your provider settings and try again.'))
+    const result = await personalReply(config, secret, [{ id: 'widget', prompt }], signal, undefined, mode, onProgress)
+    signal.throwIfAborted()
+    if ('issue' in result) {
+      if (result.truncated) throw new Error(t('生成内容达到输出上限，请切换模型或分步修改。',
+        'The app reached the output limit. Change models or split up the changes.'))
+      const messages = {
+        auth: t('模型认证失败，请检查密钥和权限。', 'Model authentication failed. Check the key and permissions.'),
+        request: t('模型拒绝请求，请检查接口、模型名称或上下文长度。', 'Check the model URL, model ID and context length.'),
+        limit: t('模型达到调用上限，请稍后重试。', 'Model rate limit reached. Try again later.'),
+        network: t('无法连接自选模型，请检查网络和接口地址。', 'Cannot connect to the model. Check the network and URL.'),
+        response: incompleteMessage(),
+        timeout: t('自选模型响应超时，请重试。', 'The model timed out. Try again.'),
+        stopped: t('已取消轻应用请求。', 'App request canceled.'),
+      }
+      throw new Error(messages[result.issue])
+    }
     return result.answer
   }
-  return { modelLabel: new URL(config.baseUrl).host + ' · ' + config.model, develop: model }
+}
+
+export function personalDeveloper(session: PersonalSession) {
+  const { config } = session
+  return { modelLabel: new URL(config.baseUrl).host + ' · ' + config.model, develop: personalModel(session, 'widget') }
 }
 
 export function personalHost(scope: string, session?: PersonalSession): WidgetHost {
   if (!session) return { scope }
-  const developer = personalDeveloper(session)
-  return { scope, ...developer, model: developer.develop }
+  return { scope, ...personalDeveloper(session), model: personalModel(session, 'ask') }
 }
 
 export function appRequest(text: string): string | undefined {

@@ -7,8 +7,10 @@ import { DatabaseSync } from 'node:sqlite'
 import { QuickJS } from 'quickjs-wasi'
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { createApplication } from '../../apps/server/application.ts'
+import { modelLines } from '../client-runtime/personal.ts'
 import { jsonPost } from '../contracts/index.ts'
 import { widgetProtocol } from '../light-apps/widgets/protocol.ts'
+import { loadCatalog } from '../model-gateway/catalog.ts'
 import * as gateway from '../new-api/index.ts'
 
 const path = '/api/light-apps/model'
@@ -60,6 +62,15 @@ async function server() {
     }
     return data
   }
+  async function stream() {
+    const response = await app.request(path, {
+      ...jsonPost(develop), headers: { ...headers, Accept: 'application/x-ndjson, application/json' },
+    })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toContain('application/x-ndjson')
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    return response
+  }
   function policy(overrides: object) {
     const policy = { enabled: true, version: 1, monthlyTokens: null, allowedModels: ['fast'], ...overrides }
     db.prepare('INSERT OR REPLACE INTO agent_policies VALUES(?,?)').run(user.id, JSON.stringify(policy))
@@ -74,7 +85,7 @@ async function server() {
     }
   }
   const calls = () => db.prepare('SELECT * FROM agent_model_calls ORDER BY id').all()
-  return { app, user, headers, post, policy, calls, privateStorage, close, dir: dir.path }
+  return { app, user, headers, post, stream, policy, calls, privateStorage, close, dir: dir.path }
 }
 
 function completion(content = 'private-result', finish_reason = 'stop') {
@@ -83,6 +94,139 @@ function completion(content = 'private-result', finish_reason = 'stop') {
   return [{ choices: [{ index: 0, delta, finish_reason }] }, { choices: [], usage }]
     .map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('') + 'data: [DONE]\n\n'
 }
+
+test('a short edit can return a full app beyond 2048 tokens while an in-app question keeps the chat limit', async () => {
+  const { post, calls, privateStorage } = await server()
+  const html = '<title>private-result</title>' + '<p>内容</p>'.repeat(800)
+  const limits: number[] = []
+  upstream.mockImplementation(async (_url, init) => {
+    const { max_tokens } = JSON.parse(String(init?.body))
+    limits.push(max_tokens)
+    const result = max_tokens <= 2048 ? completion('private-partial', 'length') : completion(html)
+    return new Response(result, { headers: sse })
+  })
+  const edit = JSON.stringify({ request: '太简单了', html: '<title>private-source</title>' })
+  expect(await post({ ...develop, prompt: widgetProtocol + '\n' + edit })).toEqual({ text: html })
+  expect(await post(ask, 422)).toEqual({ error: expect.stringContaining('输出上限') })
+  expect(limits).toEqual([16384, 2048])
+  expect(calls()).toMatchObject([{ state: 'settled', reserved: 0 }, { state: 'settled', reserved: 0 }])
+  privateStorage()
+})
+
+test('development honors a configured 2048 ceiling, context headroom and the account budget', async () => {
+  vi.stubEnv('MODEL_CATALOG', JSON.stringify([{ id: 'fast', maxTokens: 2048 }]))
+  const limited = await server()
+  upstream.mockImplementation(async () => new Response(completion(), { headers: sse }))
+  await limited.post(develop)
+  vi.stubEnv('MODEL_CATALOG', JSON.stringify([{ id: 'fast', contextWindow: 8192 }]))
+  const small = await server()
+  await small.post(develop)
+  small.policy({ monthlyTokens: 4000 })
+  await small.post(develop)
+  const limits = upstream.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).max_tokens)
+  expect(limits[0]).toBe(2048)
+  expect(limits[1]).toBeGreaterThan(2048)
+  expect(limits[1]).toBeLessThan(4096)
+  expect(limits[2]).toBeGreaterThan(0)
+  expect(limits[2]).toBeLessThan(2048)
+  expect(await small.post({ ...develop, prompt: 'x'.repeat(20_000) }, 422)).toMatchObject({ error: expect.stringContaining('上下文') })
+  expect(upstream).toHaveBeenCalledTimes(3)
+})
+
+test('a normalized local Pi catalog preserves the distinction between default and explicit limits for Anthropic', async () => {
+  vi.stubEnv('MODEL_PROVIDER', 'anthropic')
+  const normalized = loadCatalog().models
+  expect(normalized[0].maxTokens).toBe(2048)
+  vi.stubEnv('MODEL_CATALOG', JSON.stringify(normalized))
+  const { post, calls } = await server()
+  const events = [
+    { type: 'message_start', message: { id: 'a', model: 'fast', usage: { input_tokens: 12 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '<title>计时器</title>' } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 4 } },
+    { type: 'message_stop' },
+  ]
+  const body = events.map(event => 'event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n').join('')
+  upstream.mockResolvedValueOnce(new Response(body, { headers: sse }))
+  expect(await post(develop)).toEqual({ text: '<title>计时器</title>' })
+  expect(JSON.parse(String(upstream.mock.calls[0][1]?.body))).toMatchObject({ max_tokens: 16384, stream: true })
+  expect(calls()).toMatchObject([{ state: 'settled', totalTokens: 16, reserved: 0 }])
+})
+
+function pausedReply() {
+  let source!: ReadableStreamDefaultController<Uint8Array>
+  const body = new ReadableStream<Uint8Array>({ start(controller) { source = controller } })
+  upstream.mockImplementationOnce(async (_url, init) => {
+    init?.signal?.addEventListener('abort', () => source.error(new DOMException('private-stop', 'AbortError')))
+    return new Response(body, { headers: sse })
+  })
+  const delta = { content: '你🌸', reasoning_content: 'private-thinking' }
+  source.enqueue(Buffer.from('data: ' + JSON.stringify({ choices: [{ index: 0, delta }] }) + '\n\n'))
+  return () => {
+    source.enqueue(Buffer.from(completion()))
+    source.close()
+  }
+}
+
+test('streams only character counts before the final authorized text and settles one model call', async () => {
+  const { stream, calls, privateStorage } = await server()
+  const finish = pausedReply()
+  const lines = modelLines(await stream(), new AbortController().signal)
+  expect(JSON.parse((await lines.next()).value!)).toEqual({ characters: 2 })
+  expect(calls()).toMatchObject([{ state: 'reserved' }])
+  finish()
+  const frames = []
+  for await (const line of lines) frames.push(JSON.parse(line))
+  expect(frames.pop()).toEqual({ text: '你🌸private-result' })
+  for (const frame of frames) expect(frame).toEqual({ characters: 16 })
+  expect(calls()).toMatchObject([{ state: 'settled', totalTokens: 30, reserved: 0 }])
+  privateStorage()
+})
+
+test('stream cancellation reaches the provider and a revoked session gets no completed app', async () => {
+  const { app, headers, stream, calls, privateStorage } = await server()
+  pausedReply()
+  const reader = (await stream()).body!.getReader()
+  await reader.read()
+  await reader.cancel()
+  await vi.waitFor(() => expect(calls()).toMatchObject([{ state: 'unknown' }]))
+  expect(upstream.mock.calls[0][1]?.signal?.aborted).toBe(true)
+
+  const finish = pausedReply()
+  const lines = modelLines(await stream(), new AbortController().signal)
+  expect(JSON.parse((await lines.next()).value!)).toEqual({ characters: 2 })
+  await app.request('/api/logout', { method: 'POST', headers })
+  finish()
+  const result = []
+  for await (const line of lines) result.push(JSON.parse(line))
+  expect(JSON.stringify(result)).not.toMatch(/private-|"text"/)
+  expect(result.at(-1)).toEqual({ error: '请重新登录', status: 401 })
+  expect(calls().at(-1)).toMatchObject({ state: 'settled' })
+  privateStorage()
+})
+
+test('stream errors are explicit and never include partial source, upstream diagnostics or credentials', async () => {
+  const { stream, policy, calls, privateStorage } = await server()
+  upstream.mockResolvedValueOnce(new Response(completion('private-incomplete', 'length'), { headers: sse }))
+    .mockResolvedValueOnce(new Response('private-upstream-error', { status: 401 }))
+    .mockResolvedValueOnce(new Response(completion('private-direct-key'), { headers: sse }))
+    .mockResolvedValueOnce(new Response(completion('界'.repeat(45000)), { headers: sse }))
+  async function failure(status: number, message: RegExp) {
+    const body = await (await stream()).text()
+    expect(body).not.toMatch(/private-|"text"|界/)
+    expect(JSON.parse(body.trim().split('\n').at(-1)!)).toEqual({ status, error: expect.stringMatching(message) })
+  }
+  await failure(422, /输出上限/)
+  await failure(502, /认证/)
+  await failure(502, /未能完成/)
+  await failure(422, /128 KiB/)
+  policy({ monthlyTokens: 1 })
+  await failure(429, /额度/)
+  expect(upstream).toHaveBeenCalledTimes(4)
+  expect(calls().every(call => call.state !== 'reserved')).toBe(true)
+  privateStorage()
+})
 
 test('requires the signed-in account and a bounded, strict JSON request before billing', async () => {
   const { app, post, headers, calls } = await server()

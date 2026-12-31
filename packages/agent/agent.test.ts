@@ -223,7 +223,7 @@ it('streams cumulative Qwen text, binds visible history once, and replays a comm
   expect(onText.mock.calls).toEqual([['周六'], ['周六有票']])
   expect(String(request.mock.calls[0][0])).toBe('http://127.0.0.1:9999/v1/chat/completions')
   expect(payload()).toMatchObject({
-    model: 'Qwen-local-v2.Q4_K_M.gguf', stream: true, chat_template_kwargs: { enable_thinking: false },
+    model: 'Qwen-local-v2.Q4_K_M.gguf', stream: true, max_tokens: 2048, chat_template_kwargs: { enable_thinking: false },
     messages: [
       { role: 'system', content: expect.stringContaining('偏好标记') },
       { role: 'user', content: expect.stringContaining('三人') },
@@ -387,7 +387,7 @@ it('streams Anthropic messages with a custom alias and the empty template', asyn
   await expect(agent.respond(run, onText, signal)).resolves.toBe('你好')
   expect(String(request.mock.calls[0][0])).toMatch(/^http:\/\/127\.0\.0\.1:9999\/v1\/messages/)
   expect(new Headers(request.mock.calls[0][1]?.headers).get('x-api-key')).toBe('test-key')
-  expect(payload()).toMatchObject({ model: 'claude-local', stream: true })
+  expect(payload()).toMatchObject({ model: 'claude-local', stream: true, max_tokens: 2048 })
   expect(community).not.toHaveBeenCalled()
 })
 

@@ -1,14 +1,19 @@
-import { createModels, createProvider, lazyStream, type Model, type Provider } from '@earendil-works/pi-ai'
+import { contentText, createModels, createProvider, lazyStream, type Model, type Provider } from '@earendil-works/pi-ai'
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy'
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy'
 import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy'
+import { clampMaxTokensToContext } from '@earendil-works/pi-ai/api/simple-options'
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import { UserError } from '../contracts/server.ts'
 import { interruptible } from './context.ts'
 import type { createModelAccess, Insight } from './insights.ts'
 
-type ModelRun = ReturnType<typeof createModelAccess> & { beginRound?: Insight['beginRound'] }
+type ModelRun = ReturnType<typeof createModelAccess> & {
+  beginRound?: Insight['beginRound']
+  widget?: 'develop' | 'ask'
+}
 type MockReply = () => { text: string; tokensPerSecond?: number }
+const developmentLimit = 16384
 
 function configuredProvider(mock: MockReply, run: ModelRun): Provider {
   const choice = run.check()
@@ -32,9 +37,11 @@ function configuredProvider(mock: MockReply, run: ModelRun): Provider {
   const glm = api === 'openai-completions' && /(?:^|\/)glm[-_.0-9]/i.test(id)
   const useTemplate = api === 'openai-completions' && !glm && !thinking && (disableThinking === '1' || disableThinking === 'true' ||
     (!disableThinking && (/qwen/i.test(id) || ['localhost', '127.0.0.1', '[::1]'].includes(host))))
+  const maxTokens = run.widget === 'develop' && choice.usesDefaultMaxTokens
+    ? Math.max(choice.maxTokens, developmentLimit) : choice.maxTokens
   const model: Model<typeof api> = {
     id, name: choice.label, provider, baseUrl, api, reasoning: thinking || glm || useTemplate,
-    input: ['text'], contextWindow: choice.contextWindow, maxTokens: choice.maxTokens,
+    input: ['text'], contextWindow: choice.contextWindow, maxTokens,
     thinkingLevelMap: thinking && choice.levels.includes('off')
       ? { off: 'none', ...choice.thinkingLevelMap } : choice.thinkingLevelMap,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -70,6 +77,7 @@ export function createModel(mock: MockReply, run: ModelRun, authorize: () => voi
       let attempt: ReturnType<ModelRun['attempt']> | undefined
       let round: ReturnType<Insight['beginRound']> | undefined
       let status: number | undefined
+      let credential = run.catalog.apiKey
       return lazyStream(model, async () => {
         try {
           if (run.catalog.mode === 'new-api') {
@@ -78,7 +86,13 @@ export function createModel(mock: MockReply, run: ModelRun, authorize: () => voi
           }
           authorize()
           options?.signal?.throwIfAborted()
-          const outputLimit = Math.min(model.maxTokens, run.reasoning === 'off' ? 2048 : 20480)
+          const answerLimit = run.widget === 'develop' ? developmentLimit : 2048
+          let outputLimit = Math.min(model.maxTokens, run.reasoning === 'off' ? answerLimit : 20480)
+          if (run.widget === 'develop') {
+            // Reserve the same answer room Pi will send, including its input safety margin.
+            outputLimit = clampMaxTokensToContext(model, transcript, outputLimit)
+            if (outputLimit <= 1) throw new UserError('轻应用内容超出模型上下文，请精简源码或切换模型。', 422)
+          }
           attempt = run.attempt(transcript, outputLimit)
           let { baseUrl } = model
           let apiKey = options?.apiKey
@@ -90,6 +104,7 @@ export function createModel(mock: MockReply, run: ModelRun, authorize: () => voi
             options?.signal?.throwIfAborted()
             baseUrl = credentials.baseUrl
             apiKey = credentials.apiKey
+            credential = apiKey
           }
           // A denied reservation or credential lookup never started a billable provider request.
           beforeStream?.()
@@ -118,6 +133,9 @@ export function createModel(mock: MockReply, run: ModelRun, authorize: () => voi
           if (attempt && (event.type === 'done' || event.type === 'error')) {
             const message = event.type === 'done' ? event.message : event.error
             run.settle(attempt.id, message.usage, status)
+            if (run.widget && credential && event.type === 'done' && contentText(message.content).includes(credential)) {
+              refuse(modelFailure('model_error', undefined))
+            }
           }
           round?.stream(event)
         },

@@ -1,4 +1,5 @@
 import { personalChatInstruction } from '../light-apps/guidance.ts'
+import { widgetLimits } from '../light-apps/widgets/types.ts'
 
 export type PersonalConfig = {
   provider: 'openai' | 'anthropic'
@@ -66,34 +67,19 @@ export function deletePersonalData(scope: string) {
   localStorage.removeItem(scope)
 }
 
-async function readReply(response: Response, onText: (text: string) => void) {
-  if (!response.headers.get('content-type')?.includes('text/event-stream')) {
-    const data = await response.json()
-    if (data.choices) return data.choices[0]?.message?.content
-    return data.content?.filter((part: { type: string }) => part.type === 'text')
-      .map((part: { text: string }) => part.text).join('')
-  }
-  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+// Both provider SSE and instance NDJSON can split a line or a UTF-8 character across chunks.
+export async function* modelLines(response: Response, signal: AbortSignal) {
+  if (!response.body) return
+  const reader = response.body.pipeThrough(new TextDecoderStream(), { signal }).getReader()
   let buffer = ''
-  let text = ''
   try {
     while (true) {
       const { value, done } = await reader.read()
       const lines = (buffer + (value ?? '')).split(/\r?\n/)
       buffer = done ? '' : lines.pop()!
       for (const line of lines) {
-        if (!line.startsWith('data:')) continue
-        const payload = line.slice(5).trim()
-        if (!payload) continue
-        if (payload === '[DONE]') return text
-        const event = JSON.parse(payload)
-        if (event.error) return
-        if (event.type === 'message_stop') return text
-        const part = event.choices?.[0]?.delta?.content ?? event.delta?.text
-        if (typeof part === 'string') {
-          text += part
-          onText(text)
-        }
+        signal.throwIfAborted()
+        if (line) yield line
       }
       if (done) return
     }
@@ -102,14 +88,59 @@ async function readReply(response: Response, onText: (text: string) => void) {
   }
 }
 
+const truncated = { issue: 'response', truncated: true } as const
+
+async function readReply(response: Response, signal: AbortSignal, onText: ((text: string) => void) | undefined,
+  widget: boolean, onProgress?: (characters: number) => void) {
+  const encoder = new TextEncoder()
+  let bytes = 0
+  let characters = 0
+  function accept(part: string) {
+    bytes += encoder.encode(part).length
+    if (bytes > widgetLimits.html) return false
+    if (onProgress && part) {
+      characters += [...part].length
+      onProgress(characters)
+    }
+    return true
+  }
+  if (!response.headers.get('content-type')?.includes('text/event-stream')) {
+    const data = await response.json()
+    signal.throwIfAborted()
+    if (widget && (data.choices?.[0]?.finish_reason === 'length' || data.stop_reason === 'max_tokens')) return truncated
+    const text = data.choices ? data.choices[0]?.message?.content : data.content
+      ?.filter((part: { type: string }) => part.type === 'text').map((part: { text: string }) => part.text).join('')
+    if (widget && typeof text === 'string' && !accept(text)) return truncated
+    return text
+  }
+  let text = ''
+  for await (const line of modelLines(response, signal)) {
+    if (!line.startsWith('data:')) continue
+    const payload = line.slice(5).trim()
+    if (!payload) continue
+    if (payload === '[DONE]') return text
+    const event = JSON.parse(payload)
+    if (event.error) return
+    if (event.type === 'message_stop') return text
+    if (widget && (event.choices?.[0]?.finish_reason === 'length' || event.delta?.stop_reason === 'max_tokens')) return truncated
+    const part = event.choices?.[0]?.delta?.content ?? event.delta?.text
+    if (typeof part === 'string') {
+      if (widget && !accept(part)) return truncated
+      text += part
+      onText?.(text)
+    }
+  }
+}
+
 export async function personalReply(
   config: PersonalConfig,
   secret: string,
   turns: PersonalTurn[],
   signal: AbortSignal,
-  onText: (text: string) => void,
-  mode: 'chat' | 'widget' = 'chat',
-): Promise<{ answer: string } | { issue: PersonalIssue }> {
+  onText: ((text: string) => void) | undefined,
+  mode: 'chat' | 'widget' | 'ask' = 'chat',
+  onProgress?: (characters: number) => void,
+): Promise<{ answer: string } | { issue: PersonalIssue; truncated?: boolean }> {
   const messages = turns.flatMap(({ prompt, answer }, index) => {
     const user = { role: 'user', content: prompt }
     if (answer) return [user, { role: 'assistant', content: answer }]
@@ -125,8 +156,10 @@ export async function personalReply(
     headers.set('anthropic-dangerous-direct-browser-access', 'true')
   } else headers.set('Authorization', 'Bearer ' + secret)
   const timeout = AbortSignal.timeout(120_000)
+  const requestSignal = AbortSignal.any([timeout, signal])
   let response: Response | undefined
   try {
+    const limitField = !anthropic && new URL(config.baseUrl).hostname === 'api.openai.com' ? 'max_completion_tokens' : 'max_tokens'
     response = await fetch(config.baseUrl, {
       method: 'POST',
       headers,
@@ -134,10 +167,11 @@ export async function personalReply(
       referrerPolicy: 'no-referrer',
       cache: 'no-store',
       redirect: 'error',
-      signal: AbortSignal.any([timeout, signal]),
+      signal: requestSignal,
       body: JSON.stringify({
         model: config.model, messages, stream: true,
-        system: anthropic ? instruction : undefined, max_tokens: anthropic ? 4096 : undefined,
+        system: anthropic ? instruction : undefined,
+        [limitField]: mode === 'widget' ? 8192 : anthropic ? 4096 : undefined,
       }),
     })
     if (!response.ok) {
@@ -145,7 +179,10 @@ export async function personalReply(
       if (response.status === 429) return { issue: 'limit' }
       return { issue: response.status < 500 ? 'request' : 'network' }
     }
-    const answer = await readReply(response, text => onText(text.replaceAll(secret, '•••')))
+    const answer = await readReply(response, requestSignal, onText && (text => onText(text.replaceAll(secret, '•••'))),
+      mode !== 'chat', onProgress)
+    requestSignal.throwIfAborted()
+    if (answer === truncated) return truncated
     if (typeof answer !== 'string' || !answer.trim()) return { issue: 'response' }
     return { answer: answer.replaceAll(secret, '•••') }
   } catch {
