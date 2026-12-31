@@ -10,6 +10,14 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         DocumentsPlugin.clearTemporaryFiles()
         return true
     }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        FiolyPush.shared.updateToken(deviceToken)
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        FiolyPush.shared.updateToken(nil)
+    }
 }
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
@@ -35,6 +43,7 @@ private final class AppController: CAPBridgeViewController {
         bridge?.registerPluginInstance(CalendarPlugin())
         bridge?.registerPluginInstance(HealthPlugin())
         bridge?.registerPluginInstance(FiolySession())
+        bridge?.registerPluginInstance(FiolyPush.shared)
         bridge?.registerPluginInstance(FiolyChat())
     }
 

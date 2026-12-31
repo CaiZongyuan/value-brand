@@ -78,6 +78,50 @@ enum ChatPageTests {
         precondition(detail.rows["a"]?.toolSteps?.map(\.status) == [.done, .running])
         let full = detail.action(.full)!
         precondition(full["kind"] as? String == "full" && full.count == 3)
+        let tabs: [[String: Any]] = [
+            ["id": "chat", "label": "助手", "selected": false],
+            ["id": "messages", "label": "消息", "selected": true, "unread": 124],
+            ["id": "apps", "label": "应用", "selected": false],
+            ["id": "me", "label": "我的", "selected": false]
+        ]
+        var member = rows[0]
+        member["name"] = "群成员"
+        member["mine"] = false
+        let group = frame(0, ["roomKind": "group", "tabs": tabs, "rows": [member]])
+        precondition(group.roomKind == .group && group.tabs?.map(\.id) == [.chat, .messages, .apps, .me])
+        precondition(group.tabs?[1].selected == true && group.tabs?[1].badge == "99+")
+        precondition(group.tabs?.first?.badge == nil && group.tabs?.first?.label == "助手")
+        var conversation = ChatPage(group)!
+        precondition(conversation.rows["q"]?.name == "群成员")
+        precondition(conversation.action(.stop, id: "q") == nil && conversation.action(.regenerate, id: "q") == nil)
+        precondition(conversation.action(.navigate, tab: .services) == nil)
+        precondition(conversation.edit("新草稿", composing: false)?["serial"] as? Int == 1)
+        let navigate = conversation.action(.navigate, tab: .apps)!
+        precondition(navigate["kind"] as? String == "navigate" && navigate["tab"] as? String == "apps")
+        precondition(navigate["serial"] as? Int == 2 && conversation.action(.back) == nil)
+        for kind in ["main", "topic", "direct", "group"] {
+            var room = ChatPage(frame(0, ["roomKind": kind]))!
+            precondition(room.frame.roomKind?.rawValue == kind && room.action(.navigate, tab: .me) == nil)
+            precondition(room.action(.back)?["kind"] as? String == "back")
+        }
+        precondition(ChatPage(frame(0, ["tabs": tabs + [tabs[0]]])) == nil)
+
+        let source = "**标题**\r\n\r\n```swift\r\nlet x = `a`\r\n```\r\n\r\n正文"
+        let blocks = ChatMarkdown.blocks(source)
+        precondition(blocks.map(\.code) == [false, true, false])
+        precondition(blocks.map(\.text) == ["**标题**", "let x = `a`", "正文"])
+        precondition(ChatMarkdown.blocks("~~~\n  **literal**").first?.text == "  **literal**")
+        precondition(ChatMarkdown.blocks("````\n```\n````").first?.text == "```")
+        #if canImport(Darwin)
+        if #available(macOS 12, *) {
+            let styled = ChatMarkdown.inline("**bold** *italic* `code` [label](https://example.test)")
+            precondition(String(styled.characters) == "bold italic code label")
+            precondition(styled.runs.allSatisfy { $0.link == nil })
+            precondition(styled.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
+            precondition(styled.runs.contains { $0.inlinePresentationIntent?.contains(.emphasized) == true })
+            precondition(styled.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true })
+        }
+        #endif
         print("ChatPage fixtures passed")
     }
 }

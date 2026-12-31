@@ -85,7 +85,7 @@ final class ChatComposer: UIStackView, UITextViewDelegate {
         replyBar.isHidden = page.frame.draft.replyTo == nil
         if let id = page.frame.draft.replyTo {
             if let row = page.rows[id] {
-                quote.text = t("回复 ", "Reply to ") + row.name + " · " + String(row.text.prefix(120))
+                quote.text = t("回复 ", "Reply to ") + row.name + " · " + ChatMarkdown.excerpt(row.text)
             } else {
                 quote.text = t("原消息不可用，请取消引用", "Original unavailable. Remove this reply.")
             }

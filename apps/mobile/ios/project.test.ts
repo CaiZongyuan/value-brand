@@ -61,29 +61,54 @@ test('the host registers FiolySession with the verification and draft APIs', () 
   expect(plugin).toContain('SessionStore.withDraftOwner(owner, generation: generation)')
 })
 
-test.runIf(process.platform === 'darwin')('Swift replays shared chat frames and guards late edits and actions', () => {
-  const temp = mkdtempSync(join(tmpdir(), 'fioly-chat-'))
+test('APNs is opt-in and delivers token changes and notification taps through the existing host', () => {
+  const controller = readFileSync(join(app, 'App.swift'), 'utf8')
+  const plugin = readFileSync(join(app, 'FiolyPush.swift'), 'utf8')
+  expect(controller).toContain('registerPluginInstance(FiolyPush.shared)')
+  expect(controller).toContain('FiolyPush.shared.updateToken(deviceToken)')
+  expect(controller).toContain('FiolyPush.shared.updateToken(nil)')
+  expect(controller).toContain('HostPlugin.shared.receive(response)')
+  expect(plugin).toContain('let jsName = "FiolyPush"')
+  expect(plugin).toContain('CAPPluginMethod(name: "status", returnType: CAPPluginReturnPromise)')
+  expect(plugin).toContain('notifyListeners("changed", data: [:])')
+  const push = plist.parse(readFileSync(join(app, 'VivianPush.entitlements'), 'utf8'))
+  expect(push['aps-environment']).toBe('$(FIOLY_APNS_ENVIRONMENT)')
+  expect(push['com.apple.developer.healthkit']).toBe(true)
+  const configs = objects.XCConfigurationList[firstTarget.buildConfigurationList].buildConfigurations
+  for (const config of configs) {
+    const { buildSettings: settings, name } = objects.XCBuildConfiguration[config]
+    const rights = plist.parse(readFileSync(join(ios, settings.CODE_SIGN_ENTITLEMENTS), 'utf8'))
+    expect(rights['aps-environment']).toBeUndefined()
+    expect(settings.FIOLY_APNS_ENVIRONMENT).toBe(name === 'Debug' ? 'development' : 'production')
+    const info = plist.parse(readFileSync(join(ios, settings.INFOPLIST_FILE), 'utf8'))
+    expect(info.FiolyPushEntitlements).toBe('$(CODE_SIGN_ENTITLEMENTS)')
+    expect(info.FiolyPushEnvironment).toBe('$(FIOLY_APNS_ENVIRONMENT)')
+    expect(info.FiolyPushSigning).toBe('$(CODE_SIGNING_ALLOWED)')
+  }
+})
+
+function runSwift(sources: string[], suite: string, args: string[] = []) {
+  const temp = mkdtempSync(join(tmpdir(), 'fioly-ios-'))
   try {
-    const binary = join(temp, 'chat-tests')
+    const binary = join(temp, suite)
     execFileSync('xcrun', ['--sdk', 'macosx', 'swiftc', '-swift-version', '5',
-      join(app, 'NativeChat.swift'), join(ios, 'Tests/ChatPageTests.swift'), '-o', binary])
-    execFileSync(binary, [join(ios, '../../../tests/native-chat-frames.json')])
+      ...sources.map(name => join(app, name)), join(ios, 'Tests', suite + '.swift'), '-lsqlite3', '-o', binary])
+    execFileSync(binary, args)
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }
+}
+
+test.runIf(process.platform === 'darwin')('Swift replays shared chat frames and guards late edits and actions', () => {
+  runSwift(['NativeChat.swift', 'ChatMarkdown.swift'], 'ChatPageTests', [join(ios, '../../../tests/native-chat-frames.json')])
 }, 60000)
 
 test.runIf(process.platform === 'darwin')('Swift checks instance identity, request isolation and SQLite revisions', () => {
-  const temp = mkdtempSync(join(tmpdir(), 'fioly-session-'))
-  try {
-    const binary = join(temp, 'session-tests')
-    execFileSync('xcrun', ['--sdk', 'macosx', 'swiftc', '-swift-version', '5',
-      join(app, 'SessionVerification.swift'), join(app, 'DraftDatabase.swift'),
-      join(ios, 'Tests/SessionTests.swift'), '-lsqlite3', '-o', binary])
-    execFileSync(binary)
-  } finally {
-    rmSync(temp, { recursive: true, force: true })
-  }
+  runSwift(['SessionVerification.swift', 'DraftDatabase.swift'], 'SessionTests')
+}, 60000)
+
+test.runIf(process.platform === 'darwin')('Swift checks optional push, token rotation and notification ownership', () => {
+  runSwift(['PushState.swift'], 'PushTests')
 }, 60000)
 
 test('the app registers a single calendar bridge for busy reads and confirmed writes', () => {
