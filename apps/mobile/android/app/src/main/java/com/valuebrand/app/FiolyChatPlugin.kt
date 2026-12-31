@@ -5,13 +5,17 @@ import android.content.pm.PackageManager
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.core.view.WindowCompat
@@ -33,6 +37,7 @@ class FiolyChatPlugin : Plugin() {
         }
     }
     private var overlay: ComposeView? = null
+    private var pendingDismiss: PaintDismiss? = null
     private lateinit var recordAudio: ActivityResultLauncher<String>
     private var permission: MicRequest? = null
     private var grantedCall by mutableStateOf<MicRequest?>(null)
@@ -123,7 +128,7 @@ class FiolyChatPlugin : Plugin() {
             try {
                 apply(frame, generation)
             } catch (_: Exception) {
-                dismissPage(frame.pageId)
+                if (pages.dismiss(frame.pageId)) unmount()
                 call.reject("Chat page unavailable")
             }
         }
@@ -132,14 +137,49 @@ class FiolyChatPlugin : Plugin() {
     @PluginMethod
     fun dismiss(call: PluginCall) {
         val pageId = call.data.opt("pageId") as? String ?: return call.reject("Missing pageId")
+        val afterPaint = call.data.opt("afterPaint") == true
+        val source = document
+        val generation = session.generation
         activity.runOnUiThread {
-            dismissPage(pageId)
-            call.resolve()
+            if (source != document || generation != session.generation) return@runOnUiThread call.resolve()
+            val view = overlay
+            if (!afterPaint || generation == null || generation != owner || !resumed || keyboardVisible ||
+                view == null || !view.isAttachedToWindow || !bridge.webView.isShown || activity.isFinishing || activity.isDestroyed) {
+                if (pages.dismiss(pageId) || pendingDismiss?.pageId == pageId) unmount()
+                return@runOnUiThread call.resolve()
+            }
+            // Retire actions immediately. Only the outgoing view waits for the WebView's next drawable frame.
+            if (!pages.dismiss(pageId)) return@runOnUiThread call.resolve()
+            view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            val pending = PaintDismiss(pageId, generation, source, call)
+            pendingDismiss = pending
+            try {
+                check(view.postDelayed(pending, 350L))
+                bridge.webView.postVisualStateCallback(source, pending)
+            } catch (_: Exception) {
+                unmount()
+            }
+        }
+    }
+
+    private inner class PaintDismiss(
+        val pageId: String,
+        val generation: String,
+        val source: Long,
+        val call: PluginCall,
+    ) : WebView.VisualStateCallback(), Runnable {
+        override fun onComplete(requestId: Long) {
+            if (requestId == source) run()
+        }
+
+        override fun run() {
+            if (pendingDismiss !== this || pages.current != null || source != document || generation != owner) return
+            if (generation != session.generation) invalidate() else unmount()
         }
     }
 
     internal fun back(): Boolean {
-        val page = pages.current ?: return false
+        val page = pages.current ?: return visible
         page.close()
         return true
     }
@@ -148,7 +188,8 @@ class FiolyChatPlugin : Plugin() {
 
     internal fun invalidate() {
         document++
-        pages.current?.let { dismissPage(it.frame.pageId) }
+        pages.current?.let { pages.dismiss(it.frame.pageId) }
+        unmount()
     }
 
     override fun handleOnResume() {
@@ -158,14 +199,10 @@ class FiolyChatPlugin : Plugin() {
     override fun handleOnPause() {
         resumed = false
         interruptVoice()
+        if (pendingDismiss != null) unmount()
     }
 
     override fun handleOnDestroy() = invalidate()
-
-    private fun dismissPage(pageId: String) {
-        pages.dismiss(pageId)
-        if (pages.current == null) unmount()
-    }
 
     private fun mount(page: ChatPage) {
         val content = activity.findViewById<ViewGroup>(android.R.id.content)
@@ -187,11 +224,18 @@ class FiolyChatPlugin : Plugin() {
                         if (request.matches(page.frame)) page.compose(ComposerTool.Call)
                     }
                 }
-                ChatScreen(page, resumed, keyboardVisible)
+                Box {
+                    ChatScreen(page, resumed, keyboardVisible)
+                    if (page.closing) Box(Modifier.matchParentSize().pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                        }
+                    })
+                }
             }
         }
         overlay = view
-        (activity as MainActivity).navigation.invalidate()
+        (activity as MainActivity).navigation.refreshVisibility()
         web.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         web.clearFocus()
         web.isFocusable = false
@@ -201,6 +245,9 @@ class FiolyChatPlugin : Plugin() {
 
     private fun unmount() {
         val view = overlay ?: return
+        val pending = pendingDismiss
+        if (pending != null) view.removeCallbacks(pending)
+        pendingDismiss = null
         overlay = null
         grantedCall = null
         owner = null
@@ -215,5 +262,7 @@ class FiolyChatPlugin : Plugin() {
             isFocusableInTouchMode = webTouchFocus
             if (webHadFocus && !activity.isDestroyed) requestFocus()
         }
+        (activity as MainActivity).navigation.refreshVisibility()
+        pending?.call?.resolve()
     }
 }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -25,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -38,25 +40,23 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun ChatNavigation(page: ChatPage) {
     val frame = page.frame
-    val night = frame.home?.let { it.phase == GardenMode.Night } ?: frame.dark
-    ChatTabBar(frame.tabs, frame.locale, night, home = frame.home != null, enabled = !page.closing, navigate = page::navigate)
+    ChatTabBar(frame.tabs, frame.locale, enabled = !page.closing, navigate = page::navigate)
 }
 
 @Composable
 internal fun ChatTabBar(
     tabs: List<ChatTab>,
     locale: String,
-    night: Boolean,
     modifier: Modifier = Modifier,
-    home: Boolean = false,
     enabled: Boolean = true,
     navigate: (MobileTab) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val night = colors.surface.luminance() < 0.18f
     Surface(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp),
+        modifier = modifier.widthIn(max = 760.dp).fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp),
         shape = CircleShape,
-        color = colors.surface.copy(alpha = if (home) 0.84f else 0.94f),
+        color = colors.surface.copy(alpha = 0.94f),
         border = BorderStroke(1.dp, Color.White.copy(alpha = if (night) 0.12f else 0.72f)),
         shadowElevation = 2.dp,
     ) {

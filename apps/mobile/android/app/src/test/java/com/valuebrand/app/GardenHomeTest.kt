@@ -24,6 +24,41 @@ class GardenHomeTest {
     private val pages = ChatPages { actions.add(it) }
     private val page = pages.present(first)
 
+    @Test fun nonHomeRoomsUseTheProjectedLightWithoutEnablingTheGardenScene() {
+        for (kind in listOf("topic", "direct", "group")) {
+            source.put("roomKind", kind)
+            for (mode in listOf(GardenMode.Morning, GardenMode.Golden, GardenMode.Dusk, GardenMode.Night)) {
+                val frame = ChatFrame.decode(source.put("light", mode.id).put("dark", mode == GardenMode.Night))
+                assertEquals(mode, frame.light)
+                assertNull(frame.home)
+            }
+        }
+        for (invalid in listOf("auto", "cycle", "unknown", true)) {
+            assertThrows(Exception::class.java) { ChatFrame.decode(source.put("light", invalid)) }
+        }
+        assertNull(ChatFrame.decode(source.put("garden", false)).light)
+    }
+
+    @Test fun leavingKeepsPromptSpaceButRetiresAllActionsBeforeTheNextPaint() {
+        val tab = ChatTab(MobileTab.Messages, "消息", false, 0)
+        page.update(first.copy(revision = 2, tabs = listOf(tab)))
+        assertTrue(page.canPrompt)
+        page.navigate(tab.destination)
+        assertTrue(page.showPrompts)
+        assertFalse(page.canPrompt)
+        assertFalse(pages.dismiss("old"))
+        assertTrue(pages.dismiss(first.pageId))
+        assertNull(pages.current)
+        page.prompt(0)
+        page.navigate(tab.destination)
+        assertEquals("navigate", actions.single().getString("kind"))
+        assertThrows(IllegalArgumentException::class.java) { pages.present(first) }
+        val next = pages.present(first.copy(pageId = "next"))
+        assertFalse(pages.dismiss(first.pageId))
+        assertSame(next, pages.current)
+        assertTrue(next.canPrompt)
+    }
+
     @Test fun sharedSamplePreservesLocalContentAndKeys() {
         assertEquals("12月31日 · 星期四", home.date)
         assertEquals("早上好，安然", home.greeting)

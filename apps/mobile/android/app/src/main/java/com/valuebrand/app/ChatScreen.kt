@@ -45,15 +45,13 @@ internal fun ChatScreen(page: ChatPage, resumed: Boolean, keyboardVisible: Boole
     }
     val home = frame.home
     val motion = remember(page, home != null) { GardenMotion() }
+    val palette = chatPalette(frame.garden, frame.dark, home?.phase ?: frame.light)
     val background = when {
-        home == null -> Modifier.chatBackground(frame.garden, frame.dark)
+        home == null -> Modifier.chatBackground(palette)
         active && !home.reduced -> Modifier.gardenInput(page, motion)
         else -> Modifier
     }
-    val colors = remember(frame.garden, frame.dark, home?.phase) {
-        if (home != null) gardenColors(home.phase) else chatColors(frame.garden, frame.dark)
-    }
-    MaterialTheme(colorScheme = colors) {
+    MaterialTheme(colorScheme = palette.colors) {
         val voice = frame.voice
         if (voice != null && voice.live) {
             VoiceCall(page, voice, active)
@@ -61,7 +59,7 @@ internal fun ChatScreen(page: ChatPage, resumed: Boolean, keyboardVisible: Boole
         }
         BoxWithConstraints(Modifier.fillMaxSize().then(background), contentAlignment = Alignment.TopCenter) {
             val compact = maxHeight < 320.dp
-            val showPrompts = maxHeight >= 440.dp && page.canPrompt
+            val showPrompts = maxHeight >= 440.dp && page.showPrompts
             val art = if (home != null) rememberGardenArt(home) else emptyMap()
             if (home != null) GardenLandscape(home, art, motion, active && !page.closing && !page.voiceBusy)
             Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {

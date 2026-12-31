@@ -1,6 +1,7 @@
 package com.valuebrand.app
 
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -46,36 +47,58 @@ private val classicDark = darkColorScheme(
     primaryContainer = Color(0xFF4A3026), error = Color(0xFFFF9E94), outline = Color(0xFF8E887F),
 )
 
-internal fun chatColors(garden: Boolean, dark: Boolean) = when {
-    garden && dark -> night
-    garden -> daylight
-    dark -> classicDark
-    else -> classic
+internal data class ChatPalette(
+    val colors: ColorScheme,
+    val sky: Color = Color.Transparent,
+    val haze: Color = Color.Transparent,
+    val meadow: Color = Color.Transparent,
+)
+
+private val morning = ChatPalette(
+    daylight.copy(surface = Color(0xFFFBFEFB), onSurface = Color(0xFF122927), onSurfaceVariant = Color(0xFF304240)),
+    Color(0x63A4C9E8), Color(0x50C7B9DF), Color(0x60AFC699),
+)
+private val golden = ChatPalette(
+    daylight.copy(background = Color(0xFFFBF8F1), surface = Color(0xFFFFFFEF), onSurface = Color(0xFF302815),
+        onSurfaceVariant = Color(0xFF483D24), primary = Color(0xFF675021), primaryContainer = Color(0xFFF7E8C6),
+        outline = Color(0xFF897C62)),
+    Color(0x63EDC888), Color(0x50F3D8B6), Color(0x60B0B66F),
+)
+private val dusk = ChatPalette(
+    daylight.copy(background = Color(0xFFFAF5F9), surface = Color(0xFFFFF8FF), onSurface = Color(0xFF2A1C31),
+        onSurfaceVariant = Color(0xFF42324C), primary = Color(0xFF704260), primaryContainer = Color(0xFFF3DFEE),
+        outline = Color(0xFF8B7285)),
+    Color(0x63EEB4AC), Color(0x50C3A4D9), Color(0x60A59ABD),
+)
+private val moonlight = ChatPalette(
+    night.copy(surface = Color(0xFF242336), onSurface = Color(0xFFFFFAF4), onSurfaceVariant = Color(0xFFE5E2F0)),
+    Color(0x268A99DC), Color(0x24A58ACF), Color(0x217574B7),
+)
+private val warm = ChatPalette(classic)
+private val charcoal = ChatPalette(classicDark)
+
+internal fun chatPalette(garden: Boolean, dark: Boolean, light: GardenMode?): ChatPalette {
+    if (!garden) return if (dark) charcoal else warm
+    return when (light) {
+        GardenMode.Morning -> morning
+        GardenMode.Golden -> golden
+        GardenMode.Dusk -> dusk
+        GardenMode.Night -> moonlight
+        else -> if (dark) moonlight else morning
+    }
 }
 
-internal fun gardenColors(phase: GardenMode) = when (phase) {
-    GardenMode.Night -> night.copy(surface = Color(0xFF242336), onSurface = Color(0xFFFFFAF4),
-        onSurfaceVariant = Color(0xFFE5E2F0), primary = Color(0xFFFFFAF4))
-    GardenMode.Dusk -> daylight.copy(surface = Color(0xFFFFF8FF), onSurface = Color(0xFF2A1C31),
-        onSurfaceVariant = Color(0xFF42324C), primary = Color(0xFF392440), primaryContainer = Color(0xFFF3DFEE))
-    GardenMode.Golden -> daylight.copy(surface = Color(0xFFFFFFEF), onSurface = Color(0xFF302815),
-        onSurfaceVariant = Color(0xFF483D24), primary = Color(0xFF392D19), primaryContainer = Color(0xFFF7E8C6))
-    else -> daylight.copy(surface = Color(0xFFFBFEFB), onSurface = Color(0xFF122927),
-        onSurfaceVariant = Color(0xFF304240), primary = Color(0xFF122927))
-}
-
-internal fun Modifier.chatBackground(garden: Boolean, dark: Boolean) = drawWithCache {
-    val background = chatColors(garden, dark).background
+internal fun Modifier.chatBackground(palette: ChatPalette) = drawWithCache {
     fun glow(color: Color, x: Float, y: Float) = Brush.radialGradient(
         listOf(color, color.copy(alpha = 0f)), Offset(size.width * x, size.height * y),
         radius = size.maxDimension * 0.64f,
     )
-    val sky = glow(if (dark) Color(0x268A99DC) else Color(0x63A4C9E8), 0.12f, 0f)
-    val haze = glow(if (dark) Color(0x24A58ACF) else Color(0x50C7B9DF), 0.96f, 0.02f)
-    val meadow = glow(if (dark) Color(0x217574B7) else Color(0x60AFC699), 0.04f, 1.08f)
+    val sky = glow(palette.sky, 0.12f, 0f)
+    val haze = glow(palette.haze, 0.96f, 0.02f)
+    val meadow = glow(palette.meadow, 0.04f, 1.08f)
     onDrawBehind {
-        drawRect(background)
-        if (garden) {
+        drawRect(palette.colors.background)
+        if (palette.sky != Color.Transparent) {
             drawRect(sky)
             drawRect(haze)
             drawRect(meadow)

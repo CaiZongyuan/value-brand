@@ -52,6 +52,13 @@ internal enum class GardenMode(val id: String) {
     Auto("auto"), Morning("morning"), Golden("golden"), Dusk("dusk"), Night("night"), Cycle("cycle"),
 }
 
+private fun JSONObject.gardenPhase(key: String): GardenMode {
+    val value = string(key)
+    return GardenMode.entries.first { it.id == value && it != GardenMode.Auto && it != GardenMode.Cycle }
+}
+
+internal fun JSONObject.gardenLight(): GardenMode? = if (has("light")) gardenPhase("light") else null
+
 internal data class GardenPrompt(val label: String, val text: String)
 
 internal data class GardenHome(
@@ -138,6 +145,7 @@ internal data class ChatFrame(
     val home: GardenHome? = null,
     val voice: ChatVoice? = null,
     val automatic: Boolean? = null,
+    val light: GardenMode? = null,
 ) {
     val personal get() = roomKind == "main" || roomKind == "topic"
 
@@ -162,6 +170,7 @@ internal data class ChatFrame(
                 locale = string("locale").also { require(it == "zh-CN" || it == "en") },
                 dark = get("dark") as Boolean,
                 garden = garden,
+                light = if (garden) gardenLight() else null,
                 connection = string("connection"),
                 target = string("target"),
                 earlier = get("earlier") as Boolean,
@@ -208,7 +217,7 @@ private fun decodeGarden(json: JSONObject): GardenHome = with(json) {
     require(ordered.size == selected.size)
     GardenHome(
         date = requiredString("date"), greeting = requiredString("greeting"),
-        phase = mode("phase").also { require(it != GardenMode.Auto && it != GardenMode.Cycle) },
+        phase = gardenPhase("phase"),
         mode = mode("mode"),
         sky = string("sky").also { require(it in listOf("clear", "clouds", "cirrus", "stars")) },
         views = ordered, left = flower("left"), right = flower("right"),

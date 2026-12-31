@@ -5,13 +5,14 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.key
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
+import androidx.core.view.doOnLayout
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
@@ -30,8 +31,10 @@ class FiolyNavigationPlugin : Plugin() {
 
     private fun available(): Boolean {
         val chat = (activity as MainActivity).chat
-        return resumed && !activity.isDestroyed && !activity.isFinishing && !chat.visible && !chat.keyboardVisible
+        return resumed && !activity.isDestroyed && !activity.isFinishing && !chat.keyboardVisible
     }
+
+    private fun interactive() = available() && !(activity as MainActivity).chat.visible
 
     @PluginMethod
     fun show(call: PluginCall) {
@@ -57,6 +60,7 @@ class FiolyNavigationPlugin : Plugin() {
             try {
                 val view = bar ?: mount()
                 check(view.isAttachedToWindow && view.postDelayed(timeout, 1000L))
+                view.doOnLayout { measured(view, frame) }
             } catch (_: Exception) {
                 remove(frame.pageId)
             }
@@ -80,16 +84,14 @@ class FiolyNavigationPlugin : Plugin() {
             visibility = View.INVISIBLE
             isSaveEnabled = false
             isFocusable = false
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             setContent {
                 val frame = pages.current ?: return@setContent
-                key(frame.pageId, frame.revision) {
-                    MaterialTheme(colorScheme = chatColors(frame.garden, frame.dark)) {
-                        ChatTabBar(frame.tabs, frame.locale, frame.dark,
-                            modifier = Modifier.onGloballyPositioned {
-                                if (pending.isNotEmpty()) post { measured(this, frame) }
-                            }.padding(top = 8.dp),
-                        ) { tab -> navigate(this, frame, tab) }
+                MaterialTheme(colorScheme = chatPalette(frame.garden, frame.dark, frame.light).colors) {
+                    Box(contentAlignment = Alignment.BottomCenter) {
+                        ChatTabBar(frame.tabs, frame.locale, Modifier.padding(top = 8.dp)) { tab ->
+                            navigate(this@apply, frame, tab)
+                        }
                     }
                 }
             }
@@ -109,11 +111,11 @@ class FiolyNavigationPlugin : Plugin() {
         view.removeCallbacks(timeout)
         for (call in pending) call.resolve(JSObject().put("height", height))
         pending.clear()
-        view.postOnAnimation { if (bar === view && pages.current === frame) refreshVisibility() }
+        view.postOnAnimation { if (bar === view) refreshVisibility() }
     }
 
     private fun navigate(view: ComposeView, frame: NavigationFrame, tab: MobileTab) {
-        if (view !== bar || !view.isShown || !view.hasWindowFocus() || !available()) return
+        if (view !== bar || !view.isShown || !view.hasWindowFocus() || !interactive()) return
         val event = pages.select(frame, session.generation, tab, SystemClock.uptimeMillis()) ?: return
         notifyListeners("navigate", JSObject.fromJSONObject(event))
     }
@@ -121,7 +123,12 @@ class FiolyNavigationPlugin : Plugin() {
     internal fun refreshVisibility() {
         val frame = pages.current ?: return
         if (!pages.accepts(frame, session.generation)) return remove(frame.pageId)
-        bar?.visibility = if (available() && pages.height != null) View.VISIBLE else View.INVISIBLE
+        val show = interactive() && pages.height != null
+        bar?.apply {
+            visibility = if (show) View.VISIBLE else View.INVISIBLE
+            importantForAccessibility = if (show) View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
     }
 
     private fun rejectPending() {
