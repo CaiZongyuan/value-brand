@@ -1,7 +1,8 @@
+import type { Context } from 'hono'
 import { z } from 'zod'
 import type { ContextChange } from '../contracts/agent.ts'
 import type { Participant, User } from '../contracts/index.ts'
-import { UserError, type App, type Chat, type Services } from '../contracts/server.ts'
+import { UserError, type App, type AppEnv, type Chat, type Services } from '../contracts/server.ts'
 import { requireOnlineDevice } from '../devices/registry.ts'
 import { mountCommunityDeviceAdmin } from '../devices/community.ts'
 import { createProposals } from './proposals.ts'
@@ -76,6 +77,15 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
       .get(sessionId, userId, new Date().toISOString())) throw new UserError('请重新登录', 401)
   }
 
+  function writeAs<T>(c: Context<AppEnv>, action: (userId: string, sessionId?: string) => T) {
+    return store.write(() => {
+      const userId = c.get('user').id
+      const sessionId = c.get('authSession')?.id
+      checkSession(userId, sessionId)
+      return action(userId, sessionId)
+    })
+  }
+
   function replay(roomId: string, senderId: string, clientId: string, hash: string, from: number) {
     const previous = receipt.get(roomId, senderId, clientId)
     if (!previous) return
@@ -148,8 +158,7 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
   app.get('/api/conversations', c => c.json(store.write(() => rooms.list(c.get('user').id))))
   app.post('/api/conversations', async c => {
     const data = await body(c.req.raw, create)
-    const userId = c.get('user').id
-    return c.json(store.write(() => rooms.view(rooms.create(userId, data), userId)))
+    return c.json(writeAs(c, userId => rooms.view(rooms.create(userId, data), userId)))
   })
   app.get('/api/conversations/:id/messages', c => {
     const { room, seat } = store.access(c.req.param('id'), c.get('user').id)
@@ -165,9 +174,7 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
   })
   app.post('/api/conversations/:id/message-receipt', async c => {
     const { clientMessageId } = await body(c.req.raw, z.strictObject({ clientMessageId: id }))
-    const message = store.write(() => {
-      const userId = c.get('user').id
-      checkSession(userId, c.get('authSession')?.id)
+    const message = writeAs(c, userId => {
       const { room, seat } = store.access(c.req.param('id'), userId)
       if ((room.kind === 'main' || room.kind === 'topic') && room.ownerId !== userId) throw new UserError('无权访问该会话', 403)
       const previous = receipt.get(room.id, userId, 'send:' + clientMessageId)
@@ -178,13 +185,13 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
   app.get('/api/conversations/:id/context', c => c.json(store.context(c.req.param('id'), c.get('user').id)))
   app.post('/api/conversations/:id/context', async c => {
     const change = await body(c.req.raw, contextChange)
-    return c.json(store.write(() => store.context(c.req.param('id'), c.get('user').id, change)))
+    return c.json(writeAs(c, userId => store.context(c.req.param('id'), userId, change)))
   })
   app.get('/api/conversations/:id/group-proposal', c =>
     c.json(store.write(() => proposals.read(c.req.param('id'), c.get('user').id))))
   app.post('/api/conversations/:id/group-proposal', async c => {
     const { proposalId, action } = await body(c.req.raw, decision)
-    return c.json(store.write(() => proposals.decide(c.req.param('id'), c.get('user').id, proposalId, action)))
+    return c.json(writeAs(c, userId => proposals.decide(c.req.param('id'), userId, proposalId, action)))
   })
   app.get('/api/conversations/:id/collaborations', c => {
     const { room, user, sharedFrom } = store.access(c.req.param('id'), c.get('user').id)
@@ -195,12 +202,12 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
   })
   app.post('/api/conversations/:id/collaborations', async c => {
     const data = await body(c.req.raw, collaboration)
-    return c.json(runs.collaborate(c.get('user').id, c.req.param('id'), data))
+    return c.json(writeAs(c, userId => runs.collaborate(userId, c.req.param('id'), data)))
   })
   app.post('/api/conversations/:id/read', async c => {
     const { seq } = await body(c.req.raw, z.object({ seq: z.number().int().nonnegative().optional() }))
-    store.write(() => {
-      const { seat, user, room } = store.access(c.req.param('id'), c.get('user').id)
+    writeAs(c, userId => {
+      const { seat, user, room } = store.access(c.req.param('id'), userId)
       const until = Math.min(seq ?? room.lastSeq, room.lastSeq)
       if (until <= seat.readSeq) return
       db.prepare('UPDATE chat_members SET readSeq=? WHERE roomId=? AND participantId=? AND endSeq IS NULL')
@@ -212,24 +219,24 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
   app.post('/api/runs/:id/stop', c => c.json(runs.control(c.get('user').id, c.req.param('id'), 'stop')))
   app.post('/api/runs/:id/retry', async c => {
     const { clientRequestId } = await body(c.req.raw, command)
-    return c.json(runs.control(c.get('user').id, c.req.param('id'), 'retry', clientRequestId, c.get('authSession')?.id))
+    return c.json(writeAs(c, (userId, sessionId) => runs.control(userId, c.req.param('id'), 'retry', clientRequestId, sessionId)))
   })
   app.get('/api/invitations', c => c.json(store.write(() => rooms.invitations(c.get('user').id, c.req.query('all') === '1'))))
   app.post('/api/invitations/:id', async c => {
     const { accept } = await body(c.req.raw, z.object({ accept: z.boolean() }))
-    return c.json(store.write(() => rooms.decide(c.req.param('id'), c.get('user').id, accept ? 'accepted' : 'declined')))
+    return c.json(writeAs(c, userId => rooms.decide(c.req.param('id'), userId, accept ? 'accepted' : 'declined')))
   })
   app.post('/api/invitations/:id/cancel', c =>
     c.json(store.write(() => rooms.decide(c.req.param('id'), c.get('user').id, 'cancelled'))))
   app.post('/api/conversations/:id/invite', async c => {
     const data = await body(c.req.raw, invite)
-    return c.json(store.write(() => rooms.invite(c.req.param('id'), c.get('user').id, data)))
+    return c.json(writeAs(c, userId => rooms.invite(c.req.param('id'), userId, data)))
   })
   app.post('/api/conversations/:id/leave', c =>
     c.json(store.write(() => rooms.remove(c.req.param('id'), c.get('user').id, c.get('user').id))))
   app.post('/api/conversations/:id/remove', async c => {
     const { participantId } = await body(c.req.raw, z.object({ participantId: id }))
-    return c.json(store.write(() => rooms.remove(c.req.param('id'), c.get('user').id, participantId)))
+    return c.json(writeAs(c, userId => rooms.remove(c.req.param('id'), userId, participantId)))
   })
   app.post('/api/conversations/:id/close', c =>
     c.json(store.write(() => rooms.closeGroup(c.req.param('id'), c.get('user').id))))
