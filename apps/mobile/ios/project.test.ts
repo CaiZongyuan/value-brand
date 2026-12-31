@@ -204,6 +204,10 @@ test.runIf(process.platform === 'darwin')('Swift checks instance identity, reque
   runSwift(['SessionVerification.swift', 'DraftDatabase.swift'], 'SessionTests')
 }, 60000)
 
+test.runIf(process.platform === 'darwin')('Swift retries failed session deletes and preserves expiry across timeouts', () => {
+  runSwift(['SessionVerification.swift', 'SessionStore.swift'], 'SessionStoreTests')
+}, 60000)
+
 test.runIf(process.platform === 'darwin')('Swift checks navigation owner, revision, events and measured insets', () => {
   runSwift(['NativeChat.swift', 'NativeGarden.swift', 'NativeVoice.swift', 'NativeNavigation.swift'], 'NavigationTests')
 }, 60000)

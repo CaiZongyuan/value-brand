@@ -41,21 +41,20 @@ final class HostPlugin: CAPPlugin, CAPBridgedPlugin, UNUserNotificationCenterDel
     }
 
     @objc func saveSession(_ call: CAPPluginCall) {
-        do {
-            try SessionStore.save(call.getString("value"))
-            let center = UNUserNotificationCenter.current()
-            center.removeAllPendingNotificationRequests()
-            center.removeAllDeliveredNotifications()
-            DispatchQueue.main.async {
-                self.inbox = NotificationInbox()
-                FiolyPush.shared.reset()
-                (self.bridge?.plugin(withName: "FiolyChat") as? FiolyChat)?.closeForSessionChange()
-                (self.bridge?.plugin(withName: "FiolyNavigation") as? FiolyNavigation)?.closeForSessionChange()
-                (self.bridge?.plugin(withName: "ValueBrandDocuments") as? DocumentsPlugin)?.cancelExport()
-                call.resolve()
-            }
-        } catch {
-            call.reject("无法保存安全会话，请重试")
+        let value = call.getString("value")
+        let result = Result { try SessionStore.save(value) }
+        if case .failure = result, value != nil { return call.reject("无法保存安全会话，请重试") }
+        let center = UNUserNotificationCenter.current()
+        center.removeAllPendingNotificationRequests()
+        center.removeAllDeliveredNotifications()
+        DispatchQueue.main.async {
+            self.inbox = NotificationInbox()
+            FiolyPush.shared.reset()
+            (self.bridge?.plugin(withName: "FiolyChat") as? FiolyChat)?.closeForSessionChange()
+            (self.bridge?.plugin(withName: "FiolyNavigation") as? FiolyNavigation)?.closeForSessionChange()
+            (self.bridge?.plugin(withName: "ValueBrandDocuments") as? DocumentsPlugin)?.cancelExport()
+            if case .failure = result { return call.reject("无法保存安全会话，请重试") }
+            call.resolve()
         }
     }
 
