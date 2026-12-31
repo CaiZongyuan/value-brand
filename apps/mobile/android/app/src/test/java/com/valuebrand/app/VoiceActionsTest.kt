@@ -146,6 +146,34 @@ class VoiceActionsTest {
         assertEquals(listOf("start", "cancel", "edit", "start", "cancel"), ops)
     }
 
+    @Test fun firstPermissionDialogPrecedesCaptureAndTheOriginalCallMustStillBeEligible() {
+        var granted = false
+        val requests = mutableListOf<Boolean>()
+        val host = ChatPages(microphone = { _, live ->
+            requests.add(live)
+            granted
+        }) { actions.add(it) }
+        val screen = host.present(initial)
+        screen.toggleVoiceInput()
+        assertNull(screen.startDictation())
+        assertFalse(screen.interruptVoice())
+        assertFalse(screen.voiceBusy)
+        screen.toggleVoiceInput()
+        screen.compose(ComposerTool.Call)
+        assertEquals(listOf(false, true), requests)
+        assertTrue(actions.isEmpty())
+        granted = true
+        screen.edit(TextFieldValue("保留这段文字"))
+        screen.compose(ComposerTool.Call)
+        assertEquals(listOf("edit"), ops)
+        screen.edit(TextFieldValue(""))
+        screen.compose(ComposerTool.Call)
+        assertEquals("call", actions.last().getString("tool"))
+        host.dismiss(initial.pageId)
+        screen.compose(ComposerTool.Call)
+        assertEquals(listOf("edit", "edit", "compose"), ops)
+    }
+
     @Test fun permissionsFailureAndConcurrentDraftChangeCancelTheHeldRecording() {
         val permission = requireNotNull(page.startDictation())
         update(dictation.copy(id = permission, phase = "preparing"))

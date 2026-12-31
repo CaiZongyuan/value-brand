@@ -12,7 +12,10 @@ internal enum class GardenAction(val op: String) {
     Continue("continue"), Style("style"), Profile("profile"), Follow("follow"), Topics("topics"), NewTopic("newTopic"), Pet("pet"),
 }
 
-internal class ChatPages(private val emit: (JSONObject) -> Unit) {
+internal class ChatPages(
+    private val microphone: (ChatPage, Boolean) -> Boolean = { _, _ -> true },
+    private val emit: (JSONObject) -> Unit,
+) {
     private val retired = mutableSetOf<String>()
     var current: ChatPage? = null
         private set
@@ -25,7 +28,7 @@ internal class ChatPages(private val emit: (JSONObject) -> Unit) {
             return active
         }
         if (active != null) dismiss(active.frame.pageId)
-        return ChatPage(frame, emit).also { current = it }
+        return ChatPage(frame, microphone, emit).also { current = it }
     }
 
     fun dismiss(pageId: String) {
@@ -71,7 +74,11 @@ private fun ChatFrame.merged(previous: ChatFrame? = null): ChatFrame {
 
 private fun editorValue(text: String, caret: Int = text.length) = TextFieldValue(text, selection = TextRange(caret))
 
-internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Unit) {
+internal class ChatPage(
+    initial: ChatFrame,
+    private val microphone: (ChatPage, Boolean) -> Boolean,
+    private val emit: (JSONObject) -> Unit,
+) {
     var frame by mutableStateOf(initial.copy(ack = 0).merged())
         private set
     var editor by mutableStateOf(editorValue(initial.draft.text))
@@ -105,9 +112,9 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
     val voiceBusy get() = capture != null || frame.voice != null || voiceRequest > frame.ack
     val canSend get() = canCompose && editor.composition == null && (retryingDraft || editor.text.isNotBlank())
     val canCompose get() = !closing && !sending && !voiceBusy
-    val canDictate get() = canCompose && frame.personal && !retryingDraft && editor.composition == null
-    val canCall get() = canCompose && frame.personal && !retryingDraft && frame.draft.replyTo == null &&
-        editor.text.isEmpty() && editor.composition == null && frame.rows.none { it.status == "streaming" }
+    val canDictate get() = canCompose && frame.personal && !retryingDraft && editor.composition == null && lastPrompt <= frame.ack
+    val canCall get() = canDictate && frame.draft.replyTo == null && editor.text.isEmpty() &&
+        frame.rows.none { it.status == "streaming" }
     val canPrompt get() = frame.home != null && canCompose && !retryingDraft && lastPrompt <= frame.ack &&
         editor.text.isEmpty() && editor.composition == null
     private val historyVisible get() = !closing && frame.home == null && frame.voice?.live != true
@@ -375,7 +382,7 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
     }
 
     fun startDictation(held: Boolean = true): String? {
-        if (!canDictate) return null
+        if (!canDictate || !microphone(this, false)) return null
         val input = Dictation(editor.text, frame.draft.replyTo, held)
         capture = input
         releaseOp = input.release(0f, 0f)
@@ -442,7 +449,7 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
     fun compose(tool: ComposerTool) {
         if (!canCompose || (tool != ComposerTool.Add && !frame.personal)) return
         if (tool == ComposerTool.Call) {
-            if (!canCall) return
+            if (!canCall || !microphone(this, true)) return
             voiceRequest = serial + 1
             emit(action("compose").put("tool", tool.id))
             return

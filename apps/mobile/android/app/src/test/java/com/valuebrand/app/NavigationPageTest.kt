@@ -1,0 +1,118 @@
+package com.valuebrand.app
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NavigationPageTest {
+    private val sample = JSONObject("""{
+        "pageId":"directory", "revision":1, "locale":"zh-CN", "dark":false, "garden":true,
+        "tabs":[{"id":"chat","label":"助手","selected":false},
+                {"id":"messages","label":"消息","selected":true,"unread":3}]
+    }""")
+    private val first = NavigationFrame.decode(sample)
+    private val pages = NavigationPages()
+    private val login = "first-login"
+
+    @Test fun mobileNavigationUsesChatTabsAndMeasuresOnlyTheContentBar() {
+        assertEquals(listOf(ChatTab(MobileTab.Chat, "助手", false, 0),
+            ChatTab(MobileTab.Messages, "消息", true, 3)), first.tabs)
+        assertTrue(first.garden)
+        assertFalse(first.dark)
+        assertTrue(pages.show(first, login))
+        assertNull(pages.select(first, login, MobileTab.Chat, 10))
+        assertNull(pages.measured(first, login, 0, 2f))
+        assertNull(pages.measured(first, login, 160, 0f))
+        assertNull(pages.measured(first, login, 362, 2f))
+        assertEquals(80.5, pages.measured(first, login, 161, 2f))
+        assertNull(pages.select(first, login, MobileTab.Services, 20))
+        val event = requireNotNull(pages.select(first, login, MobileTab.Chat, 30))
+        assertEquals(3, event.length())
+        assertEquals(first.pageId, event.getString("pageId"))
+        assertEquals(first.revision, event.getLong("revision"))
+        assertEquals("chat", event.getString("tab"))
+    }
+
+    @Test fun invalidFramesLeaveTheWebControlsAvailable() {
+        for ((key, value) in mapOf("pageId" to "", "revision" to 0, "locale" to "unknown", "garden" to 1,
+            "dark" to "true", "tabs" to JSONArray())) {
+            assertThrows(Exception::class.java) { NavigationFrame.decode(JSONObject(sample.toString()).put(key, value)) }
+        }
+        for ((key, value) in listOf("id" to "unknown", "id" to "messages", "label" to " ", "selected" to true,
+            "selected" to "false", "unread" to -1, "unread" to 1.5)) {
+            val data = JSONObject(sample.toString())
+            data.getJSONArray("tabs").getJSONObject(0).put(key, value)
+            assertThrows(Exception::class.java) { NavigationFrame.decode(data) }
+        }
+    }
+
+    @Test fun latestRevisionOwnsLayoutAndOnlyCurrentDestinationsCanEmit() {
+        assertTrue(pages.show(first, login))
+        val later = first.copy(revision = 3, tabs = listOf(ChatTab(MobileTab.Me, "Profile", true, 0)),
+            dark = true, garden = false, locale = "en")
+        assertTrue(pages.show(later, login))
+        assertFalse(pages.show(first.copy(revision = 2), login))
+        assertFalse(pages.show(later.copy(tabs = first.tabs), login))
+        assertNull(pages.measured(first, login, 180, 2f))
+        assertNull(pages.height)
+        assertEquals(76.0, pages.measured(later, login, 228, 3f))
+        assertTrue(pages.show(later.copy(), login))
+        assertSame(later, pages.current)
+        assertEquals(76.0, pages.height)
+        assertNull(pages.select(first, login, MobileTab.Chat, 1))
+        assertNull(pages.select(later, login, MobileTab.Chat, 1))
+        assertEquals(3L, pages.select(later, login, MobileTab.Me, 2)?.getLong("revision"))
+    }
+
+    @Test fun dismissBeforeShowAndLateDismissCannotResurrectOrReplaceTheCurrentBar() {
+        assertFalse(pages.dismiss("closed"))
+        assertFalse(pages.show(first.copy(pageId = "closed"), login))
+        assertTrue(pages.show(first, login))
+        val next = first.copy(pageId = "apps")
+        assertTrue(pages.show(next, login))
+        assertFalse(pages.dismiss(first.pageId))
+        assertFalse(pages.show(first.copy(revision = 9), login))
+        assertNull(pages.measured(first, login, 180, 2f))
+        assertSame(next, pages.current)
+        assertTrue(pages.dismiss(next.pageId))
+        assertFalse(pages.dismiss(next.pageId))
+        assertNull(pages.measured(next, login, 180, 2f))
+        assertFalse(pages.show(next, login))
+        assertNull(pages.current)
+    }
+
+    @Test fun changedOrClearedLoginRejectsInFlightLayoutAndOldGestures() {
+        pages.show(first, login)
+        assertNull(pages.measured(first, null, 180, 2f))
+        assertNull(pages.measured(first, "new-login", 180, 2f))
+        assertFalse(pages.show(first.copy(revision = 2), "new-login"))
+        pages.measured(first, login, 180, 2f)
+        assertNull(pages.select(first, null, MobileTab.Chat, 1))
+        assertNull(pages.select(first, "new-login", MobileTab.Chat, 1))
+        val next = first.copy(pageId = "other-user")
+        pages.show(next, "new-login")
+        pages.measured(next, "new-login", 180, 2f)
+        assertNull(pages.select(first, login, MobileTab.Chat, 2))
+        assertEquals("chat", pages.select(next, "new-login", MobileTab.Chat, 3)?.getString("tab"))
+    }
+
+    @Test fun repeatedTapsAreFilteredButReturningToAnAlreadySelectedSectionStillWorks() {
+        val apps = first.copy(tabs = listOf(ChatTab(MobileTab.Apps, "应用", true, 0)) + first.tabs.take(1))
+        pages.show(apps, login)
+        pages.measured(apps, login, 180, 2f)
+        assertEquals("apps", pages.select(apps, login, MobileTab.Apps, 1)?.getString("tab"))
+        assertNull(pages.select(apps, login, MobileTab.Apps, 2))
+        val refreshed = apps.copy(revision = 2)
+        pages.show(refreshed, login)
+        pages.measured(refreshed, login, 180, 2f)
+        assertNull(pages.select(refreshed, login, MobileTab.Apps, 150))
+        assertEquals("apps", pages.select(refreshed, login, MobileTab.Apps, 700)?.getString("tab"))
+        assertEquals("chat", pages.select(refreshed, login, MobileTab.Chat, 710)?.getString("tab"))
+    }
+}

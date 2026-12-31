@@ -18,14 +18,21 @@ import org.json.JSONObject
 
 class MainActivity : BridgeActivity() {
     internal val chat = FiolyChatPlugin()
+    internal val navigation = FiolyNavigationPlugin()
+
+    internal fun invalidatePages() {
+        navigation.invalidate()
+        chat.invalidate()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         bridgeBuilder.addPluginInstance(chat)
+        bridgeBuilder.addPluginInstance(navigation)
         val projectFrame = FiolyProjectFramePlugin()
         bridgeBuilder.addPluginInstance(projectFrame)
         bridgeBuilder.addWebViewListener(object : WebViewListener() {
             override fun onPageStarted(webView: WebView) {
-                chat.invalidate()
+                invalidatePages()
                 projectFrame.invalidate()
             }
         })
@@ -57,6 +64,7 @@ class MainActivity : BridgeActivity() {
             val visible = insets.isVisible(WindowInsetsCompat.Type.ime())
             if (visible != chat.keyboardVisible) {
                 chat.keyboardVisible = visible
+                navigation.refreshVisibility()
                 web.evaluateJavascript("document.documentElement?.toggleAttribute('data-keyboard', $visible)", null)
             }
             WindowInsetsCompat.CONSUMED

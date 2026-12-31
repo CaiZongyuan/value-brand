@@ -139,6 +139,8 @@ class GardenHomeTest {
         page.prompt(home.prompts.size)
         page.prompt(1)
         page.prompt(1)
+        assertFalse(page.canCall)
+        assertFalse(page.canDictate)
         page.send()
         val prompt = actions.single()
         assertEquals("garden", prompt.getString("kind"))

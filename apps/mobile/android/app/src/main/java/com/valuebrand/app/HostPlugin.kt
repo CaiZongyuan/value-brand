@@ -67,7 +67,7 @@ class HostPlugin : Plugin() {
             pendingRoom = null
             notifications.cancelAll()
             activity.runOnUiThread {
-                (activity as MainActivity).chat.invalidate()
+                (activity as MainActivity).invalidatePages()
                 call.resolve()
             }
         } catch (_: Exception) {
