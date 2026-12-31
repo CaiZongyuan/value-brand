@@ -22,7 +22,7 @@ test('the iOS target compiles every Swift source, links the locked package and b
   const sources = project.pbxSourcesBuildPhaseObj(uuid).files.map(fileName)
   expect(sources.sort()).toEqual(readdirSync(app).filter(name => name.endsWith('.swift')).sort())
   const resources = project.pbxResourcesBuildPhaseObj(uuid).files.map(fileName)
-  expect(resources).toEqual(expect.arrayContaining(['public', 'capacitor.config.json', 'InfoPlist.strings']))
+  expect(resources).toEqual(expect.arrayContaining(['public', 'capacitor.config.json', 'InfoPlist.strings', 'Assets.xcassets']))
   const [framework] = project.pbxFrameworksBuildPhaseObj(uuid).files
   const dependency = objects.PBXBuildFile[framework].productRef
   expect(firstTarget.packageProductDependencies).toContain(dependency)
@@ -47,12 +47,30 @@ test('the app registers a single calendar bridge for busy reads and confirmed wr
   }
 })
 
+test('iOS offers default, dark and tinted artwork from 1024px masters', () => {
+  const catalog = join(app, 'Assets.xcassets/AppIcon.appiconset/Contents.json')
+  const { images } = JSON.parse(readFileSync(catalog, 'utf8'))
+  expect(images).toHaveLength(3)
+  for (const mode of ['light', 'dark', 'tinted']) {
+    const filename = mode === 'light' ? 'fioly.png' : 'fioly-' + mode + '.png'
+    const entry = images.find((image: { filename: string }) => image.filename === filename)
+    expect(entry).toMatchObject({ idiom: 'universal', platform: 'ios', size: '1024x1024' })
+    expect(entry.appearances).toEqual(mode === 'light' ? undefined : [{ appearance: 'luminosity', value: mode }])
+    const source = mode === 'light' ? 'fioly.png' : 'fioly/' + mode + '.png'
+    const bytes = readFileSync(join(ios, '../../../products', source))
+    expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([1024, 1024])
+    expect(bytes[25]).toBe(mode === 'tinted' ? 0 : 2)
+  }
+})
+
 test('both configurations enable read-only HealthKit and require secure transport', () => {
   const configs = objects.XCConfigurationList[firstTarget.buildConfigurationList].buildConfigurations
   expect(configs).toHaveLength(2)
   for (const id of configs) {
     const settings = objects.XCBuildConfiguration[id].buildSettings
     const info = plist.parse(readFileSync(join(ios, settings.INFOPLIST_FILE), 'utf8'))
+    expect(info.CFBundleDisplayName).toBe('Fioly')
+    expect(settings.ASSETCATALOG_COMPILER_APPICON_NAME).toBe('AppIcon')
     const rights = plist.parse(readFileSync(join(ios, settings.CODE_SIGN_ENTITLEMENTS), 'utf8'))
     expect(rights['com.apple.developer.healthkit']).toBe(true)
     expect(info.NSHealthShareUsageDescription).toBeTruthy()

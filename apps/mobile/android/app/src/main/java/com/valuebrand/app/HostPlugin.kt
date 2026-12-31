@@ -111,7 +111,7 @@ class HostPlugin : Plugin() {
             .putExtra("room", room)
         val intent = PendingIntent.getActivity(context, 0, target, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
         val notification = Notification.Builder(context, channelId)
-            .setSmallIcon(R.drawable.ic_monogram)
+            .setSmallIcon(BuildConfig.NOTIFICATION_ICON)
             .setContentTitle(context.getString(R.string.app_name))
             .setContentText(if (english) "You have a new message." else context.getString(R.string.notification_body))
             .setVisibility(Notification.VISIBILITY_PRIVATE)

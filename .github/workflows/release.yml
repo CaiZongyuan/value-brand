@@ -152,7 +152,7 @@ jobs:
             /models/zh.tzf.gz
             /models/en-ru-uk.tzf.gz
             /models/silero_vad.onnx.gz
-      - name: Prepare offline recognition for Vivian
+      - name: Prepare offline recognition for Fioly
         if: env.VALUE_BRAND_PRODUCT == 'vivian'
         run: |
           rustup toolchain install 1.98.0 --profile minimal --target wasm32-unknown-unknown

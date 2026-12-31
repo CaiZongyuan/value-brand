@@ -74,10 +74,10 @@ it('matches live inbox unread counts and rechecks both the current interval and 
   }] })
   expect((await rooms()).find(r => r.id === id)?.unread).toBe(1)
   expect(await roster()).toMatchObject({ total: 4, members: [
-    { name: 'bob', isOwner: true }, { name: 'Vivian' }, { name: 'alice', isMe: true }, { name: 'Vivian' },
+    { name: 'bob', isOwner: true }, { name: 'Fio' }, { name: 'alice', isMe: true }, { name: 'Fio' },
   ] })
   expect(await query('list_group_members', { groupId: id, kind: 'agent' })).toMatchObject({ total: 2, members: [
-    { name: 'Vivian', isMyAssistant: false }, { name: 'Vivian', isMyAssistant: true },
+    { name: 'Fio', isMyAssistant: false }, { name: 'Fio', isMyAssistant: true },
   ] })
   expect(JSON.stringify(await roster())).not.toMatch(/@|ownerId|agent:|正文|readSeq/)
   await request(alice, path + '/read', {})

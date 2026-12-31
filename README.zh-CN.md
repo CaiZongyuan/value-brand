@@ -4,15 +4,23 @@
 
 Value Brand 是可独立部署的 Agent 应用模板，首个案例服务于高净值女性社群。
 
-M1.5 提供可部署的 Hono Server、Web、Electron 和 Android 客户端。示例应用 Vivian 支持个人助手、人和 Agent 群聊、社群活动、顾问服务、运营报表、记忆、技能、持续任务与日历确认。
+M1.5 提供可部署的 Hono Server、Web、Electron 和 Android 客户端。示例应用 Fioly 提供默认助手 Fio，支持人和 Agent 群聊、社群活动、顾问服务、运营报表、记忆、技能、持续任务与日历确认。
 
-![Vivian 桌面端深色外观，使用演示账号](docs/images/vivian.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="products/fioly/web/dark/icon-128.png" />
+  <img src="products/fioly-web.png" width="72" height="72" alt="fioly" />
+</picture>
 
-## 试试这三个流程
+[下载 Fioly Windows、Linux 或 Android 客户端](https://github.com/CaiZongyuan/value-brand/releases/latest) · [自托管服务端](docs/self-hosting.md)
+
+Vivian 已更名为 Fioly。安装包文件名沿用 `Vivian-` 前缀，方便旧版客户端识别更新。
+
+## 试试这四个流程
 
 | 在客户端 | 体验 |
 | --- | --- |
 | 助手 | 说「周六想看一个安静的展览」，新建话题后继续，查看记忆和持续任务。 |
+| 应用 | 保存助手回复中的清单，离线勾选，再把模板或只读进度快照分享给同一实例的朋友。 |
 | 消息 | 把朋友和活动助手拉进一个群。分享你选定的条件，点名助手时它才回答。 |
 | 我的 | 切换中英文与外观。管理员进入管理面板后可核对报名、签到与数据缺失，并在发送顾问回复前审阅。 |
 
@@ -51,7 +59,7 @@ pnpm dev
 
 请在 HTTPS 或本机回环地址使用，并允许麦克风访问。下面的 PowerShell 示例使用本机已有的两个项目。先准备好 Speech Runtime 的 WebAssembly 和中英文模型，确认 NeuTTS Mini 1 兼容服务在 `127.0.0.1:7860/api/tts` 支持 multipart 参考录音、原文和合成文字，并返回 WAV。预置音色放在实例数据目录下的 `voices`，包含 `katy.wav`、`rick.wav` 和两段同文录音的 `transcript.txt`。也可用 `VALUE_BRAND_VOICE_DIR` 指定私有目录。新部署需单独提供这些文件。[Speech Runtime Web SDK](https://github.com/CaiZongyuan/speech-runtime/blob/7e5a5a0a9c91573349088c24c956029508fe37d6/docs/WEB.md#opt-in-tinyasr-recognition)
 
-先在项目根目录启动语音服务。启动时会将 Katy 和 Rick 编码一次，后续请求按录音和原文精确匹配。更换预置录音后重启语音服务和 Vivian。自建音色按请求处理。
+先在项目根目录启动语音服务。启动时会将 Katy 和 Rick 编码一次，后续请求按录音和原文精确匹配。更换预置录音后重启语音服务和 Fioly。自建音色按请求处理。
 
 ~~~powershell
 & 'D:\Projects\medias\neutts-mini-1\.venv\Scripts\python.exe' scripts/serve-neutts.py 'D:\Projects\medias\neutts-mini-1\app.py'
@@ -78,7 +86,7 @@ Web、安卓使用 Worker 与临时 IndexedDB，桌面使用独立的 Electron U
 
 ## 下载与升级
 
-当前仓库直接发行 Vivian。桌面和 Android 安装版发现同通道新版本后会提示更新或稍后处理。服务实例不可用时，打开登录页或「我的 → 个人模式」，填写自己的 OpenAI 兼容或 Anthropic 地址、模型和密钥。密钥仅在当前会话使用。供应商需允许来自客户端的跨域请求。个人聊天独立保存在本机，群聊和实例同步需重新连接。
+当前仓库直接发行 Fioly。桌面和 Android 安装版发现同通道新版本后会提示更新或稍后处理。服务实例不可用时，打开登录页或「我的 → 个人模式」，填写自己的 OpenAI 兼容或 Anthropic 地址、模型和密钥。密钥仅在当前会话使用。供应商需允许来自客户端的跨域请求。个人聊天独立保存在本机，群聊和实例同步需重新连接。
 
 从「我的 → 本机附件缓存」查看当前账号下载和预览的本地副本大小，确认后可清空。缓存上限为 64 MiB、256 个文件。发送照片时可选压缩或原图，语音可试听、取消和播放。[附件与限流](packages/files/README.md)
 
@@ -101,12 +109,12 @@ Web、安卓使用 Worker 与临时 IndexedDB，桌面使用独立的 Electron U
 ### 命令行
 
 ~~~sh
-pnpm vivian status
-pnpm vivian devices --demo user1
-pnpm vivian groups --demo user1
-pnpm vivian tools --demo user1
-pnpm vivian ask "我有几个群？" --demo user1
-pnpm vivian search "Node.js 官方文档" --demo user1
+pnpm fioly status
+pnpm fioly devices --demo user1
+pnpm fioly groups --demo user1
+pnpm fioly tools --demo user1
+pnpm fioly ask "我有几个群？" --demo user1
+pnpm fioly search "Node.js 官方文档" --demo user1
 ~~~
 
 后两条命令会向个人助手发消息，需接入真实模型。访问独立实例可设置 `VIVIAN_SERVER` 和 `VIVIAN_TOKEN`。搜索默认使用 Bing 和 DuckDuckGo。按需配置 HTTPS MCP 服务和只读工具名单。[命令行技能](.agents/skills/vivian/SKILL.md) · [搜索和 MCP](packages/files/README.md)
@@ -116,8 +124,8 @@ pnpm vivian search "Node.js 官方文档" --demo user1
 在 Linux amd64 上使用已发布的镜像时，在仓库目录运行 `bash deploy/vivian.sh install`。首启按提示配置域名和管理员。后续执行 `bash deploy/vivian.sh update` 升级到最新稳定版，故障恢复和外部存储备份见[自托管指南](docs/self-hosting.md)。
 
 - **Web** 使用 `pnpm build` 生成静态资源，由 Server 提供。开发时也可在另一个终端运行 `pnpm web`。
-- **Electron** 使用 `pnpm desktop` 启动。Windows 打包命令为 `node apps/desktop/package.mjs`，输出 `apps/desktop/out/Vivian/Vivian.exe`。用 `Vivian.exe --local-server` 连接本机开发服务，正常启动时可填写独立部署的 HTTPS 地址。
-- **Android** 使用 JDK 21 或 Android Studio JBR、Android SDK 37，设置 `JAVA_HOME` 与 `ANDROID_HOME`，在 Web 构建完成后运行 `pnpm android`。调试包输出至 `apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk`。Vivian 首次启动读取[产品配置](products/vivian.json)中的服务地址。在模拟器上调试本机服务时可手填 `http://10.0.2.2:4310`。正式构建运行 `node apps/mobile/build.mjs release` 并使用自己的发布证书签名。
+- **Electron** 使用 `pnpm desktop` 启动。Windows 打包命令为 `node apps/desktop/package.mjs`，输出 `apps/desktop/out/Vivian/Fioly.exe`。用 `Fioly.exe --local-server` 连接本机开发服务，正常启动时可填写独立部署的 HTTPS 地址。
+- **Android** 使用 JDK 21 或 Android Studio JBR、Android SDK 37，设置 `JAVA_HOME` 与 `ANDROID_HOME`，在 Web 构建完成后运行 `pnpm android`。调试包输出至 `apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk`。Fioly 首次启动读取[产品配置](products/vivian.json)中的服务地址。在模拟器上调试本机服务时可手填 `http://10.0.2.2:4310`。正式构建运行 `node apps/mobile/build.mjs release` 并使用自己的发布证书签名。
 - **独立部署** 在已有 `.env` 的主机运行 `docker compose up --build -d --wait`。使用 Compose 自带的应用进程时，请先释放 4310 端口。容器内连接模型需要容器可以访问的独立模型端点。生产环境使用独立数据卷，配置 `NODE_ENV=production`、公开 HTTPS 域名、可信来源和首个管理员，参见[账号与实时服务](packages/auth/README.md)。
 
 - **iOS 验证版** 在 Web 构建后执行 `node apps/mobile/ios.mjs`，使用 Mac 打开 [Xcode 工程](apps/mobile/ios/Vivian.xcodeproj)。待验证编译、签名和真机能力。[iOS 指南](apps/mobile/ios/README.md)

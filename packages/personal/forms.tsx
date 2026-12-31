@@ -5,6 +5,7 @@ import { Checkbox, CheckboxIndicator } from '@ui-sdk/react/checkbox'
 import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { SegmentedControl, SegmentedControlItem } from '@ui-sdk/react/segmented-control'
 import { Select, SelectContent, SelectEmpty, SelectInput, SelectItem, SelectItemIndicator, SelectList, SelectTrigger, SelectValue } from '@ui-sdk/react/select'
+import { clientProduct } from '../../products/client'
 import { Button, Dialog, DialogBackdrop, DialogContent, DialogTitle, IconButton, Input, Textarea } from '../ui/controls'
 import { getLocale, t } from '../ui/i18n'
 import { Check, ChevronDown, X } from '../ui/icons'
@@ -260,7 +261,7 @@ function Fields({ edit, data, mode, setMode, repeat, setRepeat, skill, setSkill,
       </div>
       <Line label={t('地点（选填）', 'Location (optional)')} name="location" value={event ? event.location : ''} optional length={300} />
       <p>{t('本机时区', 'Device time zone')} · {zone}</p>
-      <p>{t('确认日程后，需在手机上写入 Vivian 本机日历。', 'After approval, add the event to the Vivian calendar on your phone.')}</p>
+      <p>{t('确认日程后，需在手机上写入 ' + clientProduct.name + ' 本机日历。', 'After approval, add the event to the ' + clientProduct.name + ' calendar on your phone.')}</p>
       {event && <p>{t('提交后原日程请求将取消，新日程需要重新确认。', 'Submitting cancels the original request. The updated event needs your approval again.')}</p>}
     </>
   }

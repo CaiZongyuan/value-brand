@@ -39,7 +39,7 @@ flowchart TB
 
 ## A2 模块分工
 
-产品构建配置固定客户端安装身份、品牌和受信更新仓库。服务实例仅声明协议、软件版本和已开放能力。个人模式独立于实例会话，凭据留在该设备，用户显式选择后才直连模型。设备缓存按实例和账号分区，受保护内容先在线复核权限再复用。
+产品构建配置固定客户端安装身份、品牌和受信更新仓库。Fioly 沿用 Vivian 的桌面数据目录、安装 ID、发布附件前缀和原生桥接标识，展示名、字标与默认助手名由产品配置提供。服务实例仅声明协议、软件版本和已开放能力。个人模式独立于实例会话，凭据留在该设备，用户显式选择后才直连模型。设备缓存按实例和账号分区，受保护内容先在线复核权限再复用。
 
 桌面客户端从受信仓库的 GitHub Releases 列表按目标平台与通道选择版本。Windows 与 Linux 安装版内置 Ed25519 更新公钥，先验签原始 YAML 清单，再由 electron-updater 校验安装包的 SHA-512。有 Windows 发布者身份的安装版同时要求 Authenticode。macOS 沿用系统签名验证。Android 按版本隔离 APK，校验包名、版本码、发行证书、系统版本和架构。每次安装建立独立的 PackageInstaller 会话，向系统写入时复核字节数及 SHA-256，匹配后提交会话并调起系统确认。取消和失败时释放会话。平台可独立选择，同一标签仅公开通过完整性验证的整组产物。
 
@@ -113,7 +113,7 @@ flowchart TB
 三端的视觉契约由 [tokens.css](../packages/ui/tokens.css) 定义。组件从 [controls.tsx](../packages/ui/controls.tsx) 和 [Kubai Line 图标](../packages/ui/icons.tsx) 取用，业务模块只定义场景布局与组合。以 4px 为间距单位，嵌套圆角取外层半径减内缩距离，下限 4px。连续圆角按渲染引擎能力启用，胶囊和圆形保持圆弧。界面文案通过 [语言入口](../packages/ui/i18n.ts) 在渲染时选择，时间和数字复用同一地区设置。
 
 - React 19 + Vite 产物由 Web、Electron 和 Capacitor 加载。UI SDK 提供行为，项目组件层集中定义样式与变体。复用登录、列表、输入框、Markdown、工具卡和任务页。在 UI 测试中用 `createAgent` 检查控件标签、动作与确认。应用的模型工具由 Server 另行授权。
-- 客户端按设备保存界面预设 `vb-preset`（`garden` 或 `classic`），与明暗设置 `vb-theme` 独立。[预设样式](../apps/web/presets.css) 在根元素覆盖共享视觉变量，弹窗与页面共享当前光色。光线选择只保留到退出当前工作区。
+- 客户端按设备保存界面预设 `vb-preset`（`garden` 或 `classic`），与明暗设置 `vb-theme` 独立。[预设样式](../apps/web/presets.css) 在根元素覆盖共享视觉变量，弹窗与页面共享当前光色。光线选择只保留到退出当前工作区。图标跟随界面外观，花园换景独立生效。桌面端只接收主窗口传来的明暗状态，从安装包中选择对应图标。iOS 使用 AppIcon 资源目录，Android 通过日夜资源提供自适应图标和单色模板。
 - 花园首页与主对话共用会话 ID、输入组件和草稿。四个时段共享透明 WebP 花枝，CSS 控制景深与摆动。首页与聊天顶栏的绒糖使用 Bloub 预渲染表情，其他形象和形象设置复用原播放器。静置、后台、遮挡和减少动效统一控制动画与换景计时器。Android 的 `updateAppearance` 可用 `bottom` 指定底部系统栏背景，省略时沿用单色背景。
 - Electron 渲染进程开启上下文隔离和沙箱。预加载层只公开声明过的原生操作。Android 使用 Capacitor 插件接入 Kotlin。受信任的主界面随客户端发布，只接收实例提供的数据和受支持的配置。自定义 Web 应用由隔离环境加载。
 - 客户端将会话材料交给 Web 安全 Cookie 或原生安全存储适配器。草稿和缓存以实例、账号、会话区分。账号切换使旧请求失效，迟到的异步结果只能被匹配的登录会话接收。
@@ -121,7 +121,7 @@ flowchart TB
 
 ### 本机语音
 
-Vivian Android ARM64 通过 Capacitor 的 VivianSpeech 直接调用 NeuTTS Mini 1，端侧分支在读取实例语音能力前选定。打开音色或通话、发送待朗读消息时准备 Q8 模型和当前音色，按语言复用。音色编码器在新增音色时解包。JNI 按 24 kHz PCM16 分块返回，Web Audio 顺序调度，预取下一句。取消信号到达合成回调，应用退到后台时释放模型。自建音色在本机编码，按实例地址、实例 ID 和账号隔离保存编码文件与原文。手机语音引擎关闭遥测。[原生插件](../apps/mobile/android/app/src/main/java/com/valuebrand/app/SpeechPlugin.kt) · [端侧合成](../apps/mobile/android/app/src/main/cpp/speech.cpp) · [语音路由](../apps/web/speechService.ts)
+Fioly Android ARM64 通过 Capacitor 的 VivianSpeech 直接调用 NeuTTS Mini 1，端侧分支在读取实例语音能力前选定。打开音色或通话、发送待朗读消息时准备 Q8 模型和当前音色，按语言复用。音色编码器在新增音色时解包。JNI 按 24 kHz PCM16 分块返回，Web Audio 顺序调度，预取下一句。取消信号到达合成回调，应用退到后台时释放模型。自建音色在本机编码，按实例地址、实例 ID 和账号隔离保存编码文件与原文。手机语音引擎关闭遥测。[原生插件](../apps/mobile/android/app/src/main/java/com/valuebrand/app/SpeechPlugin.kt) · [端侧合成](../apps/mobile/android/app/src/main/cpp/speech.cpp) · [语音路由](../apps/web/speechService.ts)
 
 Web、Electron 和 Capacitor 共用语音会话。构建时可指定 Speech Runtime，Vite 仅发布 Web SDK、WASM 和已准备的 TinyASR 语言资源。客户端按语言从同源载入，SDK 验证模型与识别 Worker。AudioWorklet 采集单声道音频并转换为 16 kHz，按 100 ms 分块顺序交给 Worker，积压超过三秒时结束采集。未打包对应语言时仅接受浏览器确认已安装、支持 `processLocally` 的识别器。[资源装配](../apps/web/speechAssets.ts) · [采集](../apps/web/tinyAsr.ts)
 

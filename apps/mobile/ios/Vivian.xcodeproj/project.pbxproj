@@ -16,6 +16,7 @@
 		A11000000000000000000008 /* capacitor.config.json in Resources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000008; };
 		A11000000000000000000009 /* Capacitor in Frameworks */ = {isa = PBXBuildFile; productRef = A81000000000000000000002; };
 		A11000000000000000000010 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000010; };
+		A11000000000000000000011 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000015; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -32,6 +33,7 @@
 		A21000000000000000000012 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Vivian.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A21000000000000000000013 = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		A21000000000000000000014 = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		A21000000000000000000015 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXVariantGroup section */
@@ -63,7 +65,7 @@
 		A31000000000000000000002 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (A11000000000000000000007, A11000000000000000000008, A11000000000000000000010, );
+			files = (A11000000000000000000007, A11000000000000000000008, A11000000000000000000010, A11000000000000000000011, );
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
@@ -89,7 +91,7 @@
 				A21000000000000000000001, A21000000000000000000002, A21000000000000000000003,
 				A21000000000000000000004, A21000000000000000000005, A21000000000000000000006,
 				A21000000000000000000007, A21000000000000000000008, A21000000000000000000009,
-				A21000000000000000000010, A21000000000000000000011,
+				A21000000000000000000010, A21000000000000000000011, A21000000000000000000015,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -187,11 +189,12 @@
 		A71000000000000000000003 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = App/Vivian.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				INFOPLIST_FILE = App/Info.plist;
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.7.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.valuebrand.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
@@ -202,11 +205,12 @@
 		A71000000000000000000004 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = App/Vivian.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				INFOPLIST_FILE = App/Info.plist;
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.7.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.valuebrand.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;

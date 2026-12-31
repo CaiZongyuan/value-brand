@@ -24,6 +24,12 @@ const staging = mkdtempSync(join(app, '.sync-'))
 const next = join(staging, 'next')
 const previous = join(staging, 'previous')
 try {
+  const products = join(import.meta.dirname, '../../products')
+  const appIcon = join(app, 'Assets.xcassets/AppIcon.appiconset')
+  cpSync(join(products, 'fioly.png'), join(appIcon, 'fioly.png'))
+  for (const appearance of ['dark', 'tinted']) {
+    cpSync(join(products, 'fioly', appearance + '.png'), join(appIcon, 'fioly-' + appearance + '.png'))
+  }
   cpSync(web, next, { recursive: true, dereference: true })
   writeFileSync(join(next, 'index.html'), html.replace('<head>', '<head>\n    ' + meta))
   if (existsSync(target)) renameSync(target, previous)

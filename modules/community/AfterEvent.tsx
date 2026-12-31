@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { ViewProps } from '../../packages/contracts/index.ts'
+import { clientProduct } from '../../products/client'
 import { Button } from '../../packages/ui/controls'
 import { getLocale, t } from '../../packages/ui/i18n'
 import { Loading, Modal, SaveForm, TextField, usePage } from './controls.tsx'
@@ -88,7 +89,7 @@ export function AfterEvent({ view, path, close }: { view: ViewProps; path: strin
       const blob = new Blob(['\uFEFF', reportText(latest)], { type: 'text/plain;charset=utf-8' })
       const link = document.createElement('a')
       link.href = URL.createObjectURL(blob)
-      link.download = 'Vivian-' + latest.id + '.txt'
+      link.download = clientProduct.name + '-' + latest.id + '.txt'
       link.click()
       setTimeout(() => URL.revokeObjectURL(link.href), 1000)
     } catch (error) {

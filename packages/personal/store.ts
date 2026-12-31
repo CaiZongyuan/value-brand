@@ -1,10 +1,12 @@
 import { createHash, hash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import { product } from '../../products/config.ts'
 import type { Message, User } from '../contracts/index.ts'
 import { UserError, type Services } from '../contracts/server.ts'
 import type { Card, Entry, Execution, Memory, Plan, Ref, Settings, Skill, Source } from './types.ts'
 
-export const platformAssistant = { assistant: 'Vivian', tone: '温和、简洁', instructions: '' }
+const legacyProfile = { assistant: 'Vivian', tone: '温和、简洁', instructions: '' }
+export const platformAssistant = { ...legacyProfile, assistant: product.assistantName ?? legacyProfile.assistant }
 export type AssistantField = keyof typeof platformAssistant
 export const assistantFields = Object.keys(platformAssistant) as AssistantField[]
 
@@ -22,7 +24,7 @@ type Kind = keyof Rows
 function customized(settings?: StoredSettings): AssistantField[] {
   if (!settings) return []
   // Older clients stored a complete platform profile even for a notification-only edit.
-  return settings.customized ?? assistantFields.filter(key => settings.profile[key] && settings.profile[key] !== platformAssistant[key])
+  return settings.customized ?? assistantFields.filter(key => settings.profile[key] && settings.profile[key] !== legacyProfile[key])
 }
 
 export function personalizedFields(db: DatabaseSync, owner: string) {

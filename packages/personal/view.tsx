@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Capacitor } from '@capacitor/core'
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
+import { clientProduct } from '../../products/client'
 import { jsonPost, type ViewProps } from '../contracts/index.ts'
 import { Button, Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from '../ui/controls'
 import { getLocale, t } from '../ui/i18n'
@@ -134,7 +135,7 @@ function CalendarDevice({ card, view, send }: { card: Card; view: ViewProps; sen
     setBusy(false)
   }
   if (card.state === 'waiting') return <div className="personal-row">
-    {native ? <Button variant="primary" data-agent-confirm={t('写入 Vivian 本机日历', 'Write to the local Vivian calendar')} disabled={busy} onClick={write}>
+    {native ? <Button variant="primary" data-agent-confirm={t('写入 ' + clientProduct.name + ' 本机日历', 'Write to the local ' + clientProduct.name + ' calendar')} disabled={busy} onClick={write}>
       <Smartphone size={16} />{busy ? t('正在写入…', 'Adding…') : t('写入本机日历', 'Add to this phone')}
     </Button> : <p>{t('请在手机上打开此卡片，写入本机日历。', 'Open this card on your phone to add the event.')}</p>}
     {!busy && <Confirm label={t('取消写入', 'Cancel request')} title={t('取消写入「' + event.title + '」', 'Cancel the request for “' + event.title + '”')}
@@ -193,7 +194,7 @@ function Approval({ card, view, send, edit, data }: {
         <p><CalendarDays size={16} />{new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium', timeStyle: 'short' })
           .formatRange(new Date(card.event.start), new Date(card.event.end))}</p>
         {card.event.location && <p><MapPin size={16} />{card.event.location}</p>}
-        <p><Smartphone size={16} />{t('Vivian 本机日历', 'Local Vivian calendar')} · {deviceZone()}</p>
+        <p><Smartphone size={16} />{t(clientProduct.name + ' 本机日历', 'Local ' + clientProduct.name + ' calendar')} · {deviceZone()}</p>
       </div>
       {card.receipt && <p>{t('回执', 'Receipt')} · {receiptLabel(card.receipt)}</p>}
       <CalendarDevice {...{ card, view, send }} />

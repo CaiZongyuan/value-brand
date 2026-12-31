@@ -1,10 +1,15 @@
 {
-  "name": "Vivian",
+  "name": "Fioly",
+  "wordmark": "fioly",
+  "assistantName": "Fio",
+  "desktopDataName": "Vivian",
   "assetPrefix": "Vivian",
   "desktopId": "com.valuebrand.desktop",
   "androidId": "com.valuebrand.app",
   "repository": "CaiZongyuan/value-brand",
   "defaultServerUrl": "https://vivian.nayoukeji.site",
-  "icon": "",
+  "icon": "fioly.png",
+  "webIcon": "fioly-web.png",
+  "iconSet": "fioly",
   "modules": ["community"]
 }

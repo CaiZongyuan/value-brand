@@ -217,7 +217,7 @@ test('sensitive candidates are withheld from later history until confirmed, incl
 
 test('profile and memory use the authenticated owner, track real sources and suppress withdrawn material on replay', async () => {
   const initial = await get()
-  expect(initial.profile).toMatchObject({ nickname: '小雨', assistant: 'Vivian', autoMemory: true })
+  expect(initial.profile).toMatchObject({ nickname: '小雨', assistant: 'Fio', autoMemory: true })
   const original = run('我喜欢人少的展览，周六下午想带妈妈一起去')
   h.personal.observe(original, '无关的回答')
   const [memory] = (await get()).memories

@@ -14,6 +14,7 @@ if (process.isMainFrame) {
   })
   contextBridge.exposeInMainWorld('valueBrand', {
     defaultServerUrl: ipcRenderer.sendSync('host:config'),
+    setDarkIcon: dark => ipcRenderer.send('host:dark-icon', dark),
     readSession: () => ipcRenderer.invoke('host:read-session'),
     saveSession: value => ipcRenderer.invoke('host:save-session', value),
     showNotification: (roomId, locale) => ipcRenderer.invoke('host:notify', { roomId, locale }),

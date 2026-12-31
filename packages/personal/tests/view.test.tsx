@@ -425,7 +425,7 @@ test('calendar card uses room filter, approved event and expiry, native receipt 
   const card = (await dashboard()).cards[0]
   page.unmount()
   const room = render(<PendingCards {...view} roomId="main:alice" />)
-  await screen.findByText(/Vivian 本机日历/)
+  await screen.findByText(/Fioly 本机日历/)
   await user.click(button('确认日程'))
   const write = await screen.findByText('写入本机日历')
   expect(view.writeCalendar).not.toHaveBeenCalled()

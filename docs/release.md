@@ -1,20 +1,23 @@
-# Vivian 客户端发版
+# Fioly 客户端发版
 
-当前模板仓库直接发行 Vivian。工作流读取根清单的 `version` 作为四个平台的软件版本，协议版本由服务端管理。运行 `node scripts/release/version.mjs` 可查看本次选中的产品、版本、标签、通道和 Android 版本码。[发行工作流](../.github/workflows/release.yml) · [根清单](../package.json) · [产品验收](PRODUCT.md) · [更新边界](ARCHITECHTURE.md#a4-客户端通信)
+当前模板仓库直接发行 Fioly。工作流读取根清单的 `version` 作为四个平台的软件版本，协议版本由服务端管理。运行 `node scripts/release/version.mjs` 可查看本次选中的产品、版本、标签、通道和 Android 版本码。[发行工作流](../.github/workflows/release.yml) · [根清单](../package.json) · [产品验收](PRODUCT.md) · [更新边界](ARCHITECHTURE.md#a4-客户端通信)
 
 ## 选择构建产品
 
-默认 `VALUE_BRAND_PRODUCT=vivian`。桌面安装 ID 为 `com.valuebrand.desktop`，数据目录沿用 `Vivian`，Linux 可执行文件沿用 `vivian`，Android 包名为 `com.valuebrand.app`。旧安装继续使用原仓库、签名、通道和下表中的附件名升级。[Vivian 配置](../products/vivian.json) · [发行源](https://github.com/CaiZongyuan/value-brand/releases)
+Fioly 使用小写字标 `fioly` 和默认助手名 `Fio`。兼容原安装的构建标识为 `VALUE_BRAND_PRODUCT=vivian`。桌面安装 ID 为 `com.valuebrand.desktop`，数据目录沿用 `Vivian`，Linux 可执行文件沿用 `vivian`，Android 包名为 `com.valuebrand.app`。旧安装继续使用原仓库、签名、通道和下表中的附件名升级。[Fioly 配置](../products/vivian.json) · [发行源](https://github.com/CaiZongyuan/value-brand/releases)
 
 派生项目编辑空白配置，本地和 Actions 仓库变量都设置 `VALUE_BRAND_PRODUCT=blank`。从 Web 构建到原生打包及汇总，全程使用同一配置。原生打包会核对 Web 构建中的产品和版本，切换配置后先重新构建 Web。[空白配置](../products/blank.json) · [校验逻辑](../products/config.ts)
 
 | 字段 | 配置方法 |
 | --- | --- |
-| `name`、`assetPrefix` | 显示名也用于桌面数据目录。附件前缀用英文字母开头，可含数字和连字符。首次发行后保持两者稳定 |
+| `name`、`assetPrefix` | 应用显示名与发布附件前缀。已发布的附件前缀需保持稳定，以便已安装版本识别更新 |
+| `desktopDataName` | 原有桌面数据目录名，省略时使用 `name`。改名前需固定为旧版目录名 |
+| `wordmark`、`assistantName` | 可选的登录页和导航字标、默认助手名。用户个人配置和社群模板优先 |
 | `desktopId`、`androidId` | 分别填写自有的反向域名标识。Android 的 Kotlin 命名空间可继续用 `com.valuebrand.app` |
 | `repository` | 填写派生项目的公开 GitHub `owner/repo`。空值关闭应用内更新，完整发行演练和标签发布都要求填好。标签推送仓库与受信仓库须一致 |
 | `defaultServerUrl` | 预设实例的 HTTPS 源，留空时安装版登录页可手填。Web 默认同源，已有 `VITE_SERVER_URL` 构建覆盖和用户保存的地址仍可用 |
-| `icon`、`modules` | 可选 `products/` 内的方形 PNG 文件名，留空沿用各端内置图标。模块默认值分别为 `[]` 和 `["community"]`，客户端入口按当前实例实际开放能力显示 |
+| `iconSet` | 可选的多平台图标目录名。参考 [Fioly 图标](../products/fioly)，包含 `web` 日夜图标、`desktop` 平台资源、`android` 启动器资源以及 iOS 深色和着色母版。省略时继续使用单图标配置 |
+| `icon`、`webIcon`、`modules` | `icon` 指定 `products/` 内的方形 PNG，留空沿用内置图标。`webIcon` 可提供小尺寸的网页图标，省略时使用 `icon`。模块默认值分别为 `[]` 和 `["community"]`，客户端入口按当前实例实际开放能力显示 |
 
 ~~~sh
 export VALUE_BRAND_PRODUCT=blank
@@ -22,7 +25,7 @@ node scripts/release/version.mjs
 pnpm build
 ~~~
 
-桌面从打包的应用清单读取仓库与前缀，Android 从编译出的 `BuildConfig` 读取。切换实例只改变业务连接。派生项目使用自己的签名凭据和仓库，在验收时核对桌面 `app-update.yml` 的 owner、repo、channel 及 Android 的 `UPDATE_REPOSITORY`、`ASSET_PREFIX`。以下命令和附件名以 Vivian 为例。
+桌面从打包的应用清单读取仓库与前缀，Android 从编译出的 `BuildConfig` 读取。切换实例只改变业务连接。派生项目使用自己的签名凭据和仓库，在验收时核对桌面 `app-update.yml` 的 owner、repo、channel 及 Android 的 `UPDATE_REPOSITORY`、`ASSET_PREFIX`。Fioly 的发行附件沿用 `Vivian` 前缀。
 
 ## 选择发布平台
 
@@ -48,7 +51,7 @@ gh run download RUN_ID --name Vivian-TEST-v0.6.0 --dir deliverables/Vivian-TEST-
 
 ## 准备签名
 
-### Vivian 免费方案
+### Fioly 免费方案
 
 在 Windows 安装 JDK、Node.js 24.18 或更高版本和 GitHub CLI，用仓库管理员账号登录。在仓库根目录用 PowerShell 运行 [setup-signing.ps1](../scripts/release/setup-signing.ps1)。首次运行时在隐藏输入框设置至少 16 位的 Android 密码。脚本在本机创建缺少的签名身份，复用已有文件，并用 `gh secret set --no-store` 预演加密。
 
@@ -81,7 +84,7 @@ gh run download RUN_ID --name Vivian-TEST-v0.6.0 --dir deliverables/Vivian-TEST-
 
 ### 在 Windows 上配置 Android 签名
 
-安装 JDK 和 GitHub CLI，以仓库管理员的账号运行 `gh auth login`。在 Vivian 仓库根目录打开 PowerShell。已发行过同包名应用时，使用原签名文件和别名，跳到验证步骤。新建身份只用于首次发行。
+安装 JDK 和 GitHub CLI，以仓库管理员的账号运行 `gh auth login`。在模板仓库根目录打开 PowerShell。已发行过同包名应用时，使用原签名文件和别名，跳到验证步骤。新建身份只用于首次发行。
 
 1. 首发时运行 `.\scripts\release\android-secrets.ps1 -Create`，在隐藏输入框设置至少 16 位的密码。默认生成 `%USERPROFILE%\.android\vivian-release.p12`，别名为 `vivian`。将密钥库和密码分别备份到安全位置。以后每次发布沿用同一身份。
 2. 运行 `.\scripts\release\android-secrets.ps1 -Preview`。脚本验证私钥和证书，显示 SHA-256，并用 `gh secret set --no-store` 在本机检查四个值能否加密。核对指纹和备份。
@@ -93,9 +96,9 @@ gh run download RUN_ID --name Vivian-TEST-v0.6.0 --dir deliverables/Vivian-TEST-
 
 根清单只接受 `X.Y.Z`。功能更新递增次版本并把补丁号归零，例如 `0.5.0 → 0.6.0`。兼容性修复递增补丁号，例如 `0.6.0 → 0.6.1`。旧版 beta 客户端可直接升级到同一组数字的正式版。
 
-Vivian 的发布和演练工作流从固定提交构建 Speech Runtime 的 WASM，核对 TinyASR 中英文模型、识别 Worker 与 VAD 资源摘要，并携带对应许可证及 TinyASR 源码。[Speech Runtime](https://github.com/CaiZongyuan/speech-runtime/tree/7e5a5a0a9c91573349088c24c956029508fe37d6) · [TinyASR](https://github.com/dkaraush/tinyasr/tree/8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0)
+Fioly 的发布和演练工作流从固定提交构建 Speech Runtime 的 WASM，核对 TinyASR 中英文模型、识别 Worker 与 VAD 资源摘要，并携带对应许可证及 TinyASR 源码。[Speech Runtime](https://github.com/CaiZongyuan/speech-runtime/tree/7e5a5a0a9c91573349088c24c956029508fe37d6) · [TinyASR](https://github.com/dkaraush/tinyasr/tree/8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0)
 
-从 v0.5.0-beta.1 起，Vivian Android ARM64 使用 NDK 28.2.13676358 编译固定版本的原生引擎。构建从仓库草稿 `android-speech-models-1` 读取 `mini1.zip`，按 SHA-256 核对包含 Q8 主干、解码器、音色编码器、Katy 和 Rick 编码音色、原文及许可证的归档。保留该草稿以便重建。更换资源时同步更新工作流中的附件 ID、构建脚本摘要和 SpeechEngine 的资源目录版本。模型适用 NeuTTS Open License v1.1。自建音色保存在手机私有目录。[NeuTTS 引擎](https://github.com/neuphonic/neutts/tree/508ae30ef672c0c523365d1671fbbd29851ada4d/runtime) · [资源装配](../apps/mobile/android-speech.mjs)
+从 v0.5.0-beta.1 起，Fioly Android ARM64 使用 NDK 28.2.13676358 编译固定版本的原生引擎。构建从仓库草稿 `android-speech-models-1` 读取 `mini1.zip`，按 SHA-256 核对包含 Q8 主干、解码器、音色编码器、Katy 和 Rick 编码音色、原文及许可证的归档。保留该草稿以便重建。更换资源时同步更新工作流中的附件 ID、构建脚本摘要和 SpeechEngine 的资源目录版本。模型适用 NeuTTS Open License v1.1。自建音色保存在手机私有目录。[NeuTTS 引擎](https://github.com/neuphonic/neutts/tree/508ae30ef672c0c523365d1671fbbd29851ada4d/runtime) · [资源装配](../apps/mobile/android-speech.mjs)
 
 本地打包时将工作流的 `android-neutts` 产物解到 `engine` 子目录，旁边放 `mini1.zip`。让 `VALUE_BRAND_ANDROID_SPEECH` 指向两者的父目录，`ANDROID_NDK` 指向 NDK，按常规执行 `pnpm build` 和 `pnpm android`。
 

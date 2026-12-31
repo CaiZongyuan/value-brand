@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { product } from '../../products/config.ts'
 import { UserError, type AgentContext, type Run, type Services, type ToolSpec } from '../../packages/contracts/server.ts'
 import { memberFor, upcoming, visibleEntries } from './database.ts'
 import { attendanceReport } from './report.ts'
@@ -40,7 +41,7 @@ export function agentContext(services: Services, run: Run, enabled: () => boolea
     })
   }
   register('community_events', '查询社群近期活动、日期、地点与实时剩余席位。', z.strictObject({}), (_, account) => ({
-    source: 'Vivian 社群 · 活动预约', timeZone,
+    source: product.name + ' 社群 · 活动预约', timeZone,
     events: upcoming(db, account.id).map(({ start, seats, version, ...event }) => ({
       ...event, date: dateLabel(start), iso: new Date(start).toISOString(), ...(personal && { mySeats: seats }),
     })),

@@ -1,21 +1,29 @@
-const { app, BrowserWindow, ipcMain, net, Notification, protocol, safeStorage, session, shell } = require('electron')
+const { app, BrowserWindow, ipcMain, nativeTheme, net, Notification, protocol, safeStorage, session, shell } = require('electron')
 const { existsSync, readFileSync, renameSync, rmSync, writeFileSync } = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { installDeviceBridge, clearDeviceSession } = require('./device.cjs')
 const { installUpdates } = require('./update.cjs')
+const { desktopIcons } = require('./icons.cjs')
 
 const entry = 'app://localhost/index.html'
 const allowLoopback = !app.isPackaged || app.commandLine.hasSwitch('local-server')
 const web = app.isPackaged ? path.join(__dirname, 'web')
   : path.resolve(process.env.VALUE_BRAND_WEB_DIST || path.join(__dirname, '../web/dist'))
 const product = app.isPackaged ? require('./package.json').product : require(path.join(web, 'product.json'))
+const icons = product.iconSet && desktopIcons(app.isPackaged ? path.join(process.resourcesPath, 'icons')
+  : path.resolve(__dirname, '../../products', product.iconSet, 'desktop'))
 const hasSpeech = existsSync(path.join(web, 'speech-runtime/browser.mjs'))
 const notices = new Map()
 let mainWindow
+let currentIcon
 
-app.setName(app.isPackaged ? product.name : product.name + ' Development')
-if (!app.commandLine.hasSwitch('user-data-dir')) app.setPath('userData', path.join(app.getPath('appData'), app.name))
+const suffix = app.isPackaged ? '' : ' Development'
+app.setName(product.name + suffix)
+if (!app.commandLine.hasSwitch('user-data-dir')) {
+  const profile = (product.desktopDataName ?? product.name) + suffix
+  app.setPath('userData', path.join(app.getPath('appData'), profile))
+}
 if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? product.desktopId : process.execPath)
 protocol.registerSchemesAsPrivileged([{
   scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
@@ -46,15 +54,20 @@ async function loadAsset(request) {
 }
 
 function createWindow() {
+  const icon = product.webIcon || product.icon
+  currentIcon = icon ? path.join(web, icon) : undefined
+  if (icons) currentIcon = nativeTheme.shouldUseDarkColors ? icons.dark : icons.light
   mainWindow = new BrowserWindow({
     width: 1220, height: 820, minWidth: 640, minHeight: 500,
     title: product.name, backgroundColor: '#faf9f6', autoHideMenuBar: true,
+    icon: currentIcon,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'), sandbox: true,
       contextIsolation: true, nodeIntegration: false, webSecurity: true,
       devTools: !app.isPackaged,
     },
   })
+  if (icons) app.dock?.setIcon(currentIcon)
   const contents = mainWindow.webContents
   contents.setWindowOpenHandler(({ url }) => {
     const link = URL.parse(url)
@@ -84,7 +97,10 @@ function clearNotifications() {
 function showNotification({ roomId, locale }) {
   if (!Notification.isSupported() || typeof roomId !== 'string' || !roomId || roomId.length > 512) return false
   notices.get(roomId)?.close()
-  const notice = new Notification({ title: product.name, body: locale === 'en' ? 'You have a new message.' : '你有新的消息，点击查看' })
+  const notice = new Notification({
+    title: product.name, icon: currentIcon,
+    body: locale === 'en' ? 'You have a new message.' : '你有新的消息，点击查看',
+  })
   notices.set(roomId, notice)
   notice.on('click', () => {
     if (notices.get(roomId) !== notice || !mainWindow) return
@@ -110,6 +126,14 @@ function installBridge() {
   let queue = Promise.resolve()
   ipcMain.on('host:config', event => {
     event.returnValue = !trusted(event) || !allowLoopback ? '' : process.env.VITE_SERVER_URL || 'http://127.0.0.1:4310'
+  })
+  ipcMain.on('host:dark-icon', (event, dark) => {
+    if (!icons || !trusted(event) || typeof dark !== 'boolean') return
+    const next = dark ? icons.dark : icons.light
+    if (next === currentIcon) return
+    if (app.dock) app.dock.setIcon(next)
+    else mainWindow.setIcon(next)
+    currentIcon = next
   })
   function handle(channel, operation) {
     ipcMain.handle(channel, (event, value) => {

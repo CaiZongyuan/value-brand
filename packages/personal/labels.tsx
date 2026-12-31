@@ -95,6 +95,8 @@ export function feedback(message: string) {
 }
 
 export function receiptLabel(value: string) {
-  const local = /^Vivian 本机日历 · 日程 #(\d+)$/.exec(value)
-  return local ? t(value, 'Local Vivian calendar · Event #' + local[1]) : feedback(value)
+  const local = /^(.+) (?:本机日历|local calendar) · 日程 #(\d+)$/.exec(value)
+  if (!local) return feedback(value)
+  const [, name, id] = local
+  return t(name + ' 本机日历 · 日程 #' + id, 'Local ' + name + ' calendar · Event #' + id)
 }

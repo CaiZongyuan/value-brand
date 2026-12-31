@@ -22,8 +22,13 @@ const vivianContext = (env, version) => releaseContext(env, version, vivian)
 
 const push = version => ({ GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/tags/v' + version, GITHUB_REPOSITORY: repository })
 
-test('Vivian keeps its installed identity and blank derivatives must choose their own source', () => {
-  assert.equal(vivian.name, 'Vivian')
+test('Fioly keeps its installed identity and blank derivatives must choose their own source', () => {
+  assert.equal(vivian.name, 'Fioly')
+  assert.equal(vivian.desktopDataName, 'Vivian')
+  assert.equal(vivian.assetPrefix, 'Vivian')
+  assert.equal(vivian.assistantName, 'Fio')
+  assert.equal(vivian.icon, 'fioly.png')
+  assert.equal(vivian.iconSet, 'fioly')
   assert.equal(vivian.desktopId, 'com.valuebrand.desktop')
   assert.equal(vivian.androidId, 'com.valuebrand.app')
   assert.equal(repository, 'CaiZongyuan/value-brand')
@@ -43,6 +48,7 @@ test('Vivian keeps its installed identity and blank derivatives must choose thei
   assert.equal(desktopTargets(context)['darwin-arm64'].base, 'Maple-macOS-arm64-v1.0.0')
   assert.equal(releaseContext({}, '1.0.0', maple).prefix, 'Maple-TEST')
   for (const invalid of [
+    { iconSet: '../fioly' }, { iconSet: 'fioly' }, { desktopDataName: '..' }, { webIcon: '../icon.png' },
     { name: '..' }, { assetPrefix: '../Maple' }, { assetPrefix: 'Maple-TEST' }, { icon: '../icon.png' },
     { androidId: 'invalid' }, { desktopId: 'com.unsafe/id' }, { repository: 'https://example.org/downloads' },
     { repository: 'Example/..' }, { repository: 'Example/repo?redirect' }, { repository: 'Example/Repo\nname=bad' },

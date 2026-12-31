@@ -85,6 +85,9 @@ test.each([
   await import('./main')
   await screen.findByText(expected)
   await screen.findByTitle('已连接')
+  const brand = screen.getByText('fioly')
+  expect(brand.querySelector('img')?.getAttribute('src')).toBe('fioly-web.png')
+  expect(document.title).toContain('Fioly')
   for (const [url, init] of vi.mocked(fetch).mock.calls) {
     expect(url).toBe(expected + '/api/server-info')
     expect(new Headers(init?.headers).has('Authorization')).toBe(false)

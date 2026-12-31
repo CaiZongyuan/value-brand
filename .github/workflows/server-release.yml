@@ -1,4 +1,4 @@
-name: Vivian server image
+name: Fioly server image
 
 on:
   workflow_dispatch:

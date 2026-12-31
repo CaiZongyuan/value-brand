@@ -46,7 +46,7 @@ import { CompanionProvider } from '../../packages/companion'
 import { AgentControlsProvider } from '../../packages/agent-ui'
 import { MemberInvitations } from './MemberInvitations'
 import { AttachmentCacheSettings } from './AttachmentCacheSettings'
-import { clientProduct } from '../../products/client'
+import { brandName, clientProduct } from '../../products/client'
 import { AssistantSettings } from './AssistantSettings'
 import { AutoReadButton, VoicePreferences } from './VoiceSettings'
 import { DeviceProvider } from '../../packages/device-client'
@@ -130,7 +130,7 @@ export function Workspace({
   const [user, setUser] = useState(session.user)
   const [rooms, setRooms] = useState<Conversation[]>([])
   const [profile, setProfile] = useState<Profile>({
-    assistant: clientProduct.name,
+    assistant: clientProduct.assistantName ?? clientProduct.name,
     nickname: user.name,
     tone: '',
     instructions: '',
@@ -602,7 +602,7 @@ export function Workspace({
             <aside className="vb-aside vb-desktop">
               <div className="vb-brand" translate="no">
                 <Bloom />
-                <span>{clientProduct.name}</span>
+                <span>{brandName}</span>
               </div>
               {sidebar}
             </aside>
@@ -611,7 +611,7 @@ export function Workspace({
               <DrawerContent className="vb-aside vb-drawer" initialFocus="content">
                 <div className="vb-brand">
                   <Bloom />
-                  <DrawerTitle translate="no">{clientProduct.name}</DrawerTitle>
+                  <DrawerTitle translate="no">{brandName}</DrawerTitle>
                   <DrawerClose className="vb-icon" aria-label={t('收起菜单', 'Close menu')}>
                     <X />
                   </DrawerClose>

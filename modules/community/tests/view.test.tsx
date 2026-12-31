@@ -875,7 +875,7 @@ test('下载最新会后报告，编辑跟进草稿并人工确认，草稿只�
     controls('下载报告', '生成跟进草稿')
     await step('下载报告')
     await waitFor(() => expect(click).toHaveBeenCalledOnce())
-    expect(click.mock.instances[0]).toMatchObject({ download: 'Vivian-archive-4.txt' })
+    expect(click.mock.instances[0]).toMatchObject({ download: 'Fioly-archive-4.txt' })
     const file = create.mock.calls[0][0]
     expect.assert(file instanceof Blob)
     const content = await new Promise<string>((resolve, reject) => {

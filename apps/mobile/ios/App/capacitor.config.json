@@ -1,5 +1,5 @@
 {
-  "appName": "Vivian",
+  "appName": "Fioly",
   "server": { "hostname": "localhost", "iosScheme": "app", "allowNavigation": [] },
   "loggingBehavior": "none",
   "ios": {

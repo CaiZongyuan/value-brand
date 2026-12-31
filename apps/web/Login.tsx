@@ -10,7 +10,7 @@ import { Bloom, errorMessage } from './ui'
 import { Preferences } from './Preferences'
 import { JoinMember } from './JoinMember'
 import { LoginRegistration } from './LoginRegistration'
-import { clientProduct } from '../../products/client'
+import { brandName } from '../../products/client'
 import './registration.css'
 
 export function Login({
@@ -131,7 +131,7 @@ export function Login({
         <header>
           <div className="vb-brand" translate="no">
             <Bloom />
-            {clientProduct.name}
+            {brandName}
           </div>
           <Preferences login />
         </header>

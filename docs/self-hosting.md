@@ -1,4 +1,4 @@
-# 在 Linux 上部署 Vivian
+# 在 Linux 上部署 Fioly
 
 在一台 Linux amd64 主机上准备 Docker Engine、Compose 插件 2.30+、Bash、Git、OpenSSL、flock 和 GNU coreutils。部署账号需能运行 Docker。安装使用 [GHCR 镜像](https://github.com/CaiZongyuan/value-brand/pkgs/container/value-brand)和仓库里的脚本。App 提供 Web、API、Pi Durable、SQLite 和本地附件，Centrifugo 提供实时连接。
 
@@ -67,9 +67,9 @@ openssl s_client -connect 203.0.113.8:8443 -noservername </dev/null | openssl x5
 - **可选 New API**　设置 `MODEL_GATEWAY=new-api` 并重跑安装，启动带独立数据卷的网关。App 默认通过 `http://new-api:3000` 访问。用 `status` 找到项目名，在主机上执行 `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' 项目名-new-api-1` 获取内网 IP。从管理电脑执行 `ssh -L 13000:内网IP:3000 部署账号@主机`，访问 `http://127.0.0.1:13000/setup`。配置渠道、定价和限权令牌后关闭隧道，把 `NEW_API_ADMIN_TOKEN`、供应商与模型名写入应用配置，再重跑安装。[网关配置与余额核对](../packages/new-api/README.md)
 - **文件**　`FILE_STORAGE=local` 将本地文件与数据库放在 App 的 `/data` 卷。接入私有对象存储时改为 `FILE_STORAGE=s3`，填写 `S3_ENDPOINT`、`S3_BUCKET`、`S3_REGION`、`S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY`。对象存储由部署方单独启用版本与备份，迁移或回退时应同步恢复对应对象版本。脚本的归档覆盖本机两个卷，外部桶中的对象需要单独保护。
 
-### 在 Vivian 中配置 New API
+### 在 Fioly 中配置 New API
 
-网关完成初始化后，给 Vivian 的 `NEW_API_ADMIN_TOKEN` 授予 `user:read` 与 `user:write`，用于账号和额度。`NEW_API_CHANNEL_TOKEN` 管理渠道，授予 `channel:read`、`channel:write`、`channel:sensitive_write`、`channel:operate`。要在 Vivian 内配置按次价格，另给 `NEW_API_PRICING_TOKEN` 授予 `option:read`、`option:write`。保留读取密钥原文的权限给网关所有者。仅在实例的 `app.env` 保存这些令牌。
+网关完成初始化后，给 Fioly 的 `NEW_API_ADMIN_TOKEN` 授予 `user:read` 与 `user:write`，用于账号和额度。`NEW_API_CHANNEL_TOKEN` 管理渠道，授予 `channel:read`、`channel:write`、`channel:sensitive_write`、`channel:operate`。要在 Fioly 内配置按次价格，另给 `NEW_API_PRICING_TOKEN` 授予 `option:read`、`option:write`。保留读取密钥原文的权限给网关所有者。仅在实例的 `app.env` 保存这些令牌。
 
 需要独立控制台地址时，给 New API 在生产 Compose 中配置回环映射 `127.0.0.1:4392:3000`，通过 HTTPS 反代或 Cloudflare Tunnel 将独立域名转发到该端口。完成管理员初始化，关闭公开注册并确认匿名访问渠道列表返回 401 后再发布。`NEW_API_CONSOLE_URL` 填入对外 HTTPS 地址。应用仍通过私网中的 `NEW_API_URL` 通信。重跑 `bash deploy/vivian.sh install` 使配置生效。
 
@@ -84,7 +84,7 @@ openssl s_client -connect 203.0.113.8:8443 -noservername </dev/null | openssl x5
 1. 在支持密钥登录的 Windows 管理机上，从仓库根目录执行 `.\deploy\new-api.ps1 -Server your-ssh-alias`。脚本在 SSH 主机上定位默认实例的网关容器，建立只监听本机的端口转发。打开 `http://127.0.0.1:13000/console/channel`。关闭隧道时使用脚本打印的进程号，容器重建后可重新连接。
 2. 在 New API 添加上游渠道，选择 `default` 分组，填写供应商、接口地址和密钥，启用聊天模型并设置计费倍率。先在渠道管理中测试连接。
 3. 服务器进入部署目录执行 `bash deploy/vivian.sh sync-models`。若部署路径为 `~/vivian-server`，也可在 Windows 运行 `.\deploy\new-api.ps1 -Server your-ssh-alias -SyncModels`。可用 `-DefaultModel 模型ID` 选择默认模型。
-4. 打开 Vivian 的「管理面板 → 模型账户」，给需要使用的个人、社群公共助手、运营助手选择模型并确认分配 Quota 和每月 Token 限额。检查新请求的用量和余额。
+4. 打开 Fioly 的「管理面板 → 模型账户」，给需要使用的个人、社群公共助手、运营助手选择模型并确认分配 Quota 和每月 Token 限额。检查新请求的用量和余额。
 
 旧版 `sync-models` 读取内置网关的定价目录，目录改变时短暂重建应用容器。启用面板后以面板的同步快照和默认模型为准。模型上下文窗口、推理参数等仍可在[手动模型目录](../packages/model-gateway/README.md)中设置。
 
@@ -120,7 +120,7 @@ bash deploy/vivian.sh update
 
 服务端可以单独发版。给通过演练的提交创建与根版本对应的 `server-vX.Y.Z` 标签，推送到主仓库后只运行服务端工作流。镜像版本仍为 `vX.Y.Z`。以后同版本的客户端标签须指向同一份源码。若需要改动代码，使用递增版本号。
 
-[Vivian server image](../.github/workflows/server-release.yml) 支持手动演练和主仓库新建 `v*` 版本标签。版本沿用[根版本校验](../scripts/release/version.mjs)。手动运行用只读仓库权限构建并测试 Linux amd64 镜像，在 Actions 留存两天的 `server.tar` 和运行摘要中的 SHA-256。下载后校验摘要，执行 `docker load -i server.tar` 和 `bash deploy/test.sh vivian:candidate` 可复测。
+[Fioly server image](../.github/workflows/server-release.yml) 支持手动演练和主仓库新建 `v*` 版本标签。版本沿用[根版本校验](../scripts/release/version.mjs)。手动运行用只读仓库权限构建并测试 Linux amd64 镜像，在 Actions 留存两天的 `server.tar` 和运行摘要中的 SHA-256。下载后校验摘要，执行 `docker load -i server.tar` 和 `bash deploy/test.sh vivian:candidate` 可复测。
 
 新建与根版本一致的标签时，独立发布作业取得 `packages: write`，核对提交和已演练的镜像包，向 GHCR 写入 `vX.Y.Z` 与 `stable`。旧版本重跑会保护较新的通道。GitHub Releases 和 Latest 由[客户端发行流程](release.md)管理。维护者需给主仓库 Actions 授予对应 GHCR 包的写权限，并在首次发布后确认软件包可公开拉取。私有包需部署账号先用有读取权限的凭据登录 GHCR。
 

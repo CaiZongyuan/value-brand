@@ -48,8 +48,10 @@ function Methodology({ report }: { report: Report }) {
   const definition = report.definition === '按开场时间统计已开场活动。到场率 = 有效签到人数 ÷ 报名人数。报名含同行席位，扣除取消。零报名及缺签到的类别不参与排名。'
     ? t(report.definition, 'Includes events that have started, grouped by start date. Attendance is valid check-ins divided by registrations. Registrations include guests and exclude cancellations. Categories with no registrations or missing check-ins are excluded from rankings.')
     : report.definition
-  const source = report.source === 'Vivian 社群 · 活动登记簿、预约席位与现场签到表（含演示数据）'
-    ? t(report.source, 'Vivian community · Event register, seat reservations and check-in sheets (includes demo data)') : report.source
+  const source = t(report.source, report.source.replace(
+    ' 社群 · 活动登记簿、预约席位与现场签到表（含演示数据）',
+    ' community · Event register, seat reservations and check-in sheets (includes demo data)',
+  ))
   return <div className="cm-footnote">
     <p>{period} · {report.timeZone}</p>
     <p>{definition}</p><p>{t('来源 · ', 'Source · ')}{source}</p>

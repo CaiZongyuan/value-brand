@@ -83,7 +83,7 @@ final class HostPlugin: CAPPlugin, CAPBridgedPlugin, UNUserNotificationCenterDel
             guard [.authorized, .provisional].contains(settings.authorizationStatus),
                   SessionStore.current?.generation == generation else { return call.resolve(["shown": false]) }
             let content = UNMutableNotificationContent()
-            content.title = "Vivian"
+            content.title = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Fioly"
             content.body = call.getString("locale") == "en" ? "You have a new message." : "你有新的消息，点击查看"
             content.sound = .default
             content.userInfo = ["generation": generation.uuidString, "roomId": room]

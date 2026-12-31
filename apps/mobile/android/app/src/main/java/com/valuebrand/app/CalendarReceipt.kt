@@ -3,7 +3,7 @@ package com.valuebrand.app
 internal class CalendarFailure(message: String) : Exception(message)
 internal data class CalendarReceipt(val fingerprint: String, val calendarId: Long, val eventId: Long? = null)
 
-internal fun uncertain(): Nothing = throw CalendarFailure("原操作结果待核对，请检查 Vivian 本机日历，避免重复添加")
+internal fun uncertain(): Nothing = throw CalendarFailure("原操作结果待核对，请检查本机日历，避免重复添加")
 
 internal fun recordEvent(
     request: CalendarReceipt,

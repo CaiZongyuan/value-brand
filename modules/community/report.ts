@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { product } from '../../products/config.ts'
 import { UserError } from '../../packages/contracts/server.ts'
 import { localTime, monthStart, previousMonth } from './database.ts'
 import { timeZone, type Attendance, type Evidence, type Report, type ReportWindow, type RequestSummary } from './model.ts'
@@ -61,7 +62,7 @@ export function attendanceReport(db: DatabaseSync, month = previousMonth()): Rep
   return {
     month, timeZone, period: `${month}-01 至 ${lastDay.toISOString().slice(0, 10)}`,
     definition: '按开场时间统计已开场活动。到场率 = 有效签到人数 ÷ 报名人数。报名含同行席位，扣除取消。零报名及缺签到的类别不参与排名。',
-    source: 'Vivian 社群 · 活动登记簿、预约席位与现场签到表（含演示数据）',
+    source: product.name + ' 社群 · 活动登记簿、预约席位与现场签到表（含演示数据）',
     eventCount: records.length,
     registrations: records.reduce((n, item) => n + item.registrations, 0),
     knownCheckIns: records.reduce((n, item) => n + (item.checkedIn ?? 0), 0),

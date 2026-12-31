@@ -7,13 +7,15 @@ import { basename, join } from 'node:path'
 import { Arch, Platform, build } from 'electron-builder'
 import checksums from 'electron/checksums.json' with { type: 'json' }
 import manifest from '../../package.json' with { type: 'json' }
-import { iconPath, product, verifyWebBuild } from '../../products/config.ts'
+import { iconPath, iconSetPath, product, verifyWebBuild } from '../../products/config.ts'
+import { desktopIcons } from '../../apps/desktop/icons.cjs'
 import { desktopTargets, output, yaml } from './artifacts.mjs'
 import { releaseContext, repository, requireSigning } from './version.mjs'
 import { desktopPublicKey } from './desktop-key.mjs'
 
 const apps = join(import.meta.dirname, '../../apps')
-const required = ['main.cjs', 'preload.cjs', 'device.cjs', 'device-preload.cjs', 'device-files.cjs', 'update.cjs', 'release-feed.cjs', 'out/device-worker.cjs']
+const required = ['main.cjs', 'preload.cjs', 'icons.cjs', 'device.cjs', 'device-preload.cjs', 'device-files.cjs', 'update.cjs', 'release-feed.cjs', 'out/device-worker.cjs']
+const icons = iconSetPath ? desktopIcons(join(iconSetPath, 'desktop')) : undefined
 const updaterVersion = manifest.devDependencies['electron-updater']
 const context = releaseContext()
 const windows = process.platform === 'win32'
@@ -21,6 +23,7 @@ const mac = process.platform === 'darwin'
 const authenticode = !context.test && windows && !!(process.env.WIN_CSC_LINK || process.env.WIN_CSC_KEY_PASSWORD)
 const installed = context.test ? {
   ...product, name: product.name + ' TEST', desktopId: product.desktopId + '.test', repository: '',
+  desktopDataName: (product.desktopDataName ?? product.name) + ' TEST',
 } : mac ? product : { ...product, updatePublicKey: desktopPublicKey(), authenticode }
 const executableName = context.prefix.toLowerCase()
 
@@ -47,6 +50,9 @@ function verifyApp(resources, dir) {
   verifyWebBuild(join(dir, 'web'))
   assert.deepEqual(pkg.dependencies, { 'electron-updater': updaterVersion })
   for (const file of [...required, 'web/index.html']) assert(existsSync(join(dir, file)), file)
+  for (const file of Object.values(icons ?? {})) {
+    assert.deepEqual(readFileSync(join(resources, 'icons', basename(file))), readFileSync(file))
+  }
   // A missing dependency must not silently fall back to the workspace node_modules.
   execFileSync(process.execPath, ['--no-global-search-paths', '-e', `
     const assert = require('node:assert/strict')
@@ -116,7 +122,8 @@ async function buildDesktop(arch) {
     config: {
       appId: installed.desktopId,
       productName: installed.name,
-      icon: iconPath || undefined,
+      icon: icons?.light || iconPath || undefined,
+      extraResources: Object.values(icons ?? {}).map(from => ({ from, to: 'icons/' + basename(from) })),
       electronVersion: manifest.devDependencies.electron,
       electronDownload: { checksums },
       artifactName: target.base + '.${ext}',

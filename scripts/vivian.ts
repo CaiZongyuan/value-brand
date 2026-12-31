@@ -6,7 +6,7 @@ import type { AgentSettings } from '../packages/contracts/agent.ts'
 import type { ExecutionTarget } from '../packages/contracts/device.ts'
 import type { Dashboard } from '../packages/personal/types.ts'
 
-const help = `Usage: pnpm vivian <command> [argument] [--server URL] [--demo user1|user2|admin]
+const help = `Usage: pnpm fioly <command> [argument] [--server URL] [--demo user1|user2|admin]
 
   status               Server health and capabilities
   tools                Search providers and discovered read-only MCP tools
@@ -80,7 +80,7 @@ async function main() {
       command,
     )
   ) {
-    throw new Error('Unknown command. Run pnpm vivian --help.')
+    throw new Error('Unknown command. Run pnpm fioly --help.')
   }
   if (!input && ['ask', 'search', 'model', 'run'].includes(command))
     throw new Error('Provide an argument for ' + command)
@@ -123,7 +123,7 @@ async function main() {
         const model = settings.models.find((item) => item.id === input)
         const reasoning = values.reasoning ?? model?.levels[0]
         if (!model || !model.levels.some((level) => level === reasoning))
-          throw new Error('Check the model ID and reasoning levels with vivian models.')
+          throw new Error('Check the model ID and reasoning levels with pnpm fioly models.')
         return await api('/api/agent/settings', jsonPost({ model: input, reasoning }))
       }
       case 'groups': {

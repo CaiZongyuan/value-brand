@@ -51,7 +51,7 @@ internal class CalendarStore(private val context: Context) {
 
     fun write(instance: String, user: String, event: Appointment): Long = synchronized(CalendarStore::class.java) {
         val key = digest(JSONArray(listOf(instance, user, event.id)).toString())
-        val marker = "Vivian · 操作 $key"
+        val marker = context.getString(R.string.app_name) + " · 操作 $key"
         val fingerprint = digest(JSONArray(listOf(event.title, event.start, event.end, event.location)).toString())
         val previous = receipts.getString(key, null)?.let {
             val json = JSONObject(it)
@@ -60,7 +60,7 @@ internal class CalendarStore(private val context: Context) {
         val calendar = calendarId() ?: if (previous == null) createLocalCalendar() else uncertain()
         recordEvent(
             CalendarReceipt(fingerprint, calendar), previous,
-            lookup = { findEvent(calendar, marker, event) },
+            lookup = { findEvent(calendar, marker, "Vivian · 操作 $key", event) },
             save = { receipt ->
                 val json = JSONObject().put("fingerprint", fingerprint).put("calendar", calendar).put("event", receipt.eventId)
                 if (!receipts.edit().putString(key, json.toString()).commit()) uncertain()
@@ -99,10 +99,10 @@ internal class CalendarStore(private val context: Context) {
         return ContentUris.parseId(resolver.insert(uri, values) ?: throw CalendarFailure("无法创建本机日历"))
     }
 
-    private fun findEvent(calendar: Long, marker: String, event: Appointment): Long? {
+    private fun findEvent(calendar: Long, marker: String, legacyMarker: String, event: Appointment): Long? {
         val columns = arrayOf(Events._ID, Events.TITLE, Events.DTSTART, Events.DTEND, Events.EVENT_LOCATION)
-        val where = "${Events.CALENDAR_ID} = ? AND ${Events.DESCRIPTION} = ? AND ${Events.DELETED} = 0"
-        val cursor = resolver.query(Events.CONTENT_URI, columns, where, arrayOf(calendar.toString(), marker), null) ?: uncertain()
+        val where = "${Events.CALENDAR_ID} = ? AND ${Events.DESCRIPTION} IN (?, ?) AND ${Events.DELETED} = 0"
+        val cursor = resolver.query(Events.CONTENT_URI, columns, where, arrayOf(calendar.toString(), marker, legacyMarker), null) ?: uncertain()
         return cursor.use {
             if (!it.moveToFirst()) return null
             if (it.count != 1 || it.getString(1) != event.title || it.getLong(2) != event.start ||

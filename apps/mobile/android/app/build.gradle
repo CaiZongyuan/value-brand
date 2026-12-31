@@ -6,6 +6,8 @@ def releaseJson = providers.exec {
 }.standardOutput.asText.get()
 def appVersion = new groovy.json.JsonSlurper().parseText(releaseJson)
 def product = appVersion.product
+def hasIconSet = product.iconSet != null
+def launcher = product.icon ? '@drawable/product_icon' : '@drawable/ic_launcher'
 def deviceSpeech = project.findProperty('deviceSpeech') == 'true'
 
 android {
@@ -17,7 +19,8 @@ android {
         buildConfigField 'boolean', 'DEVICE_SPEECH', deviceSpeech.toString()
         buildConfigField 'String', 'UPDATE_REPOSITORY', groovy.json.JsonOutput.toJson(product.repository)
         buildConfigField 'String', 'ASSET_PREFIX', groovy.json.JsonOutput.toJson(product.assetPrefix)
-        manifestPlaceholders = [productIcon: product.icon ? '@drawable/product_icon' : '@drawable/ic_launcher']
+        buildConfigField 'int', 'NOTIFICATION_ICON', hasIconSet ? 'R.drawable.ic_flower' : 'R.drawable.ic_monogram'
+        manifestPlaceholders = [productIcon: hasIconSet ? '@mipmap/product_launcher' : launcher]
         minSdk = 26
         targetSdk = 37
         versionCode = appVersion.versionCode
@@ -50,7 +53,9 @@ def syncProduct = tasks.register('syncProduct', Sync) {
         filter { line -> line.replace('%PRODUCT_NAME%', product.name) }
         filteringCharset = 'UTF-8'
     }
-    if (product.icon) {
+    if (hasIconSet) {
+        from(rootProject.file('../../../products/' + product.iconSet + '/android'))
+    } else if (product.icon) {
         from(rootProject.file('../../../products/' + product.icon)) {
             into 'drawable-nodpi'
             rename { 'product_icon.png' }

@@ -3,6 +3,7 @@ import { Checkbox, CheckboxGroup, CheckboxIndicator } from '@ui-sdk/react/checkb
 import {
   healthPlatform, healthStatus, readHealthToday, requestHealthAccess, type HealthSummary,
 } from '../../apps/mobile/health'
+import { clientProduct } from '../../products/client'
 import { Button } from '../ui/controls'
 import { t, useLocale } from '../ui/i18n'
 import { Check, HandHeart } from '../ui/icons'
@@ -18,8 +19,8 @@ function unavailable() {
     'Health Connect is unavailable on this device. Check device support and install or update Health Connect.',
   )
   if (healthPlatform === 'ios') return t('此设备无法使用 Apple 健康。', 'Apple Health is unavailable on this device.')
-  return t('此设备不支持读取健康数据。请在支持 Health Connect 或 Apple 健康的手机上打开 Vivian。',
-    'This device cannot read health data. Open Vivian on a phone with Health Connect or Apple Health.')
+  return t('此设备不支持读取健康数据。请在支持 Health Connect 或 Apple 健康的手机上打开 ' + clientProduct.name + '。',
+    'This device cannot read health data. Open ' + clientProduct.name + ' on a phone with Health Connect or Apple Health.')
 }
 
 export function HealthPanel({ onShare }: HealthProps) {
@@ -88,16 +89,16 @@ export function HealthPanel({ onShare }: HealthProps) {
     </>}
     {(granted || access === 'prompt' || access === 'denied') && <>
       <p>{t(
-        '点按读取时，Vivian 从 ' + source + ' 获取你授权的今日步数、距离和睡眠时长，从本机零点算起。摘要仅在本机显示，勾选并确认后才会加入私聊草稿。',
-        'When you tap Read, Vivian gets the steps, distance and sleep you allow from ' + source + ' since local midnight. Your summary stays on this device until you select and confirm items for a private draft.',
+        '点按读取时，' + clientProduct.name + ' 从 ' + source + ' 获取你授权的今日步数、距离和睡眠时长，从本机零点算起。摘要仅在本机显示，勾选并确认后才会加入私聊草稿。',
+        'When you tap Read, ' + clientProduct.name + ' gets the steps, distance and sleep you allow from ' + source + ' since local midnight. Your summary stays on this device until you select and confirm items for a private draft.',
       )}</p>
       {access === 'denied' && healthPlatform === 'ios' && <p role="status">{t(
-        '今天暂无可见记录。你可以在「健康」中查看数据与 Vivian 的读取权限。',
-        'No visible records today. Check your data and Vivian’s permissions in Apple Health.',
+        '今天暂无可见记录。你可以在「健康」中查看数据与 ' + clientProduct.name + ' 的读取权限。',
+        'No visible records today. Check your data and ' + clientProduct.name + '’s permissions in Apple Health.',
       )}</p>}
       {access === 'denied' && healthPlatform !== 'ios' && <p role="status">{t(
-        '未获得读取权限。你可以在 ' + source + ' 的权限设置中允许 Vivian 读取所选项目。',
-        'Access was denied. You can allow Vivian to read selected items in ' + source + ' settings.',
+        '未获得读取权限。你可以在 ' + source + ' 的权限设置中允许 ' + clientProduct.name + ' 读取所选项目。',
+        'Access was denied. You can allow ' + clientProduct.name + ' to read selected items in ' + source + ' settings.',
       )}</p>}
       <Button variant={reading ? 'outline' : 'primary'} onClick={granted ? read : request}
         data-agent-confirm={action} pendingAnnouncement={t('正在访问健康服务', 'Accessing health services')}>

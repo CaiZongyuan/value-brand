@@ -56,7 +56,7 @@ test('逐字段继承、按顺序选择分组并保留原权益范围，清空�
   expect((await dashboard()).profile.tone).toBe('简短')
   expect(env.services.personal.profile(env.getUser('xia')).tone).toBe('亲切')
   await save({ assistant: '  ', tone: '', instructions: '', version: 1 })
-  expect((await dashboard()).profile).toMatchObject({ assistant: 'Vivian', tone: '温和、简洁', instructions: '' })
+  expect((await dashboard()).profile).toMatchObject({ assistant: 'Fio', tone: '温和、简洁', instructions: '' })
 })
 
 test('只保存本人修改的字段，模板更新防止陈旧表单覆盖，管理员和群聊不得读取偏好或记忆', async () => {
@@ -83,14 +83,24 @@ test('只保存本人修改的字段，模板更新防止陈旧表单覆盖，�
   expect(personal).not.toContain('语气温和简洁')
   expect(contextFor(env.services, { ...input, scope: 'group' }).instructions).not.toMatch(/多用短句|私人叮嘱|小剧场/)
   env.module.close()
-  expect((await dashboard()).profile).toMatchObject({ assistant: 'Vivian', instructions: '私人叮嘱' })
+  expect((await dashboard()).profile).toMatchObject({ assistant: 'Fio', instructions: '私人叮嘱' })
   env.services.communityModule = createCommunity(new Hono<AppEnv>(), env.services)
   expect((await dashboard()).profile).toEqual(current.profile)
 })
 
+test('旧默认名跟随 Fioly 升级，明确选择的 Vivian 继续生效', async () => {
+  const { profile, notifications } = await dashboard()
+  const legacy = { profile: { ...profile, assistant: 'Vivian' }, notifications, version: 2 }
+  const persist = env.db.prepare("INSERT OR REPLACE INTO personal_entries VALUES ('an','settings','an',?)")
+  persist.run(JSON.stringify(legacy))
+  expect((await dashboard()).profile.assistant).toBe('Fio')
+  persist.run(JSON.stringify({ ...legacy, customized: ['assistant'] }))
+  expect((await dashboard()).profile.assistant).toBe('Vivian')
+})
+
 test('旧设置保留非默认字段，个人定制与模板暂时相同也不会丢失', async () => {
   const original = await dashboard()
-  const originalProfile = { assistant: 'Vivian', nickname: '安然', tone: '温和、简洁', instructions: '', autoMemory: true }
+  const originalProfile = { assistant: 'Fio', nickname: '安然', tone: '温和、简洁', instructions: '', autoMemory: true }
   expect(contextFor(env.services, run('original')).instructions).toContain(JSON.stringify(originalProfile))
   const legacy = { profile: { ...original.profile, assistant: '小雅' }, notifications: original.notifications, version: 2 }
   env.db.prepare("INSERT INTO personal_entries VALUES ('an','settings','an',?)").run(JSON.stringify(legacy))
@@ -117,7 +127,7 @@ test('管理接口重新核权，校验目标、范围和并发版本，空白�
   const blank = fixture(false)
   expect((await blank.request('lin', path)).status).toBe(404)
   expect((await blank.request('lin', '/admin/usage')).status).toBe(404)
-  expect(blank.services.personal.profile(blank.getUser('an')).assistant).toBe('Vivian')
+  expect(blank.services.personal.profile(blank.getUser('an')).assistant).toBe('Fio')
   blank.db.close()
 })
 

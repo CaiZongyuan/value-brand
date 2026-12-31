@@ -6,15 +6,23 @@ A self-hosted personal agent template for Web, Electron and Android. Start a con
 
 [Use this template](https://github.com/CaiZongyuan/value-brand/generate) · [Quick start](#quick-start) · [Architecture](docs/ARCHITECHTURE.md) · [Product](docs/PRODUCT.md)
 
-![Vivian in dark mode on desktop, using a demo account](docs/images/vivian.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="products/fioly/web/dark/icon-128.png" />
+  <img src="products/fioly-web.png" width="72" height="72" alt="fioly" />
+</picture>
 
-## Meet Vivian
+## Meet Fioly
 
-Vivian is the included community concierge. She can help a member choose an exhibition, coordinate with friends and pass a request to a human advisor. Switch off the community module to start with the personal assistant alone.
+[Download Fioly for Windows, Linux or Android](https://github.com/CaiZongyuan/value-brand/releases/latest) · [Self-host the server](docs/self-hosting.md)
+
+Vivian is now Fioly. Installers keep the `Vivian-` filename prefix so existing installations can find updates.
+
+Fioly is the included community app. Its default assistant, Fio, can help a member choose an exhibition, coordinate with friends and pass a request to a human advisor. Switch off the community module to start with the personal assistant alone.
 
 | In the app | Try it |
 | --- | --- |
 | Assistant | Ask for a quiet exhibition on Saturday. Open a new topic, check saved preferences and schedule a follow-up. |
+| Apps | Save a checklist from a reply, edit it offline, and share a template or read-only progress snapshot with someone on the same server. |
 | Messages | Invite a friend and an events assistant. Select the assistant with @ to ask a question. Other conversation stays quiet. |
 | Services | Preview the summary, quotes and files an advisor will receive. Review the request before sending it. |
 | Profile | Choose English or Simplified Chinese and a light, dark or system theme. Administrators also get attendance reports and a service inbox. |
@@ -37,7 +45,7 @@ pnpm build
 pnpm dev
 ~~~
 
-Open [Vivian](http://127.0.0.1:4310). Choose **中文 / EN** to change the interface language. Select **User 1**, **User 2** or **Admin**, then **Sign in**. Use separate browser profiles to test a group invitation. [Development accounts](docs/connection-and-auth.md)
+Open [Fioly](http://127.0.0.1:4310). Choose **中文 / EN** to change the interface language. Select **User 1**, **User 2** or **Admin**, then **Sign in**. Use separate browser profiles to test a group invitation. [Development accounts](docs/connection-and-auth.md)
 
 The setup script preserves existing settings in `.env`. A fresh installation uses a labeled echo model for testing login and message delivery. Local data lives in `.data/`. Docker runs Centrifugo for live updates. Hono serves the HTTP API and the built client, with SQLite and Pi Durable on the server.
 
@@ -53,7 +61,7 @@ On phones, tap to type or hold the empty field to speak. Release to send, slide 
 
 New replies to personal assistant messages sent in this window play aloud by default. Use the speaker in the chat header to toggle automatic playback. Open **Profile → Voice and playback** to choose Katy or Rick for reading and live calls. Select **Add voice** to record or upload up to 8 MiB of audio. Review the first 20 seconds and transcript, name the voice, then select **Save and use**. Custom voices are private to your account.
 
-For optional NeuTTS Mini 1 playback, run a compatible service on the server host at `http://127.0.0.1:7860/api/tts` with `NEUTTS_MIXED_SPEECH=1` and set `VALUE_BRAND_NEUTTS=1` before starting Vivian. Provide `katy.wav`, `rick.wav` and their shared `transcript.txt` in the private `voices` subdirectory of the instance data directory or set `VALUE_BRAND_VOICE_DIR`. The server supplies the reference, transcript, language and text as multipart form data and receives WAV audio.
+For optional NeuTTS Mini 1 playback, run a compatible service on the server host at `http://127.0.0.1:7860/api/tts` with `NEUTTS_MIXED_SPEECH=1` and set `VALUE_BRAND_NEUTTS=1` before starting Fioly. Provide `katy.wav`, `rick.wav` and their shared `transcript.txt` in the private `voices` subdirectory of the instance data directory or set `VALUE_BRAND_VOICE_DIR`. The server supplies the reference, transcript, language and text as multipart form data and receives WAV audio.
 
 For the local Python host with mixed-language support, run `python scripts/serve-neutts.py /path/to/neutts-mini-1/app.py` from this project using that host's Python environment. It prepares Katy and Rick once at startup. Restart both services after replacing a preset. Custom voices stay request-scoped.
 
@@ -69,7 +77,7 @@ The device runs the Pi loop. Model calls still require network access to the ser
 
 ## Install and update
 
-Vivian ships from this repository. Desktop and Android release builds show a notice when an update is available. For a standalone conversation, open **Personal mode** on the sign-in page or in your profile. Choose a provider that supports client requests, enter a model and supply your own session-only API key. Personal history stays on this device. Manage downloaded copies under **Attachment cache on this device**. [Attachment storage and limits](packages/files/README.md)
+Fioly ships from this repository. Desktop and Android release builds show a notice when an update is available. For a standalone conversation, open **Personal mode** on the sign-in page or in your profile. Choose a provider that supports client requests, enter a model and supply your own session-only API key. Personal history stays on this device. Manage downloaded copies under **Attachment cache on this device**. [Attachment storage and limits](packages/files/README.md)
 
 [GitHub Releases](https://github.com/CaiZongyuan/value-brand/releases) distributes Windows x64 installers, macOS Intel and Apple Silicon disk images, Linux x64 AppImages and Android APKs. The [release workflow](https://github.com/CaiZongyuan/value-brand/actions/workflows/release.yml) can also produce test builds. Open **Profile → Software updates** in an installed release to check or enable automatic downloads. Installation requires confirmation. Portable desktop builds and Android debug builds use manual installation. [Tags, signing, channels and rollback](docs/release.md)
 
@@ -88,12 +96,12 @@ In **Admin → Model accounts**, set allowed models and a monthly token limit fo
 ### Use the CLI
 
 ~~~sh
-pnpm vivian status
-pnpm vivian devices --demo user1
-pnpm vivian groups --demo user1
-pnpm vivian tools --demo user1
-pnpm vivian ask "How many groups have I joined?" --demo user1
-pnpm vivian search "Node.js documentation" --demo user1
+pnpm fioly status
+pnpm fioly devices --demo user1
+pnpm fioly groups --demo user1
+pnpm fioly tools --demo user1
+pnpm fioly ask "How many groups have I joined?" --demo user1
+pnpm fioly search "Node.js documentation" --demo user1
 ~~~
 
 Use a real model for assistant queries. The last two commands write messages to the account’s personal chat. Use `VIVIAN_SERVER` and `VIVIAN_TOKEN` for an existing remote session. Search uses Bing and DuckDuckGo. MCP is opt-in and restricted to allowlisted read-only tools. [CLI skill](.agents/skills/vivian/SKILL.md) · [Search and MCP](packages/files/README.md)
@@ -103,8 +111,8 @@ Use a real model for assistant queries. The last two commands write messages to 
 | Platform | Build and connect |
 | --- | --- |
 | Web | `pnpm build` creates the static client served by Hono. For hot reload, run `pnpm web` in a second terminal. |
-| Electron | After the web build, run `pnpm desktop`. Package with `node apps/desktop/package.mjs`. On Windows, launch `apps/desktop/out/Vivian/Vivian.exe --local-server` for local testing or enter a remote HTTPS address on the sign-in page. |
-| Android | Set `JAVA_HOME` to JDK 21 or Android Studio JBR and `ANDROID_HOME` to an Android SDK with API 37. After the web build, run `pnpm android`. Vivian starts with the [configured server](products/vivian.json). Enter `http://10.0.2.2:4310` on the emulator to test a local server. For release builds, run `node apps/mobile/build.mjs release` and sign with your own certificate. |
+| Electron | After the web build, run `pnpm desktop`. Package with `node apps/desktop/package.mjs`. On Windows, launch `apps/desktop/out/Vivian/Fioly.exe --local-server` for local testing or enter a remote HTTPS address on the sign-in page. |
+| Android | Set `JAVA_HOME` to JDK 21 or Android Studio JBR and `ANDROID_HOME` to an Android SDK with API 37. After the web build, run `pnpm android`. Fioly starts with the [configured server](products/vivian.json). Enter `http://10.0.2.2:4310` on the emulator to test a local server. For release builds, run `node apps/mobile/build.mjs release` and sign with your own certificate. |
 | iOS preview | Run `node apps/mobile/ios.mjs` after the web build and open the [Xcode project](apps/mobile/ios/Vivian.xcodeproj) on a Mac. Compilation, signing and device testing are pending. [iOS guide](apps/mobile/ios/README.md) |
 
 On supported phones, open **Profile → Health summary** to select steps, walking distance or sleep. Review the selected fields, add them to a private draft and send when ready. Android uses Health Connect and iOS uses HealthKit.
@@ -123,7 +131,7 @@ For a published Linux amd64 release, run `bash deploy/vivian.sh install` from th
 
 On a host with a configured `.env` and port 4310 available, run `docker compose up --build -d --wait`. Use a model endpoint reachable from the container. Production requires a separate persistent volume, `NODE_ENV=production`, a public HTTPS origin, trusted client origins and an initial administrator. [Authentication and realtime configuration](packages/auth/README.md)
 
-Choose `MODULES=community` for Vivian or `MODULES=empty` with a separate `DATA_DIR` for the base template. A new domain can bring its own pages, tools, content and reporting. [Module boundaries](docs/ARCHITECHTURE.md#a2-模块分工)
+Choose `MODULES=community` for Fioly or `MODULES=empty` with a separate `DATA_DIR` for the base template. A new domain can bring its own pages, tools, content and reporting. [Module boundaries](docs/ARCHITECHTURE.md#a2-模块分工)
 
 ## Verify changes
 

@@ -36,10 +36,18 @@ function savedTheme(): Theme {
 
 function applyTheme(theme: Theme) {
   const dark =
-    theme === 'dark' || (theme === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches)
+    theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
   const root = document.documentElement
   root.dataset.theme = dark ? 'dark' : 'light'
   if (!root.dataset.scene) syncBars()
+  if (!clientProduct.iconSet) return clientProduct.icon
+  const dir = './icons/' + root.dataset.theme + '/'
+  for (const link of document.querySelectorAll<HTMLLinkElement>('link[data-product-icon]')) {
+    const path = dir + link.dataset.productIcon
+    if (link.getAttribute('href') !== path) link.href = path
+  }
+  window.valueBrand?.setDarkIcon?.(dark)
+  return dark ? 'icons/dark/icon-128.png' : clientProduct.icon
 }
 
 export function syncBars(background = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim(),
@@ -51,6 +59,7 @@ export function syncBars(background = getComputedStyle(document.documentElement)
 export function usePreferences() {
   const locale = useLocale()
   const preset = usePreset()
+  const [icon, setIcon] = useState(clientProduct.icon)
   useLayoutEffect(() => {
     document.documentElement.lang = locale
     document.title = clientProduct.name + t(' · 个人助手', ' · Personal assistant')
@@ -58,10 +67,14 @@ export function usePreferences() {
   useLayoutEffect(() => {
     document.documentElement.dataset.preset = preset
     const system = window.matchMedia('(prefers-color-scheme: dark)')
-    const sync = () => applyTheme(savedTheme())
+    const sync = () => setIcon(applyTheme(savedTheme()))
     sync()
     system.addEventListener('change', sync)
-    return () => system.removeEventListener('change', sync)
+    window.addEventListener('vb-theme-change', sync)
+    return () => {
+      system.removeEventListener('change', sync)
+      window.removeEventListener('vb-theme-change', sync)
+    }
   }, [preset])
   useEffect(() => {
     function dismissLayer(event: Event) {
@@ -79,6 +92,7 @@ export function usePreferences() {
     window.addEventListener('value-brand-back', dismissLayer)
     return () => window.removeEventListener('value-brand-back', dismissLayer)
   }, [])
+  return icon
 }
 
 export function Preferences({ login = false, profile = false }: { login?: boolean; profile?: boolean }) {
@@ -149,7 +163,7 @@ export function Preferences({ login = false, profile = false }: { login?: boolea
                   if (!value) return
                   setTheme(value)
                   localStorage.setItem(themeKey, value)
-                  applyTheme(value)
+                  window.dispatchEvent(new Event('vb-theme-change'))
                 }}
               >
                 <Radio value="system">

@@ -6,7 +6,7 @@ import type { User } from '../../packages/contracts'
 import { Login } from './Login'
 import { PersonalMode } from './PersonalMode'
 import { OfflineApps } from './LocalLists'
-import { Bloom } from './ui'
+import { Bloom, BrandIcon } from './ui'
 import { usePreferences } from './Preferences'
 import { t } from '../../packages/ui/i18n'
 import { UpdateProvider } from '../../packages/updates/status'
@@ -38,7 +38,11 @@ async function persist(value: Session | null) {
   } else await saveSession(value ? JSON.stringify(value) : null)
 }
 function App() {
-  usePreferences()
+  const icon = usePreferences()
+  return <BrandIcon value={icon}><SessionView /></BrandIcon>
+}
+
+function SessionView() {
   const [restoring, setRestoring] = useState(true)
   const [personal, setPersonal] = useState(false)
   const [offline, setOffline] = useState<{ server: string; instance: string; owner: string }>()

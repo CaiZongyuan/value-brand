@@ -32,6 +32,7 @@ body, #root { margin: 0; height: 100dvh; overflow: hidden }
   vertical-align: middle;
   color: var(--brand);
 }
+img.vb-bloom { border-radius: 23% }
 .vb-bloom i {
   width: 18%;
   height: 43%;
@@ -60,7 +61,8 @@ body, #root { margin: 0; height: 100dvh; overflow: hidden }
   align-items: center;
   justify-content: center;
 }
-.vb-loading .vb-bloom { font-size: 36px; animation: vb-rotate 4s linear infinite }
+.vb-loading .vb-bloom { font-size: 36px }
+.vb-loading span.vb-bloom { animation: vb-rotate 4s linear infinite }
 .vb-spin { animation: vb-rotate 1s linear infinite }
 @keyframes vb-rotate { to { transform: rotate(360deg) } }
 .vb-brand {
@@ -70,6 +72,12 @@ body, #root { margin: 0; height: 100dvh; overflow: hidden }
   gap: var(--s2);
   letter-spacing: -.04em;
 }
+.vb-brand:has(img.vb-bloom) {
+  font-family: var(--sans);
+  font-weight: 600;
+  letter-spacing: -.065em;
+}
+.vb-brand img.vb-bloom { width: 1.15em; height: 1.15em }
 .vb-settings { display: grid; gap: var(--s5); font-size: var(--text-sm) }
 .vb-settings legend { margin-bottom: var(--s2); font-weight: 500 }
 .vb-assistant-settings {
@@ -274,7 +282,7 @@ body, #root { margin: 0; height: 100dvh; overflow: hidden }
   .vb-nav-btn:hover, .vb-blank-link:hover, .vb-results button:hover, .vb-account button:hover {
     background: color-mix(in srgb, var(--fg) 6%, transparent);
   }
-  .vb-nav-btn:hover .vb-bloom { transform: rotate(36deg) }
+  .vb-nav-btn:hover span.vb-bloom { transform: rotate(36deg) }
   .vb-admin-link:hover { background: var(--peach) }
 }
 @media (min-width: 801px) {

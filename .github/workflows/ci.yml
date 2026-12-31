@@ -1,4 +1,4 @@
-name: Vivian checks
+name: Fioly checks
 on:
   pull_request:
   push:

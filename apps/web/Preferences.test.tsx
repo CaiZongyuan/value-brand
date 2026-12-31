@@ -9,6 +9,7 @@ import { CompanionProvider } from '../../packages/companion'
 import type { ViewProps } from '../../packages/contracts'
 import { AssistantSettings } from './AssistantSettings'
 import { Preferences, usePreferences } from './Preferences'
+import { Bloom, BrandIcon } from './ui'
 import { getLocale, setLocale, t } from '../../packages/ui/i18n'
 import { localizeError } from '../../packages/ui/errors'
 
@@ -33,22 +34,24 @@ document.head.append(
 const agent = createAgent()
 
 function Preview() {
-  usePreferences()
+  const icon = usePreferences()
   const [value, setValue] = useState('')
   return (
-    <>
+    <BrandIcon value={icon}>
+      <Bloom />
       <input
         aria-label={t('草稿', 'Draft')}
         value={value}
         onChange={(event) => setValue(event.target.value)}
       />
       <Preferences />
-    </>
+    </BrandIcon>
   )
 }
 
 afterEach(() => {
   cleanup()
+  document.querySelectorAll('link[data-product-icon]').forEach(link => link.remove())
   setLocale('zh-CN')
   localStorage.clear()
   vi.unstubAllGlobals()
@@ -152,6 +155,11 @@ test('偏好页按组展开形象、解锁高级控制并回显对话展示选�
 })
 
 test('the language and appearance controls preserve a draft and follow system changes only in system mode', async () => {
+  const setDarkIcon = vi.fn()
+  vi.stubGlobal('valueBrand', { setDarkIcon })
+  const favicon = document.createElement('link')
+  favicon.dataset.productIcon = 'favicon.ico'
+  document.head.append(favicon)
   const media = Object.assign(new EventTarget(), { matches: false })
   vi.stubGlobal('matchMedia', (query: string) =>
     query.includes('prefers-color-scheme') ? media : Object.assign(new EventTarget(), { matches: false }),
@@ -159,15 +167,24 @@ test('the language and appearance controls preserve a draft and follow system ch
   const user = userEvent.setup()
   render(<Preview />)
   await user.type(screen.getByLabelText('草稿'), '周六 3 pm')
+  const icon = document.querySelector('img.vb-bloom')!
+  expect(icon.getAttribute('src')).toBe('fioly-web.png')
+  expect(favicon.getAttribute('href')).toBe('./icons/light/favicon.ico')
   expect(document.documentElement.dataset.theme).toBe('light')
   media.matches = true
-  media.dispatchEvent(new Event('change'))
+  act(() => { media.dispatchEvent(new Event('change')) })
   expect(document.documentElement.dataset.theme).toBe('dark')
+  expect(icon.getAttribute('src')).toBe('icons/dark/icon-128.png')
+  expect(favicon.getAttribute('href')).toBe('./icons/dark/favicon.ico')
+  expect(setDarkIcon).toHaveBeenLastCalledWith(true)
   const result = await agent.act({ steps: [{ ref: '外观与语言', action: 'press' }] })
   expect(result.ok).toBe(true)
   await user.click(await screen.findByRole('radio', { name: '浅色' }))
   media.dispatchEvent(new Event('change'))
   expect(document.documentElement.dataset.theme).toBe('light')
+  expect(icon.getAttribute('src')).toBe('fioly-web.png')
+  expect(favicon.getAttribute('href')).toBe('./icons/light/favicon.ico')
+  expect(setDarkIcon).toHaveBeenLastCalledWith(false)
   await user.click(screen.getByRole('radio', { name: 'English' }))
   expect(document.documentElement.lang).toBe('en')
   expect(getLocale()).toBe('en')

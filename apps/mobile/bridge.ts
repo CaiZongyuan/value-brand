@@ -6,6 +6,7 @@ import { clientProduct } from '../../products/client'
 type OpenRoom = (roomId: string) => void
 interface DesktopHost {
   defaultServerUrl: string
+  setDarkIcon?(dark: boolean): void
   readSession(): Promise<string | null>
   saveSession(value: string | null): Promise<void>
   showNotification(roomId: string, locale: string): Promise<boolean>

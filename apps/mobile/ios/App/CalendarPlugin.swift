@@ -137,7 +137,7 @@ private enum CalendarFailure: String, Error {
     case access = "系统拒绝访问日历，请检查读写权限并核对日程"
     case noLocalCalendar = "无法创建本机日历"
     case conflict = "同一操作的日程内容已改变，请重新确认"
-    case uncertain = "原操作结果待核对，请检查 Vivian 本机日历，避免重复添加"
+    case uncertain = "原操作结果待核对，请检查本机日历，避免重复添加"
 }
 
 private struct Receipt: Codable {
@@ -177,7 +177,9 @@ private struct Appointment {
     }
 
     private func localCalendar(in store: EKEventStore, previous: Receipt?) throws -> EKCalendar {
-        let calendars = store.calendars(for: .event).filter { $0.source?.sourceType == .local && $0.title == "Vivian" }
+        let calendars = store.calendars(for: .event).filter {
+            $0.source?.sourceType == .local && ($0.title == "Fioly" || $0.title == "Vivian")
+        }
         if let calendar = calendars.first {
             guard calendars.count == 1, calendar.allowsContentModifications,
                   previous == nil || previous?.calendar == calendar.calendarIdentifier else {
@@ -190,7 +192,7 @@ private struct Appointment {
             throw CalendarFailure.noLocalCalendar
         }
         let calendar = EKCalendar(for: .event, eventStore: store)
-        calendar.title = "Vivian"
+        calendar.title = "Fioly"
         calendar.source = source
         try checkAccess()
         try store.saveCalendar(calendar, commit: true)
@@ -213,11 +215,12 @@ private struct Appointment {
             ? try JSONDecoder().decode(Receipt.self, from: Data(contentsOf: file)) : nil
         if let previous, previous.fingerprint != fingerprint { throw CalendarFailure.conflict }
         let calendar = try localCalendar(in: store, previous: previous)
-        let marker = "Vivian · " + key
+        let marker = "Fioly · " + key
+        let legacyMarker = "Vivian · " + key
         let predicate = store.predicateForEvents(withStart: start.addingTimeInterval(-1),
                                                 end: start.addingTimeInterval(1), calendars: [calendar])
         func lookup() throws -> String? {
-            let matches = store.events(matching: predicate).filter { $0.notes == marker }
+            let matches = store.events(matching: predicate).filter { $0.notes == marker || $0.notes == legacyMarker }
             guard let event = matches.first else { return nil }
             guard matches.count == 1, event.title == title, event.startDate == start, event.endDate == end,
                   (event.location ?? "") == location, let reference = event.eventIdentifier else {
@@ -247,6 +250,6 @@ private struct Appointment {
             receipt.event = reference
         }
         try receipt.save(to: file)
-        return "Vivian · #" + String(key.prefix(12))
+        return calendar.title + " · #" + String(key.prefix(12))
     }
 }

@@ -14,7 +14,7 @@ function start(state, utilityProcess, key, job) {
   const entry = fs.existsSync(portable) ? portable : path.join(__dirname, 'out', 'device-worker.cjs')
   if (!fs.existsSync(entry)) throw new Error('未安装本机执行器')
   const child = utilityProcess.fork(entry, [], {
-    serviceName: 'Vivian Device', stdio: 'ignore',
+    serviceName: 'Device worker', stdio: 'ignore',
     env: { NODE_ENV: 'production' }, execArgv: ['--max-old-space-size=256'],
   })
   const { promise, resolve } = Promise.withResolvers()
