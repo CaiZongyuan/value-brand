@@ -352,6 +352,15 @@ img.vb-bloom { border-radius: 23% }
   .vb-topbar .vb-preferences { width: var(--hit) }
 }
 [data-keyboard] .vb-bottom { display: none }
+.vb-app nav.vb-bottom[data-native] {
+  visibility: hidden;
+  pointer-events: none;
+  box-sizing: border-box;
+  block-size: calc(var(--native-bar-height) + env(safe-area-inset-bottom));
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
 [data-keyboard] .vb-toast { bottom: var(--s3) }
 @media (max-height: 550px) and (max-width: 800px) {
   .vb-app:has(:is(input,textarea):focus) .vb-bottom { display: none }

@@ -54,6 +54,7 @@ import { DeviceProvider } from '../../packages/device-client'
 import { draftKey, SessionDrafts } from './ChatDraft'
 import { writeCalendar, onNotification, platform, showNotification } from '../mobile/bridge'
 import { supportsNativeChat } from '../mobile/native-chat'
+import { MobileNavigationBar } from '../mobile/Navigation'
 import { mobileSession } from '../mobile/session'
 import { Preferences } from './Preferences'
 import { Bloom, errorMessage } from './ui'
@@ -543,6 +544,10 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   ]
   if (info.community) items.push(['services', Globe])
   items.push(['me', UserRound])
+  const tabs = items.map(([id]) => ({
+    id, label: titles[id], selected: id === active || (id === 'me' && ['admin', 'membership', 'tasks', 'followups'].includes(active)),
+    unread: id === 'messages' ? unread : 0,
+  }))
   const backToMessages = active === 'messages' && page === 'chat'
   const privateChat = ready && page === 'chat' && (current?.kind === 'main' || current?.kind === 'topic')
   const nativeRoom = current && current.kind !== 'ops' && (current.kind !== 'direct' ||
@@ -836,7 +841,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                         native={nativeRoom && supportsNativeChat() ? {
                           roomKind: nativeRoom, header: assistantHeader,
                           connection: status === 'online' ? '' : statusText[status],
-                          tabs: items.map(([id]) => ({ id, label: titles[id], selected: id === active, unread: id === 'messages' ? unread : 0 })),
+                          tabs,
                           navigate: navigateFromChat,
                           topics: () => drawer(true),
                           newTopic: createTopic,
@@ -903,9 +908,10 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                 )}
               </main>
             </div>
-            <nav className="vb-bottom" aria-label={t('底部导航', 'Bottom navigation')}>
+            <MobileNavigationBar key={clientKey} tabs={tabs} garden={!!garden} navigate={navigate}
+              enabled={ready && page !== 'chat' && !panel && !share && !openDrawer && !leaving}>
               {navigation(true)}
-            </nav>
+            </MobileNavigationBar>
             {share && sharing && <Suspense>
               <AppShares key={'link' in share ? share.link : clientKey} scope={clientKey} server={session.server}
                 instance={info.id} api={api} target={share} close={() => setShare(undefined)} />
