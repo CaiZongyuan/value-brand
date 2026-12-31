@@ -30,8 +30,22 @@ struct ChatRow: Decodable, Equatable, Identifiable {
     let canRegenerate: Bool
 }
 
+struct ChatTab: Decodable, Identifiable, Equatable {
+    enum ID: String, Decodable { case chat, messages, apps, services, me }
+    let id: ID
+    let label: String
+    let selected: Bool
+    let unread: Int?
+
+    var badge: String? {
+        guard let unread, unread > 0 else { return nil }
+        return unread > 99 ? "99+" : String(unread)
+    }
+}
+
 struct ChatFrame: Decodable {
     enum Language: String, Decodable { case chinese = "zh-CN", english = "en" }
+    enum RoomKind: String, Decodable { case main, topic, direct, group }
 
     struct Draft: Decodable {
         let text: String
@@ -47,6 +61,8 @@ struct ChatFrame: Decodable {
     let rows: [ChatRow]
     let removed: [String]
     let title: String
+    let roomKind: RoomKind?
+    let tabs: [ChatTab]?
     let locale: Language
     let dark: Bool
     let garden: Bool
@@ -58,12 +74,15 @@ struct ChatFrame: Decodable {
     let error: String?
 
     var supported: Bool {
-        self.protocol == 1 && !pageId.isEmpty && revision >= 0 && ack >= 0
+        let tabs = tabs ?? []
+        return self.protocol == 1 && !pageId.isEmpty && revision >= 0 && ack >= 0 &&
+            Set(tabs.map(\.id)).count == tabs.count && tabs.allSatisfy { !$0.label.isEmpty }
     }
 }
 
 enum ChatAction: String {
     case edit, send, retry, reply, clearReply, stop, regenerate, read, earlier, refresh, back, full
+    case navigate
 }
 
 struct ChatPage {
@@ -128,7 +147,7 @@ struct ChatPage {
         return action(.edit)
     }
 
-    mutating func action(_ kind: ChatAction, id: String? = nil, seq: Int? = nil) -> [String: Any]? {
+    mutating func action(_ kind: ChatAction, id: String? = nil, seq: Int? = nil, tab: ChatTab.ID? = nil) -> [String: Any]? {
         guard !closing else { return nil }
         let number = serial + 1
         var payload: [String: Any] = ["pageId": frame.pageId, "serial": number, "kind": kind.rawValue]
@@ -160,6 +179,10 @@ struct ChatPage {
             guard !sending, frame.draft.replyTo != nil else { return nil }
             editSerial = number
         case .back, .full:
+            closing = true
+        case .navigate:
+            guard let tab, frame.tabs?.contains(where: { $0.id == tab }) == true else { return nil }
+            payload["tab"] = tab.rawValue
             closing = true
         case .refresh:
             break

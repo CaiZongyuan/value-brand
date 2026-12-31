@@ -8,6 +8,7 @@ final class ChatController: UIViewController, UITableViewDelegate {
     private var style: ChatStyle { ChatStyle(page.frame) }
     private lazy var background = UIHostingController(rootView: ChatBackdrop(style: style))
     private lazy var header = UIHostingController(rootView: topBar)
+    private lazy var navigation = UIHostingController(rootView: tabBar)
     private let composer = ChatComposer(frame: .zero)
     private let table = UITableView(frame: .zero, style: .plain)
     private let earlier = UIButton(type: .system)
@@ -47,6 +48,12 @@ final class ChatController: UIViewController, UITableViewDelegate {
         addChild(header)
         header.sizingOptions = .intrinsicContentSize
         header.view.backgroundColor = .clear
+        addChild(navigation)
+        navigation.sizingOptions = .intrinsicContentSize
+        navigation.view.backgroundColor = .clear
+        let dock = UIStackView(arrangedSubviews: [composer, navigation.view])
+        dock.axis = .vertical
+        dock.spacing = 8
         table.backgroundColor = .clear
         table.separatorStyle = .none
         table.contentInsetAdjustmentBehavior = .never
@@ -59,11 +66,12 @@ final class ChatController: UIViewController, UITableViewDelegate {
         latest.addTarget(self, action: #selector(jumpToLatest), for: .touchUpInside)
         latest.isHidden = true
 
-        for child in [header.view!, table, composer, latest] {
+        for child in [header.view!, table, dock, latest] {
             child.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(child)
         }
         header.didMove(toParent: self)
+        navigation.didMove(toParent: self)
         let safe = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
             header.view.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
@@ -72,10 +80,10 @@ final class ChatController: UIViewController, UITableViewDelegate {
             table.topAnchor.constraint(equalTo: header.view.bottomAnchor),
             table.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
             table.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
-            table.bottomAnchor.constraint(equalTo: composer.topAnchor, constant: -8),
-            composer.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
-            composer.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
-            composer.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -8),
+            table.bottomAnchor.constraint(equalTo: dock.topAnchor, constant: -8),
+            dock.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
+            dock.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
+            dock.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -8),
             latest.centerXAnchor.constraint(equalTo: table.centerXAnchor),
             latest.bottomAnchor.constraint(equalTo: table.bottomAnchor, constant: -8),
             latest.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
@@ -97,6 +105,7 @@ final class ChatController: UIViewController, UITableViewDelegate {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        updateTabVisibility()
         guard table.bounds.size != viewport else { return }
         viewport = table.bounds.size
         if following { scrollToEnd() }
@@ -124,6 +133,18 @@ final class ChatController: UIViewController, UITableViewDelegate {
                    error: page.frame.error) { [weak self] action in self?.perform(action) }
     }
 
+    private var tabBar: ChatTabBar {
+        ChatTabBar(style: style, tabs: page.frame.tabs ?? []) { [weak self] tab in
+            self?.perform(.navigate, tab: tab)
+        }
+    }
+
+    private func updateTabVisibility() {
+        let keyboard = view.keyboardLayoutGuide.layoutFrame.minY < view.safeAreaLayoutGuide.layoutFrame.maxY - 1
+        let hidden = keyboard || page.frame.tabs?.isEmpty != false
+        if navigation.view.isHidden != hidden { navigation.view.isHidden = hidden }
+    }
+
     private func configuration(for id: String) -> UIContentConfiguration? {
         guard let row = page.rows[id] else { return nil }
         let quote = row.replyTo.flatMap { page.rows[$0] }
@@ -133,10 +154,10 @@ final class ChatController: UIViewController, UITableViewDelegate {
         return UIHostingConfiguration { bubble }.margins(.all, 0)
     }
 
-    private func perform(_ action: ChatAction, id: String? = nil) {
-        if action == .back || action == .full { composer.commit() }
+    private func perform(_ action: ChatAction, id: String? = nil, tab: ChatTab.ID? = nil) {
+        if action == .back || action == .full || action == .navigate { composer.commit() }
         let kind: ChatAction = action == .send && page.retrying ? .retry : action
-        guard let payload = page.action(kind, id: id) else { return }
+        guard let payload = page.action(kind, id: id, tab: tab) else { return }
         emit?(payload)
         switch kind {
         case .reply, .clearReply:
@@ -145,7 +166,7 @@ final class ChatController: UIViewController, UITableViewDelegate {
         case .send, .retry, .stop, .regenerate:
             composer.render(page)
             renderMessages()
-        case .back, .full:
+        case .back, .full, .navigate:
             view.endEditing(true)
             view.isUserInteractionEnabled = false
         default:
@@ -155,11 +176,16 @@ final class ChatController: UIViewController, UITableViewDelegate {
 
     func update(_ frame: ChatFrame) -> ChatPage.Update {
         let oldStyle = style
+        let oldTabs = page.frame.tabs
         let sending = page.sending
         let controlling = page.controlling
         let last = page.ids.last.flatMap { page.rows[$0] }
         let result = page.update(frame)
         guard result == .applied else { return result }
+        if oldStyle != style || oldTabs != frame.tabs {
+            navigation.rootView = tabBar
+            updateTabVisibility()
+        }
         if oldStyle != style {
             background.rootView = ChatBackdrop(style: style)
             parent?.setNeedsStatusBarAppearanceUpdate()
@@ -177,6 +203,7 @@ final class ChatController: UIViewController, UITableViewDelegate {
 
     private func renderControls() {
         overrideUserInterfaceStyle = style.dark ? .dark : .light
+        updateTabVisibility()
         header.rootView = topBar
         composer.render(page)
         earlier.setTitle(style.t("加载更早的消息", "Load earlier messages"), for: .normal)

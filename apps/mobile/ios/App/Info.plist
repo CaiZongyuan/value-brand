@@ -6,6 +6,12 @@
     <string>$(DEVELOPMENT_LANGUAGE)</string>
     <key>CFBundleDisplayName</key>
     <string>Fioly</string>
+    <key>FiolyPushEntitlements</key>
+    <string>$(CODE_SIGN_ENTITLEMENTS)</string>
+    <key>FiolyPushEnvironment</key>
+    <string>$(FIOLY_APNS_ENVIRONMENT)</string>
+    <key>FiolyPushSigning</key>
+    <string>$(CODE_SIGNING_ALLOWED)</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>

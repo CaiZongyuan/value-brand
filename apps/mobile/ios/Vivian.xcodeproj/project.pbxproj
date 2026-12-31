@@ -25,6 +25,9 @@
 		A11000000000000000000021 /* SessionVerification.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000021; };
 		A11000000000000000000022 /* DraftDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000022; };
 		A11000000000000000000023 /* FiolySession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000023; };
+		A11000000000000000000024 /* ChatMarkdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000024; };
+		A11000000000000000000025 /* PushState.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000025; };
+		A11000000000000000000026 /* FiolyPush.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000026; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -50,6 +53,10 @@
 		A21000000000000000000021 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionVerification.swift; sourceTree = "<group>"; };
 		A21000000000000000000022 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DraftDatabase.swift; sourceTree = "<group>"; };
 		A21000000000000000000023 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FiolySession.swift; sourceTree = "<group>"; };
+		A21000000000000000000024 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMarkdown.swift; sourceTree = "<group>"; };
+		A21000000000000000000025 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushState.swift; sourceTree = "<group>"; };
+		A21000000000000000000026 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FiolyPush.swift; sourceTree = "<group>"; };
+		A21000000000000000000027 = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = VivianPush.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXVariantGroup section */
@@ -80,6 +87,9 @@
 				A11000000000000000000021 /* SessionVerification.swift */,
 				A11000000000000000000022 /* DraftDatabase.swift */,
 				A11000000000000000000023 /* FiolySession.swift */,
+				A11000000000000000000024 /* ChatMarkdown.swift */,
+				A11000000000000000000025 /* PushState.swift */,
+				A11000000000000000000026 /* FiolyPush.swift */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -119,6 +129,8 @@
 				A21000000000000000000016, A21000000000000000000017, A21000000000000000000018,
 				A21000000000000000000019, A21000000000000000000020,
 				A21000000000000000000021, A21000000000000000000022, A21000000000000000000023,
+				A21000000000000000000024, A21000000000000000000025, A21000000000000000000026,
+				A21000000000000000000027,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -220,6 +232,7 @@
 				CODE_SIGN_ENTITLEMENTS = App/Vivian.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 2;
+				FIOLY_APNS_ENVIRONMENT = development;
 				INFOPLIST_FILE = App/Info.plist;
 				MARKETING_VERSION = 0.7.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.valuebrand.app;
@@ -236,6 +249,7 @@
 				CODE_SIGN_ENTITLEMENTS = App/Vivian.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 2;
+				FIOLY_APNS_ENVIRONMENT = production;
 				INFOPLIST_FILE = App/Info.plist;
 				MARKETING_VERSION = 0.7.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.valuebrand.app;

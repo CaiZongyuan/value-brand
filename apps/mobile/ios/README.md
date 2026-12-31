@@ -24,9 +24,17 @@ open apps/mobile/ios/Vivian.xcodeproj
 
 在 Vivian Target 的 Signing & Capabilities 选择开发团队、可注册的 Bundle Identifier 和自动签名。确认 App ID 和描述文件已启用 HealthKit，选择已配对的 iPhone 后运行 Vivian scheme。默认标识为 `com.valuebrand.app`。模拟器编译、模拟数据与已签名设备的结果分别记录。
 
+## 按需启用 APNs
+
+默认构建使用 `App/Vivian.entitlements` 和本地通知。需要远程提醒时，为应用的 App ID 开启 Push Notifications，更新含 HealthKit 和推送权限的描述文件。给签名构建传入 `CODE_SIGN_ENTITLEMENTS=App/VivianPush.entitlements`。`FIOLY_APNS_ENVIRONMENT` 在 Debug 默认取 `development`，在 Release 默认取 `production`，应与签名描述文件的 `aps-environment` 一致。
+
+在实例上将 `FIOLY_APNS_CREDENTIALS` 指向服务端的 JSON 凭据文件，字段为 `teamId`、`keyId`、`topic`、`privateKey` 和布尔值 `sandbox`。`topic` 填实际 Bundle Identifier，`privateKey` 使用 APNs 签名密钥的 PEM 文本。开发环境使用 `sandbox=true`，生产环境使用 `false`。实例启动后检查 `/api/server-info` 的 `capabilities.mobilePush` 包含 `ios`。用户登录并同意通知后，客户端取得令牌并向当前实例登记。登记成功前沿用本地提醒。
+
+在 Mac 运行 `pnpm exec vitest run apps/mobile/ios` 会编译 Swift 的聊天、会话与推送逻辑测试。以 `VITE_NATIVE_CHAT=1` 构建并同步资源后，核对私聊和群聊发言者、底栏未读、键盘避让、返回消息列表、复制代码与复制原文。
+
 ## 验收
 
-- 登录并重启，确认同账号恢复。切换账号和实例后点击旧通知，确认只打开当前会话的房间。通知为 Web 运行时发起的本地提醒，只含通用提示及回跳标识。系统挂起应用后的远程送达需要 APNs。
+- 登录并重启，确认同账号恢复。分别点击冷启动和运行中收到的提醒，核对当前会话的房间定位。换号后点击旧通知应留在新账号界面。签名设备另测 APNs 首次授权、拒绝、系统设置撤权与再次开启、令牌轮换、后台送达以及本地提醒去重。
 - 试用中英文和三种外观，旋转屏幕，调起和收起中文键盘，检查顶部状态栏、输入框和底部安全区。用系统文件选择器上传图片，保存附件到「文件」并试验取消。
 - 在健康面板逐项试验拒绝、部分许可、无样本、撤权和切换账号。只有当前会话主动调用 `VivianHealth.requestAccess()` 后才能读。HealthKit 隐藏读取授权状态，`status()` 和 `requestAccess()` 返回的 `granted` 表示当前能读到至少一项今日数据。返回 false 也可能是当天没有记录。重新启动后再次主动读取。[Apple 授权说明](https://developer.apple.com/documentation/healthkit/authorizing-access-to-health-data)
 - `today()` 仅返回可见的 `steps`、`distanceMeters`、`sleepMinutes`。按设备本地午夜至当前时间统计。睡眠只算已睡阶段，跨日裁剪、重叠取并集。可用两条覆盖昨晚 23:30 到今天 01:00、今天 00:30 到 02:00 的测试记录核对结果应为 120 分钟。预览后取消分享，核对服务端没有收到健康摘要。

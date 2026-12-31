@@ -3,16 +3,26 @@ import UIKit
 
 struct ChatStyle: Equatable {
     let language: ChatFrame.Language
+    let room: ChatFrame.RoomKind
     let dark: Bool
     let garden: Bool
 
     init(_ frame: ChatFrame) {
         language = frame.locale
+        room = frame.roomKind ?? .main
         dark = frame.dark
         garden = frame.garden
     }
 
     func t(_ zh: String, _ en: String) -> String { language == .chinese ? zh : en }
+
+    var backLabel: String {
+        switch room {
+        case .direct, .group: return t("返回消息", "Back to messages")
+        case .main where garden: return t("返回花园", "Back to garden")
+        default: return t("返回", "Back")
+        }
+    }
 
     var accent: Color {
         if garden { return dark ? Color(rgb: 0xc7c8ff) : Color(rgb: 0x245953) }
@@ -74,7 +84,7 @@ struct ChatHeader: View {
             HStack(spacing: 8) {
                 Button { perform(.back) } label: {
                     Image(systemName: "chevron.backward").frame(width: 44, height: 44)
-                }.accessibilityLabel(style.garden ? style.t("返回花园", "Back to garden") : style.t("返回", "Back"))
+                }.accessibilityLabel(style.backLabel)
                 VStack(spacing: 2) {
                     Text(title).font(.system(.headline, design: style.garden ? .default : .serif))
                         .lineLimit(1).accessibilityAddTraits(.isHeader)
@@ -98,6 +108,60 @@ struct ChatHeader: View {
     }
 }
 
+struct ChatTabBar: View {
+    let style: ChatStyle
+    let tabs: [ChatTab]
+    let navigate: (ChatTab.ID) -> Void
+
+    private func symbol(_ id: ChatTab.ID) -> String {
+        switch id {
+        case .chat: return "camera.macro"
+        case .messages: return "bubble.left.and.bubble.right"
+        case .apps: return "checklist"
+        case .services: return "globe"
+        case .me: return "person"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(tabs) { tab in
+                Button { navigate(tab.id) } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: symbol(tab.id)).font(.system(size: 20))
+                            .frame(width: 24, height: 24)
+                            .overlay(alignment: .topTrailing) {
+                                if let badge = tab.badge {
+                                    Text(badge).font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+                                        .padding(.horizontal, 4).frame(minWidth: 16, minHeight: 16)
+                                        .background(Color(rgb: 0xa23240), in: Capsule())
+                                        .fixedSize().offset(x: 10, y: -4)
+                                }
+                            }
+                        Text(tab.label).font(.caption.weight(tab.selected ? .semibold : .regular))
+                            .lineLimit(1).minimumScaleFactor(0.72)
+                    }
+                    .padding(.vertical, 6).frame(maxWidth: .infinity, minHeight: 44)
+                    .foregroundStyle(tab.selected ? style.accent : style.secondary)
+                    .background(style.accent.opacity(tab.selected ? 0.13 : 0), in: Capsule())
+                    .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("chat.tab." + tab.id.rawValue)
+                .accessibilityLabel(tab.label)
+                .accessibilityValue(tab.badge == nil ? "" : String(tab.unread ?? 0) + style.t(" 条未读", " unread"))
+                .accessibilityAddTraits(tab.selected ? .isSelected : [])
+            }
+        }
+        .buttonStyle(.plain).padding(4)
+        .background(style.paper.opacity(0.94), in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(style.dark ? 0.12 : 0.72), lineWidth: 1))
+        .shadow(color: .black.opacity(style.dark ? 0.16 : 0.06), radius: 8, y: 3)
+        .padding(.horizontal, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(style.t("底部导航", "Bottom navigation"))
+    }
+}
+
 struct ChatBubble: View {
     let row: ChatRow
     let quote: ChatRow?
@@ -109,14 +173,14 @@ struct ChatBubble: View {
 
     var body: some View {
         VStack(alignment: row.mine ? .trailing : .leading, spacing: 0) {
-            if !row.mine {
+            if !row.mine || style.room == .direct || style.room == .group {
                 Text(row.name).font(.subheadline.weight(.semibold)).foregroundStyle(style.accent)
                     .padding(.bottom, 8)
             }
             VStack(alignment: .leading, spacing: 8) {
                 if let quote {
                     Button { jump(quote.id) } label: {
-                        Label(quote.name + " · " + String(quote.text.prefix(120)), systemImage: "arrowshape.turn.up.left")
+                        Label(quote.name + " · " + ChatMarkdown.excerpt(quote.text), systemImage: "arrowshape.turn.up.left")
                             .font(.footnote).lineLimit(2).frame(minHeight: 44)
                     }
                 }
@@ -131,9 +195,22 @@ struct ChatBubble: View {
                             .font(.footnote).multilineTextAlignment(.leading).frame(minHeight: 44)
                     }.accessibilityHint(style.t("在完整对话中查看", "View in full conversation"))
                 }
-                if !row.text.isEmpty {
-                    Text(verbatim: row.text).font(.body).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                ForEach(ChatMarkdown.blocks(row.text)) { block in
+                    if block.code {
+                        VStack(alignment: .trailing, spacing: 0) {
+                            icon("doc.on.doc", style.t("复制代码", "Copy code")) {
+                                UIPasteboard.general.string = block.text
+                            }
+                            Text(verbatim: block.text).font(.system(.callout, design: .monospaced))
+                                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding([.horizontal, .bottom], 12)
+                        }
+                        .background(style.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                    } else {
+                        Text(ChatMarkdown.inline(block.text)).font(.body).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             .padding(row.mine ? 12 : 0)
@@ -152,7 +229,7 @@ struct ChatBubble: View {
                 }
                 if row.status != .streaming {
                     if !row.text.isEmpty {
-                        icon("doc.on.doc", style.t("复制", "Copy")) { UIPasteboard.general.string = row.text }
+                        icon("doc.on.doc", style.t("复制原文", "Copy original")) { UIPasteboard.general.string = row.text }
                     }
                     icon("arrowshape.turn.up.left", style.t("引用回复", "Reply")) { perform(.reply) }
                         .disabled(sending)

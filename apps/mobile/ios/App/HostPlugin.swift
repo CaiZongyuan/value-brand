@@ -16,7 +16,7 @@ final class HostPlugin: CAPPlugin, CAPBridgedPlugin, UNUserNotificationCenterDel
         CAPPluginMethod(name: "showNotification", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "takeNotification", returnType: CAPPluginReturnPromise)
     ]
-    private var pending: UNNotificationResponse?
+    @MainActor private var inbox = NotificationInbox()
 
     override func shouldOverrideLoad(_ action: WKNavigationAction) -> NSNumber? {
         guard let url = action.request.url, url.user == nil, url.password == nil,
@@ -47,7 +47,8 @@ final class HostPlugin: CAPPlugin, CAPBridgedPlugin, UNUserNotificationCenterDel
             center.removeAllPendingNotificationRequests()
             center.removeAllDeliveredNotifications()
             DispatchQueue.main.async {
-                self.pending = nil
+                self.inbox = NotificationInbox()
+                FiolyPush.shared.reset()
                 (self.bridge?.plugin(withName: "FiolyChat") as? FiolyChat)?.closeForSessionChange()
                 (self.bridge?.plugin(withName: "ValueBrandDocuments") as? DocumentsPlugin)?.cancelExport()
                 call.resolve()
@@ -109,17 +110,16 @@ final class HostPlugin: CAPPlugin, CAPBridgedPlugin, UNUserNotificationCenterDel
 
     @MainActor func receive(_ response: UNNotificationResponse) {
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
-        pending = response
-        notifyListeners("notification", data: [:])
+        let request = response.notification.request
+        if inbox.receive(request.content.userInfo, remote: request.trigger is UNPushNotificationTrigger,
+                         current: SessionStore.current?.generation) {
+            notifyListeners("notification", data: [:])
+        }
     }
 
     @objc func takeNotification(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            let info = self.pending?.notification.request.content.userInfo
-            self.pending = nil
-            guard let generation = SessionStore.current?.generation,
-                  info?["generation"] as? String == generation.uuidString,
-                  let room = info?["roomId"] as? String else { return call.resolve([:]) }
+            guard let room = self.inbox.take(current: SessionStore.current?.generation) else { return call.resolve([:]) }
             call.resolve(["roomId": room])
         }
     }
