@@ -1,0 +1,103 @@
+package com.valuebrand.app
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal data class ChatDraft(val text: String, val pending: Boolean, val retry: Boolean, val replyTo: String?)
+internal data class ChatStep(val name: String, val status: String)
+internal data class ChatAttachment(val id: String, val name: String, val mime: String, val size: Long)
+
+internal data class ChatRow(
+    val id: String,
+    val seq: Long,
+    val version: Long,
+    val mine: Boolean,
+    val name: String,
+    val text: String,
+    val status: String,
+    val replyTo: String?,
+    val attachments: List<ChatAttachment>,
+    val toolSteps: List<ChatStep>,
+    val canStop: Boolean,
+    val canRegenerate: Boolean,
+)
+
+internal data class ChatFrame(
+    val pageId: String,
+    val revision: Long,
+    val base: Long?,
+    val rows: List<ChatRow>,
+    val removed: Set<String>,
+    val title: String,
+    val locale: String,
+    val dark: Boolean,
+    val garden: Boolean,
+    val connection: String,
+    val target: String,
+    val earlier: Boolean,
+    val draft: ChatDraft,
+    val ack: Long,
+    val error: String?,
+) {
+    companion object {
+        fun decode(json: JSONObject): ChatFrame = with(json) {
+            require(number("protocol") == 1L)
+            val draft = getJSONObject("draft")
+            val removed = getJSONArray("removed")
+            ChatFrame(
+                pageId = string("pageId").also { require(it.isNotBlank()) },
+                revision = number("revision"),
+                base = if (has("base")) number("base") else null,
+                rows = getJSONArray("rows").objects(::decodeRow),
+                removed = (0 until removed.length()).mapTo(mutableSetOf()) { removed.get(it) as String },
+                title = string("title"),
+                locale = string("locale").also { require(it == "zh-CN" || it == "en") },
+                dark = get("dark") as Boolean,
+                garden = get("garden") as Boolean,
+                connection = string("connection"),
+                target = string("target"),
+                earlier = get("earlier") as Boolean,
+                draft = ChatDraft(draft.string("text"), draft.get("pending") as Boolean,
+                    draft.get("retry") as Boolean, draft.optionalString("replyTo")),
+                ack = number("ack"),
+                error = optionalString("error"),
+            )
+        }
+    }
+}
+
+private fun decodeRow(json: JSONObject): ChatRow = with(json) {
+    ChatRow(
+        id = string("id").also { require(it.isNotBlank()) },
+        seq = number("seq"),
+        version = number("version"),
+        mine = get("mine") as Boolean,
+        name = string("name"),
+        text = string("text"),
+        status = string("status").also { require(it in listOf("sent", "streaming", "stopped", "failed")) },
+        replyTo = optionalString("replyTo"),
+        attachments = optionalArray("attachments").objects {
+            ChatAttachment(it.string("id"), it.string("name"), it.string("mime"), it.number("size"))
+        },
+        toolSteps = optionalArray("toolSteps").objects {
+            val status = it.string("status")
+            require(status in listOf("running", "done", "failed"))
+            ChatStep(it.string("name"), status)
+        },
+        canStop = get("canStop") as Boolean,
+        canRegenerate = get("canRegenerate") as Boolean,
+    )
+}
+
+private fun JSONObject.string(key: String) = get(key) as String
+private fun JSONObject.optionalString(key: String) = if (has(key)) string(key) else null
+private fun JSONObject.optionalArray(key: String) = if (has(key)) getJSONArray(key) else null
+private fun <T> JSONArray?.objects(decode: (JSONObject) -> T): List<T> =
+    if (this == null) emptyList() else List(length()) { decode(getJSONObject(it)) }
+
+private fun JSONObject.number(key: String): Long {
+    val value = get(key) as Number
+    val result = value.toLong()
+    require(result in 0..9007199254740991L && result.toDouble() == value.toDouble())
+    return result
+}

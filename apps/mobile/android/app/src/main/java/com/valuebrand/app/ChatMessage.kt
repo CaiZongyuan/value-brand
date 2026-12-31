@@ -1,0 +1,130 @@
+package com.valuebrand.app
+
+import android.content.ClipData
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+@Composable
+internal fun ChatMessage(page: ChatPage, row: ChatRow, quote: ChatRow?, reply: (String) -> Unit, locate: () -> Unit) {
+    val frame = page.frame
+    val colors = MaterialTheme.colorScheme
+    val side = if (row.mine) Alignment.End else Alignment.Start
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp).semantics { isTraversalGroup = true }, horizontalAlignment = side) {
+        if (!row.mine) {
+            Text(row.name, Modifier.padding(bottom = 4.dp), color = colors.primary, fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Box(Modifier.fillMaxWidth(if (row.mine) 0.9f else 1f), contentAlignment = Alignment.CenterEnd) {
+            val bubble = if (row.mine) Modifier.background(colors.primaryContainer,
+                RoundedCornerShape(20.dp, 20.dp, 8.dp, 20.dp)).padding(horizontal = 16.dp, vertical = 12.dp)
+                else Modifier.fillMaxWidth()
+            Column(bubble) {
+                if (quote != null && row.mine) {
+                    TextButton(onClick = locate) {
+                        Text(quote.excerpt(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                for (file in row.attachments) {
+                    TextButton(onClick = { page.close(full = true) }, enabled = !page.closing) {
+                        Text(frame.t("查看附件 · ", "View attachment · ") + file.name,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                for (step in row.toolSteps) {
+                    val status = when (step.status) {
+                        "running" -> frame.t("进行中", "Running")
+                        "failed" -> frame.t("失败", "Failed")
+                        else -> frame.t("已完成", "Done")
+                    }
+                    Text(step.name + " · " + status, color = if (step.status == "failed") colors.error else colors.onSurfaceVariant,
+                        fontSize = 14.sp, lineHeight = 20.sp)
+                }
+                if (row.text.isNotEmpty()) {
+                    SelectionContainer {
+                        Text(row.text, color = colors.onSurface, fontSize = 16.sp, lineHeight = 25.sp)
+                    }
+                }
+            }
+        }
+        MessageActions(page, row, reply)
+    }
+}
+
+@Composable
+private fun MessageActions(page: ChatPage, row: ChatRow, reply: (String) -> Unit) {
+    val frame = page.frame
+    val colors = MaterialTheme.colorScheme
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    var copied by remember { mutableStateOf(false) }
+    if (copied) LaunchedEffect(Unit) {
+        delay(1600)
+        copied = false
+    }
+    val status = when {
+        copied -> frame.t("已复制", "Copied")
+        row.status == "streaming" -> frame.t("处理中…", "Working…")
+        row.status == "stopped" -> frame.t("已停止", "Stopped")
+        row.status == "failed" -> frame.t("回复未完成", "Reply incomplete")
+        row.mine -> frame.t("已送达", "Delivered")
+        else -> ""
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (status.isNotEmpty()) {
+            Text(status, Modifier.weight(1f, fill = false).semantics { liveRegion = LiveRegionMode.Polite },
+                color = if (row.status == "failed") colors.error else colors.onSurfaceVariant,
+                fontSize = 13.sp, lineHeight = 18.sp)
+        }
+        if (row.canStop) {
+            ChatButton(ChatIcon.Stop, frame.t("停止回复 · ", "Stop reply from ") + row.name, page.canControl) {
+                page.control(row.id, stop = true)
+            }
+        }
+        if (row.status != "streaming") {
+            if (row.text.isNotEmpty()) {
+                ChatButton(ChatIcon.Copy, frame.t("复制", "Copy")) {
+                    scope.launch {
+                        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(row.name, row.text)))
+                        copied = true
+                    }
+                }
+            }
+            ChatButton(ChatIcon.Reply, frame.t("引用回复", "Reply"), !page.sending && !page.closing) { reply(row.id) }
+        }
+        if (row.canRegenerate) {
+            ChatButton(ChatIcon.Refresh, frame.t("重新生成", "Regenerate"), page.canControl) {
+                page.control(row.id, stop = false)
+            }
+        }
+    }
+}

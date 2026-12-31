@@ -72,7 +72,10 @@ class HostPlugin : Plugin() {
             session.save(call.getString("value"))
             pendingRoom = null
             manager.cancelAll()
-            call.resolve()
+            activity.runOnUiThread {
+                (activity as MainActivity).chat.invalidate()
+                call.resolve()
+            }
         } catch (_: Exception) {
             call.reject("无法保存安全会话，请重试")
         }

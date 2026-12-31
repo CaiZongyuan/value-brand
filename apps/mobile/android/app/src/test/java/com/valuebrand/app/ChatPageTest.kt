@@ -1,0 +1,194 @@
+package com.valuebrand.app
+
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+class ChatPageTest {
+    private val frames = JSONArray(File(requireNotNull(System.getProperty("fioly.chat.frames"))).readText())
+    private val first = ChatFrame.decode(frames.getJSONObject(0))
+    private val patch = ChatFrame.decode(frames.getJSONObject(1))
+    private val actions = mutableListOf<JSONObject>()
+    private val pages = ChatPages { actions.add(it) }
+    private val page = pages.present(first)
+
+    @Test fun framesComeDirectlyFromTheBridgeAndRejectUnsupportedInput() {
+        assertEquals("main-a", first.pageId)
+        assertEquals("周六下午", page.editor.text)
+        assertEquals("本机", first.target)
+        assertEquals("q", first.rows.last().replyTo)
+        assertTrue(first.rows.last().canStop)
+        val json = frames.getJSONObject(0)
+        assertThrows(Exception::class.java) { ChatFrame.decode(JSONObject().put("frame", json)) }
+        assertThrows(IllegalArgumentException::class.java) { ChatFrame.decode(json.put("protocol", 2)) }
+        assertThrows(Exception::class.java) { ChatFrame.decode(json.put("protocol", 1).put("dark", "false")) }
+    }
+
+    @Test fun missedPatchRequestsSnapshotAndDuplicatesAndLateFramesAreInert() {
+        val gap = patch.copy(base = 2, revision = 3)
+        assertTrue(page.update(gap))
+        assertEquals(first, page.frame)
+        assertFalse(page.update(patch))
+        val revisionTwo = page.frame
+        assertFalse(page.update(patch))
+        assertSame(page, pages.present(first))
+        assertSame(revisionTwo, page.frame)
+        assertEquals(listOf("q", "a"), revisionTwo.rows.map { it.id })
+        assertEquals("好，查到了。", revisionTwo.rows.last().text)
+        assertEquals(patch.draft.text, page.editor.text)
+        val late = patch.rows.single().copy(version = 2, text = "旧回复")
+        assertFalse(page.update(gap.copy(rows = listOf(late))))
+        assertEquals(patch.rows.single(), page.frame.rows.last())
+        assertFalse(page.update(gap.copy(revision = 5, base = null)))
+        assertEquals(patch.rows, page.frame.rows)
+    }
+
+    @Test fun freshControlsAndVisibleAttachmentAndStepMetadataSurviveTheBridge() {
+        val json = frames.getJSONObject(1).put("locale", "en").put("dark", true).put("garden", false)
+        json.getJSONObject("draft").put("replyTo", "q")
+        val row = json.getJSONArray("rows").getJSONObject(0)
+        row.put("attachments", JSONArray().put(JSONObject().put("id", "img").put("name", "展览.jpg")
+            .put("mime", "image/jpeg").put("size", 321)))
+        row.put("toolSteps", JSONArray().put(JSONObject().put("name", "search").put("status", "done")))
+        page.update(ChatFrame.decode(json))
+        assertEquals("Send", page.frame.t("发送", "Send"))
+        assertTrue(page.frame.dark)
+        assertFalse(page.frame.garden)
+        assertEquals("q", page.frame.draft.replyTo)
+        val last = page.frame.rows.last()
+        assertEquals(ChatAttachment("img", "展览.jpg", "image/jpeg", 321), last.attachments.single())
+        assertEquals(ChatStep("search", "done"), last.toolSteps.single())
+    }
+
+    @Test fun dismissBeforePresentPreventsLateResurrectionAndLeavesCurrentPageInteractive() {
+        pages.dismiss("stale")
+        assertThrows(IllegalArgumentException::class.java) { pages.present(first.copy(pageId = "stale")) }
+        assertThrows(IllegalArgumentException::class.java) { pages.present(patch.copy(pageId = "partial")) }
+        assertSame(page, pages.current)
+        page.send()
+        assertEquals("send", actions.single().getString("kind"))
+    }
+
+    @Test fun paginationDeduplicatesRowsOrdersBySequenceAndHonorsRemovals() {
+        val older = first.rows.first().copy(id = "older", seq = 0)
+        page.update(patch.copy(rows = patch.rows + older + first.rows, removed = setOf("q"), earlier = true))
+        assertEquals(listOf(older, patch.rows.single()), page.frame.rows)
+        page.earlier()
+        page.earlier()
+        assertEquals("earlier", actions.single().getString("kind"))
+        assertFalse(page.canLoadEarlier)
+        page.update(patch.copy(base = 2, revision = 3, ack = 2, earlier = true, rows = emptyList()))
+        assertTrue(page.canLoadEarlier)
+    }
+
+    @Test fun replacingOrDismissingPagesRejectsOldCallbacksAndRestartsSerials() {
+        page.edit(TextFieldValue("旧账号"))
+        val next = pages.present(first.copy(pageId = "main-b", rows = emptyList()))
+        assertFalse(next.update(patch))
+        pages.dismiss(first.pageId)
+        page.send()
+        page.read(2)
+        page.close()
+        assertThrows(IllegalArgumentException::class.java) { pages.present(first) }
+        assertSame(next, pages.current)
+        assertTrue(next.frame.rows.isEmpty())
+        next.close(full = true)
+        next.close()
+        assertSame(next, pages.current)
+        pages.dismiss(next.frame.pageId)
+        next.edit(TextFieldValue("迟到"))
+        assertNull(pages.current)
+        assertEquals(listOf("edit", "full"), actions.map { it.getString("kind") })
+        assertEquals(listOf(1, 1), actions.map { it.getInt("serial") })
+        assertEquals(listOf("main-a", "main-b"), actions.map { it.getString("pageId") })
+    }
+
+    @Test fun composingWithAnOlderTranscriptKeepsSelectionAndRequiresExplicitSend() {
+        val composing = TextFieldValue("周六下午san", TextRange(7), TextRange(4, 7))
+        page.edit(composing)
+        page.update(patch.copy(ack = 0))
+        page.send()
+        assertEquals(composing, page.editor)
+        assertTrue(actions.isEmpty())
+        val selected = TextFieldValue("周六下午三点", TextRange(5))
+        page.edit(selected)
+        assertEquals("edit", actions.single().getString("kind"))
+        page.edit(selected.copy(selection = TextRange(6)))
+        page.send()
+        page.send()
+        assertEquals(listOf("edit", "send"), actions.map { it.getString("kind") })
+        assertEquals(listOf(1, 2), actions.map { it.getInt("serial") })
+        assertEquals(selected.text, actions.last().getString("text"))
+        assertTrue(page.sending)
+    }
+
+    @Test fun patchAndFullResyncCannotClobberUnacknowledgedEdits() {
+        page.edit(TextFieldValue(patch.draft.text))
+        val local = TextFieldValue("周六下午三点半", TextRange(4))
+        page.edit(local)
+        page.update(patch)
+        assertEquals(local, page.editor)
+        pages.present(first.copy(revision = 4, ack = 1))
+        assertEquals(local, page.editor)
+        page.update(first.copy(revision = 5, ack = 2, draft = first.draft.copy(text = local.text)))
+        assertEquals(local, page.editor)
+        page.update(first.copy(revision = 6, ack = 2, draft = first.draft.copy(text = "")))
+        assertEquals("", page.editor.text)
+    }
+
+    @Test fun backCommitsCompositionBeforeClosingAndWaitsForOwner() {
+        page.edit(TextFieldValue("中文", TextRange(2), TextRange(0, 2)))
+        page.close()
+        page.close()
+        page.edit(TextFieldValue("late"))
+        assertSame(page, pages.current)
+        assertEquals(listOf("edit", "back"), actions.map { it.getString("kind") })
+        assertEquals("中文", actions.first().getString("text"))
+    }
+
+    @Test fun retryDoesNotResubmitTextAndEditsStartANewSend() {
+        page.update(patch.copy(ack = 0, draft = first.draft.copy(retry = true)))
+        page.send()
+        page.send()
+        assertEquals("retry", actions.single().getString("kind"))
+        assertFalse(actions.single().has("text"))
+        page.update(patch.copy(base = 2, revision = 3, draft = first.draft.copy(pending = true)))
+        page.edit(TextFieldValue("blocked"))
+        page.send()
+        assertEquals(1, actions.size)
+        page.update(patch.copy(base = 3, revision = 4, draft = first.draft.copy(retry = true)))
+        page.edit(TextFieldValue("修改后"))
+        page.send()
+        assertEquals("send", actions.last().getString("kind"))
+        assertEquals("修改后", actions.last().getString("text"))
+    }
+
+    @Test fun actionsUseCurrentPermissionsIdsAndMonotonicReadPosition() {
+        page.control("q", stop = true)
+        page.control("a", stop = false)
+        page.control("a", stop = true)
+        page.control("a", stop = true)
+        page.update(patch)
+        page.control("a", stop = true)
+        page.control("a", stop = false)
+        page.reply("q")
+        page.reply(null)
+        page.read(2)
+        page.read(1)
+        page.refresh()
+        assertEquals(listOf("stop", "regenerate", "reply", "clearReply", "read", "refresh"),
+            actions.map { it.getString("kind") })
+        assertEquals(listOf("a", "a", "q"), actions.take(3).map { it.getString("id") })
+        assertEquals(2, actions[4].getInt("seq"))
+        assertEquals((1..6).toList(), actions.map { it.getInt("serial") })
+    }
+}
