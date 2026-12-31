@@ -132,6 +132,15 @@ async function exercise(dir: string) {
   const web = { cookie: alice.cookie }
   const mixed = { ...web, authorization: bob.authorization }
   const fresh = await serve(database, {}, async origin => {
+    assert.deepEqual(await (await request(origin, '/api/ready')).json(), { ok: true })
+    const probe = new DatabaseSync(database)
+    try {
+      probe.prepare('UPDATE instance SET id=?').run('other-instance')
+      assert.deepEqual(await (await request(origin, '/api/ready', {}, undefined, 503)).json(), { ok: false })
+      assert.equal((await (await request(origin, '/api/health')).json()).ok, true)
+      probe.prepare('UPDATE instance SET id=?').run(id)
+      assert.deepEqual(await (await request(origin, '/api/ready')).json(), { ok: true })
+    } finally { probe.close() }
     const info = await (await request(origin, '/api/server-info')).json()
     assert.partialDeepStrictEqual(info, { id, version: 1, protocolVersion: 1, community: true,
       development: true, name: 'Fioly', capabilities: { messageReceipt: true } })

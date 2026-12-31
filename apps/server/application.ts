@@ -90,6 +90,15 @@ export async function createApplication(dir: string, startWorkers = true, behind
     return c.json({ error: '服务暂时无法完成请求，请稍后重试' }, 500)
   })
   app.get('/api/health', (c) => c.json({ ok: true }))
+  app.get('/api/ready', c => {
+    try {
+      const row = db.prepare('SELECT id FROM instance WHERE id = ? AND NOT (SELECT query_only FROM pragma_query_only)').get(id)
+      if (row) return c.json({ ok: true })
+    } catch {
+      // Keep database errors and filesystem details off the public probe.
+    }
+    return c.json({ ok: false }, 503)
+  })
   app.get('/api/server-info', (c) =>
     c.json({
       id,

@@ -9,7 +9,7 @@ use axum::{
         header::{AUTHORIZATION, COOKIE, ORIGIN, REFERER},
     },
     middleware::{self, Next},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::get,
 };
 use serde_json::{Value, json};
@@ -109,6 +109,23 @@ fn server_version() -> String {
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
 }
 
+async fn ready(State(state): State<Snapshot>) -> impl IntoResponse {
+    let result = tokio::task::spawn_blocking(move || -> Result<bool, ApiError> {
+        let db = state.connection()?;
+        Ok(db.prepare_cached(
+            "SELECT id FROM instance WHERE id = ? AND NOT (SELECT query_only FROM pragma_query_only)",
+        )?.exists([state.instance_id.as_str()])?)
+    })
+    .await;
+    let ok = matches!(result, Ok(Ok(true)));
+    let status = if ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(json!({ "ok": ok })))
+}
+
 fn router(path: &Path, worker: Option<worker::Endpoint>) -> Result<Router, Box<dyn Error>> {
     let development = setting("NODE_ENV").as_deref() == Some("development");
     let base = setting("BETTER_AUTH_URL").unwrap_or_else(|| "http://127.0.0.1:4310".into());
@@ -174,7 +191,11 @@ fn router(path: &Path, worker: Option<worker::Endpoint>) -> Result<Router, Box<d
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "请求的接口不存在") });
     let fallback = worker::fallback(worker.clone(), standby, state.clone());
     Ok(core
-        .merge(crate::registration::public_routes().with_state(state))
+        .merge(
+            crate::registration::public_routes()
+                .route("/api/ready", get(ready))
+                .with_state(state),
+        )
         .route(
             "/api/health",
             get(move || async move {
