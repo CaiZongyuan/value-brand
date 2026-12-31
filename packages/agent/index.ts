@@ -8,6 +8,7 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { type Respond, type Run, type Services, UserError } from '../contracts/server.ts'
 import type { OpenGateway } from '../contracts/gateway.ts'
 import { createAccounts } from '../model-gateway/accounts.ts'
+import type { PersonalActions } from '../personal/index.ts'
 import { memoryRevisionReader } from '../personal/store.ts'
 import { authorize, calendarClaim, contextFor, digest, interruptible, maxTurns, personalRun, preparePrompt } from './context.ts'
 import { dispatchDevice } from './device.ts'
@@ -273,6 +274,10 @@ export function createAgent(services: Services, app?: import('../contracts/serve
     }
     signal.throwIfAborted()
     authorize(services, run)
+    const personal: PersonalActions = services.personal
+    if (personalRun(run) && personal.forget?.(run)) {
+      return '已处理这条消息的遗忘请求。原聊天记录仍会保留，之后重新保存的记忆以新操作为准。'
+    }
     const insight = start(run)
     const work = execute(run, onText, signal, insight, usage)
     active.set(run.id, work)
