@@ -1,5 +1,6 @@
 package com.valuebrand.app
 
+import androidx.compose.ui.graphics.luminance
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -19,6 +20,44 @@ class NavigationPageTest {
     private val first = NavigationFrame.decode(sample)
     private val pages = NavigationPages()
     private val login = "first-login"
+
+    @Test fun revisingTheMeasuredBarKeepsItsHeightAndOnlyAcceptsTheNewSelection() {
+        assertTrue(pages.show(first, login))
+        assertEquals(80.5, pages.measured(first, login, 161, 2f))
+        val next = first.copy(revision = 2, light = GardenMode.Dusk, tabs = first.tabs.map { it.copy(selected = !it.selected) })
+        assertTrue(pages.show(next, login))
+        assertEquals(80.5, pages.height)
+        assertNull(pages.measured(first, login, 100, 2f))
+        assertNull(pages.select(first, login, MobileTab.Chat, 1))
+        assertEquals(2L, pages.select(next, login, MobileTab.Messages, 2)?.getLong("revision"))
+        assertTrue(pages.show(next.copy(pageId = "other"), login))
+        assertNull(pages.height)
+    }
+
+    @Test fun staticLightSelectsReadablePaperAndInkAndClassicIgnoresGardenLight() {
+        val modes = listOf(GardenMode.Morning, GardenMode.Golden, GardenMode.Dusk, GardenMode.Night)
+        val palettes = modes.map { mode ->
+            val frame = NavigationFrame.decode(sample.put("light", mode.id).put("dark", mode == GardenMode.Night))
+            assertEquals(mode, frame.light)
+            chatPalette(frame.garden, frame.dark, frame.light)
+        }
+        assertEquals(4, palettes.map { it.sky }.distinct().size)
+        assertEquals(4, palettes.map { it.colors.surface }.distinct().size)
+        assertEquals(4, palettes.map { it.colors.primaryContainer }.distinct().size)
+        for (palette in palettes) {
+            val colors = palette.colors
+            for ((text, paper) in listOf(colors.primary to colors.primaryContainer, colors.onSurface to colors.background,
+                colors.onSurfaceVariant to colors.surface)) {
+                val a = text.luminance() + 0.05f
+                val b = paper.luminance() + 0.05f
+                assertTrue(maxOf(a, b) / minOf(a, b) >= 4.5f)
+            }
+        }
+        assertSame(palettes.first(), chatPalette(true, false, null))
+        assertSame(palettes.last(), chatPalette(true, true, null))
+        assertNull(NavigationFrame.decode(sample.put("garden", false)).light)
+        assertSame(chatPalette(false, true, null), chatPalette(false, true, GardenMode.Dusk))
+    }
 
     @Test fun mobileNavigationUsesChatTabsAndMeasuresOnlyTheContentBar() {
         assertEquals(listOf(ChatTab(MobileTab.Chat, "助手", false, 0),
@@ -41,7 +80,7 @@ class NavigationPageTest {
 
     @Test fun invalidFramesLeaveTheWebControlsAvailable() {
         for ((key, value) in mapOf("pageId" to "", "revision" to 0, "locale" to "unknown", "garden" to 1,
-            "dark" to "true", "tabs" to JSONArray())) {
+            "dark" to "true", "light" to "cycle", "tabs" to JSONArray())) {
             assertThrows(Exception::class.java) { NavigationFrame.decode(JSONObject(sample.toString()).put(key, value)) }
         }
         for ((key, value) in listOf("id" to "unknown", "id" to "messages", "label" to " ", "selected" to true,

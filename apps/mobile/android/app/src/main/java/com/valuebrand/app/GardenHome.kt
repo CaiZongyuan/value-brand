@@ -269,7 +269,7 @@ internal fun GardenPrompts(page: ChatPage, home: GardenHome) {
                 Surface(onClick = {
                     page.prompt(index)
                     page.showKeyboard()
-                }, modifier = width.semantics { role = Role.Button }, shape = CircleShape,
+                }, enabled = page.canPrompt, modifier = width.semantics { role = Role.Button }, shape = CircleShape,
                     color = colors.surface.copy(alpha = if (night) 0.86f else 0.76f),
                     border = BorderStroke(1.dp, Color.White.copy(alpha = if (night) 0.22f else 0.72f))) {
                     Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 6.dp),

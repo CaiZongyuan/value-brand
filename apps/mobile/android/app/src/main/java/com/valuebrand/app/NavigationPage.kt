@@ -12,15 +12,17 @@ internal data class NavigationFrame(
     val locale: String,
     val garden: Boolean,
     val dark: Boolean,
+    val light: GardenMode? = null,
 ) {
     companion object {
         fun decode(data: JSONObject): NavigationFrame = with(data) {
             val tabs = getJSONArray("tabs").decodeTabs()
             require(tabs.isNotEmpty() && tabs.count { it.selected } <= 1)
+            val garden = get("garden") as Boolean
             NavigationFrame(
                 requiredString("pageId"), number("revision").also { require(it > 0) }, tabs,
                 requiredString("locale").also { require(it == "zh-CN" || it == "en") },
-                get("garden") as Boolean, get("dark") as Boolean,
+                garden, get("dark") as Boolean, if (garden) gardenLight() else null,
             )
         }
     }
@@ -45,7 +47,6 @@ internal class NavigationPages {
         } else if (previous != null) dismiss(previous.pageId)
         owner = generation
         current = frame
-        height = null
         return true
     }
 

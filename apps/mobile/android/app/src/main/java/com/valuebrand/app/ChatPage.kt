@@ -31,13 +31,13 @@ internal class ChatPages(
         return ChatPage(frame, microphone, emit).also { current = it }
     }
 
-    fun dismiss(pageId: String) {
+    fun dismiss(pageId: String): Boolean {
         retired.add(pageId)
-        val page = current ?: return
-        if (page.frame.pageId == pageId) {
-            page.retire()
-            current = null
-        }
+        val page = current ?: return false
+        if (page.frame.pageId != pageId) return false
+        page.retire()
+        current = null
+        return true
     }
 }
 
@@ -115,8 +115,9 @@ internal class ChatPage(
     val canDictate get() = canCompose && frame.personal && !retryingDraft && editor.composition == null && lastPrompt <= frame.ack
     val canCall get() = canDictate && frame.draft.replyTo == null && editor.text.isEmpty() &&
         frame.rows.none { it.status == "streaming" }
-    val canPrompt get() = frame.home != null && canCompose && !retryingDraft && lastPrompt <= frame.ack &&
+    val showPrompts get() = frame.home != null && !sending && !voiceBusy && !retryingDraft && lastPrompt <= frame.ack &&
         editor.text.isEmpty() && editor.composition == null
+    val canPrompt get() = showPrompts && !closing
     private val historyVisible get() = !closing && frame.home == null && frame.voice?.live != true
     val canControl get() = historyVisible && lastControl <= frame.ack
     val canLoadEarlier get() = historyVisible && frame.earlier && pagination <= frame.ack

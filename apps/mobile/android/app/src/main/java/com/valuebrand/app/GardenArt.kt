@@ -42,6 +42,9 @@ private enum class Fade(val start: Float, val end: Float, val bottom: Float) {
 
 private data class Layer(val name: String, val fade: Fade? = null, val maxPixels: Int = 410_000)
 
+// Keep only the last set of bundled bitmaps across ComposeView lifetimes, never a page or a rendered frame.
+private var lastGardenArt = emptyMap<Layer, ImageBitmap>()
+
 private fun petLayers(pet: String) = setOf(Layer(pet), Layer("$pet-laugh"))
 
 private fun layers(home: GardenHome) = buildSet {
@@ -89,17 +92,22 @@ private fun AssetManager.decode(path: String, layer: Layer): ImageBitmap? {
 @Composable
 internal fun rememberGardenArt(home: GardenHome): Map<String, ImageBitmap> {
     val wanted = remember(home.sky, home.views, home.left, home.right, home.pet) { layers(home) }
-    return rememberArt(wanted)
+    return rememberArt(wanted, garden = true)
 }
 
 @Composable
 internal fun rememberCallPet(pet: String): Map<String, ImageBitmap> = rememberArt(remember(pet) { petLayers(pet) })
 
 @Composable
-private fun rememberArt(wanted: Set<Layer>): Map<String, ImageBitmap> {
+private fun rememberArt(wanted: Set<Layer>, garden: Boolean = false): Map<String, ImageBitmap> {
     val assets = LocalContext.current.assets
-    val images by produceState<Map<Layer, ImageBitmap>>(emptyMap(), assets, wanted) {
+    val initial = remember(wanted) { lastGardenArt.filterKeys { it in wanted } }
+    val images by produceState(initial, assets, wanted) {
         val previous = value
+        if (previous.keys == wanted) {
+            if (garden) lastGardenArt = previous
+            return@produceState
+        }
         value = withContext(Dispatchers.IO) {
             val manifest = runCatching {
                 assets.open("public/fioly-garden.json").bufferedReader().use { JSONObject(it.readText()) }
@@ -113,6 +121,7 @@ private fun rememberArt(wanted: Set<Layer>): Map<String, ImageBitmap> {
                 }
             }
         }
+        if (garden) lastGardenArt = value
     }
     return remember(images) { images.mapKeys { it.key.name } }
 }
