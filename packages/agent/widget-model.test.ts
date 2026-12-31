@@ -1,4 +1,5 @@
 import { once } from 'node:events'
+import { randomUUID } from 'node:crypto'
 import { mkdtempDisposableSync, readFileSync, readdirSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -9,6 +10,8 @@ import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { createApplication } from '../../apps/server/application.ts'
 import { modelLines } from '../client-runtime/personal.ts'
 import { jsonPost } from '../contracts/index.ts'
+import type { AccountReport } from '../contracts/agent.ts'
+import type { DirectSettings, PendingModelCall } from '../contracts/gateway.ts'
 import { widgetProtocol } from '../light-apps/widgets/protocol.ts'
 import { loadCatalog } from '../model-gateway/catalog.ts'
 import * as gateway from '../new-api/index.ts'
@@ -41,9 +44,10 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-async function server() {
-  const dir = mkdtempDisposableSync(join(tmpdir(), 'fioly-widget-'))
-  onTestFinished(() => dir.remove())
+async function server(existing?: string) {
+  const temp = existing ? undefined : mkdtempDisposableSync(join(tmpdir(), 'fioly-widget-'))
+  if (temp) onTestFinished(() => temp.remove())
+  const dir = { path: existing ?? temp!.path }
   const { app, services, close } = await createApplication(dir.path, false)
   const { db } = services
   onTestFinished(async () => { if (db.isOpen) await close() })
@@ -81,11 +85,25 @@ async function server() {
     }
     expect(readdirSync(join(dir.path, 'agent'))).toEqual([])
     for (const file of readdirSync(dir.path).filter(name => name.startsWith('app.sqlite'))) {
-      expect(readFileSync(join(dir.path, file)).includes('private-'), file).toBe(false)
+      const data = readFileSync(join(dir.path, file))
+      expect(data.includes('private-') || data.includes('provider-secret'), file).toBe(false)
     }
   }
   const calls = () => db.prepare('SELECT * FROM agent_model_calls ORDER BY id').all()
-  return { app, user, headers, post, stream, policy, calls, privateStorage, close, dir: dir.path }
+  async function administrator() {
+    const login = await app.request('/api/login', jsonPost({ email: 'admin@example.test', password: '123qwe' }))
+    const { token } = await login.json()
+    return async <T = unknown>(route: string, body?: object, status = 200): Promise<T> => {
+      const response = await app.request('/api/admin/' + route, {
+        ...(body && jsonPost(body)), headers: { authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      })
+      const text = await response.text()
+      expect(text).not.toMatch(/private-|credential|apiKey|provider-secret/)
+      expect(response.status, text).toBe(status)
+      return JSON.parse(text)
+    }
+  }
+  return { app, user, headers, post, stream, policy, calls, privateStorage, close, dir: dir.path, administrator }
 }
 
 function completion(content = 'private-result', finish_reason = 'stop') {
@@ -94,6 +112,121 @@ function completion(content = 'private-result', finish_reason = 'stop') {
   return [{ choices: [{ index: 0, delta, finish_reason }] }, { choices: [], usage }]
     .map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('') + 'data: [DONE]\n\n'
 }
+
+type AdminReport = AccountReport & { direct: DirectSettings; pendingCalls: PendingModelCall[] }
+
+test('routes same-name direct models to isolated channels, rotates keys and reconciles the historical price', async () => {
+  const host = await server()
+  const admin = await host.administrator()
+  const channel = (name: string, price: number) => ({ id: randomUUID(), version: 0, name, enabled: true,
+    baseUrl: 'https://' + name + '.example.com/v1', api: 'openai-completions', apiKey: 'provider-secret-' + name,
+    models: [{ id: 'same', cost: { input: price, output: 2 * price } }] })
+  const one = channel('first', 1)
+  const two = channel('second', 4)
+  expect((await host.app.request('/api/admin/model-channels', { ...jsonPost(one), headers: host.headers })).status).toBe(403)
+  await admin('model-channels', one)
+  await admin('model-channels', two)
+  await admin('model-channels', two, 409)
+  await admin('model-channels', { ...one, version: 1, apiKey: undefined, baseUrl: two.baseUrl }, 400)
+  await admin('model-channels', { ...one, version: 1, apiKey: undefined, api: 'openai-responses' }, 400)
+  const report = await admin<AdminReport>('model-accounts')
+  const [legacy, a, b] = report.models
+  expect(legacy.id).toBe('fast')
+  expect(a.id).not.toBe(b.id)
+  expect([a.label, b.label]).toEqual(['first · same', 'second · same'])
+  const memberSettings = async () => (await host.app.request('/api/agent/settings', { headers: host.headers })).json()
+  expect(JSON.stringify(await memberSettings())).not.toMatch(/same|provider-secret|example.com|cost/)
+  await admin('model-channels/default', { version: report.direct.version, model: a.id })
+  await admin('model-accounts/' + host.user.id, { enabled: true, version: 0, operationId: 'assign', allowedModels: [a.id, b.id], monthlyTokens: null })
+  expect(await memberSettings()).toMatchObject({ model: a.id })
+  upstream.mockResolvedValueOnce(new Response(completion(), { headers: sse })).mockRejectedValueOnce(new Error('private-disconnect'))
+  await host.post(ask)
+  const select = (model: string) => host.app.request('/api/agent/settings', { ...jsonPost({ model, reasoning: 'off' }), headers: host.headers })
+  expect((await select(b.id)).status).toBe(200)
+  const interrupted = { ...ask, requestId: randomUUID() }
+  await host.post(interrupted, 409)
+  await host.post(interrupted, 409)
+  expect(upstream).toHaveBeenCalledTimes(2)
+  for (const [index, item] of [one, two].entries()) {
+    const [url, init] = upstream.mock.calls[index]
+    expect(String(url)).toBe(item.baseUrl + '/chat/completions')
+    expect(JSON.parse(String(init?.body)).model).toBe('same')
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer ' + item.apiKey)
+    expect(new Headers(init?.headers).get('X-Client-Request-Id')).toBe(host.calls()[index].attemptId)
+    expect(init?.redirect).toBe('error')
+  }
+  const changed = { ...two, version: 1, apiKey: 'provider-secret-rotated', models: [{ id: 'same', cost: { input: 9, output: 18 } }] }
+  await admin('model-channels', changed)
+  const [missing] = (await admin<AdminReport>('model-accounts')).pendingCalls
+  expect(missing).toMatchObject({ channel: 'second', upstream: 'same', cost: { input: 4 }, hasResult: false })
+  expect(missing.reservedMicros).toBeGreaterThan(0)
+  await host.close()
+  const reopened = await server(host.dir)
+  const review = await reopened.administrator()
+  await reopened.post(interrupted, 409)
+  const receipt = { attemptId: missing.attemptId, receiptId: 'vendor-1', outcome: 'charged', input: 20, output: 10 }
+  const settled = await review('model-receipts', receipt)
+  expect(await review('model-receipts', receipt)).toEqual(settled)
+  await review('model-receipts', { ...receipt, input: 40 }, 409)
+  await review('model-receipts', { ...receipt, prompt: 'private-data' }, 400)
+  expect(await reopened.post(interrupted, 409)).toMatchObject({ error: expect.stringContaining('结果缺失') })
+  upstream.mockResolvedValueOnce(new Response(completion(), { headers: sse }))
+  await reopened.post(ask)
+  expect(new Headers(upstream.mock.calls[2][1]!.headers).get('authorization')).toBe('Bearer ' + changed.apiKey)
+  expect(reopened.calls()).toMatchObject([{ model: a.id, costMicros: 40 }, { model: b.id, costMicros: 160, reserved: 0 },
+    { model: b.id, costMicros: 360 }])
+  expect(reopened.calls()[1].priceVersion).not.toBe(reopened.calls()[2].priceVersion)
+  await review('model-channels', { ...changed, version: 2, apiKey: undefined, enabled: false })
+  const settings = await reopened.app.request('/api/agent/settings', { headers: reopened.headers })
+  expect(await settings.json()).toMatchObject({ model: a.id, models: [{ id: a.id }], usedMicros: 560, reservedMicros: 0 })
+  expect((await reopened.app.request('/api/agent/settings', { ...jsonPost({ model: b.id, reasoning: 'off' }), headers: reopened.headers })).status).toBe(403)
+  reopened.privateStorage()
+})
+
+test('queries only the original provider with its saved key, filters returned secrets and refuses an address change', async () => {
+  const host = await server()
+  const admin = await host.administrator()
+  const route = { id: randomUUID(), version: 1, api: 'anthropic-messages', baseUrl: 'https://one.example.com' }
+  await admin('model-channels', { ...route, name: 'One', version: 0, apiKey: 'provider-secret', enabled: true,
+    models: [{ id: 'one' }] })
+  upstream.mockResolvedValueOnce(Response.json({ data: [{ id: 'vision' }, { id: 'provider-secret' }, { id: 'text-embedding' }] }))
+  expect(await admin('model-channels/models', route)).toEqual({ models: ['vision'] })
+  const [url, init] = upstream.mock.calls[0]
+  expect(url).toBe('https://one.example.com/v1/models')
+  expect(new Headers(init?.headers).get('x-api-key')).toBe('provider-secret')
+  expect(init?.redirect).toBe('error')
+  await admin('model-channels/models', { ...route, baseUrl: 'https://two.example.com' }, 400)
+  await admin('model-channels/models', { ...route, api: 'openai-completions' }, 400)
+  expect(upstream).toHaveBeenCalledOnce()
+  host.privateStorage()
+})
+
+test('reuses only authorized widget results, releases a verified hold once and blocks a different payload', async () => {
+  const host = await server()
+  const admin = await host.administrator()
+  const request = { ...develop, requestId: randomUUID() }
+  upstream.mockRejectedValueOnce(new Error('private-network')).mockResolvedValueOnce(new Response(completion(), { headers: sse }))
+  await host.post(request, 409)
+  const [pending] = (await admin<AdminReport>('model-accounts')).pendingCalls
+  const receipt = { attemptId: pending.attemptId, receiptId: 'not-billed', outcome: 'not-charged' }
+  expect((await host.app.request('/api/admin/model-receipts', { ...jsonPost(receipt), headers: host.headers })).status).toBe(403)
+  expect(host.calls()[0].reserved).toBeGreaterThan(0)
+  await admin('model-receipts', receipt)
+  host.policy({ enabled: false })
+  await host.post(request, 403)
+  host.policy({ enabled: true })
+  expect(await host.post(request)).toEqual({ text: 'private-result' })
+  expect(await host.post(request)).toEqual({ text: 'private-result' })
+  await host.post({ ...request, prompt: 'other' }, 409)
+  await admin('model-receipts', receipt)
+  host.policy({ enabled: false })
+  await host.post(request, 403)
+  expect(upstream).toHaveBeenCalledTimes(2)
+  expect(host.calls()).toMatchObject([{ state: 'rejected', reserved: 0, reservedMicros: 0 }, { state: 'settled', totalTokens: 30 }])
+  expect(host.calls()[0].callId).toBe(host.calls()[1].callId)
+  expect(host.calls()[0].attemptId).not.toBe(host.calls()[1].attemptId)
+  host.privateStorage()
+})
 
 test('a short edit can return a full app beyond 2048 tokens while an in-app question keeps the chat limit', async () => {
   const { post, calls, privateStorage } = await server()
@@ -270,6 +403,23 @@ test('runs all three development examples in QuickJS and meters the mock plugin 
   privateStorage()
 })
 
+test('a retried inline ledger is billed once, then the revision uses its source to add splitting', async () => {
+  vi.stubEnv('MODEL_GATEWAY', 'mock')
+  const { post, calls, privateStorage } = await server()
+  const generate = (request: string, requestId: string, html?: string) => post({
+    purpose: 'develop', requestId, prompt: widgetProtocol + '\n' + JSON.stringify({ request, html }),
+  })
+  const id = randomUUID()
+  const first = await generate('做个旅行记账本', id)
+  expect(first.text).toContain('data-bind="ledgerTotal"')
+  expect(first.text).not.toContain('data-bind="share"')
+  expect(await generate('做个旅行记账本', id)).toEqual(first)
+  const revised = await generate('加上多人分账', randomUUID(), first.text)
+  expect(revised.text).toContain('data-bind="share"')
+  expect(calls().map(row => row.state)).toEqual(['settled', 'settled'])
+  privateStorage()
+})
+
 test('the project developer accepts multi-file sources separately from ordinary chat and retains no source', async () => {
   vi.stubEnv('MODEL_CATALOG', JSON.stringify([{ id: 'fast', contextWindow: 1_000_000 }]))
   const { post, privateStorage } = await server()
@@ -398,7 +548,7 @@ test('sanitizes provider refusals, rejects truncated or empty replies and retain
   await post(ask, 502)
   await post(develop, 422)
   await post(ask, 502)
-  await post(ask, 502)
+  expect(await post(ask, 409)).toMatchObject({ error: expect.stringContaining('费用待核对') })
   expect(calls()).toMatchObject([{ state: 'rejected', reserved: 0 }, { state: 'settled' }, { state: 'settled' }, { state: 'unknown' }])
   expect(Number(calls().at(-1)?.reserved)).toBeGreaterThan(0)
   expect(upstream).toHaveBeenCalledTimes(4)

@@ -1,5 +1,4 @@
-import { randomUUID } from 'node:crypto'
-import { Worker } from 'node:worker_threads'
+import { createHash, randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { testServer } from '../../auth/testing.ts'
 import { jsonPost } from '../../contracts/index.ts'
@@ -43,17 +42,7 @@ async function server() {
       },
     }
   }
-  return { app, db, login }
-}
-
-// Pause exactly between real execution and the commit, without timing assumptions.
-function beforeCommit(action: () => unknown) {
-  const terminate = Worker.prototype.terminate
-  vi.spyOn(Worker.prototype, 'terminate').mockImplementationOnce(async function(this: Worker) {
-    const code = await terminate.call(this)
-    await action()
-    return code
-  })
+  return { app, db, login, instance: instance.instanceId }
 }
 
 test('requires the active login, the expected account and bounded strict JSON', async () => {
@@ -76,80 +65,50 @@ test('requires the active login, the expected account and bounded strict JSON', 
   expect(db.prepare('SELECT * FROM light_project_functions').all()).toEqual([])
 })
 
-test('partitions by account, project and function and clears only the caller’s selected project', async () => {
-  const { login, db } = await server()
+test('old calls only replay matching receipts and expose no execution path', async () => {
+  const { app, db, login, instance } = await server()
   const owner = await login()
-  const admin = await login('admin@example.test')
-  const first = call()
-  for (const result of await Promise.all([owner.run(first), owner.run(first)])) expect(result).toEqual({ result: { count: 1 } })
-  await owner.run({ ...first, source: counter + ' ' }, 409)
-  await owner.run({ ...first, input: 1 }, 409)
-  expect(await owner.run(call())).toEqual({ result: { count: 2 } })
-  expect(await owner.run(first)).toEqual({ result: { count: 1 } })
-  expect(await admin.run(first)).toEqual({ result: { count: 1 } })
-  expect(await owner.run({ ...first, name: 'other' })).toEqual({ result: { count: 1 } })
-  expect(await owner.run({ ...first, projectId: 'other' })).toEqual({ result: { count: 1 } })
+  const other = await login('admin@example.test')
+  const previous = call()
+  const digest = createHash('sha256').update(JSON.stringify([counter, JSON.stringify({ input: null })])).digest('hex')
+  const receipts = [{ requestId: previous.requestId, digest, result: { count: 3 } }]
+  db.prepare('INSERT INTO light_project_functions VALUES(?,?,?,?,?,?,?)')
+    .run(owner.user.id, 'trip', 'counter', 'v3', '{"count":3}', JSON.stringify(receipts), 300)
+  const before = db.prepare('SELECT * FROM light_project_functions').get()
+  await owner.run(call(), 410)
+  await owner.run({ ...call(), source: 'function handle(){while(true){}}' }, 410)
+  await owner.run({ ...previous, input: 2 }, 409)
+  await owner.run({ ...previous, source: counter + ' ' }, 409)
+  await other.run(previous, 410)
+  expect(await owner.run(previous)).toEqual({ result: { count: 3 } })
+  const url = path + '/trip?instance=' + instance
+  const request = (headers: typeof owner.headers, method = 'GET', query = '') => app.request(url + query, { method, headers })
+  expect(await (await request(other.headers)).json()).toMatchObject({ functions: [] })
+  expect((await app.request(path + '/trip?instance=other', { headers: owner.headers })).status).toBe(409)
+  const response = await request(owner.headers)
+  expect(response.headers.get('cache-control')).toBe('no-store')
+  const copy = await response.json() as { version: string; functions: unknown[] }
+  expect(copy.functions).toEqual([{ name: 'counter', state: { count: 3 }, receipts }])
+  await other.clear()
+  expect((await request(owner.headers, 'DELETE', '&version=stale')).status).toBe(409)
+  expect(db.prepare('SELECT * FROM light_project_functions').get()).toEqual(before)
+  expect((await request(owner.headers, 'DELETE', '&version=' + copy.version)).status).toBe(204)
   await owner.clear()
-  await owner.clear()
-  expect(db.prepare('SELECT count(*) AS n FROM light_project_functions').get()?.n).toBe(2)
-  expect(await owner.run(call())).toEqual({ result: { count: 1 } })
-  expect(await owner.run({ ...call(), name: 'other' })).toEqual({ result: { count: 1 } })
-  expect(await owner.run({ ...call(), projectId: 'other' })).toEqual({ result: { count: 2 } })
-  expect(await admin.run(call())).toEqual({ result: { count: 2 } })
+  await owner.run(previous, 410)
+  expect(db.prepare('SELECT * FROM light_project_functions').all()).toEqual([])
+  expect(db.prepare('SELECT bytes FROM light_app_share_usage WHERE ownerId=?').get('')?.bytes).toBe(0)
 })
 
-test('keeps only bounded receipts, charges shared quotas atomically and stores no program or input', async () => {
-  const { login, db } = await server()
+test('migration waits for in-flight legacy commits and fences an expired writer', async () => {
+  const { app, db, login, instance } = await server()
   const owner = await login()
-  for (let i = 1; i <= 9; i++) {
-    expect(await owner.run({ ...call(), input: 'private input' })).toEqual({ result: { count: i } })
-  }
-  const row = db.prepare('SELECT * FROM light_project_functions').get()!
-  expect(JSON.stringify(row)).not.toMatch(/private input|function handle/)
-  expect(JSON.parse(String(row.receipts))).toHaveLength(8)
-  const usage = db.prepare('SELECT bytes FROM light_app_share_usage WHERE ownerId=?')
-  const set = db.prepare('UPDATE light_app_share_usage SET bytes=? WHERE ownerId=?')
-  for (const [key, cap] of [[owner.user.id, 2], ['', 128]] as const) {
-    expect(usage.get(key)?.bytes).toBe(row.bytes)
-    set.run(cap * 1024 * 1024, key)
-    await owner.run({ ...call(), source: 'function handle(i, db){db.x="x".repeat(1000);return null}' }, 413)
-    expect(db.prepare('SELECT * FROM light_project_functions').get()).toEqual(row)
-    set.run(row.bytes, key)
-  }
-  await owner.clear()
-  expect(usage.get(owner.user.id)).toBeUndefined()
-  expect(usage.get('')?.bytes).toBe(0)
-})
-
-test('rechecks session, execution slot and revision after the worker exits, even on the first write', async () => {
-  const { db, login } = await server()
-  const owner = await login()
-  beforeCommit(async () => {
-    await owner.run(call(), 429)
-    await owner.clear()
-  })
-  await owner.run(call(), 409)
-  expect(await owner.run(call())).toEqual({ result: { count: 1 } })
-  beforeCommit(() => db.exec("UPDATE light_project_functions SET revision='concurrent'"))
-  await owner.run(call(), 409)
-  const controller = new AbortController()
-  beforeCommit(() => controller.abort())
-  await owner.run(call(), 408, controller.signal)
-  beforeCommit(() => db.exec('DELETE FROM auth_session'))
-  await owner.run(call(), 401)
-  expect(db.prepare('SELECT state FROM light_project_functions').get()?.state).toBe('{"count":1}')
+  const get = () => app.request(path + '/trip?instance=' + instance, { headers: owner.headers })
+  db.prepare('INSERT INTO light_project_function_job VALUES(1,?,?,?,?)').run('old', Date.now() + 30_000, owner.user.id, 'trip')
+  expect((await get()).status).toBe(409)
+  expect((await app.request(path + '/trip', { headers: owner.headers, method: 'DELETE' })).status).toBe(409)
+  db.exec('UPDATE light_project_function_job SET expiresAt=0')
+  expect((await get()).status).toBe(200)
   expect(db.prepare('SELECT * FROM light_project_function_job').all()).toEqual([])
-})
-
-test('worker failures never commit temporary changes, reveal guest exceptions or consume a request id', async () => {
-  const { login, db } = await server()
-  const owner = await login()
-  const request = call()
-  for (const body of ['throw new Error("private input")', 'return fetch("https://example.test")', 'return "中".repeat(30000)']) {
-    const error = await owner.run({ ...request, source: 'function handle(i,db){db.count=99;' + body + '}' }, 422)
-    expect(JSON.stringify(error)).not.toContain('private input')
-  }
-  await owner.run({ ...request, source: 'function handle(i,db){db.count=99;while(true){}}' }, 408)
-  expect(db.prepare('SELECT * FROM light_project_function_job').all()).toEqual([])
-  expect(await owner.run(request)).toEqual({ result: { count: 1 } })
+  db.exec('DELETE FROM auth_session')
+  expect((await get()).status).toBe(401)
 })

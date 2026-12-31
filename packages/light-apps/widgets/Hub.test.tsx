@@ -75,6 +75,7 @@ test('本机生成、预览与发布、沿用用户试填、连续输入、对�
   await user.click(save)
   await button('让助手修改')
   await screen.findByText('60.00')
+  expect((await listWidgets(scope))[0].state.total).toBe('120')
   const amount = screen.getByLabelText('合计金额')
   for (const value of ['1','19','199','1998']) fireEvent.input(amount,{target:{value}})
   await screen.findByText('999.00')
@@ -178,6 +179,8 @@ test('切走再打开接续同一轮工作，失败保留刚才的预览和对�
   expect(screen.getByText('做个计算器')).toBeTruthy()
   expect(screen.getAllByText('改为阅读进度')).toHaveLength(2)
   expect(develop).toHaveBeenCalledTimes(3)
+  expect(develop.mock.calls.map(call => call[3])).toEqual([widget.id, widget.id, widget.id])
+  expect(develop.mock.calls[1][0]).toBe(develop.mock.calls[2][0])
 })
 
 test('同一设备不同账号各自打开对应的应用', async () => {

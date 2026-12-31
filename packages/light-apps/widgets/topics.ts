@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import * as z from 'zod/mini'
 import { t } from '../../ui/i18n'
-import { newId } from './store'
-import { widgetLimits, type Widget } from './types'
+import { newId, stateSchema, WidgetConflict } from './store'
+import { widgetLimits, type Widget, type WidgetState } from './types'
 
 const line = z.string().check(z.maxLength(widgetLimits.request))
 const count = z.int().check(z.nonnegative(), z.lte(8_640_000_000_000_000))
@@ -27,6 +27,7 @@ const turn = z.object({
 const topicSchema = z.object({
   id: z.string(), title: line, version: count, updatedAt: count,
   prompt: line, html: source, sourceDraft: z.optional(source),
+  origin: z.optional(z.string()), trial: z.optional(stateSchema),
   turns: z.array(turn).check(z.maxLength(32)),
   preview: z.optional(z.object({ title: line, request: line, tested: count })),
 })
@@ -99,6 +100,20 @@ export function forgetTopic(scope: string, id: string) {
   changes.dispatchEvent(new Event(scope))
 }
 
+export function hasTopic(scope: string, id: string) {
+  return !!localStorage.getItem(keyFor(scope, id))
+}
+
+export function recentRequests(topic: Topic) {
+  return topic.turns.filter(turn => turn.steps.includes('generate') && (turn.status === 'ready' || turn.status === 'published'))
+    .slice(-3).map(turn => turn.request)
+}
+
+export function previewReady(topic: Topic) {
+  return !!topic.preview && topic.sourceDraft === undefined &&
+    topic.turns.findLast(turn => !turn.steps.includes('ask'))?.status === 'ready'
+}
+
 function previousTurns(app?: Widget): Turn[] {
   return app?.versions.map(entry => ({
     at: entry.createdAt, request: entry.request, version: entry.version, status: 'published', steps: ['publish'],
@@ -131,8 +146,9 @@ export function openDevelopment(scope: string, app?: Widget, id = app?.id ?? new
     legacy.html.length <= widgetLimits.html && legacy.prompt.length <= widgetLimits.request
   const topic: Topic = {
     id, version, title: saved?.title || current?.title || '', updatedAt: saved?.updatedAt ?? Date.now(),
-    prompt: prompt || saved?.prompt || (last?.status === 'stopped' ? last.request : '') || (migrate ? legacy?.prompt : '') || '',
+    prompt: prompt || saved?.prompt || (last?.status === 'stopped' && last.tested === undefined ? last.request : '') || (migrate ? legacy?.prompt : '') || '',
     html: (aligned && saved.html) || (migrate && legacy?.html) || current?.html || '',
+    origin: saved?.origin, trial: aligned && !version ? saved.trial : undefined,
     preview: aligned ? saved.preview : undefined, sourceDraft: aligned ? saved.sourceDraft : undefined, turns: turns.slice(-32),
   }
   return new DevelopmentSession(scope, topic, raw, current?.html, migrate ? previous : undefined)
@@ -155,6 +171,24 @@ export class DevelopmentSession {
     return () => { this.listeners.delete(callback) }
   }
   get topic() { return this.snapshot.topic }
+
+  checkCurrent() {
+    if (this.snapshot.unsaved || localStorage.getItem(this.key) !== this.lastSave) throw new WidgetConflict()
+  }
+
+  saveTrial = async (state: WidgetState) => {
+    this.checkCurrent()
+    this.save({ trial: stateSchema.parse(state) }, false)
+    this.checkCurrent()
+  }
+
+  discard(app: Widget) {
+    this.checkCurrent()
+    const current = app.versions.at(-1)!
+    if (this.task || current.version !== this.topic.version) throw new WidgetConflict()
+    const turns = this.topic.turns.map(turn => turn.status === 'ready' ? { ...turn, status: 'stopped' as const } : turn)
+    this.save({ title: current.title, html: current.html, preview: undefined, sourceDraft: undefined, prompt: '', turns })
+  }
 
   leave() {
     if (emptyDraft(this.topic)) {
@@ -236,6 +270,6 @@ export class DevelopmentSession {
       turns[index] = { ...last, status: 'published', version: current.version, steps: [...last.steps, 'publish'] }
     } else turns.push(previousTurns(app).at(-1)!)
     this.save({ title: current.title, html: current.html, version: current.version, preview: undefined, sourceDraft: undefined,
-      prompt: '', turns: turns.slice(-32) })
+      prompt: '', trial: undefined, turns: turns.slice(-32) })
   }
 }

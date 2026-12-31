@@ -62,6 +62,7 @@ import { Chat } from './Chat'
 import { LocalApps } from './LocalLists'
 import { WidgetModelSetup } from './PersonalMode'
 import { instanceHost } from '../../packages/light-apps/widgets/client'
+import { discardInlineApps } from '../../packages/light-apps/widgets/inline'
 import { stopDevelopment, useDevelopmentTopics } from '../../packages/light-apps/widgets/topics'
 import { projectKey, useProjects } from '../../packages/light-apps/projects/library'
 import { stopProjectJobs } from '../../packages/light-apps/projects/session'
@@ -204,6 +205,9 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
     [session],
   )
   const { api } = client
+  const widgetHost = useMemo(() => instanceHost(clientKey, session, appInfo, api, platform === 'android' || platform === 'ios', setUpdatedAppInfo),
+    [clientKey, session, appInfo, api])
+  const inlineApps = appInfo.capabilities?.inlineApps === true
   const main = rooms.find((r) => r.kind === 'main')
   const current = page === 'chat' && roomId ? rooms.find((r) => r.id === roomId) : main
   const topics = [...rooms.filter(r => r.kind === 'topic'), ...developmentTopics].sort((a, b) => b.updatedAt - a.updatedAt)
@@ -276,6 +280,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
     membershipRevision.current++
     for (const id of removed) {
       forgetHistory(api, id)
+      void discardInlineApps(clientKey, id).catch(reason => toast(errorMessage(reason)))
       previousUnread.current.delete(id)
     }
     setRooms(rows => rows.filter(room => !removed.has(room.id)))
@@ -365,7 +370,10 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   const reconcileRooms = useEffectEvent((rows: Conversation[], requested: string) => {
     const visible = new Set(rows.map(room => room.id))
     for (const id of previousUnread.current.keys()) {
-      if (!visible.has(id)) forgetHistory(api, id)
+      if (!visible.has(id)) {
+        forgetHistory(api, id)
+        void discardInlineApps(clientKey, id).catch(reason => toast(errorMessage(reason)))
+      }
     }
     if (page === 'chat' && roomId && (roomId === requested || current) && !visible.has(roomId)) navigate('messages')
     setRooms(rows)
@@ -694,7 +702,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
     <CompanionProvider storageKey={'vb-companion:' + clientKey}>
       <AgentControlsProvider view={view} storageKey={'vb-controls:' + clientKey}>
         <DeviceProvider key={clientKey} storageKey={clientKey} view={view} signal={deviceSignal}
-          supportsLocalOnly={info.capabilities?.localOnly === true}>
+          capabilities={info.capabilities} supportsLocalOnly={info.capabilities?.localOnly === true}>
           <div className={'vb-app' + (compact ? ' compact' : '')}>
             <a
               href="#main"
@@ -830,7 +838,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
               <main className="vb-view" id="main" tabIndex={-1}>
                 {page === 'apps' || appChat ? (
                   <LocalApps key={libraryVisit} initialTopic={resumeTopic} onDevelopment={setEditingTopic}
-                    host={{ ...instanceHost(clientKey, session, appInfo, api, platform === 'android' || platform === 'ios', setUpdatedAppInfo), assistantName: profile.assistant }}
+                    host={{ ...widgetHost, assistantName: profile.assistant }}
                     revision={appRevision} modelSetup={WidgetModelSetup}
                     initialPrompt={appPrompt?.text} submitted={appPrompt?.submitted}
                     onCreate={() => startApp('')} returnToChat={appChat ? leaveAppChat : undefined}
@@ -854,6 +862,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                         client={client}
                         room={current}
                         onBuild={startApp}
+                        appHost={widgetHost} inlineApps={inlineApps} onDevelopment={continueTopic}
                         appGeneration={!!appInfo.capabilities?.widgetModel}
                         server={session.server}
                         instanceId={info.id}

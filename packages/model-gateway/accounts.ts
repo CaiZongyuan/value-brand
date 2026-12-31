@@ -6,6 +6,8 @@ import type { DailyUsage, Plan } from '../contracts/membership.ts'
 import { type App, type Run, type Services, UserError } from '../contracts/server.ts'
 import { activePlan, dayStart, initMembership } from '../membership/store.ts'
 import { endpoint, loadCatalog, publicModel, reasoning, type Catalog, type CatalogModel } from './catalog.ts'
+import { directChannels } from './channels.ts'
+import { initSettlement, pendingCalls, reviewCall } from './settlement.ts'
 
 type Credentials = Awaited<ReturnType<ModelGateway['credentials']>>
 export type MemberFunding = {
@@ -70,7 +72,7 @@ function userSubject({ id, name, role }: User): Subject {
   return { id, name, role, kind: 'user' }
 }
 
-export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify' | 'community'>, app?: App, openGateway?: OpenGateway) {
+export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify' | 'community'> & { dir?: string }, app?: App, openGateway?: OpenGateway) {
   const { db } = services
   initMembership(db)
   db.exec(`
@@ -90,17 +92,16 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
     CREATE INDEX IF NOT EXISTS agent_by_start ON agent_model_calls(subject,startedAt);
     CREATE INDEX IF NOT EXISTS agent_by_run ON agent_model_calls(runId);
     CREATE INDEX IF NOT EXISTS agent_active_by_subject ON agent_model_calls(subject) WHERE state='reserved';
-    UPDATE agent_model_calls SET state='unknown' WHERE state='reserved';
   `)
-  const columns = db.prepare('PRAGMA table_info(agent_model_calls)').all()
-  for (const [name, type] of [['costMicros', 'INTEGER'], ['reservedMicros', 'INTEGER NOT NULL DEFAULT 0'], ['pricing', 'TEXT']]) {
-    if (!columns.some(column => column.name === name)) db.exec('ALTER TABLE agent_model_calls ADD COLUMN ' + name + ' ' + type)
-  }
+  initSettlement(db)
   // Invalid provider configuration must not prevent login, history or non-model work.
   let config: Catalog | undefined
   let adapter: ModelGateway | undefined
+  let direct: ReturnType<typeof directChannels> | undefined
   try {
-    config = loadCatalog()
+    const base = loadCatalog()
+    if (base.mode === 'direct') direct = directChannels(db, services.dir, base)
+    config = direct?.catalog ?? base
     if (config.mode === 'new-api') adapter = openGateway?.(db)
   } catch {
     // A failed adapter is unavailable for every call. Never load a second provider as a fallback.
@@ -110,10 +111,13 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
     if (!config) throw new UserError('模型目录配置有误，请联系管理员。', 503)
     return config
   }
-  function replaceGatewayCatalog(next: Catalog) {
-    if (catalog().mode !== 'new-api' || next.mode !== 'new-api') throw unavailable()
+  function replaceCatalog(next: Catalog) {
     byId = new Map(next.models.map(model => [model.id, model]))
     config = next
+  }
+  function replaceGatewayCatalog(next: Catalog) {
+    if (catalog().mode !== 'new-api' || next.mode !== 'new-api') throw unavailable()
+    replaceCatalog(next)
   }
 
   function subjects(): Subject[] {
@@ -199,7 +203,7 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
     const saved = subject.kind === 'user' ? db.prepare('SELECT model,reasoning FROM agent_preferences WHERE userId=?')
       .get(subject.id) : undefined
     const model = models.find(item => item.id === saved?.model) ??
-      (catalog().mode === 'new-api' ? models.find(item => item.id === catalog().models[0]?.id) : undefined) ?? models[0]
+      (catalog().mode === 'new-api' || direct?.settings.version ? models.find(item => item.id === catalog().models[0]?.id) : undefined) ?? models[0]
     const reasoning = model?.levels.find(level => model.id === saved?.model && level === saved.reasoning) ?? model?.levels[0] ?? 'off'
     return { model, reasoning, models, current }
   }
@@ -291,7 +295,8 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
     const { plan } = current
     const daily = plan && { dailyTokens: plan.dailyTokens, dailyBudgetMicros: plan.dailyBudgetMicros, ...dailyTotals(user.id, at) }
     return {
-      mode: catalog().mode, model: model?.id ?? '', reasoning, models: models.map(publicModel),
+      mode: catalog().mode, model: current.enabled ? model?.id ?? '' : '', reasoning,
+      models: current.enabled ? models.map(publicModel) : [],
       enabled: current.enabled && !!model && daily?.dailyTokens !== 0 && daily?.dailyBudgetMicros !== 0,
       daily, monthlyTokens: current.monthlyTokens,
       monthlyBudgetMicros: current.monthlyBudgetMicros, ...totals(user.id, month), remainingQuota, period: month,
@@ -365,6 +370,14 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
     return result
   }
 
+  if (app) direct?.mount(app, services, admin, replaceCatalog)
+  app?.post('/api/admin/model-receipts', async c => {
+    const actor = c.get('user')
+    admin(actor)
+    const receipt = await c.req.json()
+    admin(actor)
+    return c.json(reviewCall(db, actor.id, receipt, services.notify))
+  })
   app?.get('/api/agent/settings', async c => c.json(await settings(c.get('user'))))
   app?.post('/api/agent/settings', async c => {
     const parsed = preferences.safeParse(await c.req.json())
@@ -393,7 +406,7 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
     admin(c.get('user'))
     const models = catalog().models.map(model => ({ ...publicModel(model), cost: model.cost }))
     const report: AccountReport = { mode: catalog().mode, period: month, models, accounts, quotaPerUnit: unit }
-    return c.json(report)
+    return c.json({ ...report, direct: direct?.settings, pendingCalls: pendingCalls(db) })
   })
   app?.post('/api/admin/model-accounts/:id', async c => {
     const actor = c.get('user')

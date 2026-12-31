@@ -10,11 +10,13 @@ import type { ModelGateway, OpenGateway } from '../contracts/gateway.ts'
 import type { Message, User } from '../contracts/index.ts'
 import { type AppEnv, type Run, type Services, type ToolSpec, UserError } from '../contracts/server.ts'
 import { createNotify, mountRealtime } from '../auth/sync.ts'
+import * as network from '../files/network.ts'
 import { checklistInstruction, extractChecklist } from '../light-apps/seed.ts'
 import { fixture as messaging } from '../messaging/tests/fixture.ts'
 import { contextFor } from './context.ts'
 import { createAgent } from './index.ts'
-import { publicRun } from './insights.ts'
+import { pendingCalls, reviewCall } from '../model-gateway/settlement.ts'
+import { createInsights, publicRun } from './insights.ts'
 
 const user: User = { id: 'u', role: 'admin', name: '小夏', email: 'u@example.com' }
 const source: Message = {
@@ -345,7 +347,7 @@ it('propagates stop into an in-flight tool and keeps the submission stopped on r
   expect(observe).not.toHaveBeenCalled()
 })
 
-it('resumes the interrupted model turn on shutdown without repeating a committed tool effect', async () => {
+it('resumes the interrupted model turn only after release without repeating a committed tool effect', async () => {
   const { agent, search, services, onText, observe } = fixture
   request.mockResolvedValueOnce(invocation('search', { name: '茶会' }))
     .mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
@@ -357,6 +359,10 @@ it('resumes the interrupted model turn on shutdown without repeating a committed
   await interrupted
   fixture.agent = createAgent(services)
   const reply = () => fixture.agent.respond(run, onText, signal)
+  await expect(reply()).rejects.toMatchObject({ code: 'settlement_unknown' })
+  expect(request).toHaveBeenCalledTimes(2)
+  const missing = pendingCalls(services.db).find(call => !call.hasResult)!
+  reviewCall(services.db, user.id, { attemptId: missing.attemptId, receiptId: 'verified', outcome: 'not-charged' })
   expect(await Promise.all([reply(), reply()])).toEqual(['恢复完成', '恢复完成'])
   expect(request).toHaveBeenCalledTimes(3)
   expect(payload(2).messages.at(-1).content).toContain('活动：茶会')
@@ -520,6 +526,7 @@ async function api(mode: 'direct' | 'new-api' = 'direct', openGateway?: OpenGate
     return JSON.parse(text) as T
   }
   return {
+    app,
     send,
     async content(id: string, actor = member, status = 200) {
       const result = await app.request('/api/agent/runs/' + encodeURIComponent(id) + '?content=1', { headers: { user: actor.id } })
@@ -747,6 +754,37 @@ it('publishes committed settings for other sessions once, without notifying unre
   expect(await host.send(member, '/api/sync?after=2')).toMatchObject({ changes: [] })
 })
 
+it('routes an attachment to the selected direct channel and retains its unresolved reservation through restart', async () => {
+  const host = await api()
+  const channel = { id: crypto.randomUUID(), version: 0, name: 'Images', enabled: true, api: 'anthropic-messages',
+    baseUrl: 'https://vision.example.com', apiKey: 'vision-secret', models: [{ id: 'fast', cost: { input: 2, output: 3 } }] }
+  const saved = await host.app.request('/api/admin/model-channels', { method: 'POST', body: JSON.stringify(channel),
+    headers: { user: user.id, 'Content-Type': 'application/json' } })
+  expect(saved.status).toBe(200)
+  const id = fixture.agent.accounts.catalog().models.find(model => model.channelName === 'Images')!.id
+  await host.configure({ ...policy, allowedModels: [id], monthlyTokens: null })
+  const job = personal('direct-media')
+  const read = () => createInsights(fixture.services, fixture.agent.accounts)(job)
+    .readAttachment('photo', 'image/png', Buffer.from('private-body'), { signal, check() {} })
+  const post = vi.spyOn(network, 'requestPublic').mockRejectedValueOnce(new Error('private-network'))
+  try {
+    await expect(read()).rejects.toMatchObject({ status: 502 })
+    const [url, , body] = post.mock.calls[0]
+    expect(url.href).toBe('https://vision.example.com/v1/messages')
+    expect(body?.headers.get('x-api-key')).toBe('vision-secret')
+    expect(JSON.parse(body!.body).model).toBe('fast')
+    const [call] = pendingCalls(fixture.services.db)
+    expect(call).toMatchObject({ upstream: 'fast', channel: 'Images', api: 'anthropic-messages' })
+    expect(JSON.stringify(call)).not.toMatch(/private-|secret|photo/)
+    await api()
+    await expect(read()).rejects.toMatchObject({ code: 'settlement_unknown' })
+    expect(post).toHaveBeenCalledOnce()
+    expect(pendingCalls(fixture.services.db)).toEqual([call])
+  } finally {
+    post.mockRestore()
+  }
+})
+
 it('tracks safe tool timings live and halts a second model call when the assignment is revoked', async () => {
   const host = await api()
   let finish!: (value: string) => void
@@ -954,6 +992,49 @@ it('retains an uncertain capped call across shutdown and does not dispatch the s
   expect(request).toHaveBeenCalledOnce()
 })
 
+it.each(['unlimited', 'capped', 'gateway'] as const)('recovers the %s plan only after an unbilled receipt, including changed retry IDs', async kind => {
+  const remote = gateway()
+  const mode = kind === 'gateway' ? 'new-api' : 'direct'
+  const host = await api(mode, () => remote)
+  if (kind === 'capped') await host.configure(policy)
+  request.mockRejectedValueOnce(new Error('private-network')).mockResolvedValueOnce(metered())
+  const job = personal('plan:delivery')
+  await expect(host.ask(job)).rejects.toMatchObject({ code: 'settlement_unknown' })
+  const reopened = await api(mode, () => remote)
+  const pending = pendingCalls(fixture.services.db)
+  expect(pending).toHaveLength(1)
+  expect(pending[0]).toMatchObject({ mode, subject: member.id, upstream: 'fast' })
+  expect(pending[0].reserved).toBeGreaterThan(0)
+  await expect(reopened.ask({ ...job, id: 'plan:delivery:retry:1' })).rejects.toMatchObject({ code: 'settlement_unknown' })
+  await expect(reopened.ask(job)).rejects.toMatchObject({ code: 'settlement_unknown' })
+  expect(request).toHaveBeenCalledOnce()
+  expect(pendingCalls(fixture.services.db)).toEqual(pending)
+  const receipt = { attemptId: pending[0].attemptId, receiptId: 'released', outcome: 'not-charged' }
+  await reopened.send(user, '/api/admin/model-receipts', receipt)
+  await expect(reopened.ask(job)).resolves.toBe('私人答案')
+  await reopened.send(user, '/api/admin/model-receipts', receipt)
+  await expect(reopened.ask(job)).resolves.toBe('私人答案')
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(await reopened.insight(job.id)).toMatchObject({ totalTokens: 30, status: 'succeeded' })
+  const attempts = fixture.services.db.prepare('SELECT state,callId,reserved FROM agent_model_calls ORDER BY id').all()
+  expect(attempts).toEqual([{ state: 'rejected', callId: pending[0].callId, reserved: 0 },
+    { state: 'settled', callId: pending[0].callId, reserved: 0 }])
+})
+
+it('shows a reviewed charge without a result and never submits it again', async () => {
+  const host = await api()
+  request.mockRejectedValueOnce(new Error('private-network'))
+  const job = personal('plan:lost')
+  await expect(host.ask(job)).rejects.toMatchObject({ code: 'settlement_unknown' })
+  const [item] = pendingCalls(fixture.services.db)
+  const receipt = { attemptId: item.attemptId, receiptId: 'billed', outcome: 'charged', input: 7, output: 3, costMicros: 10 }
+  await host.send(user, '/api/admin/model-receipts', receipt)
+  expect(await host.insight(job.id)).toMatchObject({ totalTokens: 10, summary: expect.stringContaining('结果缺失'),
+    rounds: [{ inputTokens: 7, outputTokens: 3, costUsd: 0.00001 }] })
+  await expect(host.ask({ ...job, id: job.id + ':retry:1' })).rejects.toThrow(/已计费/)
+  expect(request).toHaveBeenCalledOnce()
+})
+
 it('settles all rounds once, records only public events and applies a preference change on the next run', async () => {
   const host = await api()
   await host.configure(policy)
@@ -1055,6 +1136,17 @@ function deviceRun(id: string): Run {
 function devices(dispatch: DeviceBroker['dispatch'], tools: LocalToolName[] = ['device_time']) {
   fixture.services.devices = { capabilities: () => tools, dispatch, close() {} }
 }
+
+it('keeps codemode off the instance even when a device can run scripts', async () => {
+  const dispatch = vi.fn()
+  devices(dispatch, ['codemode'])
+  request.mockResolvedValueOnce(metered())
+  await fixture.agent.respond(run, fixture.onText, signal)
+  const names = payload().tools.map((tool: { function: { name: string } }) => tool.function.name)
+  expect(names).toContain('search')
+  expect(names).not.toContain('codemode')
+  expect(dispatch).not.toHaveBeenCalled()
+})
 
 function toolCall(index: number, id: string, name: string, args: object = {}) {
   return { index, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }
@@ -1328,6 +1420,25 @@ it('makes user cancellation terminal during a local approval and rejects a late 
   await expect(reopened.ask(job)).rejects.toMatchObject({ name: 'AbortError' })
   expect(await reopened.insight(job.id)).toMatchObject({ status: 'stopped' })
   expect(request).toHaveBeenCalledOnce()
+})
+
+it('releases only the matching device intent and rechecks access before the device resumes', async () => {
+  const host = await api()
+  const job = deviceRun('device-review')
+  devices(async (_run, session) => session.handoff())
+  request.mockRejectedValueOnce(new Error('private-network')).mockResolvedValueOnce(metered())
+  await expect(host.ask(job)).rejects.toMatchObject({ code: 'settlement_unknown' })
+  const [missing] = pendingCalls(fixture.services.db)
+  const receipt = { attemptId: missing.attemptId, receiptId: 'device-release', outcome: 'not-charged' }
+  await host.send(user, '/api/admin/model-receipts', receipt)
+  await host.configure({ ...policy, enabled: false })
+  await expect(host.ask(job)).rejects.toMatchObject({ status: 403 })
+  expect(request).toHaveBeenCalledOnce()
+  await host.configure({ ...policy, version: 1, operationId: 're-enable' })
+  await expect(host.ask(job)).resolves.toBe('私人答案')
+  await host.send(user, '/api/admin/model-receipts', receipt)
+  await expect(host.ask(job)).resolves.toBe('私人答案')
+  expect(request).toHaveBeenCalledTimes(2)
 })
 
 it('enforces the model budget and revocation on a device between RPCs', async () => {

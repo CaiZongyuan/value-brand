@@ -20,7 +20,7 @@ export type RunningApp = {
 type Props = RunningApp & {
   host?: WidgetHost
   preview?: boolean
-  onTrialChange?: (value: WidgetState) => void
+  onTrial?: RunningApp['commit']
   onBusy?: (busy: boolean) => void
   onFailure?: (message: string) => void
 }
@@ -67,12 +67,11 @@ export function Runtime(props: Props) {
       try {
         while (queue.length) {
           const event = queue.shift()!
-          const commit = latest.current.commit
+          const commit = preview ? latest.current.onTrial : latest.current.commit
           const next = await runWidget(html, data, event, signal)
           if (signal.aborted) return
           parseMarkup(next.html)
-          if (event.type !== 'init' && preview) latest.current.onTrialChange?.(next.state)
-          if (event.type !== 'init' && !preview) {
+          if (event.type !== 'init' && commit) {
             if (latest.current.readOnly) throw new Error(t('当前内容只读', 'This app is read-only.'))
             lastWrite.current = next.state
             await commit(next.state)

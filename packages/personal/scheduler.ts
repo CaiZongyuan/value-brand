@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import type { User } from '../contracts/index.ts'
 import { UserError, type Run } from '../contracts/server.ts'
+import { scheduledCharge } from '../model-gateway/settlement.ts'
 import { conflict, newEntry, revision, Store } from './store.ts'
 import { instant, localAt, nextAfter, quietUntil } from './time.ts'
 import { activeRun, receiptTimeout, type Execution, type Goal, type GoalInput, type Plan, type PlanInput, type Ref, type Source } from './types.ts'
 
 const retries = [5_000, 30_000, 120_000]
+const pendingCharge = '费用待核对，请联系管理员核实上游回执。'
+const missingResult = '模型调用已计费，结果缺失，无法自动重发。'
 const terminal = (plan: Plan) => ['cancelled', 'expired', 'completed'].includes(plan.status)
 // Pause, claiming a slot and recording a result advance the row revision without changing the inputs.
 const sameInputs = (plan: Plan, run: Execution) => plan.id === run.planId &&
@@ -305,6 +308,16 @@ export class Scheduler {
       return
     }
     if (!this.authorized(owner, plan, execution)) return this.block(owner, plan)
+    const charge = scheduledCharge(this.store.services.db, owner, execution.id)
+    if (charge === 'pending') {
+      if (execution.error !== pendingCharge) this.store.put(owner, 'run', { ...execution, error: pendingCharge })
+      return
+    }
+    if (charge === 'charged') {
+      this.store.put(owner, 'run', { ...execution, status: 'failed', error: missingResult, finished: Date.now() })
+      this.store.put(owner, 'plan', { ...revision(plan), status: 'failed', reason: missingResult })
+      return
+    }
     const user = this.store.account(owner)
     const attempt: Execution = {
       ...execution, role: user.role, status: 'running', started: Date.now(), attempts: execution.attempts + 1, error: undefined,
@@ -366,7 +379,13 @@ export class Scheduler {
       const run: Execution = { ...current, ...outcome, finished: now, retryAt: now, status: 'succeeded' }
       const updated = revision(plan)
       if (outcome.error) {
-        const delay = retries[attempt.attempts - 1]
+        const charge = scheduledCharge(this.store.services.db, owner, attempt.id)
+        if (charge === 'pending') {
+          this.store.put(owner, 'run', { ...current, status: 'queued', retryAt: now + retries[0], error: pendingCharge })
+          return
+        }
+        if (charge === 'charged') run.error = missingResult
+        const delay = !charge && retries[attempt.attempts - 1]
         if (delay) {
           // Pi replays a settled submission. A failed attempt needs a fresh ID, crash recovery reuses it.
           run.requestId = run.id + ':retry:' + run.attempts
@@ -377,7 +396,7 @@ export class Scheduler {
         } else {
           run.status = 'failed'
           updated.status = 'failed'
-          updated.reason = outcome.error
+          updated.reason = run.error
         }
       } else {
         if (outcome.matched !== false) run.delivery = 'pending'

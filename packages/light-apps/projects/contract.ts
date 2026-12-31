@@ -42,6 +42,7 @@ export type ProjectData = {
   state: Record<string, unknown>
   tables: Record<string, Record<string, unknown>>
   files: Record<string, string>
+  functions?: Record<string, Record<string, unknown>>
 }
 export type FrameOptions = {
   html: string

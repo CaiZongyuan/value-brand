@@ -145,6 +145,31 @@ test('power loss after acceptance recovers by ID, preserves nextText and never r
   expect(save).toHaveBeenCalledExactlyOnceWith('login', 4, localStorage.getItem(key))
 })
 
+test('a retry keeps its original delivery mode and never sends the device app identity', async () => {
+  const intent = { id: 'device-only-id', kind: 'revise' } as const
+  const first = setup(1, undefined, false)
+  await first.renew()
+  first.store.editText('加上多人分账')
+  first.request.mockRejectedValueOnce(new HttpError('offline', 0))
+  await first.store.send(path, target, intent)
+  const pending = first.save.mock.calls.at(-1)![2]!
+  expect(JSON.parse(pending).localApp).toEqual(intent)
+  const [url, init] = first.request.mock.calls[0]
+  expect(url).toBe(path + '?localApp=1')
+  expect(JSON.parse(String(init?.body))).toEqual({ text: '加上多人分账', clientMessageId: expect.any(String), attachments: [], mentions: [] })
+  first.lifetime.abort()
+  const reopened = setup(2, pending, false)
+  await reopened.renew()
+  reopened.request.mockRejectedValue(new HttpError('offline', 0))
+  await reopened.store.send(path, target)
+  expect(reopened.request.mock.calls[0]).toEqual([url, init])
+  reopened.store.editText('普通消息')
+  await reopened.store.send(path)
+  await reopened.store.send(path, target, intent)
+  expect(reopened.request.mock.calls[1][0]).toBe(path)
+  expect(reopened.request.mock.calls[2]).toEqual(reopened.request.mock.calls[1])
+})
+
 test('a missing or mismatched receipt keeps a manual retry and an interrupted retry is checked once', async () => {
   const { store, renew, request } = setup(3, JSON.stringify(original))
   request.mockResolvedValueOnce({ ...accepted, text: '不同内容' }).mockResolvedValueOnce(null)
@@ -156,6 +181,24 @@ test('a missing or mismatched receipt keeps a manual retry and an interrupted re
   expect(request.mock.calls.filter(([url]) => url === path)).toHaveLength(1)
   expect(request.mock.calls.filter(([url]) => url.endsWith('/message-receipt'))).toHaveLength(3)
   expect(store.snapshot().clientMessageId).toBeUndefined()
+})
+
+test('reconciliation accepts only a matching local app receipt and hands off the original app once', async () => {
+  const localApp = { kind: 'create', id: 'local-1' }
+  const draft = { text: '做个旅行记账本', clientMessageId: 'build-1', localApp }
+  const receipt = { ...accepted, text: draft.text, attachments: [], mentions: [], voiceCall: undefined, execution: undefined, replyTo: undefined }
+  const marked: Message = { ...receipt, localApp: true }
+  const restored = setup(4, JSON.stringify(draft))
+  restored.request.mockResolvedValueOnce(receipt).mockResolvedValueOnce(marked)
+  const resume = vi.fn()
+  await restored.store.renewDraft(restored.page.signal, resume)
+  expect(resume).not.toHaveBeenCalled()
+  expect(restored.store.snapshot().clientMessageId).toBe('build-1')
+  await restored.store.reconcile(restored.page.signal, resume)
+  await restored.store.reconcile(restored.page.signal, resume)
+  expect(resume).toHaveBeenCalledExactlyOnceWith(marked, localApp)
+  expect(restored.store.snapshot().clientMessageId).toBeUndefined()
+  expect(restored.request.mock.calls.every(([url]) => url.endsWith('/message-receipt'))).toBe(true)
 })
 
 test('a delayed lookup cannot erase a newer edit or affect a closed page', async () => {

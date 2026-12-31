@@ -182,7 +182,7 @@ export function PluginApproval(props: ApprovalProps) {
     if (owner !== initialOwner) dismiss()
   }, [owner, initialOwner])
   if (owner !== initialOwner) return null
-  const key = JSON.stringify([host.plugins, host.modelLabel, !!host.model, appTitle, call.name, call.input])
+  const key = JSON.stringify([host.modelLabel, !!host.model, appTitle, call.name, call.input])
   return <Review key={key} {...props} />
 }
 
@@ -261,7 +261,7 @@ function Review({ host, appId, appTitle, call, onClose, onResult }: ApprovalProp
       } else if (name === 'calendar' && host.calendar) {
         value = await host.calendar(input, controller.signal)
       } else if (name === 'agent' && host.model) {
-        value = await host.model(input, controller.signal)
+        value = host.instance ? await host.model(input, controller.signal, undefined, appId) : await host.model(input, controller.signal)
       } else if (external && destination) {
         const output = await runExternal(host.scope, external.name, external.args, controller.signal)
         if (reading || external.name === 'mcp_query') {

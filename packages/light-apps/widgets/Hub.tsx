@@ -8,7 +8,7 @@ import { LocalApps } from '../view'
 import type { LocalList } from '../store'
 import { exportWidget, getWidget, importWidget, listWidgets, removeWidget, saveWidgetState, subscribeWidgets } from './store'
 import { forgetTopic, useDevelopmentTopics } from './topics'
-import { projectId, useProjects } from '../projects/library'
+import { projectId, ProjectShelf, useProjects } from '../projects/library'
 import { appKind, requestedKind } from '../projects/protocol'
 import { importProject } from '../projects/store'
 import type { ProjectKind } from '../projects/contract'
@@ -253,6 +253,7 @@ export function Hub({ host, revision = 0, onShare, initialPrompt, initialTopic, 
         </div>}
       widgets={<>
         {(error || projects.error) && <p role="alert" className="vb-error">{error || projects.error}</p>}
+        <ProjectShelf host={host} records={projects.records} open={(id, edit) => setPage({ kind: 'project', id, edit })} />
         {hasDrafts && <h2>{t('草稿', 'Drafts')}</h2>}
         {projectDrafts.map(record => <Button key={record.id} variant="plain" className="local-row"
           onClick={() => setPage({kind: 'project', id: record.id, edit: true})}>

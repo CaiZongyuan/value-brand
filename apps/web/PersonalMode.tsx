@@ -20,6 +20,7 @@ import { PersonalChat } from './PersonalChat'
 import { LocalApps } from './LocalLists'
 import { personalDeveloper, personalHost } from '../../packages/light-apps/widgets/client'
 import { stopDevelopment } from '../../packages/light-apps/widgets/topics'
+import { discardInlineApps } from '../../packages/light-apps/widgets/inline'
 import { stopProjectJobs } from '../../packages/light-apps/projects/session'
 import type { ModelSetupProps } from '../../packages/light-apps/widgets/types'
 import './personal.css'
@@ -170,6 +171,7 @@ function Setup({ scope, instance, onExit, onStart }: Omit<Props, 'scope'> & {
                     try {
                       const { discardTemporaryLists } = await import('../../packages/light-apps/store')
                       await discardTemporaryLists(scope)
+                      await discardInlineApps(scope)
                       deletePersonalData(scope)
                       onExit()
                     } catch {
@@ -199,6 +201,7 @@ export function PersonalMode(props: Props) {
   const [active, setActive] = useState<PersonalSession>()
   const [apps, showApps] = useState(false)
   const [appPrompt, setAppPrompt] = useState<string>()
+  const [topic, setTopic] = useState<string>()
   const close = apps ? () => showApps(false) : onExit
   const [probe, setProbe] = useState<'checking' | 'online' | 'offline'>()
   useEffect(() => {
@@ -252,7 +255,7 @@ export function PersonalMode(props: Props) {
           </IconButton>
         )}
         <span className="vb-flex" />
-        {!apps && <Button variant="ghost" className="vb-direct-apps" onClick={() => { setAppPrompt(undefined); showApps(true) }}>
+        {!apps && <Button variant="ghost" className="vb-direct-apps" onClick={() => { setAppPrompt(undefined); setTopic(undefined); showApps(true) }}>
           <ListChecks />{t('应用', 'Apps')}
         </Button>}
         {!apps && active && (
@@ -262,11 +265,13 @@ export function PersonalMode(props: Props) {
       </header>
       <div className="vb-direct-body" hidden={apps}>
         {probe && <p role="status" className="vb-warning">{notice[probe]}</p>}
-        {active ? <PersonalChat {...active} scope={scope} onBuild={prompt => { setAppPrompt(prompt); showApps(true) }} />
+        {active ? <PersonalChat {...active} scope={scope} hidden={apps}
+          onBuild={prompt => { setAppPrompt(prompt); setTopic(undefined); showApps(true) }}
+          onDevelopment={id => { setAppPrompt(undefined); setTopic(id); showApps(true) }} />
           : <Setup {...props} onStart={setActive} />}
       </div>
-      {apps && <LocalApps host={personalHost(scope, active)} initialPrompt={appPrompt} submitted={!!appPrompt}
-        returnToChat={appPrompt !== undefined ? () => showApps(false) : undefined} modelSetup={WidgetModelSetup} />}
+      {apps && <LocalApps host={personalHost(scope, active)} initialPrompt={appPrompt} initialTopic={topic} submitted={!!appPrompt}
+        returnToChat={appPrompt !== undefined || topic ? () => showApps(false) : undefined} modelSetup={WidgetModelSetup} />}
     </main>
   )
 }

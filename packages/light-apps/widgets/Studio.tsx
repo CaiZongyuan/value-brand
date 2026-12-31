@@ -2,16 +2,14 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ComponentType }
 import { Button, Modal } from '../../ui/controls'
 import { getLocale, t, useLocale } from '../../ui/i18n'
 import { AppConversation, appFailure, type AppTurn } from '../../../apps/web/AppConversation'
-import { answerAppQuestion, asksAboutApp } from '../app-chat'
 import type { ProjectKind } from '../projects/contract'
 import { appKind } from '../projects/protocol'
-import { checkWidget, developWidget, initialize, readSource } from './development'
+import { checkWidget, readSource } from './development'
+import { build, message, publishPreview } from './inline-development'
 import { widgetExamples } from './examples'
-import { parseMarkup } from './markup'
 import { Runtime } from './Runtime'
 import { runWidget } from './sandbox'
-import { publishWidget, WidgetConflict } from './store'
-import { openDevelopment, type DevelopmentSession, type Turn } from './topics'
+import { openDevelopment, previewReady, type Turn } from './topics'
 import type { ModelSetupProps, Widget, WidgetDeveloper, WidgetHost, WidgetState } from './types'
 
 type Props = {
@@ -28,10 +26,6 @@ type Props = {
 }
 
 const empty = {}
-function message(reason: unknown) {
-  if (reason instanceof WidgetConflict) return t('应用已更新，请重新打开。', 'The app changed. Reopen it.')
-  return reason instanceof Error ? reason.message.slice(0, 500) : t('操作未完成，请重试。', 'Please try again.')
-}
 
 function reply(turn: Turn): AppTurn {
   const { request, at, status, steps } = turn
@@ -47,37 +41,6 @@ function reply(turn: Turn): AppTurn {
   }
   if (status === 'published') return { request, at, answer: t('已保存到这台设备的「应用」。', 'Saved to Apps on this device.') }
   return { request, at, answer: t('做好了，试试看。想调整哪里，直接告诉我。', 'It’s ready to try. Tell me what you’d like to change.') }
-}
-
-async function build(session: DevelopmentSession, model: WidgetDeveloper['develop'], goal: string, history: string[], ask?: WidgetDeveloper['model']) {
-  const html = session.topic.sourceDraft ?? session.topic.html
-  const question = html && asksAboutApp(goal) && ask
-  const signal = session.start(goal, question ? 'ask' : 'generate')
-  try {
-    if (question) {
-      const answer = await answerAppQuestion(question, goal, session.topic.title, html, signal)
-      session.finish({ status: 'ready', answer })
-      return
-    }
-    let stage: 'generate' | 'repair' = 'generate'
-    const result = await developWidget(model, goal, html, runWidget, signal, phase => {
-      if (signal.aborted) return
-      if (phase !== 'check') stage = phase
-      session.progress(phase)
-    }, {
-      history,
-      onRetry: reason => { if (!signal.aborted) session.progress('repair', undefined, reason) },
-      onProgress: characters => { if (!signal.aborted) session.progress(stage, characters) },
-    })
-    signal.throwIfAborted()
-    const { source, tested, edits, features } = result
-    if (source.html === html) throw new Error(t('这次没有产生修改，请指出想改的功能。', 'No changes were made. Name a feature to change.'))
-    session.finish({ status: 'ready', tested, edits, features }, {
-      html: source.html, title: source.title, sourceDraft: undefined, preview: { title: source.title, request: goal, tested },
-    })
-  } catch (reason) {
-    if (!signal.aborted) session.finish({ status: 'failed', error: message(reason) }, { prompt: goal })
-  }
 }
 
 export function Studio({ host, base, prompt, topicId, submitted, openProject, onDevelopment, modelSetup: ModelSetup, onClose, onPublished }: Props) {
@@ -100,9 +63,7 @@ export function Studio({ host, base, prompt, topicId, submitted, openProject, on
   const [error, setError] = useState('')
   const controller = useRef<AbortController>(undefined)
   const busy = running || !!stage
-  const ready = !!preview && html !== current?.html && code === html && turns.findLast(turn => !turn.steps.includes('ask'))?.status === 'ready'
-  const previous = turns.filter(turn => turn.steps.includes('generate') && (turn.status === 'ready' || turn.status === 'published'))
-    .slice(-3).map(turn => turn.request)
+  const ready = previewReady(topic) && html !== current?.html
   useEffect(() => {
     onDevelopment?.(session.topic.id)
     if (session.topic.turns.at(-1)?.status !== 'working') session.save({})
@@ -115,7 +76,7 @@ export function Studio({ host, base, prompt, topicId, submitted, openProject, on
   useEffect(() => {
     if (!submitted || sent.current || !prompt || !host.develop || current || topicId || html) return
     sent.current = true
-    void build(session, host.develop, prompt, [])
+    void build(session, host.develop, prompt)
   }, [session, submitted, host.develop, current, prompt, topicId, html])
 
   async function work(action: 'connect' | 'publish') {
@@ -130,12 +91,7 @@ export function Studio({ host, base, prompt, topicId, submitted, openProject, on
         const result = await host.recheckModel(signal)
         if (!signal.aborted) setConnection(result)
       } else if (action === 'publish' && preview && ready) {
-        const state = base?.state ?? (trial.current?.html === html ? trial.current.state : empty)
-        const probe = await runWidget(html, state, initialize, signal)
-        parseMarkup(probe.html)
-        signal.throwIfAborted()
-        const app = await publishWidget(host.scope, base, { title: preview.title, html }, preview.request, state, topic.id)
-        session.publishedAs(app)
+        const app = await publishPreview(session, signal, trial.current?.html === html ? trial.current.state : undefined)
         if (!signal.aborted) onPublished(app)
       }
     } catch (reason) {
@@ -159,7 +115,7 @@ export function Studio({ host, base, prompt, topicId, submitted, openProject, on
     }
     if (!developer.develop) return
     setError('')
-    void build(session, developer.develop, goal, previous, developer.model)
+    void build(session, developer.develop, goal, developer.model)
   }
 
   async function check(raw: string, note: string) {
@@ -210,8 +166,9 @@ export function Studio({ host, base, prompt, topicId, submitted, openProject, on
         {unsaved && <p role="alert" className="vb-error">{t('这次修改还没保存，请检查本机空间。', 'Could not save changes. Check device storage.')}</p>}
         {error && <p className="vb-error" role="alert">{error}</p>}
       </div>}
-      preview={available && <Runtime id="preview" title={title} html={html} state={empty} preview readOnly={false}
-        commit={async () => {}} onBusy={setInteracting} onTrialChange={state => { trial.current = { html, state } }}
+      preview={available && <Runtime id="preview" title={title} html={html} state={topic.trial ?? empty} preview readOnly={false}
+        commit={async () => {}} onBusy={setInteracting}
+        onTrial={topic.origin && !base ? session.saveTrial : async state => { trial.current = { html, state } }}
         onFailure={() => { setError(t('预览遇到了问题，可以请助手再调整一下。', 'Preview failed. Ask the assistant to adjust the app.')); session.save({ preview: undefined }) }} />}
     />
     {history && base && <Modal title={t('版本记录', 'Version history')} onClose={() => showHistory(false)}>

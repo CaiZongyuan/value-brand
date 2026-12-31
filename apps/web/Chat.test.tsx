@@ -13,6 +13,10 @@ import type { Conversation, Draft, ViewProps } from '../../packages/contracts'
 import type { AgentPreferences, AgentSettings, ConversationRun, RunInsights } from '../../packages/contracts/agent'
 import { setLocale } from '../../packages/ui/i18n'
 import { listApps, openList } from '../../packages/light-apps/store'
+import { listWidgets } from '../../packages/light-apps/widgets/store'
+import { appAction, discardInlineApps } from '../../packages/light-apps/widgets/inline'
+import * as sandbox from '../../packages/light-apps/widgets/sandbox'
+import { prepareWidget } from '../../packages/light-apps/widgets/engine'
 import { Chat } from './Chat'
 import { AutoReadButton, VoicePreferences } from './VoiceSettings'
 
@@ -168,12 +172,13 @@ test('侧栏、空列表和顶部新建话题直接进入输入框，首条消�
   for (const item of created) expect(item).toEqual({ kind: 'topic', clientRequestId: expect.any(String) })
 })
 
-async function syncWorkspace(id: string, listShares = false) {
+async function syncWorkspace(id: string, listShares = false, inlineModel?: (prompt: string) => string) {
   const runtime = await import('../../packages/client-runtime')
   const follow = vi.spyOn(runtime, 'follow').mockReturnValue(() => {})
   const { Workspace } = await import('./Workspace')
   localStorage.setItem('vb-preset', 'classic')
   const requests: string[] = []
+  const localRequests = new Set<string>()
   const messages = '/api/conversations/' + id + '/messages'
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const { pathname, search } = new URL(url)
@@ -181,11 +186,29 @@ async function syncWorkspace(id: string, listShares = false) {
     if (pathname === '/api/me') return Response.json(f.alice)
     if (pathname === '/api/profile') return Response.json(f.services.personal.profile(f.alice))
     if (pathname.startsWith('/api/personal/')) return Response.json([])
+    if (inlineModel && pathname === '/api/light-apps/model') {
+      const payload = JSON.parse(String(init.body))
+      expect(payload.purpose).toBe('develop')
+      return Response.json({ text: inlineModel(payload.prompt) })
+    }
+    if (inlineModel && pathname.endsWith('/messages')) {
+      if (search === '?localApp=1') {
+        const draft = JSON.parse(String(init.body))
+        expect(draft).toEqual({ text: expect.any(String), clientMessageId: expect.any(String), mentions: [], attachments: [] })
+        const source = f.chat.post(pathname.split('/')[3], { ...f.alice, kind: 'human' }, draft.text, draft.clientMessageId)
+        localRequests.add(source.id)
+        return Response.json({ ...source, localApp: true })
+      }
+      if (init.method !== 'POST') {
+        const rows = await f.messages(pathname.split('/')[3], f.alice, search)
+        return Response.json(rows.map(row => localRequests.has(row.id) ? { ...row, localApp: true } : row))
+      }
+    }
     return f.app.request(pathname + search, init)
   })
   render(<Workspace session={{ server: 'http://localhost', serverId: 'demo', user: f.alice, token: 'test' }}
     info={{ id: 'demo', version: 1, name: 'Test', community: false, development: true, realtime: null, model: null,
-      capabilities: { listShares } }}
+      capabilities: { listShares, ...(inlineModel && { widgetModel: true, inlineApps: true }) } }}
     signOut={vi.fn()} onPersonal={vi.fn()} />)
   return { requests, messages, follow }
 }
@@ -242,6 +265,90 @@ test('其他设备收到清单回复时只展示建议，主动试用后才创�
   page.unmount()
   open(room)
   expect((await screen.findByRole('checkbox', { name: /勾选「护照」/ })).getAttribute('aria-checked')).toBe('true')
+})
+
+test('explicit app and project requests keep their dedicated conversation even with an active inline app', () => {
+  expect(appAction('/app 旅行记账本', 'existing')).toEqual({ editor: '旅行记账本' })
+  for (const text of ['帮我做一个 Web 应用', '做个多文件工程', 'Build a React travel ledger', '/plugin 查询单位', '/web 旅行']) {
+    expect(appAction(text, 'existing')).toEqual({ editor: text })
+  }
+  expect(appAction('How do I build a React app?', 'existing').intent).toBeUndefined()
+  expect(appAction('Add a chart', 'existing').intent).toEqual({ kind: 'revise', id: 'existing' })
+})
+
+test('主对话和独立话题在原消息分别交付同名应用，模型只收到当前需求，手动输入留在本机', async () => {
+  const main = await f.create({ kind: 'main' })
+  const topic = await f.create({ kind: 'topic', title: '夏季旅行' })
+  const scope = JSON.stringify(['http://localhost', 'demo', f.alice.id])
+  const { runEngine } = await import('../../packages/light-apps/widgets/engine.worker')
+  vi.spyOn(sandbox, 'runWidget').mockImplementation(async (html, state, event) => runEngine(prepareWidget(html, state, event)))
+  const model = vi.fn((_prompt: string) => '<title>随行</title><label>旅途随笔<input name="notes"></label>')
+  const { requests } = await syncWorkspace(main.id, false, model)
+  await screen.findByText('规划京都三日游')
+  for (const [room, note] of [[main, '本机记录甲'], [topic, '本机记录乙']] as const) {
+    if (room === topic) fireEvent.click(button('夏季旅行'))
+    await waitFor(() => expect(field().disabled).toBe(false))
+    fireEvent.input(field(), { target: { value: '帮我做个旅行手记轻应用' } })
+    fireEvent.click(button('发送'))
+    const notes = await screen.findByLabelText('旅途随笔', {}, { timeout: 4000 })
+    fireEvent.input(notes, { target: { value: note } })
+    await waitFor(() => expect(button('保存到应用')).toHaveProperty('disabled', false))
+    fireEvent.click(button('保存到应用'))
+    await screen.findByText(/已保存到应用 ·/)
+    expect((await f.messages(room.id)).map(row => row.text)).toEqual(['帮我做个旅行手记轻应用'])
+    expect(requests).toContain('/api/conversations/' + room.id + '/messages?localApp=1')
+  }
+  expect(model).toHaveBeenCalledTimes(2)
+  expect(JSON.stringify(model.mock.calls)).not.toContain('本机记录')
+  expect(f.calls).toHaveLength(0)
+  expect(await listWidgets(scope)).toMatchObject([{ state: { notes: '本机记录乙' } }, { state: { notes: '本机记录甲' } }])
+  await discardInlineApps(scope, main.id)
+  expect(await listWidgets(scope)).toHaveLength(2)
+})
+
+test('断线后在原对话重试沿用请求编号，确认改版才发送源码和新请求', async () => {
+  const room = await f.create({ kind: 'main' })
+  const initial = '<title>随行</title><label>随笔<input name="notes"></label>'
+  vi.spyOn(sandbox, 'runWidget').mockImplementation(async (html, state) => ({ html, state }))
+  const model = vi.fn<(prompt: string) => string>()
+    .mockImplementationOnce(() => { throw new TypeError('Network error') })
+    .mockReturnValueOnce(initial)
+    .mockReturnValueOnce(initial + '<label>地点<input name="place"></label>')
+  const { requests } = await syncWorkspace(room.id, false, model)
+  await screen.findByText('规划京都三日游')
+  const send = (value: string) => {
+    fireEvent.input(field(), { target: { value } })
+    fireEvent.click(button('发送'))
+  }
+  send('帮我做个旅行手记轻应用')
+  fireEvent.click(await screen.findByRole('button', { name: '重新生成' }, { timeout: 4000 }))
+  await screen.findByLabelText('随笔')
+  send('加上地点')
+  const revise = await screen.findByRole('button', { name: '发送并生成修改版' })
+  await waitFor(() => expect(revise).toHaveProperty('disabled', false))
+  expect(model).toHaveBeenCalledTimes(2)
+  fireEvent.click(revise)
+  await screen.findByLabelText('地点', {}, { timeout: 4000 })
+  const calls = requests.filter(path => path.startsWith('/api/light-apps/model'))
+  expect(calls).toHaveLength(3)
+  expect(calls[0]).toMatch(/\?requestId=.+/)
+  expect(calls[1]).toBe(calls[0])
+  expect(calls[2]).not.toBe(calls[0])
+  expect(JSON.parse(model.mock.calls[2][0].split('\n').at(-1)!)).toMatchObject({ request: '加上地点', html: initial })
+  expect((await f.messages(room.id)).map(row => row.text)).toEqual(['帮我做个旅行手记轻应用', '加上地点'])
+})
+
+test('旧实例发送制作需求时直接进入创建应用，连接助手前保留原需求', async () => {
+  const room = await f.create({ kind: 'main' })
+  const { requests } = await syncWorkspace(room.id)
+  await screen.findByText('规划京都三日游')
+  fireEvent.input(field(), { target: { value: '做个旅行记账本' } })
+  fireEvent.click(button('发送'))
+  await screen.findByRole('heading', { name: '创建应用' })
+  expect(screen.getByLabelText('输入消息')).toHaveProperty('value', '做个旅行记账本')
+  expect(button('重新检测')).toBeTruthy()
+  expect(await f.messages(room.id)).toEqual([])
+  expect(requests.some(path => /localApp|light-apps\/model/.test(path))).toBe(false)
 })
 
 test('私聊中的 /app 命令在旧实例保留需求，需求不进入聊天和消息同步', async () => {

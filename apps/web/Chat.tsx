@@ -6,6 +6,7 @@ import { Button, IconButton } from '../../packages/ui/controls'
 import { t, useLocale } from '../../packages/ui/i18n'
 import { jsonPost, type Conversation, type Message, type ViewProps } from '../../packages/contracts'
 import type { createClient } from '../../packages/client-runtime'
+import type { LocalAppIntent } from '../../packages/client-runtime/draft'
 import { accessLost, conversationHistory, type ChatSyncView } from '../../packages/client-runtime/messages'
 import { NativePage, useNativeChat, type NativeRoute } from './useNativeChat'
 import { useNativeChecklists } from './useNativeChecklists'
@@ -26,7 +27,8 @@ import { useVoicePreferences } from './VoiceSettings'
 import { ChatMessage, chatError } from './ChatMessage'
 import { useDestination } from '../../packages/device-client'
 import { AssistantHome, type AssistantSlot } from './AssistantHome'
-import { appRequest } from '../../packages/light-apps/widgets/client'
+import { appAction, useInlineApps } from '../../packages/light-apps/widgets/inline'
+import type { WidgetHost } from '../../packages/light-apps/widgets/types'
 import { aboutApps } from '../../packages/light-apps/guidance'
 
 const Handoff = lazy(async () => ({ default: (await import('../../modules/community/view')).Handoff }))
@@ -43,6 +45,9 @@ type Props = {
   openGroup: () => void
   onBuild?: (prompt: string, submitted?: boolean) => void
   appGeneration?: boolean
+  appHost?: WidgetHost
+  inlineApps?: boolean
+  onDevelopment?: (id: string) => void
   assistant?: AssistantSlot
   native?: NativeRoute
   source?: { roomId: string; messageId: string }
@@ -154,17 +159,22 @@ export function Chat(props: Props) {
   </SpeechService>
 }
 
-function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey, assistant, source, onLocated, onBuild, appGeneration, native }: Props & { draftKey: string }) {
+function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey, assistant, source, onLocated, onBuild,
+  appGeneration, appHost, inlineApps, onDevelopment, native }: Props & { draftKey: string }) {
   const { api, user, refresh, toast } = view
   const attachmentScope = JSON.stringify([server, instanceId, user.id])
   const personal = room.kind === 'main' || room.kind === 'topic'
-  const draft = useChatDraft(api, draftKey)
+  const draft = useChatDraft(api, draftKey, (source, intent) => {
+    void apps.accept(source, intent, source.text, true)
+  })
   const state = draft.state
   const { target, pending: awaitingDevice, wake, approval, label, available: hasDestination } = useDestination(room.id,
     state.clientMessageId ? state.execution ?? null : undefined)
   const path = '/api/conversations/' + encodeURIComponent(room.id) + '/messages'
   const paged = !!native && !native.full && !source && !state.replyTo
   const { entries, error, received, retry, read, earlier, loadAll, hasEarlier } = useMessages(view, room.id, paged)
+  const apps = useInlineApps(personal ? appHost : undefined, room.id, entries)
+  const canGenerate = inlineApps && !!appHost?.develop
   const [localRequest, setLocalRequest] = useState<string>()
   const voicePreferences = useVoicePreferences()
   const automatic = !!voicePreferences?.automatic && personal
@@ -224,7 +234,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   const welcome = personal && !garden && !resume && entries?.length === 0
   const mobile = !!native
   const unsupported = useMemo(() => mobile && entries?.some(row =>
-    row.conversationId !== room.id ||
+    row.conversationId !== room.id || (!native?.landing && row.localApp) ||
     !native?.landing && row.sender.kind === 'agent' && row.text.includes('/api/files/')),
   [mobile, native?.landing, entries, room.id])
   const unavailable = !entries && (!!error || navigator.onLine === false)
@@ -419,8 +429,8 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     draft.edit({ replyTo: id })
     input.current?.focus()
   }, [draft.edit])
-  async function deliver(read = false, close?: () => void) {
-    if (personal && awaitingDevice && !draft.snapshot().clientMessageId) {
+  async function deliver(read = false, close?: () => void, intent?: LocalAppIntent) {
+    if (!intent && personal && awaitingDevice && !draft.snapshot().clientMessageId) {
       wake?.()
       toast(t('本机正在连接，请稍后重试或切换执行位置。', 'Connecting this device. Try again or change the execution target.'))
       return
@@ -433,13 +443,14 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
       close?.()
       garden.continueChat()
     }
-    const sent = await draft.send(path, personal ? target : undefined)
+    const sent = await draft.send(path, personal ? target : undefined, intent)
     if (sent && personal) {
       setLocalRequest(sent.id)
-      wake?.()
+      if (!intent) wake?.()
     }
     if (sent) {
       received(sent)
+      if (intent && sent.localApp) await apps.accept(sent, intent, sent.text)
       if (read && readGeneration.current === generation && !document.hidden) {
         setReadSource(sent.id)
         if (!view.refreshMessages) retry()
@@ -448,17 +459,26 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     return sent
   }
   async function submit(showFull?: () => void, close?: () => void) {
-    const { text, attachments, replyTo, mentions, clientMessageId, pending } = draft.snapshot()
+    const { text, attachments, replyTo, mentions, clientMessageId, pending, localApp } = draft.snapshot()
     if (pending || (replyTo && !messages.has(replyTo))) return
     const appCommand = personal && onBuild && !attachments.length && !mentions.length && !replyTo && !clientMessageId
-    if (appCommand) {
-      const goal = appRequest(text)
-      if (goal !== undefined) {
-        showFull?.()
-        onBuild(goal, true)
-        draft.edit({ text: '' })
-        return
-      }
+    const action = appCommand ? appAction(text, apps.current) : undefined
+    const intent = localApp ?? action?.intent
+    if (intent && canGenerate && personal) {
+      const sending = deliver(false, undefined, intent)
+      showFull?.()
+      await sending
+      return
+    }
+    if (localApp) {
+      toast(t('当前实例暂时无法接续这次应用请求。', 'App requests are unavailable on this server right now.'))
+      return
+    }
+    if (onBuild && action?.editor !== undefined) {
+      showFull?.()
+      onBuild(action.editor, true)
+      draft.edit({ text: '' })
+      return
     }
     if (display && text.trim() === '/context' && !attachments.length && !mentions.length && !replyTo) {
       close?.()
@@ -508,6 +528,10 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     </Fragment>
   )), [garden, nativeOpen, entries, messages, names, user.id, room.kind, personal, localRequest, client, attachmentScope, toast, draft.state.pending, reply, control, controlling, locale,
     insights, display, byRun, firstLoaded, loadMore, readReply])
+  const conversation = personal && onDevelopment && history ? entries?.map((message, index) => {
+    if (message.sender.id !== user.id || !message.localApp) return history[index]
+    return <Fragment key={message.id}>{history[index]}{apps.reply(message, message.text, onDevelopment)}</Fragment>
+  }) : history
 
   return (
     <div className={'vb-chat' + (welcome ? ' vb-empty' : '')} ref={chat} data-garden={!!garden || undefined} data-reduced={display?.motion === false || undefined}
@@ -552,8 +576,9 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
               <Fragment key={id}>{history?.[index]}{cards.get(id)}</Fragment>
             ))}
           </GroupPolls>
-        </Suspense> : history}
-        {onBuild && question && aboutApps(question.text) && (
+        </Suspense> : conversation}
+        {apps.error && <p role="alert" className="vb-error">{apps.error}</p>}
+        {onBuild && question && !question.localApp && aboutApps(question.text) && (
           <div className="vb-app-help">
             {appGeneration === false && <span>{t('当前服务器尚未提供轻应用生成。可以连接自己的模型，或在服务器升级后重新检测。',
               'This server does not offer app generation yet. Connect your own model or check again after an upgrade.')}</span>}

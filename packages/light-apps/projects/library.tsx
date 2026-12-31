@@ -1,7 +1,10 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { t } from '../../ui/i18n'
+import type { WidgetHost } from '../widgets/types'
 import type { ProjectRecord } from './contract'
 import { listProjects, subscribeProjects } from './store'
+
+const SyncShelf = lazy(async () => ({ default: (await import('./ProjectSync')).SyncShelf }))
 
 export const projectKey = (id: string) => 'project:' + id
 export const projectId = (key: string) => key.startsWith('project:') ? key.slice(8) : undefined
@@ -32,4 +35,13 @@ export function useProjects(scope: string) {
     return () => { tick++; unsubscribe(); window.removeEventListener('focus', refresh) }
   }, [scope])
   return result?.owner === scope ? result : { records: [], error: undefined }
+}
+
+export function ProjectShelf({ host, records, open }: {
+  host: WidgetHost
+  records: Summary[]
+  open: (id: string, edit: boolean) => void
+}) {
+  if (!host.projectSync) return null
+  return <Suspense><SyncShelf key={host.scope} host={host} ids={records.map(item => item.id)} open={open} /></Suspense>
 }

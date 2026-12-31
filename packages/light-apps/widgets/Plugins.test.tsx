@@ -26,7 +26,7 @@ globalThis.ResizeObserver ??= class {
 document.head.append(Object.assign(document.createElement('style'), { textContent: '[popover] { display: block !important }' }))
 let approved = false
 const agent = createAgent({ allow: step => !step.confirm || approved })
-const instance = { scope: 'alice', server: 'https://garden.example.org', instance: 'garden', plugins: true }
+const instance = { scope: 'alice', server: 'https://garden.example.org', instance: 'garden' }
 const ask = { name: 'agent', input: '雨天\n' + '明天'.repeat(200) + '要带伞吗？' }
 const clock = { name: 'device', input: '' }
 const web = { name: 'web', input: 'https://events.example.org/day?city=kyoto&budget=100' }

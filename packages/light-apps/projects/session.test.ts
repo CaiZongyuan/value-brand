@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { appointmentPath, appointmentPlugin } from '../../contracts/appointment'
 import type { Project, ProjectCall } from './contract'
 import { createProjectData } from './data'
+import * as functions from './functions'
 import { applicationCalls } from './operations'
 import { emptyProject, openSession, stopProjectJobs } from './session'
-import { getProject, saveProject } from './store'
+import { getProject, saveProject, exportProject } from './store'
 
 const scope = 'demo:alice'
 const approve = vi.fn(async () => {})
@@ -19,6 +21,7 @@ beforeEach(() => {
 afterEach(() => {
   stopProjectJobs(scope)
   localStorage.clear()
+  vi.restoreAllMocks()
   vi.clearAllMocks()
   vi.unstubAllGlobals()
 })
@@ -56,6 +59,7 @@ test('reopening a local draft restores preview without a new message, first save
   const model = vi.fn(async () => source)
   await editor.run(approve, { model })
   const original = editor.read().record
+  expect(model).toHaveBeenCalledWith(expect.any(String), expect.any(AbortSignal), expect.any(Function), original.id)
   const restored = openSession(scope, (await getProject(scope, original.id))!)
   await restored.reopenPreview(approve, new AbortController().signal)
   expect(restored.read().checked?.build.html).toBe(source)
@@ -67,6 +71,7 @@ test('reopening a local draft restores preview without a new message, first save
   await restored.run(approve, { model, ask })
   expect(ask.mock.calls[0][0]).toContain('这个应用怎么用？')
   expect(ask.mock.calls[0][0]).not.toContain('minutes')
+  expect(ask).toHaveBeenCalledWith(expect.any(String), expect.any(AbortSignal), undefined, original.id)
   expect(model).toHaveBeenCalledOnce()
   const saved = await restored.publish(trial)
   expect(saved?.versions).toHaveLength(1)
@@ -106,25 +111,68 @@ test('failed checks and cancellation cannot replace a published version or consu
   expect(restored?.draft.files['index.html']).toBe(source)
 })
 
-test('only the approved declared function goes to the logged-in instance and revoked versions cannot execute', async () => {
-  const base = emptyProject('web','')
-  const script = 'function handle(input,db){return input}'
-  base.draft.functions = { count: 'server.js' }
-  base.draft.files['server.js'] = script
+test('the appointment plugin uses only the designated community capability and the approved project version', async () => {
+  const project = emptyProject('web', 'Appointments')
+  const version = { number: 1, createdAt: Date.now(), project: project.draft, lock: {} }
+  const saved = await saveProject(scope, { ...project, versions: [version] })
+  const start = Math.ceil(Date.now() / 60_000) * 60_000
+  const command = { action: 'apply', actorId: 'alice', grantId: crypto.randomUUID(), memberVersion: 1, coachVersion: 1,
+    contentVersion: 1, counterpart: 'Coach', start, appointmentId: null, expectedVersion: 0 }
+  const requestId = crypto.randomUUID()
+  const api = vi.fn().mockResolvedValueOnce({ enabled: true, actions: [command] })
+    .mockResolvedValueOnce({ requestId }).mockResolvedValueOnce({ start, status: 'pending', id: 'private' })
+  const review = { modal: undefined, approve, plugin: vi.fn() }
+  const host = { scope, server: 'https://test.invalid', userId: 'alice', api }
+  const signal = new AbortController().signal
+  const request = { op: 'plugin', args: [appointmentPlugin, { action: 'apply' }] }
+  await expect(applicationCalls(host, saved.id, version, review, signal)(request)).rejects.toThrow()
+  expect(api).not.toHaveBeenCalled()
+  const call = applicationCalls({ ...host, communityAppointments: true }, saved.id, version, review, signal)
+  await expect(call(request)).resolves.toEqual({ start, status: 'pending' })
+  expect(review.plugin).not.toHaveBeenCalled()
+  expect(approve).toHaveBeenCalledOnce()
+  expect(api.mock.calls.map(([url]) => url)).toEqual([appointmentPath, appointmentPath + '/prepare', appointmentPath])
+  expect(JSON.parse(api.mock.calls[2][1].body)).toEqual({
+    source: { kind: 'project', projectId: saved.id, version: 1 }, command, requestId, confirmed: true,
+  })
+})
+
+test('published functions run locally with per-call consent and isolated durable state even offline', async () => {
+  const base = emptyProject('web', '')
+  const script = 'function handle(input,db){ return db.n = (db.n || 0) + input }'
+  base.draft.functions = { count: 'counter.js', other: 'counter.js' }
+  base.draft.files['counter.js'] = script
   const version = { number: 1, createdAt: Date.now(), project: base.draft, lock: {} }
-  const saved = await saveProject(scope,{...base,versions:[version]})
-  const api = vi.fn().mockResolvedValue({result:42})
+  const saved = await saveProject(scope, { ...base, versions: [version] })
+  const api = vi.fn()
   const approve = vi.fn().mockRejectedValueOnce(new Error('declined')).mockResolvedValue(undefined)
-  const call = applicationCalls({scope,api,serverFunctions:true,server:'https://test.invalid'},saved.id,version,
-    {modal:undefined,approve,plugin:vi.fn()},new AbortController().signal)
-  const request: ProjectCall = {op:'server',args:['count',42]}
-  await expect(call({op:'server',args:['unknown',0]})).rejects.toThrow()
+  const run = vi.spyOn(functions, 'runLocalFunction').mockImplementation(async (_, input, db) => {
+    const n = Number(db.n ?? 0) + Number(input)
+    return { result: n, db: { n } }
+  })
+  const review = { modal: undefined, approve, plugin: vi.fn() }
+  const signal = new AbortController().signal
+  const call = applicationCalls({ scope, api, projectSync: true, server: 'https://test.invalid' }, saved.id, version, review, signal)
+  const request: ProjectCall = { op: 'server', args: ['count', 2] }
+  await expect(call({ op: 'server', args: ['unknown', 0] })).rejects.toThrow()
   expect(approve).not.toHaveBeenCalled()
   await expect(call(request)).rejects.toThrow('declined')
-  expect(api).not.toHaveBeenCalled()
-  await expect(call(request)).resolves.toBe(42)
-  expect(JSON.parse(api.mock.calls[0][1].body)).toEqual({projectId:saved.id,name:'count',input:42,source:script,requestId:expect.any(String)})
-  await saveProject(scope,{...saved,versions:[version,{...version,number:2}]})
+  expect(run).not.toHaveBeenCalled()
+  await expect(call(request)).resolves.toBe(2)
+  expect(approve).toHaveBeenLastCalledWith(expect.objectContaining({ source: script, content: '2' }), signal)
+  const offline = applicationCalls({ scope }, saved.id, version, review, signal)
+  await expect(offline(request)).resolves.toBe(4)
+  await expect(offline({ op: 'server', args: ['other', 7] })).resolves.toBe(7)
+  expect(await offline({ op: 'state.get', args: [] })).toEqual({})
+  expect(JSON.parse(await exportProject(scope, saved)).data.functions).toEqual({ count: { n: 4 }, other: { n: 7 } })
+  run.mockImplementationOnce(async () => {
+    await saveProject(scope, { ...saved, versions: [version, { ...version, number: 2 }] })
+    return { db: { n: 99 }, result: 99 }
+  })
   await expect(call(request)).rejects.toThrow()
-  expect(api).toHaveBeenCalledOnce()
+  await expect(call(request)).rejects.toThrow()
+  expect(run).toHaveBeenCalledTimes(4)
+  const next = await getProject(scope, saved.id)
+  expect(JSON.parse(await exportProject(scope, next!)).data.functions.count).toEqual({ n: 4 })
+  expect(api).not.toHaveBeenCalled()
 })

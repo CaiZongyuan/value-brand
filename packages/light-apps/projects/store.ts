@@ -34,7 +34,7 @@ const version = z.strictObject({
   return Object.keys(lock).length === dependencies.length &&
     dependencies.every(([name, expected]) => lock[name]?.version === expected)
 }))
-const content = {
+export const content = {
   draft: draftSchema,
   prompt: message,
   turns: boundedArray(projectLimits.turns, turn),
@@ -53,7 +53,7 @@ const backupSchema = z.strictObject({
   type: z.literal('fioly-project'), version: z.literal(1), ...content, data: z.unknown(),
 })
 
-function storedRecord(raw: unknown, id?: string): ProjectRecord | undefined {
+export function storedRecord(raw: unknown, id?: string): ProjectRecord | undefined {
   if (raw === undefined || typeof raw === 'number') return undefined
   const record = recordSchema.parse(raw)
   if (record.revision === 0 || (id !== undefined && record.id !== id)) throw new Error('本机工程记录无效。')
@@ -70,6 +70,17 @@ export function getProject(scope: string, id: string): Promise<ProjectRecord | u
   return access(scope, id, 'readonly', ['record'], ({ record }) => storedRecord(record, id))
 }
 
+export function nextRecord(snapshot: ProjectRecord, previous: number, updatedAt: number) {
+  const next = {
+    ...snapshot,
+    revision: positive.parse(previous + 1),
+    updatedAt: timestamp.parse(Math.max(Date.now(), updatedAt + 1)),
+  }
+  // Reserve room for data that can grow after publication.
+  checkSize(JSON.stringify(next), maxBackupBytes - projectLimits.dataBytes - 256, '工程版本和开发记录过大。')
+  return next
+}
+
 async function save(scope: string, record: ProjectRecord, initialData?: ProjectData) {
   const result = recordSchema.safeParse(record)
   if (!result.success) throw new Error('工程草稿、开发记录或版本信息无效。')
@@ -78,18 +89,14 @@ async function save(scope: string, record: ProjectRecord, initialData?: ProjectD
     const current = storedRecord(row.record, snapshot.id)
     if ((current?.revision ?? 0) !== snapshot.revision) throw new ProjectConflict()
     const previous = typeof row.record === 'number' ? positive.parse(row.record) : snapshot.revision
-    const next = {
-      ...snapshot,
-      revision: positive.parse(previous + 1),
-      updatedAt: timestamp.parse(Math.max(Date.now(), (current?.updatedAt ?? 0) + 1)),
-    }
-    // Leave room for the full data quota and backup envelope, even if data grows after publication.
-    checkSize(JSON.stringify(next), maxBackupBytes - projectLimits.dataBytes - 256, '工程版本和开发记录过大。')
-    if (!current) write({ record: next, data: { generation: next.revision, value: initialData ?? emptyData() } })
-    else if (initialData && !current.versions.length && next.versions.length === 1) {
-      const { generation, value } = storedData(row.data)
-      const empty = !Object.keys(value.state).length && !Object.keys(value.tables).length && !Object.keys(value.files).length
-      write({ record: next, data: { generation, value: empty ? initialData : value } })
+    const next = nextRecord(snapshot, previous, current?.updatedAt ?? 0)
+    if (!current) {
+      write({ record: next, data: { generation: next.revision, value: initialData ?? emptyData(), localFunctions: true } })
+    } else if (initialData && !current.versions.length && next.versions.length === 1) {
+      const data = storedData(row.data)
+      const { state, tables, files, functions } = data.value
+      const empty = [state, tables, files, functions ?? {}].every(part => !Object.keys(part).length)
+      write({ record: next, data: empty ? { ...data, value: initialData } : data })
     } else write({ record: next })
     return next
   })

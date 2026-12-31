@@ -1,43 +1,62 @@
-import { jsonPost } from '../../contracts'
+import { appointmentPlugin } from '../../contracts/appointment'
 import { t } from '../../ui/i18n'
+import { WidgetError } from '../widgets/engine'
 import type { WidgetHost } from '../widgets/types'
-import { newId } from '../widgets/store'
+import { invokeAppointment } from './appointment'
 import type { ProjectCall, ProjectRecord, ProjectVersion } from './contract'
-import { createProjectData } from './data'
+import { createProjectData, parseData, storedData } from './data'
 import { runLocalFunction } from './functions'
-import { getProject, listProjects } from './store'
+import { access, notifyData, ProjectConflict } from './storage'
+import { getProject, listProjects, storedRecord } from './store'
 import { builtIns, entrySource, projectFunction } from './runner'
 import type { useApprovals } from './approvals'
 
 type Approvals = ReturnType<typeof useApprovals>
-const endpoint = '/api/light-apps/functions'
-
-export async function clearFunctions(host: WidgetHost, id: string) {
-  if (!host.api || !host.serverFunctions) throw new Error(t('当前实例不支持服务器函数。', 'Server functions are unavailable.'))
-  await host.api(endpoint + '/' + encodeURIComponent(id), { method: 'DELETE' })
-}
 
 function checkVersion(record: ProjectRecord | undefined, version: ProjectVersion) {
-  if (record?.versions.at(-1)?.number !== version.number) {
-    throw new Error(t('应用已更新或移除，请重新打开。', 'App changed or removed. Reopen it.'))
-  }
+  const current = record?.versions.at(-1)
+  if (!current || current.number !== version.number || current.createdAt !== version.createdAt ||
+      JSON.stringify(current.project) !== JSON.stringify(version.project)) throw new ProjectConflict()
 }
 
-export async function invokePlugin(scope: string, id: string, version: ProjectVersion, input: unknown, signal: AbortSignal) {
+async function invokeLocal(scope: string, id: string, version: ProjectVersion, input: unknown, signal: AbortSignal,
+  fn?: { name: string; source: string; requiresMigration: boolean }) {
   async function execute() {
     signal.throwIfAborted()
-    checkVersion(await getProject(scope, id), version)
-    const data = createProjectData(scope, id, false)
-    const db = await data({ op: 'state.get', args: [] }) as Record<string, unknown>
-    const output = await runLocalFunction(entrySource(version.project), input, db, signal)
+    const initial = await access(scope, id, 'readonly', ['record', 'data'], row => {
+      const record = storedRecord(row.record, id)
+      checkVersion(record, version)
+      const data = storedData(row.data)
+      if (fn?.requiresMigration && !data.localFunctions) {
+        throw new WidgetError(t('请先在「管理应用」核对旧函数数据和回执。', 'Review legacy function data and receipts in Manage app first.'))
+      }
+      const state = fn ? data.value.functions?.[fn.name] ?? {} : data.value.state
+      return { generation: data.generation, revision: record!.revision, state }
+    })
+    const output = await runLocalFunction(fn?.source ?? entrySource(version.project), input, initial.state, signal)
     signal.throwIfAborted()
-    checkVersion(await getProject(scope, id), version)
-    signal.throwIfAborted()
-    await data({ op: 'state.set', args: [output.db] })
+    await access(scope, id, 'readwrite', ['record', 'data'], (row, write) => {
+      if (signal.aborted || storedRecord(row.record, id)?.revision !== initial.revision) throw new ProjectConflict()
+      const current = storedData(row.data)
+      const state = fn ? current.value.functions?.[fn.name] ?? {} : current.value.state
+      if (current.generation !== initial.generation || JSON.stringify(state) !== JSON.stringify(initial.state)) throw new ProjectConflict()
+      if (fn) {
+        current.value.functions ??= {}
+        current.value.functions[fn.name] = output.db
+        current.localFunctions = true
+      } else current.value.state = output.db
+      write({ data: { ...current, value: parseData(current.value) } })
+    })
+    notifyData(scope, id)
     return output.result
   }
-  if (navigator.locks) return navigator.locks.request('fioly:plugin:' + JSON.stringify([scope, id]), { signal }, execute)
+  const key = 'fioly:plugin:' + JSON.stringify([scope, id])
+  if (navigator.locks) return navigator.locks.request(key, { signal }, execute)
   return execute()
+}
+
+export function invokePlugin(scope: string, id: string, version: ProjectVersion, input: unknown, signal: AbortSignal) {
+  return invokeLocal(scope, id, version, input, signal)
 }
 
 export function applicationCalls(host: WidgetHost, id: string, version: ProjectVersion, review: Approvals, signal: AbortSignal) {
@@ -57,19 +76,19 @@ export function applicationCalls(host: WidgetHost, id: string, version: ProjectV
     if (typeof content !== 'string' || content.length > 65536) throw new Error(t('输入太长。', 'Input too long.'))
     await valid()
     if (call.op === 'server') {
-      if (!host.api || !host.serverFunctions || !host.server) throw new Error(t('当前实例不支持服务器函数。', 'Server functions are unavailable.'))
       const source = projectFunction(project, name)
-      const requestId = newId()
-      await review.approve({ title: t('运行服务器函数？', 'Run a server function?'),
-        detail: t('将此函数的代码和下列参数发送给 ', 'Send this function and input to ') + host.server + ' · ' + project.title + ' / ' + name +
-          t('。函数可更新它在服务器上的数据，结果返回此应用。', '. The function can update its server data and return a result to this app.'),
+      await review.approve({ title: t('运行本机函数？', 'Run a local function?'),
+        detail: project.title + ' · v' + version.number + ' / ' + name +
+          t('。代码在本机沙箱内运行，可更新此函数的私人记录，并把结果返回应用。',
+            '. Code runs in a local sandbox, can update this function’s private records and returns its result to the app.'),
         content, source,
       }, signal)
-      await valid()
-      const response = await host.api<{ result: unknown }>(endpoint + '/run', {
-        ...jsonPost({ projectId: id, name, source, input, requestId }), signal, cache: 'no-store',
+      return invokeLocal(host.scope, id, version, input, signal, {
+        name, source, requiresMigration: !!(host.server || host.instance || host.api),
       })
-      return response.result
+    }
+    if (name === appointmentPlugin) {
+      return invokeAppointment(host, id, version, input, review.approve, valid, signal)
     }
     if (builtIns.has(name)) {
       return review.plugin(host, id, project.title, { name, input: input === null ? '' : typeof input === 'string' ? input : content }, signal)

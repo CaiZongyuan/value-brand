@@ -1,4 +1,4 @@
-import { Fragment, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   personalReply, type PersonalIssue, type PersonalSession, type PersonalTurn,
 } from '../../packages/client-runtime/personal'
@@ -8,7 +8,10 @@ import { RefreshCw } from '../../packages/ui/icons'
 import { t } from '../../packages/ui/i18n'
 import { Bloom } from './ui'
 import { ChecklistReply } from './LocalLists'
-import { appRequest } from '../../packages/light-apps/widgets/client'
+import { personalHost } from '../../packages/light-apps/widgets/client'
+import { appAction, useInlineApps } from '../../packages/light-apps/widgets/inline'
+
+type ChatTurn = PersonalTurn & { localApp?: boolean }
 
 function issueText(issue: PersonalIssue) {
   const descriptions = {
@@ -24,10 +27,12 @@ function issueText(issue: PersonalIssue) {
   return descriptions[issue]
 }
 
-export function PersonalChat({ config, secret, historyKey, turns: initial, scope, onBuild }: PersonalSession & {
-  scope: string; onBuild: (prompt: string) => void
+export function PersonalChat({ config, secret, historyKey, turns: initial, scope, onBuild, onDevelopment, hidden }: PersonalSession & {
+  scope: string; onBuild: (prompt: string) => void; onDevelopment: (id: string) => void; hidden: boolean
 }) {
-  const [turns, setTurns] = useState(initial)
+  const [turns, setTurns] = useState<ChatTurn[]>(initial)
+  const host = useMemo(() => personalHost(scope, { config, secret, turns: [] }), [scope, config, secret])
+  const apps = useInlineApps(host, historyKey ?? scope, turns)
   const [draft, setDraft] = useState('')
   const [partial, setPartial] = useState('')
   const [busy, setBusy] = useState(false)
@@ -46,7 +51,7 @@ export function PersonalChat({ config, secret, historyKey, turns: initial, scope
     }
   }, [])
 
-  function save(next: PersonalTurn[]) {
+  function save(next: ChatTurn[]) {
     setTurns(next)
     if (!historyKey) return
     try {
@@ -73,9 +78,17 @@ export function PersonalChat({ config, secret, historyKey, turns: initial, scope
     if (request.current) return
     const turn = retry ? last : { id: crypto.getRandomValues(new Uint32Array(4)).join('-'), prompt: draft.trim() }
     if (!turn?.prompt || turn.prompt.includes(secret)) return
-    const goal = retry ? undefined : appRequest(turn.prompt)
-    if (goal !== undefined) {
-      onBuild(goal)
+    const action = retry ? undefined : appAction(turn.prompt, apps.current, 'personal')
+    if (action?.intent) {
+      const source = { ...turn, localApp: true }
+      setDraft('')
+      setIssue(undefined)
+      save([...turns, source])
+      await apps.accept(source, action.intent, turn.prompt)
+      return
+    }
+    if (action?.editor !== undefined) {
+      onBuild(action.editor)
       setDraft('')
       return
     }
@@ -86,7 +99,7 @@ export function PersonalChat({ config, secret, historyKey, turns: initial, scope
     setBusy(true)
     setIssue(undefined)
     save(pending)
-    const result = await personalReply(config, secret, pending, controller.signal, text => {
+    const result = await personalReply(config, secret, pending.filter(item => !item.localApp), controller.signal, text => {
       if (request.current === controller) setPartial(text)
     })
     if (request.current !== controller) return
@@ -103,6 +116,7 @@ export function PersonalChat({ config, secret, historyKey, turns: initial, scope
     placeholder={t('输入个人消息…', 'Write a personal message…')}
     actions={<span className="vb-direct-model" title={config.baseUrl}>{recipient} · {config.model}</span>}
     notice={<>
+      {apps.error && <p role="alert" className="vb-error">{apps.error}</p>}
       {unsaved && <p role="alert" className="vb-error">{t('无法保存到本机，最新记录仅保留到退出对话。',
         'Couldn’t save locally. Recent messages last until you leave this chat.')}</p>}
       {draft.includes(secret) && <p role="alert" className="vb-error">{t('请从消息中移除密钥。', 'Remove the API key from your message.')}</p>}
@@ -116,7 +130,7 @@ export function PersonalChat({ config, secret, historyKey, turns: initial, scope
         <Fragment key={turn.id}>
           <ChatBubble mine><span className="vb-plain" dir="auto">{turn.prompt}</span></ChatBubble>
           <ChatBubble agent who={config.model}>
-            {turn.answer ? (
+            {turn.localApp ? !hidden && apps.reply(turn, turn.prompt, onDevelopment) : turn.answer ? (
               <ChecklistReply scope={scope} source={turn.id} text={turn.answer}>
                 <p className="vb-plain" dir="auto">{turn.answer}</p>
               </ChecklistReply>

@@ -43,6 +43,10 @@ export function openSession(scope: string, record: ProjectRecord) {
   return active.get(getKey(scope, record.id)) ?? new ProjectSession(scope, record)
 }
 
+export function developing(scope: string, id: string) {
+  return active.has(getKey(scope, id))
+}
+
 export function stopProjectJobs(scope: string) {
   for (const job of active.values()) if (job.scope === scope) job.stop()
 }
@@ -153,14 +157,15 @@ export class ProjectSession {
       if (this.snapshot.storageError) throw new Error(this.snapshot.storageError)
       if (question) {
         const { title, files } = record.draft
-        const answer = await answerAppQuestion(question, request, title, Object.values(files).join('\n'), signal)
+        const answer = await answerAppQuestion(question, request, title, Object.values(files).join('\n'), signal, record.id)
         this.progress({ status: 'ready', answer })
         return
       }
       const { checkProject, matchingLock } = await import('./runner')
       const verify = (project: Project) => checkProject(project, checked?.build.lock ?? this.previousLock ?? matchingLock(record, project), signal, approve, step)
       const { result, summary } = model ? await developProject({
-        model, kind: record.draft.kind, goal: request, previous: isStarter(record.draft) ? undefined : record.draft,
+        model: (prompt, signal, progress) => model(prompt, signal, progress, record.id),
+        kind: record.draft.kind, goal: request, previous: isStarter(record.draft) ? undefined : record.draft,
         history: record.turns.filter(item => item.status === 'ready' && item.characters).map(item => item.request).slice(-3),
         signal, step, progress: characters => this.progress({ characters }), verify,
       }) : { result: await verify(record.draft), summary: undefined }

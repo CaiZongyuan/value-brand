@@ -12,7 +12,8 @@ export type Widget = {
   versions: WidgetVersion[]
   state: WidgetState
 }
-export type WidgetModel = (prompt: string, signal: AbortSignal, onProgress?: (characters: number) => void) => Promise<string>
+export type WidgetModel = (prompt: string, signal: AbortSignal, onProgress?: (characters: number) => void,
+  sourceId?: string) => Promise<string>
 export type WidgetDeveloper = { develop: WidgetModel; modelLabel: string; model?: WidgetModel }
 export type ModelSetupProps = { server: string; onConnect: (model: WidgetDeveloper) => void; onCancel: () => void }
 export type WidgetHost = {
@@ -24,14 +25,14 @@ export type WidgetHost = {
   model?: WidgetModel
   develop?: WidgetModel
   projectDeveloper?: WidgetModel
-  serverFunctions?: boolean
+  projectSync?: boolean
   recheckModel?: (signal: AbortSignal, project?: boolean) => Promise<WidgetDeveloper>
   calendar?: WidgetModel
   modelLabel?: string
   userId?: string
   watches?: boolean
   collaborative?: boolean
-  plugins?: boolean
+  communityAppointments?: boolean
 }
 export type PluginCall = { name: string; input: string }
 export type WidgetRunner = (html: string, state: WidgetState, event: WidgetEvent, signal?: AbortSignal) => Promise<WidgetOutput>

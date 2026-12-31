@@ -36,12 +36,21 @@ export type CatalogModel = ModelOption & Pick<z.infer<typeof entry>, 'thinkingLe
   maxTokens: number
   usesDefaultMaxTokens?: boolean
   minQuota?: number
+  channelId?: string
+  channelName?: string
+  channelVersion?: number
+  upstream?: string
 }
 export type Catalog = {
   mode: GatewayMode
   models: CatalogModel[]
   apiKey?: string
+  channelKeys?: Map<string, string>
   disableThinking?: string
+}
+
+export function directKey(catalog: Catalog, model: CatalogModel) {
+  return model.channelId ? catalog.channelKeys?.get(model.channelId) : catalog.apiKey
 }
 
 // Only these four fields may cross the server boundary.

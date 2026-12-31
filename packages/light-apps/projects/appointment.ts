@@ -7,7 +7,7 @@ import type { Approve } from './runner.ts'
 export async function invokeAppointment(host: WidgetHost, id: string, version: ProjectVersion, input: unknown,
   approve: Approve, valid: () => Promise<void>, signal: AbortSignal) {
   const unavailable = () => new Error(t('无法办理，请在社群服务中核对预约。', 'Review your appointment in Community services.'))
-  if (!host.plugins || !host.userId || !host.api || !host.server) throw unavailable()
+  if (!host.communityAppointments || !host.userId || !host.api || !host.server) throw unavailable()
   await valid()
   const page = await host.api<AppointmentPage>(appointmentPath, { signal, cache: 'no-store' })
   const choices = appointmentChoices(page, host.userId, input)

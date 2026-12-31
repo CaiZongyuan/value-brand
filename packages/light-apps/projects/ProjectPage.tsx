@@ -9,7 +9,8 @@ import { useApprovals } from './approvals'
 import type { BuildResult, ProjectKind, ProjectRecord, ProjectVersion } from './contract'
 import { failureText } from './developer'
 import { projectKey } from './library'
-import { applicationCalls, clearFunctions } from './operations'
+import { applicationCalls } from './operations'
+import { ProjectSync, useProjectSync } from './ProjectSync'
 import { buildProject } from './runner'
 import { emptyProject, openSession, type ProjectSession } from './session'
 import { deleteProject, exportProject, getProject } from './store'
@@ -30,6 +31,10 @@ export type ProjectProps = {
 type OpenProps = ProjectProps & { id?: string; create?: ProjectKind; prompt?: string; edit: boolean }
 
 export function ProjectPage(props: OpenProps) {
+  return <ProjectView key={JSON.stringify([props.host.scope, props.id, props.create])} {...props} />
+}
+
+function ProjectView(props: OpenProps) {
   useLocale()
   const { id, create, prompt, home, host } = props
   const [session, setSession] = useState(() => create ? openSession(host.scope, emptyProject(create, prompt ?? '')) : undefined)
@@ -58,6 +63,7 @@ function Workspace({ session, host, edit, home, modelSetup, onDevelopment, examp
   const busy = working || !!saving
   const title = studio ? record.draft.title : installed.project.title
   const [problem, setProblem] = useState('')
+  const syncIssue = useProjectSync(host, record, manage)
   const mounted = useRef(false)
   useEffect(() => {
     mounted.current = true
@@ -94,6 +100,7 @@ function Workspace({ session, host, edit, home, modelSetup, onDevelopment, examp
       <Button variant="ghost" onClick={() => setEditing(true)}><PencilLine />{t('让助手修改', 'Ask for changes')}</Button>
       {settings}
     </header>}
+    {syncIssue && <p role="status" className="vb-error">{syncIssue}</p>}
     {studio ? <ProjectStudio host={host} modelSetup={modelSetup} session={session} home={() => void back()}
       example={example} submitted={submitted} manage={record.revision ? settings : undefined}
       published={() => { if (mounted.current) setEditing(false) }} />
@@ -108,7 +115,6 @@ function Management({ session, host, record, close, error, report, home }: {
   error: string; report: (text: string) => void; home: () => void
 }) {
   const [copy, setCopy] = useState('')
-  const [notice, setNotice] = useState('')
   useDirectoryBack(true, close)
   async function download() {
     report('')
@@ -133,23 +139,16 @@ function Management({ session, host, record, close, error, report, home }: {
     <div className="vb-actions">
       <Button onClick={() => void download()} data-agent-confirm={t('导出备份和本机数据', 'Export backup and local data')}>
         <Download />{t('导出备份', 'Export backup')}</Button>
-      {host.serverFunctions && record.versions.some(version => Object.keys(version.project.functions).length > 0) &&
-        <Confirm label={t('清除服务器数据', 'Clear server data')} title={t('清除此应用的云端数据', 'Clear this project’s server data')}
-          detail={t('清除当前账号保存的云端记录，操作不可撤销。', 'Erase your function state and receipts permanently.')} disabled={false}
-          onConfirm={async () => {
-            try { await clearFunctions(host, record.id); setNotice(t('已清除服务器数据。', 'Server data cleared.')) }
-            catch (reason) { report(failureText(reason)) }
-          }} />}
       {session.read().storageError && <Confirm label={t('放弃修改', 'Discard changes')} title={t('放弃未保存的修改并返回', 'Discard unsaved changes and leave')}
         detail={t('只保留上次成功保存的内容。', 'Only the last saved copy will be kept.')} disabled={false} onConfirm={async () => home()} />}
-      <Confirm label={t('删除应用', 'Delete app')} title={t('删除本机应用', 'Delete local project')} disabled={!record.revision || !!session.read().storageError}
-        detail={t('永久删除本机的全部版本、对话和使用记录。',
-          'Permanently delete this app, its versions and local data.')} onConfirm={remove} />
+      <Confirm label={t('删除应用', 'Delete app')} title={t('删除本机应用', 'Delete local app')} disabled={!record.revision || !!session.read().storageError}
+        detail={t('永久删除本机的全部版本、对话和使用记录。实例副本可在个人同步中单独清除。',
+          'Permanently delete this app, its versions and local data. Manage server copies separately in Personal sync.')} onConfirm={remove} />
     </div>
+    <ProjectSync host={host} session={session} home={home} />
     {copy && <Textarea aria-label={t('复制备份', 'Copy project backup')} readOnly value={copy} data-agent-hidden rows={6}
       onFocus={event => event.currentTarget.select()} />}
     {error && <p role="alert" className="vb-error">{error}</p>}
-    {notice && <p role="status">{notice}</p>}
   </Modal>
 }
 

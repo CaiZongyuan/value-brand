@@ -5,15 +5,19 @@ import { stream } from 'hono/streaming'
 import { z } from 'zod'
 import type { Reasoning } from '../contracts/agent.ts'
 import { type App, type Services, UserError } from '../contracts/server.ts'
+import { inlineExample } from '../light-apps/widgets/inline-example.ts'
 import { widgetProtocol } from '../light-apps/widgets/protocol.ts'
 import { widgetLimits } from '../light-apps/widgets/types.ts'
 import { projectInstructions } from '../light-apps/projects/protocol.ts'
 import type { Accounts } from '../model-gateway/accounts.ts'
-import { meter } from '../model-gateway/meter.ts'
+import { meter, pendingCharge } from '../model-gateway/meter.ts'
+import { digest } from './context.ts'
 import { createModelAccess } from './insights.ts'
 import { createModel, modelFailure } from './model.ts'
 
+const identifier = z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/)
 const requestBody = z.strictObject({
+  requestId: identifier.optional(),
   purpose: z.enum(['develop', 'project', 'ask']),
   prompt: z.string().refine(text => !!text.trim() && !/[\0\p{Cs}]/u.test(text)),
 })
@@ -29,6 +33,9 @@ type Progress = (characters: number) => void
 const ndjson = 'application/x-ndjson'
 
 export function mountWidgetModel(app: App, { db }: Services, accounts: Accounts, { active, maxConcurrentRuns, shutdown }: Capacity) {
+  // A client can recover a lost final frame briefly. Neither the prompt nor the result enters durable storage.
+  const replies = new Map<string, { text: string; model: string; binding: string }>()
+  shutdown.addEventListener('abort', () => replies.clear(), { once: true })
   app.post('/api/light-apps/model', limit, async c => {
     const user = c.get('user')
     const session = c.get('authSession')
@@ -39,6 +46,11 @@ export function mountWidgetModel(app: App, { db }: Services, accounts: Accounts,
     const body = requestBody.safeParse(payload)
     if (!body.success) throw new UserError('轻应用模型请求格式有误。')
     const { purpose, prompt } = body.data
+    const query = c.req.query('requestId')
+    if (query !== undefined && (!identifier.safeParse(query).success || body.data.requestId && body.data.requestId !== query)) {
+      throw new UserError('轻应用调用编号有误。')
+    }
+    const requestId = query ?? body.data.requestId
     if (Buffer.byteLength(prompt) > (purpose === 'project' ? 640 : 160) * 1024) throw new UserError('轻应用提示词过长。', 413)
     if (active.size >= maxConcurrentRuns) throw new UserError('模型服务繁忙，请稍后重试。', 429)
 
@@ -49,10 +61,13 @@ export function mountWidgetModel(app: App, { db }: Services, accounts: Accounts,
     const timeout = AbortSignal.timeout(180_000)
     const signal = AbortSignal.any([client, shutdown, stop.signal, timeout])
     const subject = { kind: 'user' as const, id: user.id, role: user.role }
-    const runId = 'widget:' + randomUUID()
+    const runId = 'widget:' + (requestId ? digest([user.id, requestId]) : randomUUID())
+    if (active.has(runId)) throw pendingCharge()
     const usage = meter(db, accounts, runId, subject)
-    // A random single-turn run can use the purpose as its ledger key without hashing any source.
-    const access = createModelAccess(accounts, subject, usage, accounts.selection(subject), 'widget:' + purpose)
+    const binding = 'widget:' + purpose + (requestId ? ':' + digest([requestId, prompt]) : '')
+    const previous = db.prepare('SELECT turn FROM agent_model_calls WHERE runId=? AND subject=? LIMIT 1').get(runId, user.id)
+    if (previous && previous.turn !== binding) throw new UserError('调用编号已用于其他轻应用请求。', 409)
+    const access = createModelAccess(accounts, subject, usage, accounts.selection(subject), binding)
     function check() {
       signal.throwIfAborted()
       if (!live.get(session.id, user.id, user.role, new Date().toISOString())) throw new UserError('请重新登录', 401)
@@ -67,6 +82,12 @@ export function mountWidgetModel(app: App, { db }: Services, accounts: Accounts,
     }
     if (signal.aborted) throw failure(signal.reason)
     check()
+    const cached = replies.get(runId)
+    if (cached) {
+      if (cached.binding !== binding) throw new UserError('调用编号已用于其他轻应用请求。', 409)
+      accounts.check(subject, cached.model)
+      return c.json({ text: cached.text })
+    }
     const mock = () => ({ text: purpose === 'project' ? projectSample(prompt)
       : purpose === 'develop' ? example(prompt) : '【开发示例 · 回显】' + prompt.slice(0, 500) })
     const provider = createModel(mock, { ...access, widget: purpose === 'ask' ? 'ask' : 'develop' }, check, error => stop.abort(error))
@@ -79,6 +100,11 @@ export function mountWidgetModel(app: App, { db }: Services, accounts: Accounts,
         active.set(runId, work)
         const text = await work
         check()
+        if (requestId) {
+          if (replies.size >= 16) replies.delete(replies.keys().next().value!)
+          replies.set(runId, { text, model: access.check().id, binding })
+          setTimeout(() => replies.delete(runId), 60_000).unref()
+        }
         return text
       } finally {
         clearInterval(recheck)
@@ -160,7 +186,11 @@ function example(prompt: string) {
   if (lastLine.startsWith('{')) {
     try {
       const payload = JSON.parse(lastLine)
-      if (typeof payload.request === 'string') request = payload.request
+      if (typeof payload.request === 'string') {
+        request = payload.request
+        const example = inlineExample(payload.request, payload.html)
+        if (example) return example
+      }
     } catch { /* Direct clients can also supply a plain-language prompt. */ }
   }
   if (/计算器|四则运算|加减乘除|calculator/i.test(request)) {

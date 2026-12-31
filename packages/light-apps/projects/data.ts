@@ -1,8 +1,8 @@
 import * as z from 'zod/mini'
-import { checkKey, checkSize, maxDepth, WidgetError } from '../widgets/engine.ts'
+import { checkKey, checkSize, encodeState, maxDepth, WidgetError } from '../widgets/engine.ts'
 import { projectLimits, type ProjectCall, type ProjectData } from './contract.ts'
-import { access, ProjectConflict } from './storage.ts'
-import { plainObject, relativePath, safeName } from './validate.ts'
+import { access, notifyData, ProjectConflict } from './storage.ts'
+import { functionName, plainObject, relativePath, safeName } from './validate.ts'
 
 const tooLarge = '工程数据超过大小限制。'
 const invalid = '工程数据必须是有效的 JSON。'
@@ -13,8 +13,11 @@ const dataSchema = z.strictObject({
   state,
   tables: z.record(name, z.record(name, z.unknown())),
   files: z.record(path, z.string()),
+  functions: z.optional(z.record(z.string().check(z.refine(functionName)), state)),
 })
-const storedSchema = z.strictObject({ generation: z.int().check(z.positive()), value: z.unknown() })
+const storedSchema = z.strictObject({
+  generation: z.int().check(z.positive()), value: z.unknown(), localFunctions: z.optional(z.boolean()),
+})
 
 // Bound expanded size before serialization, including repeated references in a structured-cloned graph.
 function encode(value: unknown) {
@@ -51,13 +54,15 @@ export function emptyData(): ProjectData {
 
 export function parseData(input: unknown): ProjectData {
   encode(input)
-  return dataSchema.parse(input)
+  const parsed = dataSchema.parse(input)
+  for (const db of Object.values(parsed.functions ?? {})) encodeState(db)
+  return parsed
 }
 
 export function storedData(raw: unknown) {
   if (raw === undefined) throw new ProjectConflict()
-  const { generation, value } = storedSchema.parse(raw)
-  return { generation, value: parseData(value) }
+  const { generation, value, localFunctions } = storedSchema.parse(raw)
+  return { generation, value: parseData(value), localFunctions }
 }
 
 const command = z.discriminatedUnion('op', [
@@ -125,7 +130,7 @@ export function createProjectData(scope: string, id: string, preview: boolean, o
       }
       return result
     }
-    return access(scope, id, writing ? 'readwrite' : 'readonly', ['data'], ({ data }, write) => {
+    const result = await access(scope, id, writing ? 'readwrite' : 'readonly', ['data'], ({ data }, write) => {
       const current = storedData(data)
       // An open frame belongs to the original installation even if the same id is created again.
       generation ??= current.generation
@@ -137,5 +142,7 @@ export function createProjectData(scope: string, id: string, preview: boolean, o
       }
       return result
     })
+    if (writing) notifyData(scope, id)
+    return result
   }
 }

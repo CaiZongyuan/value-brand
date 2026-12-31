@@ -1,0 +1,16 @@
+.project-sync, .project-sync > section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s2);
+  overflow-wrap: anywhere;
+}
+.project-sync > section {
+  padding: var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: radial-gradient(ellipse at top right, color-mix(in srgb, var(--success) 10%, transparent), transparent 80%), var(--panel);
+}
+.project-sync small { color: var(--muted); line-height: 1.5 }
+.project-sync pre { white-space: pre-wrap; max-height: 15rem; overflow: auto; font-size: var(--text-sm) }
+.project-sync .vb-actions { display: flex; flex-wrap: wrap; gap: var(--s2) }
+.project-sync [data-ui-button] { white-space: normal; min-height: var(--hit); height: auto; padding-block: var(--s2) }
