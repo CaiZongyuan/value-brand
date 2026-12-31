@@ -6,7 +6,7 @@ import { t, useLocale } from '../../packages/ui/i18n'
 import { jsonPost, type Conversation, type Message, type ViewProps } from '../../packages/contracts'
 import type { createClient } from '../../packages/client-runtime'
 import { accessLost, conversationHistory, type ChatSyncView } from '../../packages/client-runtime/messages'
-import { useNativeChat, type NativeRoute } from './useNativeChat'
+import { NativePage, useNativeChat, type NativeRoute } from './useNativeChat'
 import { useNativeChecklists } from './useNativeChecklists'
 import { conversationRuns, RunHistory, useConversationDisplay } from '../../packages/agent-ui'
 import { useConversationInsights } from '../../packages/agent-ui/conversation-insights'
@@ -16,7 +16,7 @@ import { GroupProposal } from '../../packages/directory/GroupProposal'
 import { identity } from '../../packages/directory/shared'
 import { Bloom } from './ui'
 import { draftKey, useChatDraft } from './ChatDraft'
-import { ChatComposer } from './ChatComposer'
+import { ChatComposer, chatPrompts } from './ChatComposer'
 import { canDictate, emptyDraft } from './VoiceChat'
 import type { ComposeTool } from '../mobile/native-chat'
 import { SpeechService } from './localSpeech'
@@ -215,27 +215,28 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   const working = entries?.find(row => row.status === 'streaming' && row.runId &&
     (room.kind !== 'group' || messages.get(row.replyTo ?? '')?.sender.id === user.id))
   const landing = room.kind === 'main' ? assistant?.garden : undefined
-  const resume = !native?.returning && !!(working || error || source || room.unread || state.replyTo || state.clientMessageId)
+  const resume = !!source || (!native?.returning && !!(working || error || room.unread || state.replyTo || state.clientMessageId))
   const garden = resume ? undefined : landing
   const welcome = personal && !garden && !resume && entries?.length === 0
   const mobile = !!native
   const unsupported = useMemo(() => mobile && entries?.some(row =>
     row.conversationId !== room.id ||
-    row.sender.kind === 'agent' && row.text.includes('/api/files/')),
-  [mobile, entries, room.id])
+    !native?.landing && row.sender.kind === 'agent' && row.text.includes('/api/files/')),
+  [mobile, native?.landing, entries, room.id])
   const unavailable = !entries && (!!error || navigator.onLine === false)
   const group = room.kind === 'group'
   const member = room.members.some(person => person.kind === 'human' && person.id === user.id)
   const permitted = personal ? room.ownerId === user.id : member && (group || room.kind === 'direct')
-  const supported = permitted && !source && !homeOpen && !handoff && !advanced && !approval &&
+  const supported = permitted && !unsupported && !source && !homeOpen && !handoff && !context && !inspected && !approval &&
+    (garden ? !state.replyTo && !state.clientMessageId : !advanced) &&
     !(group && state.text.includes('@')) && (personal || (!state.execution && !state.voiceCall)) &&
-    !unsupported && !state.attachments.length && !state.mentions.length && !state.uploading && !state.uploadError &&
+    !state.attachments.length && !state.mentions.length && !state.uploading && !state.uploadError &&
     !unavailable && !accessLost(error) && !accessLost(state.sendError) &&
     !(state.replyTo && entries && !messages.has(state.replyTo))
   const checklists = useNativeChecklists(attachmentScope, messages,
     !!native && personal && supported && !native.full && !native.landing && !native.blocked,
     localRequest, native?.showFull)
-  const rows = useMemo(() => mobile && supported && entries?.map(message => {
+  const rows = useMemo(() => mobile && supported && !native?.landing && entries?.map(message => {
     const { id, seq, version, status, sender } = message
     const original = message.replyTo ? messages.get(message.replyTo) : undefined
     const allowed = !!message.runId && sender.kind === 'agent' && !controlling &&
@@ -249,16 +250,17 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
       checklist: checklists.rows.get(id),
       canStop: allowed && status === 'streaming', canRegenerate: allowed && status !== 'streaming',
     }
-  }), [mobile, entries, supported, names, user.id, controlling, messages, group, personal, locale, checklists.rows])
-  const { active: nativeOpen, canReopen } = useNativeChat(api, native, supported, native && rows && !state.restoring ? {
-    rows, title: room.kind === 'main' ? view.profile.assistant : room.title, locale, garden: native.garden,
+  }), [mobile, native?.landing, entries, supported, names, user.id, controlling, messages, group, personal, locale, checklists.rows])
+  const visibleRows = garden && entries ? [] : rows
+  const { active: nativeOpen, canReopen, page } = useNativeChat(api, native, supported, native && visibleRows && !state.restoring ? {
+    rows: visibleRows, title: room.kind === 'main' ? view.profile.assistant : room.title, locale, garden: native.garden,
     roomKind: native.roomKind, tabs: native.tabs, connection: native.connection,
-    target: personal ? label : '', earlier: hasEarlier,
+    target: personal ? label : '', earlier: !garden && hasEarlier,
     draft: { text: state.nextText ?? state.text, replyTo: state.replyTo, pending: !!state.pending, retry: !!state.clientMessageId && !state.pending },
     error: contextHint && state.text === '/context'
       ? t('请在「我的」开启高级控制后查看上下文。', 'Enable advanced controls in Profile to view context.')
       : state.sendError || error ? chatError(state.sendError || error) : undefined,
-  } : undefined, (action, showFull) => {
+  } : undefined, (action, showFull, close) => {
     const current = draft.snapshot()
     if (group && (action.kind === 'edit' || action.kind === 'send') && action.text.includes('@')) {
       mentionCaret.current = action.text.lastIndexOf('@') + 1
@@ -290,7 +292,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
           setContextHint(true)
           break
         }
-        void submit(showFull)
+        void submit(showFull, close)
         break
       case 'retry':
         if (current.clientMessageId && !current.pending) void submit()
@@ -398,7 +400,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     draft.edit({ replyTo: id })
     input.current?.focus()
   }, [draft.edit])
-  async function deliver(read = false) {
+  async function deliver(read = false, close?: () => void) {
     if (personal && awaitingDevice && !draft.snapshot().clientMessageId) {
       wake?.()
       toast(t('本机正在连接，请稍后重试或切换执行位置。', 'Connecting this device. Try again or change the execution target.'))
@@ -408,7 +410,10 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     const generation = readGeneration.current
     if (read && speech?.onDevice) speech.prepare(voicePreferences?.speaker)
     if (!nativeOpen && !native?.landing) latest()
-    garden?.continueChat()
+    if (garden) {
+      close?.()
+      garden.continueChat()
+    }
     const sent = await draft.send(path, personal ? target : undefined)
     if (sent && personal) {
       setLocalRequest(sent.id)
@@ -423,10 +428,11 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     }
     return sent
   }
-  async function submit(showFull?: () => void) {
+  async function submit(showFull?: () => void, close?: () => void) {
     const { text, attachments, replyTo, mentions, clientMessageId, pending } = draft.snapshot()
     if (pending || (replyTo && !messages.has(replyTo))) return
-    if (personal && onBuild && !attachments.length && !mentions.length && !replyTo && !clientMessageId) {
+    const appCommand = personal && onBuild && !attachments.length && !mentions.length && !replyTo && !clientMessageId
+    if (appCommand) {
       const goal = appRequest(text)
       if (goal !== undefined) {
         showFull?.()
@@ -434,15 +440,25 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
         draft.edit({ text: '' })
         return
       }
-      if (showFull && aboutApps(text)) showFull()
     }
     if (display && text.trim() === '/context' && !attachments.length && !mentions.length && !replyTo) {
+      close?.()
       draft.edit({ text: '' })
       setContext({})
       return
     }
-    await deliver(automatic)
+    const sending = deliver(automatic, close)
+    if (appCommand && showFull && aboutApps(text)) showFull()
+    await sending
   }
+  const nativeGarden = garden && page ? {
+    ...page,
+    prompts: chatPrompts(true).map(({ label, text }) => ({ label, text })),
+    choose(text: string) {
+      const current = draft.snapshot()
+      if (!current.text && !current.pending && !current.clientMessageId) draft.editText(text)
+    },
+  } : undefined
   const question = personal && onBuild && !garden && !nativeOpen && entries?.findLast(row => row.sender.id === user.id)
   const history = useMemo(() => garden ? undefined : entries?.map(message => nativeOpen && readReply !== message ? null : (
     <Fragment key={message.id}>
@@ -477,9 +493,11 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   return (
     <div className={'vb-chat' + (welcome ? ' vb-empty' : '')} ref={chat} data-garden={!!garden || undefined} data-reduced={display?.motion === false || undefined}
       inert={nativeOpen} data-agent-hidden={nativeOpen ? '' : undefined}>
+      {page && !garden && <NativePage {...page} />}
       {canReopen && native?.header && createPortal(
         <IconButton aria-label={t('打开原生对话', 'Open native chat')} onClick={native.reopen}><Smartphone /></IconButton>, native.header)}
-      {personal && assistant && <AssistantHome slot={assistant} view={view} room={room} welcome={welcome} garden={garden}
+      {personal && assistant && <AssistantHome slot={assistant} view={view} room={room} welcome={welcome} nativeOpen={nativeOpen}
+        garden={garden && { ...garden, native: nativeGarden }}
         working={working} latest={entries?.at(-1)} typing={!!draft.state.text.trim() || !!draft.state.attachments.length}
         open={homeOpen} onOpenChange={setHomeOpen} controlling={!!controlling}
         stop={() => working && control(working, 'stop')} />}

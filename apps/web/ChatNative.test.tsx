@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -7,12 +7,15 @@ import type { Draft } from '../../packages/contracts'
 import type { NativeChatAction, NativeChatFrame, NativeChatPlugin } from '../../packages/contracts/native-chat'
 import * as lists from '../../packages/light-apps/store'
 import frames from '../../tests/native-chat-frames.json'
+import home from '../../tests/native-garden.json'
+import { contextFor } from '../../packages/agent/context'
 import { fixture } from '../../packages/messaging/tests/fixture'
 import * as runtime from '../../packages/client-runtime'
 import * as deviceHost from '../../packages/device-client/host'
 import * as bridge from '../mobile/bridge'
 import type { MobileSession } from '../mobile/session'
 import { draftKey } from './ChatDraft'
+import { gardens, sceneForDay, selectedViews } from './gardenScenes'
 import { setLocale } from '../../packages/ui/i18n'
 import { Workspace } from './Workspace'
 import * as transcription from './localTranscription'
@@ -98,6 +101,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   f.chat.close()
   f.db.close()
   setLocale('zh-CN')
@@ -127,6 +131,10 @@ function workspace(garden = false, messageReceipt = false, token = 'test', commu
     if (pathname === '/api/community/polls') return Response.json(polls())
     if (pathname === '/api/profile') return Response.json(f.services.personal.profile(user))
     if (pathname === '/api/personal/pending') return Response.json(approvals())
+    if (pathname === '/api/personal/attention') return Response.json({ decisions: approvals().length, issues: 0 })
+    if (pathname === '/api/personal') return Response.json({
+      notifications: { zone: 'Asia/Taipei' }, cards: approvals(), memories: [], skills: [], runs: [], plans: [],
+    })
     if (pathname.startsWith('/api/personal/')) return Response.json([])
     if (pathname.endsWith('/messages') && blocked()) return Response.json({}, { status: 403 })
     const headers = new Headers(init.headers)
@@ -158,6 +166,298 @@ function post(text: string) {
 const kyoto = (frames as NativeChatFrame[])[2]
 const checklistText = kyoto.rows[1].text
 const localScope = JSON.stringify(['http://localhost', 'demo', 'alice'])
+
+function nativeGarden() {
+  plugin.capabilities.mockResolvedValue({ garden: 1, checklist: 1 })
+  return workspace(true)
+}
+
+test('the shared garden frame keeps private history off the landing page and carries its draft across both transitions', async () => {
+  vi.spyOn(bridge, 'platform', 'get').mockReturnValue('android')
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(2026, 11, 31, 8))
+  f.alice.name = '安然'
+  const { sky, left, right, views, weather } = home
+  localStorage.setItem('vb-garden:' + localScope, JSON.stringify({ sky, left, right, view: views, weather }))
+  const first = post('仅在对话中出现')
+  for (let index = 0; index < 50; index++) post('第 ' + index + ' 条')
+  const { requests, approvals, sent } = nativeGarden()
+  approvals.mockReturnValue([{ id: 'attention' }])
+  await waitFor(() => expect(last().home).toEqual(home))
+  const landing = last()
+  expect(landing).toMatchObject({ garden: true, roomKind: 'main', earlier: false, target: '服务器', rows: [], removed: [] })
+  expect(document.querySelector('.garden-landscape, .garden-companion, textarea')).toBeNull()
+  expect(plugin.capabilities).toHaveBeenCalledOnce()
+  const garden = actions()
+  await act(async () => {
+    garden({ kind: 'earlier' })
+    garden({ kind: 'read', seq: 51 })
+    garden({ kind: 'reply', id: first.id })
+    garden({ kind: 'garden', op: 'prompt', index: 99 })
+    garden({ kind: 'garden', op: 'prompt', index: 1 })
+  })
+  expect(last().draft).toEqual({ text: home.prompts[1].text, pending: false, retry: false })
+  expect(sent).toHaveLength(0)
+  approvals.mockReturnValue([])
+  await act(async () => {
+    garden({ kind: 'edit', text: '周六下午' })
+    garden({ kind: 'garden', op: 'prompt', index: 2 })
+    garden({ kind: 'garden', op: 'continue' })
+    garden({ kind: 'send', text: '过期花园' })
+  })
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledTimes(2))
+  const chat = plugin.present.mock.calls[1][0]
+  expect(chat.home).toBeUndefined()
+  expect(chat.pageId).not.toBe(landing.pageId)
+  expect(chat).toMatchObject({ garden: true, earlier: true, ack: 0, draft: { text: '周六下午' } })
+  expect(chat.rows).toHaveLength(50)
+  expect(requests.some(url => url.endsWith('/read') || url.includes('?before='))).toBe(false)
+  const room = actions()
+  await act(async () => {
+    room({ kind: 'garden', op: 'style' })
+    room({ kind: 'edit', text: '周日中午' })
+    room({ kind: 'back' })
+    room({ kind: 'send', text: '过期对话' })
+  })
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledTimes(3))
+  expect(last()).toMatchObject({ home: { phase: 'morning' }, ack: 0, draft: { text: '周日中午' }, rows: [] })
+  expect(requests.filter(url => url.includes('/messages'))).toHaveLength(1)
+  expect(sent).toHaveLength(0)
+})
+
+test('sending from a new garden uses the existing message path once and then displays the main chat', async () => {
+  sessionHost.enabled = true
+  sessionHost.openDraft.mockResolvedValueOnce({ generation: 'login', revision: 3, value: JSON.stringify({ text: '旧草稿' }) })
+  const { sent } = nativeGarden()
+  await waitFor(() => expect(last().draft.text).toBe('旧草稿'))
+  expect(last().home?.resume).toBeUndefined()
+  const garden = actions()
+  await act(async () => {
+    garden({ kind: 'edit', text: '我的草稿' })
+    garden({ kind: 'send', text: '我的草稿' })
+    garden({ kind: 'edit', text: '过期' })
+    garden({ kind: 'send', text: '重复' })
+  })
+  await waitFor(() => expect(last().draft).toEqual({ text: '', pending: false, retry: false }))
+  expect(last().home).toBeUndefined()
+  expect(sent.map(item => item.text)).toEqual(['我的草稿'])
+  expect(sessionHost.openDraft).toHaveBeenCalledOnce()
+  expect(sessionHost.saveDraft.mock.calls.at(-1)?.[0].value).toBeNull()
+  expect(f.calls).toHaveLength(1)
+})
+
+test('styling and the assistant profile return to the native garden, and a follow-up locates an older message', async () => {
+  const source = post('最早的需求')
+  for (let index = 0; index < 51; index++) post('其他消息 ' + index)
+  const { requests, approvals, follow } = nativeGarden()
+  await waitFor(() => expect(last().home).toBeTruthy())
+  const garden = actions()
+  await act(async () => {
+    garden({ kind: 'edit', text: '未发送' })
+    garden({ kind: 'garden', op: 'style' })
+    garden({ kind: 'garden', op: 'continue' })
+  })
+  const picker = await screen.findByRole('dialog', { name: '装扮花园' })
+  expect(plugin.dismiss).toHaveBeenCalledOnce()
+  const style = await agent.act({ steps: [{ ref: '天气', action: 'setValue', args: ['下雨'] }] })
+  expect(style.ok, style.error?.message).toBe(true)
+  await userEvent.click(within(picker).getByRole('button', { name: '应用' }))
+  await waitFor(() => expect(last().home?.weather).toBe('rain'))
+  expect(last().draft.text).toBe('未发送')
+  await act(async () => actions()({ kind: 'garden', op: 'profile' }))
+  await screen.findByRole('tab', { name: '动态', selected: true })
+  await userEvent.click(screen.getByRole('button', { name: '调整助手形象' }))
+  await userEvent.click(screen.getByRole('radio', { name: '星芋' }))
+  await userEvent.keyboard('{Escape}')
+  await waitFor(() => expect(last().home).toMatchObject({ pet: 'iris', petName: '星芋', weather: 'rain' }))
+  const now = Date.now()
+  approvals.mockReturnValue([{ id: 'review', kind: 'memory', text: '记住展览偏好', state: 'pending', version: 1,
+    updated: now, expires: now + 60000, source: { roomId: id, messageId: source.id, at: now, via: 'chat' } }])
+  await act(async () => follow.mock.calls[0][3](new Set(['personal'])))
+  await waitFor(() => expect(last().home?.notice).toBe(home.notice))
+  await act(async () => actions()({ kind: 'garden', op: 'follow' }))
+  await screen.findByRole('tab', { name: '待跟进', selected: true })
+  await userEvent.click(await screen.findByRole('button', { name: '查看「记住展览偏好」的原对话' }))
+  await waitFor(() => expect(document.activeElement?.id).toBe('vb-message-' + source.id))
+  expect(screen.getByLabelText('输入消息')).toHaveProperty('value', '未发送')
+  expect(requests.filter(url => url.includes('?before='))).toHaveLength(1)
+  expect(plugin.present).toHaveBeenCalledTimes(3)
+})
+
+test('the garden menu and a new topic reuse navigation and isolate drafts on account change', async () => {
+  const { switchAccount, sent } = nativeGarden()
+  await waitFor(() => expect(last().home).toBeTruthy())
+  const garden = actions()
+  await act(async () => {
+    garden({ kind: 'edit', text: '私人草稿' })
+    garden({ kind: 'garden', op: 'topics' })
+  })
+  await userEvent.click(await screen.findByRole('button', { name: '收起菜单' }))
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledTimes(2))
+  const menu = actions()
+  await act(async () => {
+    menu({ kind: 'garden', op: 'newTopic' })
+    menu({ kind: 'garden', op: 'newTopic' })
+  })
+  await waitFor(() => expect(last().roomKind).toBe('topic'))
+  expect(last().draft.text).toBe('')
+  expect((await f.rooms()).filter(room => room.kind === 'topic')).toHaveLength(1)
+  await act(async () => actions()({ kind: 'back' }))
+  await waitFor(() => expect(last().draft.text).toBe('私人草稿'))
+  const old = actions()
+  switchAccount()
+  await waitFor(() => expect(last().home?.greeting).toContain('bob'))
+  await act(async () => {
+    old({ kind: 'garden', op: 'newTopic' })
+    old({ kind: 'garden', op: 'prompt', index: 0 })
+    old({ kind: 'send', text: '旧账号操作' })
+  })
+  expect(last().draft.text).toBe('')
+  expect(JSON.stringify(last())).not.toContain('私人草稿')
+  expect(sent).toHaveLength(0)
+  expect((await f.rooms(f.bob)).some(room => room.kind === 'topic')).toBe(false)
+})
+
+test('native activity wakes a paused cycle on the first edit, and visibility and reduced motion control it', async () => {
+  const motion = Object.assign(new EventTarget(), { matches: false })
+  vi.stubGlobal('matchMedia', (query: string) => query.includes('reduced-motion') ? motion : new EventTarget())
+  nativeGarden()
+  await waitFor(() => expect(last().home?.moving).toBe(true))
+  const garden = actions()
+  fireEvent.blur(window)
+  expect(last().home?.moving).toBe(false)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] })
+  await act(async () => garden({ kind: 'garden', op: 'light', mode: 'cycle' }))
+  await act(async () => vi.advanceTimersByTimeAsync(19_999))
+  expect(last().home).toMatchObject({ mode: 'cycle', phase: 'night', moving: true })
+  await act(async () => vi.advanceTimersByTimeAsync(1))
+  expect(last().home?.moving).toBe(false)
+  await act(async () => vi.advanceTimersByTimeAsync(21_600))
+  expect(last().home?.phase).toBe('night')
+  await act(async () => garden({ kind: 'edit', text: '首个按键' }))
+  expect(last()).toMatchObject({ home: { moving: true }, draft: { text: '首个按键' } })
+  await act(async () => vi.advanceTimersByTimeAsync(20_000))
+  expect(last().home?.moving).toBe(false)
+  await act(async () => garden({ kind: 'garden', op: 'wake' }))
+  expect(last().home?.moving).toBe(true)
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  fireEvent(document, new Event('visibilitychange'))
+  expect(last().home?.moving).toBe(false)
+  await act(async () => garden({ kind: 'garden', op: 'wake' }))
+  expect(last().home?.moving).toBe(false)
+  hidden.mockRestore()
+  fireEvent(document, new Event('visibilitychange'))
+  expect(last().home?.moving).toBe(true)
+  motion.matches = true
+  act(() => { motion.dispatchEvent(new Event('change')) })
+  await act(async () => {
+    setLocale('en')
+    garden({ kind: 'garden', op: 'light', mode: 'golden' })
+    garden({ kind: 'garden', op: 'light', mode: 'cycle' })
+    garden({ kind: 'garden', op: 'pet' })
+  })
+  expect(last().home).toMatchObject({ phase: 'golden', mode: 'golden', reduced: true, moving: false,
+    greeting: 'Good afternoon, alice', petName: 'Bonbon', hint: 'I’m right here.' })
+  await act(async () => vi.advanceTimersByTimeAsync(1150))
+  expect(last().home?.hint).toBeUndefined()
+  expect(plugin.present).toHaveBeenCalledOnce()
+})
+
+test('unread replies open the chat first, and returning to the garden cannot acknowledge them', async () => {
+  const reply = f.chat.post(id, { id: 'agent:alice', kind: 'agent', name: 'Vivian' }, '未读回复', 'new')
+  const { requests } = nativeGarden()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  expect(last().home).toBeUndefined()
+  expect(last().rows).toMatchObject([{ text: '未读回复' }])
+  const chat = actions()
+  await act(async () => chat({ kind: 'back' }))
+  await waitFor(() => expect(last().home).toBeTruthy())
+  await act(async () => {
+    chat({ kind: 'read', seq: reply.seq })
+    actions()({ kind: 'read', seq: reply.seq })
+  })
+  expect(requests.some(path => path.endsWith('/read'))).toBe(false)
+  expect((await f.rooms()).find(room => room.id === id)?.unread).toBe(1)
+})
+
+test('the native home follows daily scenery, appearance, and the account’s motion and companion preferences', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(2026, 11, 31, 10))
+  const key = 'vb-controls:' + localScope + ':agent-controls'
+  localStorage.setItem(key, 'on')
+  localStorage.setItem(key + ':display', JSON.stringify({ motion: false }))
+  localStorage.setItem('vb-companion:' + localScope, JSON.stringify({ enabled: false }))
+  const daily = { ...gardens.calm, daily: true, speak: false }
+  localStorage.setItem('vb-garden:' + localScope, JSON.stringify(daily))
+  document.documentElement.dataset.theme = 'dark'
+  post('最近的对话')
+  nativeGarden()
+  await waitFor(() => expect(last().home).toMatchObject({ phase: 'night', reduced: true, moving: false }))
+  expect(last().dark).toBe(true)
+  expect(last().home?.pet).toBeUndefined()
+  vi.setSystemTime(new Date(2027, 0, 1, 10))
+  const { sky, left, right, view, weather } = sceneForDay(daily, new Date())
+  fireEvent(window, new Event('pageshow'))
+  expect(last().home).toMatchObject({ date: '1月1日 · 星期五', sky, left, right, views: selectedViews(view), weather })
+  const garden = actions()
+  await act(async () => {
+    garden({ kind: 'garden', op: 'pet' })
+    garden({ kind: 'garden', op: 'light', mode: 'dusk' })
+  })
+  expect(last().home).toMatchObject({ phase: 'dusk', moving: false })
+  expect(last().home?.hint).toBeUndefined()
+  await act(async () => garden({ kind: 'garden', op: 'continue' }))
+  await screen.findByText('最近的对话')
+  expect(plugin.present).toHaveBeenCalledOnce()
+})
+
+test('a pending group invitation stays reachable from the garden and opens the complete confirmation', async () => {
+  f.hold()
+  f.chat.send(f.alice, id, { text: '邀请 bob 看展', clientMessageId: 'group' })
+  await vi.waitFor(() => expect(f.calls).toHaveLength(1))
+  const propose = contextFor(f.services, f.calls[0]).tools.find(tool => tool.name === 'propose_group')!
+  await propose.execute({ title: '周末看展', memberIds: ['bob'], firstMessage: '周六三点见。' }, new AbortController().signal)
+  f.controls[0].finish('请确认')
+  await vi.waitFor(async () => expect((await f.messages(id)).at(-1)?.status).toBe('sent'))
+  await f.request(f.alice, 'conversations/' + id + '/read', { seq: 2 })
+  nativeGarden()
+  const invitation = await screen.findByRole('button', { name: '核对建群邀请' })
+  await waitFor(() => expect(screen.getByLabelText('输入消息')).toBeTruthy())
+  await userEvent.click(invitation)
+  await screen.findByRole('button', { name: '确认建群' })
+  await waitFor(() => expect(plugin.dismiss.mock.calls.length).toBe(plugin.present.mock.calls.length))
+  expect(screen.getByLabelText('输入消息')).toBeTruthy()
+})
+
+test('failed garden updates yield to the web garden with its exact draft and style', async () => {
+  const { sent } = nativeGarden()
+  await waitFor(() => expect(last().home).toBeTruthy())
+  const garden = actions()
+  await act(async () => garden({ kind: 'garden', op: 'light', mode: 'dusk' }))
+  plugin.update.mockRejectedValueOnce(new Error('lost bridge'))
+  await act(async () => garden({ kind: 'edit', text: '同步的草稿' }))
+  expect(await screen.findByLabelText('输入消息')).toHaveProperty('value', '同步的草稿')
+  expect(document.querySelector<HTMLElement>('.garden-landscape')?.dataset.light).toBe('dusk')
+  await act(async () => garden({ kind: 'send', text: '迟到' }))
+  expect(sent).toHaveLength(0)
+  expect(plugin.dismiss).toHaveBeenCalledOnce()
+})
+
+test('the native garden add button hands off to the real composer menu and keeps the edited prompt', async () => {
+  const { sent } = nativeGarden()
+  await waitFor(() => expect(last().home).toBeTruthy())
+  const garden = actions()
+  await act(async () => {
+    garden({ kind: 'garden', op: 'prompt', index: 0 })
+    garden({ kind: 'edit', text: '想带朋友看展' })
+    garden({ kind: 'compose', tool: 'add' })
+  })
+  await screen.findByRole('menuitem', { name: '添加附件' })
+  expect(plugin.dismiss).toHaveBeenCalledOnce()
+  await userEvent.keyboard('{Escape}')
+  expect(screen.getByLabelText('输入消息')).toHaveProperty('value', '想带朋友看展')
+  expect(sent).toHaveLength(0)
+})
 
 function currentChecklist() {
   const page = plugin.present.mock.calls.at(-1)?.[0]
@@ -649,8 +949,8 @@ test('a pending send blocks handoff and the retry error survives opening the ful
   expect(sent).toHaveLength(1)
 })
 
-test('the native /app command hands its prompt to the app builder exactly once', async () => {
-  const { requests, sent } = workspace()
+test.each(['chat', 'garden'])('the native %s /app command hands its prompt to the app builder exactly once', async surface => {
+  const { requests, sent } = surface === 'garden' ? nativeGarden() : workspace()
   await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
   const chat = actions()
   await act(async () => {
@@ -679,8 +979,8 @@ test('only the exact /context command is retained and explained when advanced co
   expect(last().error).toBeUndefined()
 })
 
-test('a question about an app shows the existing help and opens the builder without model generation', async () => {
-  const { sent, requests } = workspace()
+test.each(['chat', 'garden'])('an app question from %s shows help and opens the builder without model generation', async surface => {
+  const { sent, requests } = surface === 'garden' ? nativeGarden() : workspace()
   await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
   await act(async () => actions()({ kind: 'send', text: '如何制作轻应用？' }))
   await userEvent.click(await screen.findByRole('button', { name: '打开制作页' }))

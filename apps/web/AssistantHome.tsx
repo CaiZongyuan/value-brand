@@ -34,6 +34,7 @@ type Props = {
   latest?: Message
   typing: boolean
   welcome: boolean
+  nativeOpen: boolean
   garden?: GardenControls
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -83,6 +84,9 @@ export function AssistantHome(props: Props) {
   const title = room.kind === 'topic' ? room.title : assistant
   const { state, text } = presence(props, attention, display?.tools !== 'hidden', completed)
   const hasFollowUps = attention && (badge || attention.deadlines || attention.running || attention.device)
+  const count = badge.toLocaleString(getLocale())
+  const notice = garden?.native && badge && !attention?.device
+    ? t('有 ' + count + ' 项待跟进', count + (badge === 1 ? ' follow-up' : ' follow-ups')) : text
 
   useEffect(() => {
     const layout = window.matchMedia('(min-width: 1080px)')
@@ -104,7 +108,7 @@ export function AssistantHome(props: Props) {
     return () => clearTimeout(timer)
   }, [working?.id, props.latest?.id, props.latest?.status])
 
-  function show(button: HTMLElement, followUps: boolean) {
+  function show(button: HTMLElement | null, followUps: boolean) {
     trigger.current = button
     setTab(followUps ? 'followups' : undefined)
     onOpenChange(true)
@@ -112,7 +116,7 @@ export function AssistantHome(props: Props) {
   const homeLabel = t('打开' + assistant + '的助手主页', 'Open ' + assistant + '’s assistant profile')
   const followLabel = t('待跟进', 'Follow-ups')
   const reduced = display?.motion === false
-  const header = createPortal(<>
+  const header = !props.nativeOpen && createPortal(<>
     {!welcome && !garden && <div className="assistant-avatar">
       {open ? <Bloom /> : <Companion state={state} size="header" fallback={<Bloom />} reduced={reduced} />}
     </div>}
@@ -159,7 +163,7 @@ export function AssistantHome(props: Props) {
     {header}
     {garden && <Garden controls={garden} view={view} room={room} header={slot.header}
       latest={props.latest?.status} covered={open} reduced={reduced} typing={props.typing}
-      notice={hasFollowUps && slot.connection !== 'offline' && props.latest?.status !== 'failed' ? text : undefined}
-      follow={button => show(button, true)} />}
+      notice={hasFollowUps && slot.connection !== 'offline' && props.latest?.status !== 'failed' ? notice : undefined}
+      openProfile={show} />}
   </>
 }

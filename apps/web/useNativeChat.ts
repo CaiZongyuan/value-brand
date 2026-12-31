@@ -9,6 +9,8 @@ export type NativeRoute = {
   tabs: NonNullable<ChatView['tabs']>
   connection: string
   navigate(tab: MobileTab): void
+  topics(): void
+  newTopic(): void
   revoked(): void
   garden: boolean
   landing: boolean
@@ -22,57 +24,68 @@ export type NativeRoute = {
 
 // These views load independently of message history, including approvals rendered in portals.
 const overlays = [
-  '.personal-pending', '.dir-proposal', '.cm-poll button', '.vb-toast', '.vb-update-notice', '[role="alertdialog"]',
+  '.personal-pending', '.dir-proposal', '.garden-proposal button', '.cm-poll button', '.vb-toast', '.vb-update-notice', '[role="alertdialog"]',
   '.vb-compose-menu[data-open]',
   '[role="dialog"]:not([data-ending-style])', '.vb-voice-row', '.vb-phone-feedback', '.vb-review-files',
 ].join(', ')
 
-export function useNativeChat(api: Api, route: NativeRoute | undefined, supported: boolean, view: Omit<ChatView, 'ack' | 'dark'> | undefined,
-  handle: (action: NativeChatAction, showFull: () => void) => void) {
-  const [ack, setAck] = useState(0)
+export type NativePageProps = {
+  api: Api
+  route: NativeRoute
+  view: Omit<ChatView, 'ack' | 'dark'>
+  handle(action: NativeChatAction, showFull: () => void, close: () => void): void
+}
+
+export function useNativeChat(api: Api, route: NativeRoute | undefined, supported: boolean,
+  view: NativePageProps['view'] | undefined, handle: NativePageProps['handle']) {
   const [covered, setCovered] = useState(false)
+  const eligible = !!route && !route.blocked && supported
+  const active = eligible && !route.full && !covered && (!route.landing || !!view)
+  useLayoutEffect(() => {
+    if (route && !route.landing && !route.full && !active) route.showFull()
+  }, [active, route?.landing, route?.full])
+  useLayoutEffect(() => {
+    if (!eligible) return
+    const check = () => setCovered(!!document.querySelector(overlays))
+    const observer = new MutationObserver(check)
+    observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ['data-open', 'data-ending-style'] })
+    check()
+    return () => observer.disconnect()
+  }, [eligible])
+  return {
+    active,
+    page: active && view ? { api, route, view, handle } : undefined,
+    canReopen: eligible && !route.landing && route.full && !covered && !!view,
+  }
+}
+
+// Mount at the page that owns the visible content so each transition starts a fresh action sequence.
+export function NativePage({ api, route, view, handle }: NativePageProps) {
+  const [ack, setAck] = useState(0)
   const page = useRef<ReturnType<typeof openNativeChat>>(null)
-  const eligible = !!route && !route.landing && !route.blocked && supported
-  const active = eligible && !route.full && !covered
-  const ready = active && !!view
+  const close = () => page.current?.close()
   const fallback = useEffectEvent(() => {
-    page.current?.close()
-    route?.showFull()
+    close()
+    route.showFull()
   })
   const receive = useEffectEvent((action: NativeChatAction) => {
-    if (!ready) return
     setAck(action.serial)
-    if (action.kind === 'back') return route.back()
+    if (action.kind === 'back') return view.home ? route.showFull() : route.back()
     if (action.kind === 'full') return route.showFull()
     if (action.kind === 'navigate') {
+      if (view.home && action.tab === 'chat') return
       if (route.tabs.some(tab => tab.id === action.tab)) {
-        page.current?.close()
+        close()
         route.navigate(action.tab)
       }
       return
     }
-    handle(action, fallback)
+    handle(action, fallback, close)
   })
   const render = useEffectEvent(() => {
-    if (view) page.current?.update({ ...view, ack, dark: document.documentElement.dataset.theme === 'dark' })
+    page.current?.update({ ...view, ack, dark: document.documentElement.dataset.theme === 'dark' })
   })
   useLayoutEffect(() => {
-    if (route && !route.landing && !route.full && !active) fallback()
-  }, [active, route?.landing, route?.full])
-  useLayoutEffect(() => {
-    if (!eligible) return
-    const check = () => {
-      const blocked = !!document.querySelector(overlays)
-      setCovered(blocked)
-      if (blocked && page.current) fallback()
-    }
-    const observer = new MutationObserver(check)
-    observer.observe(document.body, { childList: true, subtree: true })
-    check()
-    return () => observer.disconnect()
-  }, [eligible])
-  useLayoutEffect(() => {
-    if (!ready || document.querySelector(overlays)) return
     const session = openNativeChat(receive, fallback)
     page.current = session
     const theme = new MutationObserver(render)
@@ -83,7 +96,7 @@ export function useNativeChat(api: Api, route: NativeRoute | undefined, supporte
       theme.disconnect()
       setAck(0)
     }
-  }, [api, ready])
+  }, [api])
   useLayoutEffect(() => { render() })
-  return { active, canReopen: eligible && route.full && !covered && !!view }
+  return null
 }

@@ -1,5 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import type { NativeChatAction, NativeChatFrame, NativeChatPlugin, NativeChatRow, NativeChecklistAction } from '../../packages/contracts/native-chat'
+import type { GardenAction, NativeChatAction, NativeChatFrame, NativeChatPlugin, NativeChatRow, NativeChecklistAction } from '../../packages/contracts/native-chat'
 import { listLimits } from '../../packages/light-apps/limits'
 import { platform } from './bridge'
 
@@ -61,9 +61,19 @@ function validChecklist(action: NativeChecklistAction) {
   }
 }
 
+function validGarden(action: GardenAction) {
+  switch (action.op) {
+    case 'light': return ['auto', 'cycle', 'morning', 'golden', 'dusk', 'night'].includes(action.mode)
+    case 'prompt': return Number.isSafeInteger(action.index) && action.index >= 0
+    case 'continue': case 'style': case 'profile': case 'follow': case 'topics': case 'newTopic': case 'pet': case 'wake': return true
+    default: return false
+  }
+}
+
 function valid(action: NativeChatAction) {
   if (!Number.isSafeInteger(action.serial) || action.serial < 1) return false
   switch (action.kind) {
+    case 'garden': return validGarden(action)
     case 'checklist': return validChecklist(action)
     case 'send': case 'edit': return typeof action.text === 'string'
     case 'stop': case 'regenerate': case 'reply': return typeof action.id === 'string'
@@ -83,7 +93,7 @@ export function openNativeChat(receive: (action: NativeChatAction) => void, fall
   let active = true
   let presenting = false
   let writing = false
-  let checklistSupported = false
+  let capabilities: Awaited<ReturnType<NonNullable<NativeChatPlugin['capabilities']>>> | undefined
   let serial = 0
   let gap: ReturnType<typeof setTimeout> | undefined
   const queued = new Map<number, NativeChatAction>()
@@ -107,11 +117,14 @@ export function openNativeChat(receive: (action: NativeChatAction) => void, fall
     let snapshot = false
     try {
       while (active) {
-        if (!checklistSupported && current.rows.some(row => row.checklist)) {
-          const capabilities = await plugin.capabilities?.()
+        if (!capabilities && (current.home || current.rows.some(row => row.checklist))) {
+          capabilities = await plugin.capabilities?.()
           if (!active) return
-          if (capabilities?.checklist !== 1) return failed()
-          checklistSupported = true
+          if (!capabilities) return failed()
+        }
+        if (capabilities) {
+          if (current.home && capabilities.garden !== 1) return failed()
+          if (capabilities.checklist !== 1 && current.rows.some(row => row.checklist)) return failed()
         }
         const next = frame(current, snapshot)
         if (!next) break
@@ -144,11 +157,13 @@ export function openNativeChat(receive: (action: NativeChatAction) => void, fall
       gap = undefined
     } else gap ??= setTimeout(failed, 2000)
   }
-  void plugin.addListener('action', handle).then(handle => {
-    if (!active) return handle.remove()
-    listener = handle
+  async function listen() {
+    const subscription = await plugin.addListener('action', handle)
+    if (!active) return subscription.remove()
+    listener = subscription
     void write()
-  }).catch(failed)
+  }
+  void listen().catch(failed)
   return {
     close,
     update(view: ChatView) {

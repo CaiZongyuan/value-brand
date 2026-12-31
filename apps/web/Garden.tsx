@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { Menu, MenuContent, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, MenuTrigger } from '@ui-sdk/react/menu'
 import { Companion, useCompanion } from '../../packages/companion'
 import type { Conversation, Message, ViewProps } from '../../packages/contracts'
+import type { NativeGarden } from '../../packages/contracts/native-chat'
 import { GroupProposal } from '../../packages/directory/GroupProposal'
 import { Button, IconButton } from '../../packages/ui/controls'
 import { Check, ChevronDown, ChevronRight, Clock3, Moon, RefreshCw, Settings2, Sun, Sunrise, Sunset } from '../../packages/ui/icons'
@@ -10,7 +11,8 @@ import { getLocale, t } from '../../packages/ui/i18n'
 import { Bloom } from './ui'
 import { syncBars, usePreset } from './Preferences'
 import { GardenPicker, Scenery } from './GardenPicker'
-import { readScene, sceneForDay, type Scene } from './gardenScenes'
+import { readScene, sceneForDay, selectedViews, type Scene } from './gardenScenes'
+import { NativePage, type NativePageProps } from './useNativeChat'
 import { createReader, isReading, localVoice } from './localSpeech'
 import { useVoicePreferences } from './VoiceSettings'
 import './garden.css'
@@ -23,10 +25,12 @@ const lights = {
 }
 type Light = keyof typeof lights
 const phases = Object.keys(lights) as Light[]
+const petNames = { flower: 'bonbon', droplet: 'dew', spark: 'iris', octopus: 'coral' } as const
 type GardenChoice = Light | 'auto' | 'cycle'
 export type GardenControls = NonNullable<ReturnType<typeof useGardenScene>> & {
   storageKey?: string
   continueChat: () => void
+  native?: NativePageProps & { prompts: NativeGarden['prompts']; choose(text: string): void }
 }
 
 export function greeting(name: string, hour = new Date().getHours()) {
@@ -99,6 +103,7 @@ const idleAfter = 20_000
 
 function useGardenMotion(enabled: boolean) {
   const landscape = useRef<HTMLDivElement>(null)
+  const input = useRef<() => void>(null)
   const [awake, setAwake] = useState(true)
   const [focused, setFocused] = useState(true)
   useEffect(() => {
@@ -145,19 +150,27 @@ function useGardenMotion(enabled: boolean) {
     window.addEventListener('pointerdown', drift, options)
     window.addEventListener('pointermove', drift, options)
     for (const event of ['keydown', 'input', 'wheel']) window.addEventListener(event, wake, options)
+    input.current = wake
     wake()
     return () => {
+      input.current = null
       events.abort()
       clearTimeout(timer)
     }
   }, [enabled, focused])
-  return { moving: enabled && focused && awake, visible: enabled && focused, landscape }
+  function wakeFromNative() {
+    if (!enabled || document.hidden) return
+    // A native editor can take focus away from the WebView while the app stays in front.
+    setFocused(true)
+    input.current?.()
+  }
+  return { moving: enabled && focused && awake, visible: enabled && focused, landscape, wake: wakeFromNative }
 }
 
 function useGardenLight(controls: GardenControls, reduced: boolean, covered: boolean, picking: boolean) {
   const [cycle, setCycle] = useState<Light>('morning')
   const still = controls.still || reduced
-  const { moving: awake, visible, landscape } = useGardenMotion(!still && !controls.hidden && !covered && !controls.obscured)
+  const { moving: awake, visible, landscape, wake } = useGardenMotion(!still && !controls.hidden && !covered && !controls.obscured)
   const moving = awake && !picking
   const mode = controls.choice === 'cycle' && still ? 'auto' : controls.choice
   const phase = mode === 'cycle' ? cycle : controls.light
@@ -166,13 +179,19 @@ function useGardenLight(controls: GardenControls, reduced: boolean, covered: boo
     const timer = setInterval(() => setCycle(current => phases[(phases.indexOf(current) + 1) % phases.length]), 5400)
     return () => clearInterval(timer)
   }, [mode, moving])
-  return { phase, mode, moving, still, visible: visible && !picking, previewMotion: awake, now: controls.now, landscape }
+  return { phase, mode, moving, still, visible: visible && !picking, previewMotion: awake, now: controls.now, landscape, wake }
 }
 
 function useGardenGreeting(active: boolean, speak: boolean) {
   const [line, setLine] = useState('')
+  const [greeted, setGreeted] = useState(false)
   const { service, speaker } = useVoicePreferences() ?? {}
   const locale = getLocale()
+  useEffect(() => {
+    if (!greeted) return
+    const timer = window.setTimeout(() => setGreeted(false), 1150)
+    return () => clearTimeout(timer)
+  }, [greeted])
   useEffect(() => {
     if (!active) return
     const lines = [t('今天想聊点什么？', 'What’s on your mind?'), t('一起伸个懒腰吧。', 'Let’s stretch a little.'),
@@ -199,7 +218,7 @@ function useGardenGreeting(active: boolean, speak: boolean) {
       setLine('')
     }
   }, [active, speak, service, speaker, locale])
-  return line
+  return { line: greeted ? t('我在这儿呢。', 'I’m right here.') : line, greet: () => setGreeted(true) }
 }
 
 function Sky({ phase, moving }: { phase: Light; moving: boolean }) {
@@ -225,18 +244,19 @@ type Props = {
   reduced: boolean
   covered: boolean
   notice?: string
-  follow: (trigger: HTMLElement) => void
+  openProfile: (trigger: HTMLElement | null, followUps: boolean) => void
 }
 
-export function Garden({ controls, view, room, header, latest, typing, covered, reduced, notice, follow }: Props) {
+export function Garden({ controls, view, room, header, latest, typing, covered, reduced, notice, openProfile }: Props) {
   const key = 'vb-garden:' + (controls.storageKey ?? view.user.id)
+  const { native } = controls
   const [scene, setScene] = useState(() => readScene(key))
   const [picking, setPicking] = useState(false)
-  const { phase: light, mode, moving, still, visible, previewMotion, now, landscape } = useGardenLight(controls, reduced, covered, picking)
+  const { phase: light, mode, moving, still, visible, previewMotion, now, landscape, wake } = useGardenLight(controls, reduced, covered, picking)
   const layers = useMemo(() => sceneForDay(scene, now), [scene, now])
   const phase = layers.sky === 'stars' && mode === 'auto' ? 'night' : light
   const pet = useCompanion()
-  const greetingLine = useGardenGreeting(!!pet && visible && !typing, scene.speak)
+  const { line: greetingLine, greet } = useGardenGreeting(!!pet && visible && !typing, scene.speak)
   function save(next: Scene) {
     if (next.sky === 'stars' && controls.choice !== 'auto' && controls.choice !== 'night') controls.select('night')
     setScene(next)
@@ -259,15 +279,61 @@ export function Garden({ controls, view, room, header, latest, typing, covered, 
   const date = now.toLocaleDateString(getLocale(), { month: 'long', day: 'numeric' })
     + ' · ' + now.toLocaleDateString(getLocale(), { weekday: 'long' })
   const name = view.profile.nickname || view.user.name
+  const hello = greeting(name, mode === 'auto' ? now.getHours() : hour)
+  const resume = latest && (latest === 'failed' ? t('回复未完成，查看对话', 'Reply incomplete · View chat') : t('继续主对话', 'Continue chat'))
+  const home: NativeGarden | undefined = native && {
+    date, greeting: hello, phase, mode, moving, reduced: still,
+    sky: layers.sky, views: selectedViews(layers.view), left: layers.left, right: layers.right, weather: layers.weather,
+    pet: pet && petNames[pet.shape], petName: pet && t(pet.zh, pet.en), hint: greetingLine || undefined,
+    notice, resume, prompts: native.prompts,
+  }
+  const handle: NativePageProps['handle'] = (action, showFull, close) => {
+    if (!native || !home) return
+    if (action.kind === 'edit' || action.kind === 'send' || action.kind === 'compose' || action.kind === 'refresh') {
+      wake()
+      return native.handle(action, showFull, close)
+    }
+    if (action.kind !== 'garden' || document.hidden) return
+    wake()
+    switch (action.op) {
+      case 'wake': return
+      case 'pet': return pet && greet()
+      case 'light':
+        if (action.mode !== 'cycle' || !still) controls.select(action.mode)
+        return
+      case 'prompt': {
+        const prompt = home.prompts[action.index]
+        if (prompt) native.choose(prompt.text)
+        return
+      }
+      case 'continue':
+        if (!resume) return
+        close()
+        return controls.continueChat()
+      case 'style':
+        close()
+        return setPicking(true)
+      case 'profile': case 'follow':
+        close()
+        return openProfile(null, action.op === 'follow')
+      case 'topics':
+        close()
+        return native.route.topics()
+      case 'newTopic':
+        close()
+        return native.route.newTopic()
+    }
+  }
   return <>
-    {createPortal(<div ref={picking ? null : landscape} className="garden-landscape" data-light={phase}
+    {native && home && !picking && <NativePage {...native} view={{ ...native.view, home }} handle={handle} />}
+    {!native && createPortal(<div ref={picking ? null : landscape} className="garden-landscape" data-light={phase}
       data-moving={moving || undefined} aria-hidden="true">
       <Sky phase={phase} moving={moving} />
       <Scenery layers={layers} />
     </div>, header)}
-    <div className="garden-hero" data-moving={moving || undefined} data-still={still || undefined}>
+    <div className="garden-hero" data-moving={!native && moving || undefined} data-still={still || undefined}>
       <div className="garden-intro">
-        <div className="garden-date-row">
+        {!native && <div className="garden-date-row">
         <Menu>
           <MenuTrigger className="garden-date" aria-label={label} aria-description={date + ' · ' + choices[mode]}>
             <Icon size={18} /><span>{date}</span><ChevronDown size={14} />
@@ -287,23 +353,25 @@ export function Garden({ controls, view, room, header, latest, typing, covered, 
         <IconButton aria-label={t('装扮花园', 'Style your garden')} aria-haspopup="dialog" onClick={() => setPicking(true)}>
           <Settings2 size={17} />
         </IconButton>
-        </div>
-        <h1 key={phase}>{greeting(name, mode === 'auto' ? now.getHours() : hour)}</h1>
+        </div>}
+        {!native && <h1 key={phase}>{hello}</h1>}
         <div className="garden-links">
-          {notice && <Button variant="plain" onClick={event => follow(event.currentTarget)}>
+          {!native && notice && <Button variant="plain" onClick={event => openProfile(event.currentTarget, true)}>
             {notice}<ChevronRight size={16} />
           </Button>}
-          <GroupProposal {...view} roomId={room.id} reviewInChat={controls.continueChat} />
-          {latest && <Button variant="plain" onClick={controls.continueChat}>
-            {latest === 'failed' ? t('回复未完成，查看对话', 'Reply incomplete · View chat') : t('继续主对话', 'Continue chat')}
+          <span className="garden-proposal" style={{ display: 'contents' }}>
+            <GroupProposal {...view} roomId={room.id} reviewInChat={controls.continueChat} />
+          </span>
+          {!native && resume && <Button variant="plain" onClick={controls.continueChat}>
+            {resume}
             <ChevronRight size={16} />
           </Button>}
         </div>
       </div>
-      <div className="garden-companion">
+      {!native && <div className="garden-companion">
         {greetingLine && <span className="garden-greeting">{greetingLine}</span>}
         <Companion size="hero" state={typing ? 'listening' : greetingLine ? 'done' : 'idle'} reduced={!visible} fallback={<Bloom />} />
-      </div>
+      </div>}
     </div>
     {picking && createPortal(<GardenPicker scene={scene} now={now} light={light} save={save} pet={pet?.image}
       moving={previewMotion} close={() => setPicking(false)} />, document.body)}
