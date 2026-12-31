@@ -6,7 +6,7 @@ import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Api } from '../../contracts/index.ts'
 import { setLocale } from '../../ui/i18n.ts'
-import { path, type Watch } from './contract.ts'
+import { devicePath, path, type Watch } from './contract.ts'
 import { Watches } from './view.tsx'
 
 Object.assign(globalThis, { __UI_SDK_STRICT__: true })
@@ -26,6 +26,8 @@ document.head.append(Object.assign(document.createElement('style'), { textConten
 
 const url = 'https://prices.example.com/room/42'
 const server = 'https://fioly.example.com'
+const desktop = { id: 'desktop', name: '书房电脑', grant: 'test-grant', platform: 'desktop' as const, online: true, local: false }
+const phone = { ...desktop, name: '手机', id: 'phone', local: true, platform: 'android' }
 const props = { revision: 0, server, onClose: vi.fn() }
 let approved = false
 const agent = createAgent({ allow: step => !step.confirm || approved })
@@ -51,6 +53,7 @@ test('本机填写、预览和返回均不上传，须本人同意，断线后�
   const user = userEvent.setup()
   const sent: unknown[] = []
   const api: Api = async <T,>(route: string, init?: RequestInit) => {
+    if (route === devicePath) return { devices: [phone, desktop] } as T
     expect(route).toBe(path)
     if (init) {
       sent.push(JSON.parse(String(init.body)))
@@ -82,6 +85,14 @@ test('本机填写、预览和返回均不上传，须本人同意，断线后�
   back()
   expect(screen.getByDisplayValue(url)).toBeTruthy()
   await user.click(button('核对条件'))
+  await screen.findByRole('radio', { name: /书房电脑/ })
+  names('执行设备', '刷新设备', '授权并开始查价')
+  expect((button('授权并开始查价') as HTMLButtonElement).disabled).toBe(true)
+  const options = agent.snapshot().find(item => item.label === '执行设备')?.items
+  const computer = options?.find(item => item.label.includes('书房电脑'))
+  expect(computer).toBeDefined()
+  const choose = await agent.act({ steps: [{ ref: '执行设备', action: 'setValue', args: [computer!.label] }] })
+  expect(choose.ok, choose.error?.message).toBe(true)
   const authorize = { steps: [{ ref: '授权并开始查价', action: 'press' }] }
   expect((await agent.act(authorize)).ok).toBe(false)
   expect(sent).toEqual([])
@@ -93,6 +104,7 @@ test('本机填写、预览和返回均不上传，须本人同意，断线后�
   expect(sent).toHaveLength(2)
   expect(sent[0]).toEqual(sent[1])
   expect(sent[0]).toEqual({
+    device: { deviceId: desktop.id, grant: desktop.grant },
     url, target: 420.55, currency: 'CNY', locale: 'zh-CN', field: 'offer.price', authorize: 'private-main',
     intervalMinutes: 60, requestId: expect.any(String), zone: expect.any(String), deadline: expect.any(Number),
   })
@@ -102,6 +114,7 @@ test('英文管理与键盘操作、失败记录和撤销确认，任务变动�
   setLocale('en')
   const user = userEvent.setup()
   const watch: Watch = {
+    device: desktop,
     id: 'watch1', version: 1, state: 'active', currency: 'USD', url, field: 'price', intervalMinutes: 15,
     deadline: Date.now() + 86400000, next: Date.now() + 60000, zone: 'UTC', locale: 'en', target: 450,
     checks: 2, history: [{ error: 'quote', at: 2000 }, { price: 500, at: 1000 }], hit: null, reason: null,
@@ -162,4 +175,47 @@ test('更换账号清除待授权的本机表单', async () => {
   await screen.findByText('暂无查价任务')
   await user.click(button('新建查价'))
   expect(screen.queryByDisplayValue(url)).toBeNull()
+})
+
+test('旧计划可用键盘选择离线电脑，刷新撤回选择，重新授权和撤权都需要本人确认', async () => {
+  const user = userEvent.setup()
+  const watch: Watch = {
+    id: 'watch2', version: 5, state: 'paused', currency: 'CNY', url, field: 'price', intervalMinutes: 15,
+    deadline: Date.now() + 86400000, next: null, zone: 'UTC', locale: 'zh-CN', target: 450,
+    checks: 1, history: [{ price: 470, at: 1000 }], hit: null, reason: 'device',
+  }
+  const sent: unknown[] = []
+  const api: Api = async <T,>(route: string, init?: RequestInit) => {
+    if (route === devicePath) return { devices: [phone, { ...desktop, online: false }] } as T
+    if (!init) return [{ ...watch }] as T
+    const input = JSON.parse(String(init.body))
+    sent.push(input)
+    watch.version++
+    if (input.action === 'bind') Object.assign(watch, { state: 'active', reason: null, device: desktop, progress: 'waiting' })
+    else Object.assign(watch, { state: 'paused', reason: 'device', device: undefined, progress: undefined })
+    return { ...watch } as T
+  }
+  render(<Watches {...props} api={api} />)
+  await user.click(await screen.findByText('选择执行设备'))
+  const radio = await screen.findByRole('radio', { name: /书房电脑.*离线/ })
+  await user.click(radio)
+  await user.click(button('刷新设备'))
+  const self = await screen.findByRole('radio', { name: /手机/ })
+  expect((button(/授权并恢复/) as HTMLButtonElement).disabled).toBe(true)
+  self.focus()
+  await user.keyboard('{ArrowDown}')
+  const bind = { steps: [{ ref: '授权并恢复', action: 'press' }] }
+  expect((await agent.act(bind)).ok).toBe(false)
+  approved = true
+  expect((await agent.act(bind)).ok).toBe(true)
+  await screen.findByText('等待设备')
+  expect(screen.getByText(/上次检查/).textContent).toContain('470')
+  expect(sent).toEqual([expect.objectContaining({ action: 'bind', version: 5, device: { deviceId: desktop.id, grant: desktop.grant } })])
+  const revoke = { steps: [{ ref: '撤销设备授权', action: 'press' }] }
+  approved = false
+  expect((await agent.act(revoke)).ok).toBe(false)
+  approved = true
+  expect((await agent.act(revoke)).ok).toBe(true)
+  await screen.findByText('待选择设备')
+  expect(sent[1]).toMatchObject({ action: 'revoke', version: 6 })
 })

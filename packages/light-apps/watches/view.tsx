@@ -7,6 +7,7 @@ import {
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
 import { Field, FieldDescription, FieldLabel } from '@ui-sdk/react/field'
 import { NumberInput, NumberInputControl, NumberInputGroup } from '@ui-sdk/react/number-input'
+import { Radio, RadioGroup, RadioIndicator } from '@ui-sdk/react/radio'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { jsonPost, type Api } from '../../contracts/index.ts'
 import { useDirectoryBack } from '../../directory/Confirm.tsx'
@@ -14,8 +15,11 @@ import { focusOnMount, useRequestId } from '../../directory/shared.tsx'
 import { instant, localAt } from '../../personal/time.ts'
 import { Button, IconButton, Input } from '../../ui/controls.tsx'
 import { getLocale, t, useLocale } from '../../ui/i18n.ts'
-import { ArrowLeft, Bell, Plus, RefreshCw } from '../../ui/icons.tsx'
-import { configuration, lifetime, minute, path, type Check, type Command, type Configuration, type Watch } from './contract.ts'
+import { ArrowLeft, Bell, Check as CheckIcon, Monitor, Plus, RefreshCw, Smartphone } from '../../ui/icons.tsx'
+import {
+  configuration, devicePath, lifetime, minute, path,
+  type Check, type Command, type Configuration, type Watch, type WatchDevice,
+} from './contract.ts'
 import './view.css'
 
 type Props = { api: Api; server: string; revision: number; onClose: () => void }
@@ -28,7 +32,7 @@ function explain(error: unknown) {
   const status = error instanceof Error && 'status' in error ? error.status : 0
   switch (status) {
     case 400: return t('请检查查价条件和截止时间。', 'Check the price conditions and deadline.')
-    case 403: return t('请核对公开来源、私人主对话和主动提醒权限。', 'Check the public source, private chat and proactive reminder permissions.')
+    case 403: return t('请核对设备授权、公开来源和私人主对话提醒权限。', 'Check device access, the public source and private chat permissions.')
     case 409: return t('任务已变更，请刷新后核对。', 'This watch changed. Refresh to check its status.')
     case 413: return t('查价额度已满。可取消闲置任务，或等历史记录到期后再试。', 'The watch quota is full. Cancel an unused watch or wait for older records to expire.')
     case 429: return t('操作频繁，请稍等一分钟再试。', 'Too many requests. Try again in a minute.')
@@ -41,7 +45,7 @@ function result(check: Check, currency: string) {
   switch (check.error) {
     case 'quote': return t('未找到符合字段、币种的明确报价', 'No unambiguous quote for this field and currency')
     case 'http': return t('来源返回 HTTP ', 'Source returned HTTP ') + check.status
-    case 'network': return t('无法连接报价来源', 'Could not reach the source')
+    case 'network': return t('无法连接报价来源。请检查网络和跨域权限，或改用授权电脑。', 'Could not reach the source. Check the network and CORS settings, or use an authorized desktop.')
     case 'timeout': return t('查价超时', 'Check timed out')
     case 'blocked': return t('来源不允许公开访问', 'Public access blocked')
     case 'size': return t('报价响应过大', 'Quote response too large')
@@ -49,6 +53,9 @@ function result(check: Check, currency: string) {
 }
 
 function status(watch: Watch) {
+  if (watch.reason === 'device') return t('待选择设备', 'Choose a device')
+  if (watch.progress === 'waiting') return t('等待设备', 'Waiting for device')
+  if (watch.progress === 'checking') return t('检查中', 'Checking')
   switch (watch.state) {
     case 'paused': return t('已暂停', 'Paused')
     case 'cancelled': return t('已取消', 'Cancelled')
@@ -56,6 +63,57 @@ function status(watch: Watch) {
     case 'matched': return t('已提醒', 'Notified')
     case 'active': return watch.hit ? t('到价待提醒', 'Alert pending') : t('监测中', 'Watching')
   }
+}
+
+function selection({ id, grant }: WatchDevice) {
+  return { deviceId: id, grant }
+}
+
+function DeviceChoice({ api, value, select, busy }: {
+  api: Api; value?: WatchDevice; select: (device?: WatchDevice) => void; busy: boolean
+}) {
+  const [devices, setDevices] = useState<WatchDevice[]>()
+  const [error, setError] = useState('')
+  const [revision, reload] = useState(0)
+  const label = t('执行设备', 'Execution device')
+  const platform = { desktop: t('桌面端', 'Desktop'), web: t('浏览器', 'Browser'), ios: 'iOS', android: 'Android' }
+  useEffect(() => {
+    const controller = new AbortController()
+    setError('')
+    setDevices(undefined)
+    select(undefined)
+    api<{ devices: WatchDevice[] }>(devicePath, {
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+    }).then(result => {
+      if (!controller.signal.aborted) setDevices(result.devices)
+    }).catch(error => {
+      if (!controller.signal.aborted) setError(error?.status === 404
+        ? t('请升级实例以使用设备查价。', 'Update the server to use device price checks.') : explain(error))
+    })
+    return () => controller.abort()
+  }, [api, revision, select])
+
+  return <section className="watch-devices">
+    <div className="watch-row">
+      <h2>{label}</h2>
+      <IconButton aria-label={t('刷新设备', 'Refresh devices')} disabled={busy} onClick={() => reload(value => value + 1)}><RefreshCw /></IconButton>
+    </div>
+    {error && <p className="vb-error" role="alert">{error}</p>}
+    {!devices && !error && <p role="status">{t('正在加载…', 'Loading…')}</p>}
+    {devices?.length === 0 && <p role="status">{t('暂无可用设备。请在目标设备开启「允许本机执行」。', 'No devices available. Enable “Run on this device” on the target device.')}</p>}
+    {!!devices?.length && <RadioGroup aria-label={label} value={value?.id ?? null} disabled={busy}
+      onValueChange={id => select(devices.find(item => item.id === id))}>
+      {devices.map(device => <Radio key={device.id} value={device.id}>
+        {device.platform === 'desktop' || device.platform === 'web' ? <Monitor aria-hidden="true" /> : <Smartphone aria-hidden="true" />}
+        <span>{device.name}{device.local && t('（本机）', ' (this device)')}{' '}
+          <small>{platform[device.platform]} · {device.id.slice(0, 6)} · {device.online ? t('在线', 'Online') : t('离线', 'Offline')}</small>
+        </span>
+        <RadioIndicator><CheckIcon aria-hidden="true" /></RadioIndicator>
+      </Radio>)}
+    </RadioGroup>}
+    {!error && <p className="watch-note">{t('要使用另一台电脑，请在那台电脑的「我的 → 本机与隐私」开启「接收我的其他设备委派」，保持应用在前台，再刷新设备。',
+      'On another computer, enable “Accept tasks from my other devices” in device settings, keep the app in the foreground and refresh devices.')}</p>}
+  </section>
 }
 
 function Conditions({ value }: { value: Configuration }) {
@@ -85,6 +143,7 @@ function WatchForm({ api, server, done }: Pick<Props, 'api' | 'server'> & { done
   const [interval, setIntervalMinutes] = useState<number | null>(60)
   const [deadline, setDeadline] = useState(() => localAt(Date.now() + 7 * 1440 * minute, zone))
   const [review, setReview] = useState<Configuration>()
+  const [device, select] = useState<WatchDevice>()
   const [failure, setFailure] = useState('')
   const [saving, setSaving] = useState(false)
   const { requestId } = useRequestId()
@@ -125,11 +184,12 @@ function WatchForm({ api, server, done }: Pick<Props, 'api' | 'server'> & { done
   }
 
   async function submit() {
-    if (!review || saving) return
+    if (!review || !device || saving) return
     setSaving(true)
     setFailure('')
     try {
-      await api(path, jsonPost({ ...review, requestId: requestId(review), authorize: 'private-main' }))
+      const input = { ...review, device: selection(device), authorize: 'private-main' }
+      await api(path, jsonPost({ ...input, requestId: requestId(input) }))
       done()
     } catch (error) {
       setSaving(false)
@@ -139,18 +199,19 @@ function WatchForm({ api, server, done }: Pick<Props, 'api' | 'server'> & { done
 
   const error = failure && <p className="vb-error" role="alert" tabIndex={-1} ref={focusOnMount}>{failure}</p>
   if (review) {
-    const notice = t('授权 ' + server + ' 定期访问此来源，首次到价时在我的私人主对话提醒一次。',
-      'Allow ' + server + ' to check this source and alert me once in my private main chat when the target is reached.')
+    const notice = t(server + ' 保存查价条件和结果，首次到价时按免打扰设置在私人主对话提醒一次。',
+      server + ' saves settings and results. You’ll get one private main chat alert, subject to quiet hours.')
     return <>
       <Header title={t('核对查价授权', 'Review price watch')} back={back} disabled={saving} />
       <section className="watch-sheet">
         <p>{notice}</p>
         <Conditions value={review} />
-        <p className="watch-note">{t('实例将收到以上条件和提醒语言，立即开始检查。关机后仍会继续，提醒遵循免打扰设置。',
-          'The server receives these settings and your alert language. Checks start immediately and continue while your phone is off. Quiet hours apply.')}</p>
+        <DeviceChoice api={api} value={device} select={select} busy={saving} />
+        <p className="watch-note">{t('所选设备定期访问此地址，仅读取公开报价。设备离线时等待，上线后补查一次。',
+          'The selected device reads the public quote at this URL. Missed checks are combined into one when it returns.')}</p>
         {error}
-        <Button variant="primary" disabled={saving} data-agent-confirm={[
-          notice, review.url, review.field || 'Offer', '≤ ' + review.currency + ' ' + review.target,
+        <Button variant="primary" disabled={saving || !device} data-agent-confirm={[
+          notice, device?.name, device?.id, review.url, review.field || 'Offer', '≤ ' + review.currency + ' ' + review.target,
           review.intervalMinutes + t(' 分钟', ' min'), time(review.deadline, review.zone), review.zone,
         ].join(' · ')}
           onClick={submit}>{t('授权并开始查价', 'Authorize and start')}</Button>
@@ -200,20 +261,25 @@ function WatchForm({ api, server, done }: Pick<Props, 'api' | 'server'> & { done
   </>
 }
 
-function WatchCard({ watch, busy, confirming, confirm, change }: {
+function WatchCard({ api, watch, busy, confirming, confirm, change }: {
+  api: Api
   watch: Watch
   busy: boolean
   confirming: boolean
   confirm: (open: boolean) => void
-  change: (action: Command['action']) => Promise<void>
+  change: (action: Command['action'], device?: WatchDevice) => Promise<void>
 }) {
-  const { zone, state, reason, history, hit, next, currency } = watch
+  const { zone, state, reason, history, hit, next, currency, device, progress } = watch
+  const [binding, setBinding] = useState(false)
+  const [chosen, select] = useState<WatchDevice>()
   const active = state === 'active'
   const host = new URL(watch.url).hostname
   const name = host + ' · ' + currency + ' ' + watch.target + ' · ' + watch.id.slice(0, 6)
   const toggle = active ? t('暂停', 'Pause') : t('恢复', 'Resume')
   const check = t('立即检查', 'Check now')
   const cancel = t('取消查价', 'Cancel watch')
+  const revoke = t('撤销设备授权', 'Revoke device access')
+  const bind = t('授权并恢复', 'Authorize and resume')
   const detail = t('查看条件和记录', 'Settings and history')
   return <article className="watch-sheet">
     <div className="watch-row">
@@ -221,30 +287,52 @@ function WatchCard({ watch, busy, confirming, confirm, change }: {
     </div>
     <div>
       <p>{t('目标 ≤ ', 'Target ≤ ')}{currency} {watch.target}</p>
-      {history[0] && <p>{result(history[0], currency)} · {time(history[0].at, zone)}</p>}
-      {next !== null && next < watch.deadline && <p className="watch-note">
+      {device && <p>{t('执行设备', 'Execution device')} · {device.name}</p>}
+      {history[0] && <p>{t('上次检查', 'Last checked')} · {time(history[0].at, zone)} · {result(history[0], currency)}</p>}
+      {watch.notifiedAt && <p>{t('提醒时间', 'Notified at')} · {time(watch.notifiedAt, zone)}</p>}
+      {(progress === 'waiting' || reason === 'device') && <p className="watch-note">
+        {t('截止时间', 'Deadline')} · {time(watch.deadline, zone)} · {zone}
+      </p>}
+      {active && !progress && next !== null && next < watch.deadline && <p className="watch-note">
         {hit ? t('预计提醒 ', 'Alert due ') : t('下次检查 ', 'Next check ')}{time(next, zone)} · {zone}
       </p>}
       {reason === 'permission' && <p className="vb-error">{t('请检查私人主对话和主动提醒权限后恢复。', 'Check your private chat and proactive reminders before resuming.')}</p>}
       {reason === 'delivery' && <p className="vb-error">{t('提醒发送失败。报价已保存，恢复时仅重试提醒。', 'Alert failed. The quote is saved. Resuming retries only the alert.')}</p>}
       {reason === 'limit' && <p className="watch-note">{t('查价频率已达上限，等待下一次检查。', 'Rate limit reached. Waiting for the next check.')}</p>}
+      {reason === 'device' && <p className="watch-note">{hit
+        ? t('到价记录已保存，重新授权后仅投递提醒。', 'Quote saved. Reauthorizing retries only the alert.')
+        : t('计划已保留，选择设备后可恢复查价。', 'Your schedule is saved. Choose a device to resume.')}</p>}
+      {!device && !reason && (active || state === 'paused') && <p className="watch-note">{t('请升级实例以使用设备查价。', 'Update the server to use device price checks.')}</p>}
     </div>
     <Collapsible>
       <CollapsibleTrigger data-ui-button="ghost" aria-label={detail + ' ' + name}>
         {detail} · {watch.checks}{t(' 次', ' checks')}
       </CollapsibleTrigger>
       <CollapsiblePanel>
-        <Conditions value={watch} />
+        {!(reason === 'device' && binding) && <Conditions value={watch} />}
         {!!history.length && <ul aria-label={t('最近检查', 'Recent checks')}>
-          {history.map(item => <li key={item.at}>{time(item.at, zone)} · {result(item, currency)}</li>)}
+          {history.map(item => <li key={item.at}>{time(item.at, zone)} · {item.device && item.device + ' · '}{result(item, currency)}</li>)}
         </ul>}
       </CollapsiblePanel>
     </Collapsible>
+    {reason === 'device' && binding && <>
+      <Conditions value={watch} />
+      <DeviceChoice api={api} value={chosen} select={select} busy={busy} />
+      <Button variant="primary" disabled={busy || !chosen} aria-label={bind + ' ' + name}
+        data-agent-confirm={[bind, chosen?.name, chosen?.id, watch.url, watch.field, watch.target, watch.currency,
+          watch.intervalMinutes, time(watch.deadline, zone), zone].join(' · ')}
+        onClick={() => change('bind', chosen)}>{bind}</Button>
+    </>}
     {(active || state === 'paused') && <div className="watch-row">
-      {active && !hit && <Button disabled={busy} aria-label={check + ' ' + name} data-agent-confirm={check + ' ' + watch.url}
+      {reason === 'device' && !binding && <Button variant="primary" disabled={busy} onClick={() => setBinding(true)}>
+        {t('选择执行设备', 'Select execution device')}
+      </Button>}
+      {active && device && !hit && !progress && <Button disabled={busy} aria-label={check + ' ' + name} data-agent-confirm={check + ' ' + watch.url}
         onClick={() => change('check')}>{check}</Button>}
-      <Button disabled={busy} aria-label={toggle + ' ' + name} data-agent-confirm={toggle + ' ' + watch.url}
-        onClick={() => change(active ? 'pause' : 'resume')}>{toggle}</Button>
+      {(active || device) && <Button disabled={busy} aria-label={toggle + ' ' + name} data-agent-confirm={toggle + ' ' + watch.url}
+        onClick={() => change(active ? 'pause' : 'resume')}>{toggle}</Button>}
+      {device && <Button variant="ghost" disabled={busy} aria-label={revoke + ' ' + name}
+        data-agent-confirm={[revoke, device.name, watch.url].join(' · ')} onClick={() => change('revoke')}>{revoke}</Button>}
       <AlertDialog open={confirming} onOpenChange={(open, details) => {
         confirm(open)
         if (!open && details.returnValue === 'confirm') void change('cancel')
@@ -300,13 +388,14 @@ function Screen({ api, server, revision, onClose }: Props) {
     setReload(value => value + 1)
   }
 
-  async function change(watch: Watch, action: Command['action']) {
+  async function change(watch: Watch, action: Command['action'], device?: WatchDevice) {
     if (busy) return
     setBusy(true)
     setFailure('')
     const version = watch.version
     try {
-      const saved = await api<Watch>(path + '/' + watch.id, jsonPost({ action, version, requestId: requestId([watch.id, version, action]) }))
+      const input = { action, version, device: device && selection(device) }
+      const saved = await api<Watch>(path + '/' + watch.id, jsonPost({ ...input, requestId: requestId([watch.id, input]) }))
       resetRequest()
       reading.current++
       setWatches(previous => previous?.map(item => item.id === saved.id ? saved : item))
@@ -320,7 +409,7 @@ function Screen({ api, server, revision, onClose }: Props) {
 
   if (creating) return <WatchForm api={api} server={server} done={() => setCreating(false)} />
   return <>
-    <Header title={t('后台查价', 'Price watches')} back={onClose} />
+    <Header title={t('查价任务', 'Price watches')} back={onClose} />
     <div className="watch-row">
       <Button variant="primary" disabled={busy} onClick={() => {
         setFailure('')
@@ -330,15 +419,15 @@ function Screen({ api, server, revision, onClose }: Props) {
       </Button>
       <IconButton aria-label={t('刷新任务', 'Refresh watches')} onClick={refresh}><RefreshCw /></IconButton>
     </div>
-    <p className="watch-note">{t('在 ', 'Runs on ')}{server}{t(' 上执行，首次到价时在私人主对话提醒一次。', '. Get one alert in your private main chat when the target is reached.')}</p>
+    <p className="watch-note">{t('由你指定的设备查价，首次到价时在私人主对话提醒一次。', 'Your chosen device checks prices. Get one private main chat alert when the target is reached.')}</p>
     {failure && <p className="vb-error" role="alert" tabIndex={-1} ref={focusOnMount}>{failure}</p>}
     {!failure && !watches && <p role="status">{t('正在加载…', 'Loading…')}</p>}
     {watches?.length === 0 && <div className="watch-empty">
       <Bell size={28} aria-hidden="true" />
       <p>{t('暂无查价任务', 'No price watches yet')}</p>
     </div>}
-    {watches?.map(watch => <WatchCard key={watch.id} watch={watch} busy={busy} confirming={cancel === watch.id}
-      confirm={open => setCancel(open ? watch.id : undefined)} change={action => change(watch, action)} />)}
+    {watches?.map(watch => <WatchCard key={watch.id} api={api} watch={watch} busy={busy} confirming={cancel === watch.id}
+      confirm={open => setCancel(open ? watch.id : undefined)} change={(action, device) => change(watch, action, device)} />)}
   </>
 }
 
