@@ -42,7 +42,7 @@ import {
 } from '../../packages/client-runtime'
 import { accessLost, forgetHistory, type ChatSyncView } from '../../packages/client-runtime/messages'
 import PersonalView from '../../packages/personal/view'
-import { useRequestId } from '../../packages/directory/shared'
+import { roomsForUser, useRequestId, useResource } from '../../packages/directory/shared'
 import { CompanionProvider } from '../../packages/companion'
 import { AgentControlsProvider } from '../../packages/agent-ui'
 import { MemberInvitations } from './MemberInvitations'
@@ -141,15 +141,11 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
     sync: t('实时通知未连接，消息改为定期同步。', 'Live notifications disconnected. Messages sync periodically.'),
     offline: t('实例连接中断，群聊和同步暂不可用。', 'Server disconnected. Groups and sync are unavailable.'),
   }
-  const [user, setUser] = useState(session.user)
-  const [rooms, setRooms] = useState<Conversation[]>([])
-  const [profile, setProfile] = useState<Profile>({
-    assistant: clientProduct.assistantName ?? clientProduct.name,
-    nickname: user.name,
-    tone: '',
-    instructions: '',
-    autoMemory: true,
-  })
+  const [account, setAccount] = useState<User>()
+  const user = account ?? session.user
+  const ready = !!account
+  const [roomList, setRooms] = useState<Conversation[]>()
+  const rooms = ready && roomList ? roomList : []
   const [roomId, setRoomId] = useState('')
   const [fullChat, setFullChat] = useState(false)
   const [returning, setReturning] = useState(false)
@@ -188,8 +184,6 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   const [revision, bump] = useState(0)
   const [status, setStatus] = useState<Connection>('connecting')
   const [connectionAttempt, reconnect] = useState(0)
-  const [invites, setInvites] = useState(0)
-  const [ready, setReady] = useState(false)
   const [accountError, setError] = useState('')
   const [roomError, setRoomError] = useState('')
   const error = roomError || accountError
@@ -205,11 +199,22 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
     [session],
   )
   const { api } = client
+  const preferences = useResource<Profile>({ api, revision }, ready ? '/api/profile' : null)
+  const invitations = useResource<unknown[]>({ api, revision }, ready ? '/api/invitations' : null)
+  const profile = preferences.data ?? {
+    assistant: clientProduct.assistantName ?? clientProduct.name,
+    nickname: user.name,
+    tone: '',
+    instructions: '',
+    autoMemory: true,
+  }
+  const invites = invitations.data?.length ?? 0
   const widgetHost = useMemo(() => instanceHost(clientKey, session, appInfo, api, platform === 'android' || platform === 'ios', setUpdatedAppInfo),
     [clientKey, session, appInfo, api])
   const inlineApps = appInfo.capabilities?.inlineApps === true
   const main = rooms.find((r) => r.kind === 'main')
   const current = page === 'chat' && roomId ? rooms.find((r) => r.id === roomId) : main
+  const waitingForRoom = page === 'chat' ? !current : !roomList
   const topics = [...rooms.filter(r => r.kind === 'topic'), ...developmentTopics].sort((a, b) => b.updatedAt - a.updatedAt)
   const appChat = page === 'chat' && (!!appPrompt || !!resumeTopic)
   const active = page === 'chat' && !appChat && ['direct', 'group'].includes(current?.kind ?? '') ? 'messages' : page
@@ -283,7 +288,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
       void discardInlineApps(clientKey, id).catch(reason => toast(errorMessage(reason)))
       previousUnread.current.delete(id)
     }
-    setRooms(rows => rows.filter(room => !removed.has(room.id)))
+    setRooms(rows => rows?.filter(room => !removed.has(room.id)))
     if (page === 'chat' && removed.has(roomId)) navigate('messages')
   }
   useEffect(() => {
@@ -326,38 +331,67 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
     return follow(api, session, info, (kinds, keys) => syncChanges(kinds, keys), setStatus, platform !== 'web',
       host ? { host, expire: () => expire.current?.() } : undefined)
   }, [api, session, info, connectionAttempt])
-  const revalidate = useEffectEvent(async (signal: AbortSignal) => {
-    if (deferred.current || error || !ready) {
+  const loadAccount = useEffectEvent(async (signal: AbortSignal) => {
+    try {
+      const me = await api<User>('/api/me', { signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]) })
+      if (signal.aborted) return
+      if (!me?.id || me.id !== session.user.id) {
+        setAccount(undefined)
+        setRooms(undefined)
+        expire.current?.()
+        return
+      }
+      setAccount(me)
+      setError('')
+      // Role changes may come from outside the account's change stream.
+      if (ready && me.role !== user.role) refresh()
+    } catch (reason) {
+      if (signal.aborted) return
+      if (accessLost(reason)) {
+        setAccount(undefined)
+        setRooms(undefined)
+      }
+      setError(errorMessage(reason))
+    }
+  })
+  const retryMissing = useEffectEvent(() => {
+    if (document.hidden || navigator.onLine === false) return
+    if (preferences.failure) preferences.reload()
+    if (invitations.failure) {
+      invitations.reload()
+      if (page === 'messages') refreshView(value => value + 1)
+    }
+  })
+  useEffect(() => {
+    if (!preferences.failure && !invitations.failure) return
+    const timer = setTimeout(retryMissing, 30000)
+    return () => clearTimeout(timer)
+  }, [preferences.failure, invitations.failure])
+  const revalidate = useEffectEvent((signal: AbortSignal) => {
+    if (deferred.current || error || !ready || preferences.failure || invitations.failure) {
       deferred.current = false
       syncChanges(new Set())
       return
     }
-    // Role changes may come from outside the account's change stream.
-    try {
-      const me = await api<User>('/api/me', { signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]) })
-      if (signal.aborted) return
-      setUser(me)
-      if (me.role !== user.role) refresh()
-    } catch (reason) {
-      if (!signal.aborted) setError(errorMessage(reason))
-    }
+    void loadAccount(signal)
   })
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>
-    let controller: AbortController | undefined
+    let controller = new AbortController()
+    void loadAccount(controller.signal)
     function resume() {
       clearTimeout(timer)
-      controller?.abort()
       if (document.hidden || navigator.onLine === false) return
       timer = setTimeout(() => {
+        controller.abort()
         controller = new AbortController()
-        void revalidate(controller.signal)
+        revalidate(controller.signal)
       }, 120)
     }
     document.addEventListener('visibilitychange', resume)
     window.addEventListener('online', resume)
     return () => {
-      controller?.abort()
+      controller.abort()
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', resume)
       window.removeEventListener('online', resume)
@@ -367,24 +401,30 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   useEffect(() => onNotification(id => openRoom(id, undefined, true), {
     server: session.server, serverId: info.id, userId: user.id, api, platforms: info.capabilities?.mobilePush,
   }, enabled => { pushRegistered.current = enabled }), [openRoom, session.server, info.id, user.id, api, info.capabilities?.mobilePush])
-  const reconcileRooms = useEffectEvent((rows: Conversation[], requested: string) => {
-    const visible = new Set(rows.map(room => room.id))
+  const reconcileRooms = useEffectEvent((rows: Conversation[] | undefined, requested: string) => {
+    const visible = new Set(rows?.map(room => room.id))
     for (const id of previousUnread.current.keys()) {
       if (!visible.has(id)) {
         forgetHistory(api, id)
-        void discardInlineApps(clientKey, id).catch(reason => toast(errorMessage(reason)))
+        // A denied list hides previews but cannot confirm which trials lost their source.
+        if (rows) void discardInlineApps(clientKey, id).catch(reason => toast(errorMessage(reason)))
       }
     }
     if (page === 'chat' && roomId && (roomId === requested || current) && !visible.has(roomId)) navigate('messages')
     setRooms(rows)
   })
   useEffect(() => {
-    let active = true
+    if (page === 'messages' && roomList) refreshRooms()
+  }, [page])
+  useEffect(() => {
+    if (!ready) return
+    const controller = new AbortController()
+    const { signal } = controller
     const membership = membershipRevision.current
-    api<Conversation[]>('/api/conversations')
+    api<Conversation[]>('/api/conversations', { signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]) })
       .then((result) => {
-        if (!active || membership !== membershipRevision.current) return
-        const rows = result.filter(room => room.members.some(member => member.kind === 'human' && member.id === user.id))
+        if (signal.aborted || membership !== membershipRevision.current) return
+        const rows = roomsForUser(result, user.id)
         setRoomError('')
         reconcileRooms(rows, roomId)
         for (const r of rows) {
@@ -396,33 +436,13 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
         previousUnread.current = new Map(rows.map(r => [r.id, r.unread]))
       })
       .catch((reason) => {
-        if (!active || membership !== membershipRevision.current) return
-        if (accessLost(reason)) reconcileRooms([], roomId)
+        if (signal.aborted || membership !== membershipRevision.current) return
+        if (accessLost(reason)) reconcileRooms(undefined, roomId)
         setRoomError(errorMessage(reason))
       })
-    return () => {
-      active = false
-    }
-  }, [api, revision, roomRevision])
-  useEffect(() => {
-    let active = true
-    Promise.all([api<Profile>('/api/profile'), api<unknown[]>('/api/invitations'), api<User>('/api/me')])
-      .then(([preferences, invitations, me]) => {
-        if (!active) return
-        setProfile(preferences)
-        setInvites(invitations.length)
-        setUser(me)
-        setReady(true)
-        setError('')
-      })
-      .catch((e) => {
-        if (active) setError(errorMessage(e))
-      })
-    return () => {
-      active = false
-    }
-  }, [api, revision])
-  const isAdmin = user.role === 'admin'
+    return () => controller.abort()
+  }, [api, revision, roomRevision, ready])
+  const isAdmin = ready && user.role === 'admin'
   const membershipTitle = isAdmin ? t('会员与方案', 'Members & plans') : titles.membership
   useEffect(() => {
     if (!isAdmin && page === 'admin') navigate('me')
@@ -495,13 +515,13 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
     setPanel(kind)
   }
   async function createTopic() {
-    if (creating) return
+    if (!ready || creating) return
     setCreating(true)
     try {
       const room = await api<Conversation>('/api/conversations',
         jsonPost({ kind: 'topic', clientRequestId: requestId('topic') }))
       resetRequest()
-      setRooms(old => [room, ...old.filter(other => other.id !== room.id)])
+      setRooms(old => [room, ...(old ?? []).filter(other => other.id !== room.id)])
       openRoom(room.id)
     } catch (error) {
       toast(errorMessage(error))
@@ -615,7 +635,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
       <button
         type="button"
         className="vb-nav-btn vb-new"
-        disabled={creating} onClick={() => void createTopic()}
+        disabled={!ready || creating} onClick={() => void createTopic()}
         aria-label={label.new}
         title={label.new}
       >
@@ -843,7 +863,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                     initialPrompt={appPrompt?.text} submitted={appPrompt?.submitted}
                     onCreate={() => startApp('')} returnToChat={appChat ? leaveAppChat : undefined}
                     onShare={sharing ? list => setShare({ list }) : undefined} />
-                ) : !ready || (!current && !error) ? (
+                ) : !ready || (waitingForRoom && !error) ? (
                   <div className="vb-loading" aria-busy="true" aria-label={t('正在加载', 'Loading')}>
                     <Bloom />
                   </div>
@@ -894,7 +914,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                       />
                     )}
                     {page === 'messages' && (
-                      <Directory {...view} mode="messages" onClose={() => navigate('chat')} />
+                      <Directory {...view} mode="messages" rooms={roomList ?? null} onClose={() => navigate('chat')} />
                     )}
                     {page === 'membership' && info.capabilities?.membership && (
                       isAdmin ? <MembershipAdmin key={clientKey} view={view} /> : <Membership key={clientKey} view={view} />

@@ -10,12 +10,13 @@ import { MessageCircle, Plus } from '../ui/icons.tsx'
 import { GroupForm, Members } from './group.tsx'
 import { Invitations, useInvitations, type Invitation } from './Invitations.tsx'
 import {
-  ActionError, Avatar, LoadNotice, Person, SearchField, identity, matches, memberCount, usePost, useResource, type DirectoryProps,
+  ActionError, Avatar, LoadNotice, Person, SearchField, identity, matches, memberCount, roomsForUser, usePost, useResource, type DirectoryProps,
 } from './shared.tsx'
 import './directory.css'
 
 type Props = ViewProps & {
   room?: Conversation
+  rooms?: Conversation[] | null
   mode: 'messages' | 'members' | 'create'
   onClose: () => void
 }
@@ -57,7 +58,10 @@ function unreadLabel(count: number) {
   return t(number + ' 条未读', number + ' unread')
 }
 
-function Messages({ contacts, ...props }: DirectoryProps & { contacts: ReturnType<typeof useResource<Participant[]>> }) {
+function Messages({ contacts, rooms: suppliedRooms, ...props }: DirectoryProps & {
+  contacts: ReturnType<typeof useResource<Participant[]>>
+  rooms?: Conversation[] | null
+}) {
   const [creation, setCreation] = useState<'initial' | 'open' | 'closed'>('initial')
   const [tab, setTab] = useState('rooms')
   const [roomQuery, setRoomQuery] = useState('')
@@ -65,10 +69,12 @@ function Messages({ contacts, ...props }: DirectoryProps & { contacts: ReturnTyp
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState('all')
   const contactTab = useRef<HTMLButtonElement>(null)
-  const conversations = useResource<Conversation[]>(props, '/api/conversations')
+  const managed = suppliedRooms !== undefined
+  const conversations = useResource<Conversation[]>(props, managed ? null : '/api/conversations')
   const invitations = useResource<Invitation[]>(props, '/api/invitations?all=1')
   const list = useInvitations(props, invitations.data ?? [])
-  const rooms = (conversations.data ?? []).filter(room => room.kind === 'direct' || room.kind === 'group')
+  const available = managed ? suppliedRooms : conversations.data && roomsForUser(conversations.data, props.user.id)
+  const rooms = (available ?? []).filter(room => room.kind === 'direct' || room.kind === 'group')
     .sort((first, second) => second.updatedAt - first.updatedAt)
   const unread = rooms.reduce((total, room) => total + room.unread, 0)
   const count = list.incoming.length.toLocaleString(getLocale())
@@ -98,7 +104,7 @@ function Messages({ contacts, ...props }: DirectoryProps & { contacts: ReturnTyp
           <TabsTab value="invites">{t('群邀请', 'Invites')}<Count count={list.incoming.length} label={t(count + ' 份待处理', count + ' pending')} /></TabsTab>
         </TabsList>
         <TabsPanel value="rooms">
-          <LoadNotice {...conversations} />
+          {!managed && <LoadNotice {...conversations} />}
           {contacts.failure && <LoadNotice {...contacts} />}
           {rooms.length > 0 && (
             <div className="dir-tools">
@@ -127,7 +133,7 @@ function Messages({ contacts, ...props }: DirectoryProps & { contacts: ReturnTyp
               </Button>
             )
           })}
-          {conversations.data && !visible.length && (
+          {available && !visible.length && (
             <div className="dir-empty">
               {!rooms.length ? (
                 <>
