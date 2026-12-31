@@ -48,6 +48,7 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
   const capture = useRef<AbortController>(null)
   const flush = useRef<() => void>(null)
   const selection = useRef<Selection>(null)
+  const caretAfterInsert = useRef<number | null>(null)
   const energy = useRef(0)
   const finishOnReady = useRef(false)
   const sendOnFinish = useRef(false)
@@ -95,6 +96,13 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
     }
   }, [mode, enabled, close])
   useLayoutEffect(() => { close() }, [lang, close])
+  useLayoutEffect(() => {
+    const caret = caretAfterInsert.current
+    if (mode || caret === null) return
+    caretAfterInsert.current = null
+    input.current?.focus()
+    input.current?.setSelectionRange(caret, caret)
+  }, [mode, input])
 
   function fail(message: string) {
     close()
@@ -108,16 +116,10 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
     if (!range || draft.snapshot().text !== range.original) return fail(t('草稿已变更，请重新听写。', 'Draft changed. Dictate again.'))
     const prefix = range.before + text.trim()
     const send = sendOnFinish.current && emptyDraft(draft.snapshot())
+    if (!send) caretAfterInsert.current = prefix.length
     draft.edit({ text: prefix + range.after })
     close()
-    if (send) {
-      void voice?.send(true)
-      return
-    }
-    requestAnimationFrame(() => {
-      input.current?.focus()
-      input.current?.setSelectionRange(prefix.length, prefix.length)
-    })
+    if (send) void voice?.send(true)
   }
   async function start(choice: Mode) {
     if (capture.current || !voice || document.hidden) return
