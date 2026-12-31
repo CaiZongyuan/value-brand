@@ -10,7 +10,7 @@ type Contents = {
   attachments: Attachment[]
   replyTo?: string
 }
-export type LocalAppIntent = { id: string; kind: 'create' | 'revise' | 'use' }
+export type LocalAppIntent = { id: string; kind: 'create' | 'revise' | 'use' | 'ask' }
 export type AppReceipt = (source: Message, intent: LocalAppIntent) => void
 type Snapshot = Contents & {
   localApp?: LocalAppIntent
@@ -44,7 +44,7 @@ function decode(value: string | null | undefined): Snapshot {
       (draft.text !== undefined && typeof draft.text !== 'string') ||
       (draft.clientMessageId !== undefined && typeof draft.clientMessageId !== 'string')) throw new Error('Invalid draft')
   if (draft.localApp !== undefined && (!draft.clientMessageId || !draft.localApp ||
-      typeof draft.localApp.id !== 'string' || !draft.localApp.id || !['create', 'revise', 'use'].includes(draft.localApp.kind))) {
+      typeof draft.localApp.id !== 'string' || !draft.localApp.id || !['create', 'revise', 'use', 'ask'].includes(draft.localApp.kind))) {
     throw new Error('Invalid app draft')
   }
   return {

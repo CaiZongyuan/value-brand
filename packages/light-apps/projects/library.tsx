@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { t } from '../../ui/i18n'
-import type { WidgetHost } from '../widgets/types'
+import type { Widget, WidgetHost } from '../widgets/types'
 import type { ProjectRecord } from './contract'
 import { listProjects, subscribeProjects } from './store'
 
@@ -37,11 +37,14 @@ export function useProjects(scope: string) {
   return result?.owner === scope ? result : { records: [], error: undefined }
 }
 
-export function ProjectShelf({ host, records, open }: {
+export function ProjectShelf({ host, records, open, widgets, openWidget }: {
   host: WidgetHost
   records: Summary[]
   open: (id: string, edit: boolean) => void
+  widgets?: Widget[]
+  openWidget?: (widget: Widget) => void
 }) {
   if (!host.projectSync) return null
-  return <Suspense><SyncShelf key={host.scope} host={host} ids={records.map(item => item.id)} open={open} /></Suspense>
+  return <Suspense><SyncShelf key={host.scope} host={host} ids={records.map(item => item.id)} open={open}
+    widgets={widgets} openWidget={openWidget} /></Suspense>
 }

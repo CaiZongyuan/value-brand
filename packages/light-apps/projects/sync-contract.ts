@@ -16,9 +16,7 @@ const project = z.strictObject({ draft: content.draft, versions: content.version
 const development = z.strictObject({ kind, prompt: content.prompt, turns: content.turns })
 const data = z.strictObject({ kind, data: z.unknown() })
 export type Snapshot = z.infer<typeof project> | z.infer<typeof development> | { kind: z.infer<typeof kind>; data: ProjectData }
-const link = z.optional(z.strictObject({ version, digest, grant: version }))
-export const links = z.strictObject({ project: link, data: link, development: link })
-export type SyncLinks = z.infer<typeof links>
+export { links, type SyncLinks } from '../sync-links.ts'
 export const summary = z.strictObject({
   projectId, part: z.enum(parts), version, grant: version, updatedAt: version,
   digest: z.nullable(digest), title: z.nullable(z.string().check(z.maxLength(160))), bytes: version,
@@ -53,6 +51,10 @@ export function parseSnapshot(part: Part, raw: unknown): Snapshot {
     const parsed = data.parse(raw)
     value = { kind: parsed.kind, data: parseData(parsed.data) }
   } else value = development.parse(raw)
+  return validateCopy(value)
+}
+
+export function validateCopy<T>(value: T): T {
   checkPrivateFields(value)
   if (new TextEncoder().encode(JSON.stringify(value)).length > projectLimits.dataBytes) throw new Error('同步内容过大。')
   return value

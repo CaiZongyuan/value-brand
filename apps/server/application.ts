@@ -102,7 +102,7 @@ export async function createApplication(dir: string, startWorkers = true, behind
         messageReceipt: true, realtimeSse: true, inlineApps: true,
         deviceTools: true, communityAppointments: community,
         ...(mobilePush.length && { mobilePush }),
-        lightSpaces: true, widgetModel: true, lightWatches: true, appProjects: true, projectSync: true,
+        lightSpaces: true, widgetModel: true, lightWatches: true, appProjects: true, projectSync: true, widgetSync: true,
         ...(voices && { neuTts: true }),
       },
       community,

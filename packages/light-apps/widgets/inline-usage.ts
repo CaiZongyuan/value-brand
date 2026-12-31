@@ -6,7 +6,8 @@ import { getWidget, saveWidgetState } from './store'
 import { hasTopic, openDevelopment } from './topics'
 
 function expense(text: string) {
-  const detail = text.replace(expenseCommand, '').trim()
+  if (!expenseCommand.test(text.trim())) return
+  const detail = text.trim().replace(expenseCommand, '').trim()
   const amounts = detail.match(/[-+]?\d[\d.,]*\d|[-+]?\d/g)
   if (amounts?.length !== 1 || !/^\d{1,10}(?:\.\d{1,2})?$/.test(amounts[0]) || !Number(amounts[0])) return
   const category = detail.replace(amounts[0], '').replace(/[¥￥$，,。:：]|人民币|元|块钱?|\bfor\b/gi, '').trim()

@@ -174,7 +174,6 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   const paged = !!native && !native.full && !source && !state.replyTo
   const { entries, error, received, retry, read, earlier, loadAll, hasEarlier } = useMessages(view, room.id, paged)
   const apps = useInlineApps(personal ? appHost : undefined, room.id, entries)
-  const canGenerate = inlineApps && !!appHost?.develop
   const [localRequest, setLocalRequest] = useState<string>()
   const voicePreferences = useVoicePreferences()
   const automatic = !!voicePreferences?.automatic && personal
@@ -464,13 +463,13 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     const appCommand = personal && onBuild && !attachments.length && !mentions.length && !replyTo && !clientMessageId
     const action = appCommand ? appAction(text, apps.current) : undefined
     const intent = localApp ?? action?.intent
-    if (intent && canGenerate && personal) {
+    if (intent && inlineApps && apps.supports(intent) && personal) {
       const sending = deliver(false, undefined, intent)
       showFull?.()
       await sending
       return
     }
-    if (localApp) {
+    if (localApp || (intent && intent.kind !== 'create')) {
       toast(t('当前实例暂时无法接续这次应用请求。', 'App requests are unavailable on this server right now.'))
       return
     }
@@ -536,6 +535,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   return (
     <div className={'vb-chat' + (welcome ? ' vb-empty' : '')} ref={chat} data-garden={!!garden || undefined} data-reduced={display?.motion === false || undefined}
       inert={nativeOpen} data-agent-hidden={nativeOpen ? '' : undefined}>
+      {apps.modal}
       {page && !garden && <NativePage {...page} />}
       {canReopen && !voiceMode && native?.header && createPortal(
         <IconButton aria-label={t('打开原生对话', 'Open native chat')} onClick={native.reopen}><Smartphone /></IconButton>, native.header)}

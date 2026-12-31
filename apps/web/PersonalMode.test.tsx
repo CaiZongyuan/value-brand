@@ -13,6 +13,9 @@ import { usePreferences } from './Preferences'
 import { Workspace } from './Workspace'
 import { listApps } from '../../packages/light-apps/store'
 import { listWidgets } from '../../packages/light-apps/widgets/store'
+import { listProjects } from '../../packages/light-apps/projects/store'
+import * as compiler from '../../packages/light-apps/projects/compiler'
+import * as frames from '../../packages/light-apps/projects/frame'
 import { inlineExample } from '../../packages/light-apps/widgets/inline-example'
 import { prepareWidget } from '../../packages/light-apps/widgets/engine'
 import * as sandbox from '../../packages/light-apps/widgets/sandbox'
@@ -356,6 +359,35 @@ test('在个人对话生成真实可交互的账本，试用并首存、离线�
   expect(await listWidgets('alice')).toMatchObject([{ id: app.id, versions: [{ version: 1 }, { version: 2 }, { version: 3 }], state: { ledgerTotal: '50.00' } }])
 })
 
+test.each(['个人对话', '应用'])('%s 制作需要实时计时的教练时只提交一次完整应用请求', async entry => {
+  const goal = '帮我做一个有组间休息倒计时的健身教练应用'
+  const source = '<html><title>训练搭档</title><body>开始训练</body></html>'
+  vi.spyOn(compiler, 'compileProject').mockImplementation(async project => ({ html: project.files[project.entry], lock: {} }))
+  vi.spyOn(frames, 'mountFrame').mockResolvedValue({ inspect: async () => '开始训练', act: async () => {}, destroy: vi.fn() })
+  fetchMock.mockResolvedValueOnce(answer(source))
+  render(<Page scope="alice" />)
+  await start()
+  const library = entry === '应用'
+  if (library) {
+    fireEvent.click(screen.getByText('应用'))
+    fireEvent.click(await screen.findByRole('button', {name:'创建应用'}))
+  }
+  const fieldName = library ? '输入消息' : '输入个人消息'
+  await screen.findByLabelText(fieldName)
+  fill(fieldName, goal)
+  fireEvent.click(screen.getByLabelText(library ? '发送' : '发送消息'))
+  const publish = await screen.findByRole('button', { name: '保存到应用' }, { timeout: 5000 })
+  expect(fetchMock).toHaveBeenCalledOnce()
+  const request = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)).messages[0].content
+  expect(request).toContain('FIOLY_PROJECT_V1')
+  expect(request).toContain(goal)
+  expect(screen.queryByText(/编辑源码|粘贴 HTML|新建工程|React 工程|网页应用/)).toBeNull()
+  expect(await listWidgets('alice')).toEqual([])
+  fireEvent.click(publish)
+  await waitFor(async () => expect(await listProjects('alice')).toMatchObject([{ versions: [{ project: { kind: 'web', title: '训练搭档' } }] }]))
+  expect(JSON.stringify(localStorage)).not.toContain(token)
+})
+
 test.each(['帮我做一个分账计算器', '/app 帮我做一个分账计算器'])('个人对话发送「%s」后直接开始，返回时保留原对话', async prompt => {
   const pending = delayedReply()
   fetchMock.mockReturnValueOnce(pending.promise)
@@ -369,7 +401,8 @@ test.each(['帮我做一个分账计算器', '/app 帮我做一个分账计算�
   expect(JSON.stringify(localStorage)).not.toContain(token)
   expect(screen.queryByText(/编辑源码|粘贴 HTML|生成轻应用/)).toBeNull()
   fireEvent.click(screen.getByRole('button', {name:'停止生成'}))
-  fireEvent.click(screen.getByRole('button', {name:'返回'}))
+  if (prompt.startsWith('/app')) fireEvent.click(screen.getByRole('button', {name:'返回'}))
+  else expect(screen.queryByRole('button', {name:'返回'})).toBeNull()
   expect(await screen.findByLabelText('输入个人消息')).toHaveProperty('value', '')
 })
 

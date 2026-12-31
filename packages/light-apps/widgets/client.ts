@@ -87,7 +87,8 @@ export function instanceHost(scope: string, session: Session, info: ServerInfo, 
         'App generation is still unavailable. Ask the administrator to update the server or connect your own model.'))
     }
     onUpgrade?.(current)
-    return { develop: model(project ? 'project' : 'develop'), modelLabel: session.server, model: model('ask') }
+    return { develop: model(project ? 'project' : 'develop'), modelLabel: session.server, model: model('ask'),
+      projectDeveloper: current.capabilities?.appProjects ? model('project') : undefined }
   }
   return {
     scope, server: session.server, instance: info.id, userId: session.user.id, api,
@@ -96,6 +97,7 @@ export function instanceHost(scope: string, session: Session, info: ServerInfo, 
     communityAppointments: !!info.capabilities?.communityAppointments,
     watches: !!info.capabilities?.lightWatches,
     projectSync: !!info.capabilities?.projectSync,
+    widgetSync: !!info.capabilities?.widgetSync,
     ...(info.capabilities?.appProjects ? { projectDeveloper: model('project') } : { recheckModel }),
     ...(info.capabilities?.widgetModel ? { develop: model('develop'), model: model('ask'), modelLabel: session.server } : { recheckModel }),
   }
@@ -144,13 +146,13 @@ function personalModel(session: PersonalSession, mode: 'widget' | 'ask'): Widget
 
 export function personalDeveloper(session: PersonalSession) {
   const { config } = session
-  return { modelLabel: new URL(config.baseUrl).host + ' · ' + config.model, develop: personalModel(session, 'widget'), model: personalModel(session, 'ask') }
+  const develop = personalModel(session, 'widget')
+  return { modelLabel: new URL(config.baseUrl).host + ' · ' + config.model, develop, projectDeveloper: develop, model: personalModel(session, 'ask') }
 }
 
 export function personalHost(scope: string, session?: PersonalSession): WidgetHost {
   if (!session) return { scope }
-  const developer = personalDeveloper(session)
-  return { scope, ...developer, projectDeveloper: developer.develop }
+  return { scope, ...personalDeveloper(session), assistantName: session.config.model }
 }
 
 export function appRequest(text: string): string | undefined {

@@ -15,6 +15,10 @@ import { setLocale } from '../../packages/ui/i18n'
 import { listApps, openList } from '../../packages/light-apps/store'
 import { listWidgets } from '../../packages/light-apps/widgets/store'
 import { appAction, discardInlineApps } from '../../packages/light-apps/widgets/inline'
+import * as compiler from '../../packages/light-apps/projects/compiler'
+import * as projectFrame from '../../packages/light-apps/projects/frame'
+import { listProjects } from '../../packages/light-apps/projects/store'
+import type { FrameOptions } from '../../packages/light-apps/projects/contract'
 import * as sandbox from '../../packages/light-apps/widgets/sandbox'
 import { prepareWidget } from '../../packages/light-apps/widgets/engine'
 import { Chat } from './Chat'
@@ -172,7 +176,7 @@ test('侧栏、空列表和顶部新建话题直接进入输入框，首条消�
   for (const item of created) expect(item).toEqual({ kind: 'topic', clientRequestId: expect.any(String) })
 })
 
-async function syncWorkspace(id: string, listShares = false, inlineModel?: (prompt: string) => string) {
+async function syncWorkspace(id: string, listShares = false, inlineModel?: (prompt: string, purpose: string) => string) {
   const runtime = await import('../../packages/client-runtime')
   const follow = vi.spyOn(runtime, 'follow').mockReturnValue(() => {})
   const { Workspace } = await import('./Workspace')
@@ -188,8 +192,7 @@ async function syncWorkspace(id: string, listShares = false, inlineModel?: (prom
     if (pathname.startsWith('/api/personal/')) return Response.json([])
     if (inlineModel && pathname === '/api/light-apps/model') {
       const payload = JSON.parse(String(init.body))
-      expect(payload.purpose).toBe('develop')
-      return Response.json({ text: inlineModel(payload.prompt) })
+      return Response.json({ text: inlineModel(payload.prompt, payload.purpose) })
     }
     if (inlineModel && pathname.endsWith('/messages')) {
       if (search === '?localApp=1') {
@@ -208,7 +211,7 @@ async function syncWorkspace(id: string, listShares = false, inlineModel?: (prom
   })
   render(<Workspace session={{ server: 'http://localhost', serverId: 'demo', user: f.alice, token: 'test' }}
     info={{ id: 'demo', version: 1, name: 'Test', community: false, development: true, realtime: null, model: null,
-      capabilities: { listShares, ...(inlineModel && { widgetModel: true, inlineApps: true }) } }}
+      capabilities: { listShares, ...(inlineModel && { widgetModel: true, inlineApps: true, appProjects: true }) } }}
     signOut={vi.fn()} onPersonal={vi.fn()} />)
   return { requests, messages, follow }
 }
@@ -267,13 +270,62 @@ test('其他设备收到清单回复时只展示建议，主动试用后才创�
   expect((await screen.findByRole('checkbox', { name: /勾选「护照」/ })).getAttribute('aria-checked')).toBe('true')
 })
 
-test('explicit app and project requests keep their dedicated conversation even with an active inline app', () => {
+test('命令进入独立话题，普通创建请求在原对话选择对应运行环境，追问沿用当前应用', () => {
   expect(appAction('/app 旅行记账本', 'existing')).toEqual({ editor: '旅行记账本' })
-  for (const text of ['帮我做一个 Web 应用', '做个多文件工程', 'Build a React travel ledger', '/plugin 查询单位', '/web 旅行']) {
+  for (const text of ['/plugin 查询单位', '/web 旅行', '/react 倒计时']) {
     expect(appAction(text, 'existing')).toEqual({ editor: text })
   }
+  for (const text of ['帮我做一个 Web 应用', '做个多文件工程', 'Build a React travel ledger', '帮我做一个健身教练应用']) {
+    expect(appAction(text, 'existing')).toMatchObject({ editor: text, intent: { kind: 'create', id: expect.stringMatching(/^project:/) } })
+  }
+  expect(appAction('做个旅行记账本').intent?.id).not.toMatch(/^project:/)
+  expect(appAction('怎么添加训练动作？', 'project:existing').intent).toEqual({ kind: 'ask', id: 'project:existing' })
   expect(appAction('How do I build a React app?', 'existing').intent).toBeUndefined()
   expect(appAction('Add a chart', 'existing').intent).toEqual({ kind: 'revise', id: 'existing' })
+})
+
+test('在主聊天制作健身教练，试填、问答、保存与接续共用一个本机应用', async () => {
+  const room = await f.create({ kind: 'main' })
+  const scope = JSON.stringify(['http://localhost', 'demo', f.alice.id])
+  const frames: FrameOptions[] = []
+  vi.spyOn(compiler, 'compileProject').mockImplementation(async project => ({ html: project.files[project.entry], lock: {} }))
+  vi.spyOn(projectFrame, 'mountFrame').mockImplementation(async (holder, options) => {
+    if (!holder.classList.contains('project-probe')) frames.push(options)
+    return { inspect: async () => '试用', act: async () => {}, destroy: vi.fn() }
+  })
+  const model = vi.fn((_prompt: string, purpose: string) => purpose === 'ask' ? '点「开始训练」跟练。'
+    : '<html><title>健身教练</title><body><button>开始训练</button></body></html>')
+  await syncWorkspace(room.id, false, model)
+  await screen.findByText('规划京都三日游')
+  const send = (text: string) => {
+    fireEvent.input(field(), { target: { value: text } })
+    fireEvent.click(button('发送'))
+  }
+  send('帮我做一个健身教练应用')
+  await waitFor(() => expect(frames.at(-1)?.preview).toBe(true), { timeout: 5000 })
+  expect(model.mock.calls[0][0]).toContain('FIOLY_PROJECT_V1')
+  const trial = frames.at(-1)!
+  await trial.onCall({ op: 'state.set', args: [{ note: '私密训练记录' }] })
+  fireEvent.click(button('展开'))
+  fireEvent.keyDown(window, { key: 'Escape' })
+  expect(button('展开')).toHaveProperty('ariaExpanded', 'false')
+  expect(frames.at(-1)).toBe(trial)
+  send('怎么开始训练？')
+  const ask = await screen.findByRole('button', { name: '发送并询问' })
+  expect(model).toHaveBeenCalledOnce()
+  fireEvent.click(ask)
+  await screen.findByText('点「开始训练」跟练。')
+  expect(model.mock.calls.map(call => call[1])).toEqual(['project', 'ask'])
+  expect(JSON.stringify(model.mock.calls)).not.toContain('私密训练记录')
+  fireEvent.click(await screen.findByRole('button', { name: '保存到应用' }))
+  await waitFor(async () => expect((await listProjects(scope))[0].versions).toHaveLength(1))
+  send('开始训练')
+  await waitFor(() => expect(frames.at(-1)?.preview).toBe(false))
+  expect(await frames.at(-1)!.onCall({ op: 'state.get', args: [] })).toEqual({ note: '私密训练记录' })
+  expect(model).toHaveBeenCalledTimes(2)
+  expect(await listWidgets(scope)).toEqual([])
+  await discardInlineApps(scope, room.id)
+  expect(await listProjects(scope)).toHaveLength(1)
 })
 
 test('主对话和独立话题在原消息分别交付同名应用，模型只收到当前需求，手动输入留在本机', async () => {

@@ -4,7 +4,8 @@ import type { Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { type App, type AppEnv, UserError } from '../../contracts/server.ts'
 import { projectLimits } from './contract.ts'
-import { command, parseSnapshot, parts, projectId, syncPath, type Part, type Snapshot } from './sync-contract.ts'
+import { command, parseSnapshot, parts, projectId, syncPath, type Part } from './sync-contract.ts'
+import { parseWidgetSnapshot, syncedWidgetId } from '../widgets/sync-contract.ts'
 
 type Access = (c: Context<AppEnv>) => { owner: string; change: <T>(action: () => T) => T }
 type Receipt = { requestId: string; hash: string; version: number; grant: number }
@@ -20,8 +21,8 @@ function key(c: Context<AppEnv>, owner: string) {
   return [owner, id.data, part] as const
 }
 
-function payload(part: Part, input: unknown): Snapshot {
-  try { return parseSnapshot(part, input) }
+function payload(id: string, part: Part, input: unknown) {
+  try { return syncedWidgetId(id) ? parseWidgetSnapshot(part, input) : parseSnapshot(part, input) }
   catch { throw new UserError('同步内容无效，请检查格式、凭据和授权字段') }
 }
 
@@ -44,7 +45,8 @@ export function mountProjectSync(app: App, db: DatabaseSync, access: Access) {
     DELETE FROM light_app_share_usage WHERE ownerId=OLD.ownerId AND bytes=0;
   END;`)
   const fields = `SELECT projectId,part,version,grant,updatedAt,digest,bytes,
-    json_extract(value,'$.draft.title') AS title FROM light_project_sync WHERE ownerId=?`
+    coalesce(json_extract(value,'$.versions[#-1].project.title'), json_extract(value,'$.draft.title'),
+      json_extract(value,'$.versions[#-1].title')) AS title FROM light_project_sync WHERE ownerId=?`
   const list = db.prepare(fields + ' AND value IS NOT NULL ORDER BY updatedAt DESC')
   const byProject = db.prepare(fields + ' AND projectId=?')
   const read = db.prepare('SELECT * FROM light_project_sync WHERE ownerId=? AND projectId=? AND part=?')
@@ -75,7 +77,7 @@ export function mountProjectSync(app: App, db: DatabaseSync, access: Access) {
     const parsed = command.safeParse(await c.req.json().catch(() => null))
     if (!parsed.success) throw new UserError('请检查同步请求')
     const { action, requestId, version: expected, value } = parsed.data
-    const text = value === undefined ? null : JSON.stringify(payload(target[2], value))
+    const text = value === undefined ? null : JSON.stringify(payload(target[1], target[2], value))
     const hash = digest(JSON.stringify([action, expected, text]))
     const result = caller.change(() => {
       const previous = read.get(...target)

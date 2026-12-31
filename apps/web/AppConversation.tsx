@@ -3,6 +3,7 @@ import { ChatBubble, TextConversation } from './Conversation'
 import { Button, IconButton } from '../../packages/ui/controls'
 import { ArrowLeft, Check, Clock3, Eye, LoaderCircle, MessageCircle } from '../../packages/ui/icons'
 import { t } from '../../packages/ui/i18n'
+import { appIntent } from '../../packages/light-apps/guidance'
 import './app-conversation.css'
 
 export type AppTurn = {
@@ -21,15 +22,26 @@ export function appFailure(issue: string) {
 }
 
 export function AppConversation({ title, assistant, turns, draft, change, send, stop, busy, canSend, back, history,
-  preview, save, saving, saveDisabled, updating, suggestions, notice, confirmation, extra }: {
+  preview, save, saving, saveDisabled, updating, suggestions, notice, confirmation, extra, openSaved }: {
   title: string; assistant?: string; turns: AppTurn[]; draft: string; change: (value: string) => void
   send: () => void; stop: () => void; busy: boolean; canSend: boolean; back: () => void
   history?: () => void; preview?: ReactNode; save?: () => void; saving?: boolean; saveDisabled?: boolean; updating?: boolean
-  suggestions?: ReactNode; notice?: ReactNode; confirmation: string; extra?: ReactNode
+  suggestions?: ReactNode; notice?: ReactNode; confirmation: string; extra?: ReactNode; openSaved?: () => void
 }) {
   const [expanded, expand] = useState(false)
   const name = assistant || 'Fio'
   const show = expanded && !!preview
+  const using = (!!openSaved || !!preview) && appIntent(draft, true) === 'use'
+  function submit() {
+    if (using) {
+      change('')
+      if (openSaved) openSaved()
+      else expand(true)
+      return
+    }
+    expand(false)
+    send()
+  }
   const toggle = () => expand(!show)
   useEffect(() => {
     function close(event: Event) {
@@ -57,7 +69,8 @@ export function AppConversation({ title, assistant, turns, draft, change, send, 
     </header>
     <div className="vb-app-panes">
       <TextConversation label={t('与', 'Chat with ') + name + t('的对话', '')} value={draft} change={change}
-        send={() => { expand(false); send() }} busy={busy} stop={stop} blocked={!canSend} maxLength={4000} confirm={confirmation}
+        send={submit} busy={busy} stop={stop} blocked={saving || (!using && !canSend)} maxLength={4000}
+        confirm={using ? t('打开本机应用', 'Open local app') : confirmation}
         placeholder={t('和 ', 'Ask ') + name + t(' 聊聊…', ' anything…')} notice={notice} actions={extra}>
         {!turns.length && <ChatBubble agent who={name}>
           <span>{t('想做一个什么应用？告诉我你打算怎么用。', 'What would you like to make? Tell me how you plan to use it.')}</span>

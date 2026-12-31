@@ -78,7 +78,7 @@ export function PersonalChat({ config, secret, historyKey, turns: initial, scope
     if (request.current) return
     const turn = retry ? last : { id: crypto.getRandomValues(new Uint32Array(4)).join('-'), prompt: draft.trim() }
     if (!turn?.prompt || turn.prompt.includes(secret)) return
-    const action = retry ? undefined : appAction(turn.prompt, apps.current, 'personal')
+    const action = retry ? undefined : appAction(turn.prompt, apps.current)
     if (action?.intent) {
       const source = { ...turn, localApp: true }
       setDraft('')
@@ -116,6 +116,7 @@ export function PersonalChat({ config, secret, historyKey, turns: initial, scope
     placeholder={t('输入个人消息…', 'Write a personal message…')}
     actions={<span className="vb-direct-model" title={config.baseUrl}>{recipient} · {config.model}</span>}
     notice={<>
+      {apps.modal}
       {apps.error && <p role="alert" className="vb-error">{apps.error}</p>}
       {unsaved && <p role="alert" className="vb-error">{t('无法保存到本机，最新记录仅保留到退出对话。',
         'Couldn’t save locally. Recent messages last until you leave this chat.')}</p>}

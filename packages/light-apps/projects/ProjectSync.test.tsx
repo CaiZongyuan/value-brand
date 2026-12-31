@@ -6,6 +6,8 @@ import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { ProjectShelf } from './library'
 import { ProjectPage } from './ProjectPage'
+import { WidgetSync } from './ProjectSync'
+import { getWidget, publishWidget } from '../widgets/store'
 import { emptyProject } from './session'
 import { getProject, saveProject } from './store'
 import type { SyncHost } from './sync'
@@ -58,8 +60,8 @@ test('Manage app exposes three named scopes, requires human confirmation and sen
   await user.click(await button('管理应用'))
   expect(api).not.toHaveBeenCalled()
   await user.click(await button('个人同步'))
-  const start = await button('开启同步 · 开发记录')
-  for (const scope of ['工程源码', '运行数据', '开发记录']) {
+  const start = await button('开启同步 · 修改记录')
+  for (const scope of ['应用版本', '使用记录', '修改记录']) {
     expect(agent.snapshot().some(item => item.label === '开启同步 · ' + scope)).toBe(true)
   }
   await user.click(start)
@@ -70,9 +72,29 @@ test('Manage app exposes three named scopes, requires human confirmation and sen
   expect(api).toHaveBeenCalledOnce()
   await user.click(start)
   await user.click(await button('确认开启同步'))
-  expect(await button('暂停同步 · 开发记录')).toBeTruthy()
+  expect(await button('暂停同步 · 修改记录')).toBeTruthy()
   expect(api.mock.calls[1][0]).toContain('/trip/development?instance=instance')
   expect(JSON.parse(api.mock.calls[1][1].body).value).toEqual({ kind: 'web', prompt: 'private goal', turns: [] })
+})
+
+test('同步轻应用时沿用相同授权操作，程序副本与使用记录及原对话分开', async () => {
+  const user = userEvent.setup()
+  const app = await publishWidget(scope, undefined, { title: '打卡本', html: '<title>打卡本</title><p>打卡</p>' },
+    '私人需求', { note: '私人数据' }, 'tracker', 'private-room')
+  const api = vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce({ version: 1, grant: 1 }).mockResolvedValue([])
+  const host = { ...connection(api), widgetSync: true }
+  const reload = vi.fn(async () => {})
+  render(<WidgetSync host={host} app={app} disabled={false} reload={reload} />)
+  expect(api).not.toHaveBeenCalled()
+  await user.click(await button('个人同步'))
+  await user.click(await button('开启同步 · 应用版本'))
+  expect((await screen.findByRole('alertdialog')).textContent).toContain('仅本人')
+  expect(api).toHaveBeenCalledOnce()
+  await user.click(await button('确认开启同步'))
+  await waitFor(() => expect(reload).toHaveBeenCalledOnce())
+  expect(api.mock.calls[1][0]).toContain('widget%3Atracker/project?instance=instance')
+  expect(api.mock.calls[1][1].body).not.toMatch(/私人需求|私人数据|private-room/)
+  expect((await getWidget(scope, app.id))?.sync?.project?.grant).toBe(1)
 })
 
 test('on another device the shelf fetches a selected copy only after confirmation and opens its stable project id', async () => {
@@ -86,9 +108,9 @@ test('on another device the shelf fetches a selected copy only after confirmatio
   expect(api).not.toHaveBeenCalled()
   entry.focus()
   await user.keyboard('{Enter}')
-  await user.click(await button(/接续 · 同步应用 · 开发记录 · trip/))
+  await user.click(await button(/接续 · 同步应用 · 修改记录 · trip/))
   expect(api).toHaveBeenCalledOnce()
-  await user.click(await button(/^确认开发记录/))
+  await user.click(await button(/^确认修改记录/))
   await waitFor(() => expect(open).toHaveBeenCalledWith('trip', true))
   expect((await getProject(scope, 'trip'))?.prompt).toBe('continue')
 })

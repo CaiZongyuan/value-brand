@@ -1,4 +1,5 @@
 import * as z from 'zod/mini'
+import { links, type SyncLinks } from '../sync-links.ts'
 import { widgetLimits, type Widget, type WidgetSource, type WidgetState } from './types.ts'
 
 const databaseName = 'vb-light-widgets'
@@ -28,7 +29,7 @@ const versionSchema = z.strictObject({
   request: z.string().check(z.maxLength(widgetLimits.request)),
 })
 // Bound untrusted collections before validating every version and nested JSON value.
-const versions = z.pipe(
+export const versions = z.pipe(
   z.custom<unknown[]>(value => Array.isArray(value) && value.length > 0 && value.length <= widgetLimits.versions),
   z.array(versionSchema).check(z.refine(history => history.every((entry, index) => {
     const previous = history[index - 1]
@@ -49,7 +50,7 @@ export const stateSchema = z.pipe(z.custom<WidgetState>(state => {
   }
 }), z.record(z.string(), z.json()))
 const widgetSchema = z.strictObject({ id: idSchema, revision: positive, updatedAt: timestamp, versions, state: stateSchema,
-  origin: z.optional(idSchema) })
+  origin: z.optional(idSchema), sync: z.optional(links) })
 const backupSchema = z.strictObject({ type: z.literal('fioly-widget'), version: z.literal(1), versions, state: stateSchema })
 
 export class WidgetConflict extends Error {
@@ -219,6 +220,7 @@ async function writeWidget(
     return {
       id, revision: positive.parse((current?.revision ?? 0) + 1), updatedAt,
       ...((current?.origin || origin) && { origin: current?.origin ?? origin }),
+      ...(current?.sync && { sync: current.sync }),
       versions: history(current, updatedAt), state: snapshot.data,
     }
   })
@@ -242,6 +244,21 @@ export async function publishWidget(
 
 export function saveWidgetState(scope: string, base: Widget, state: WidgetState): Promise<Widget> {
   return writeWidget(scope, base, state, current => current!.versions)
+}
+
+export async function applyWidgetCopy(scope: string, id: string, base: Widget | undefined, sync: SyncLinks,
+  signal: AbortSignal, change?: Pick<Widget, 'versions' | 'state'>) {
+  const result = await access(scope, id, current => {
+    signal.throwIfAborted()
+    if (current?.revision !== base?.revision || JSON.stringify(current?.sync) !== JSON.stringify(base?.sync)) throw new WidgetConflict()
+    if (!change) {
+      if (!current) throw new WidgetConflict()
+      return { ...current, sync }
+    }
+    return widgetSchema.parse({ ...current, id, ...change, sync, revision: (current?.revision ?? 0) + 1,
+      updatedAt: Math.max(Date.now(), (current?.updatedAt ?? 0) + 1) })
+  })
+  return result!
 }
 
 export async function removeWidget(scope: string, base: Widget): Promise<void> {

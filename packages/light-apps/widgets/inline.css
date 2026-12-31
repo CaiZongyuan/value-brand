@@ -40,3 +40,36 @@
   .inline-app { padding: var(--s2) }
   .inline-app > footer > button[data-ui-button='primary'] { flex: 1 0 100% }
 }
+
+/* Keep the same live frame mounted when the conversation shares its width with the preview. */
+.vb-chat:has(.inline-project, .inline-app) { position: relative }
+.vb-chat :is(.inline-project, .inline-app)[data-expanded] {
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  visibility: visible;
+  margin: 0;
+  padding: var(--s3);
+  border-radius: 0;
+  background: var(--bg);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.vb-chat .inline-app[data-expanded] .widget-runtime { flex: 1; align-content: start }
+@container conversation (width > 800px) {
+  .vb-feed:has(:is(.inline-project, .inline-app)[data-expanded]),
+  .vb-feed:has(:is(.inline-project, .inline-app)[data-expanded]) + .vb-dock {
+    width: 43%;
+    margin-inline: 0 auto;
+  }
+  .vb-chat :is(.inline-project, .inline-app)[data-expanded] {
+    inset-inline-start: 43%;
+    width: 57%;
+  }
+}
+@container conversation (width <= 800px) {
+  .vb-feed:has(:is(.inline-project, .inline-app)[data-expanded]),
+  .vb-feed:has(:is(.inline-project, .inline-app)[data-expanded]) + .vb-dock { visibility: hidden }
+}

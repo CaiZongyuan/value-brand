@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Textarea } from '../../ui/controls'
 import { t } from '../../ui/i18n'
-import type { AppFrame, Project, ProjectVersion } from './contract'
+import type { AppFrame, Project, ProjectData, ProjectVersion } from './contract'
 import { failureText } from './developer'
 import { mountFrame } from './frame'
 import { runLocalFunction } from './functions'
@@ -60,15 +60,16 @@ function resultText(value: unknown): string {
   return value == null ? '' : String(value)
 }
 
-export function PluginConsole({ project, installed }: {
+export function PluginConsole({ project, installed, trial, onTrial }: {
   project: Project; installed?: { scope: string; id: string; version: ProjectVersion }
+  trial?: ProjectData; onTrial?: (value: ProjectData) => void
 }) {
   const [raw, setInput] = useState('')
   const [output, result] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const running = useRef<AbortController>(undefined)
-  const temporary = useRef<Record<string, unknown>>({})
+  const temporary = useRef<Record<string, unknown>>(trial?.state ?? {})
   useEffect(() => () => running.current?.abort(), [])
   async function run() {
     if (running.current) return
@@ -87,6 +88,8 @@ export function PluginConsole({ project, installed }: {
         output = await invokePlugin(scope, id, version, value, task.signal)
       } else {
         const response = await runLocalFunction(entrySource(project), value, temporary.current, task.signal)
+        task.signal.throwIfAborted()
+        onTrial?.({ tables: {}, files: {}, ...trial, state: response.db })
         temporary.current = response.db
         output = response.result
       }

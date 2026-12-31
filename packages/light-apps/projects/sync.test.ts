@@ -12,6 +12,9 @@ import { emptyProject, openSession } from './session.ts'
 import { deleteProject, getProject, ProjectConflict, saveProject } from './store.ts'
 import { changeCopy, listCopies, localCopy, restoreCopy, supportsSync, syncChanges, type SyncHost } from './sync.ts'
 import { syncPath, type Part } from './sync-contract.ts'
+import { exportWidget, getWidget, publishWidget, saveWidgetState } from '../widgets/store.ts'
+import { changeWidgetCopy, restoreWidgetCopy, syncWidgetChanges } from '../widgets/sync.ts'
+import { widgetKey } from '../widgets/sync-contract.ts'
 
 const signal = new AbortController().signal
 const id = 'trip'
@@ -20,6 +23,7 @@ function device() {
   const storage = {
     getItem: (key: string) => rows.get(key) ?? null,
     setItem: (key: string, value: string) => rows.set(key, value),
+    removeItem: (key: string) => rows.delete(key),
   }
   return { rows, use: () => vi.stubGlobal('localStorage', storage) }
 }
@@ -56,6 +60,55 @@ async function setup() {
   const remote = async (part: Part) => (await listCopies(host, signal, id)).find(item => item.part === part)!
   return { server, db, host, local, remote, scope, sent, headers: { ...headers, 'X-Expected-User': user.id } }
 }
+
+test('普通应用按本人选择接续程序、记录、修改需求，暂停后终止同步，冲突不覆盖各端', async () => {
+  const { host, scope, sent } = await setup()
+  const first = device()
+  const second = device()
+  first.use()
+  const source = { title: '日常记录', html: '<title>日常记录</title><p>初始版本</p>' }
+  const app = await publishWidget(scope, undefined, source, '私人修改', { note: '只在手机上' }, 'notes', 'private-origin')
+  await syncWidgetChanges(host, app.id, signal, true)
+  expect(sent).toEqual([])
+  const copies = () => listCopies(host, signal, widgetKey(app.id))
+  const remote = async (part: Part) => (await copies()).find(item => item.part === part)!
+  await changeWidgetCopy(host, app.id, app.revision, 'project', 'start', undefined, signal)
+  expect(JSON.stringify(sent)).not.toMatch(/私人修改|只在手机上|private-origin/)
+  const program = await remote('project')
+  expect(program.title).toBe(source.title)
+  second.use()
+  const other = await restoreWidgetCopy(host, program, undefined, signal)
+  expect(other).toMatchObject({ id: app.id, state: {}, versions: [{ ...source, version: 1, request: '' }] })
+  expect(await getWidget('other', app.id)).toBeUndefined()
+  first.use()
+  await changeWidgetCopy(host, app.id, app.revision, 'data', 'start', undefined, signal)
+  expect(JSON.stringify(sent)).not.toContain('私人修改')
+  await changeWidgetCopy(host, app.id, app.revision, 'development', 'start', undefined, signal)
+  second.use()
+  const restored = await restoreWidgetCopy(host, await remote('data'), other.revision, signal)
+  const withHistory = await restoreWidgetCopy(host, await remote('development'), restored.revision, signal)
+  expect(withHistory.state).toEqual(app.state)
+  expect(withHistory.versions).toEqual(app.versions)
+  expect(exportWidget(withHistory)).not.toMatch(/private-origin|grant|digest/)
+  await saveWidgetState(scope, withHistory, { note: '电脑记录' })
+  await syncWidgetChanges(host, app.id, signal, true)
+  first.use()
+  await syncWidgetChanges(host, app.id, signal, true)
+  const synced = (await getWidget(scope, app.id))!
+  expect(synced.state).toEqual({ note: '电脑记录' })
+  const edited = await saveWidgetState(scope, synced, { note: '手机编辑' })
+  second.use()
+  await saveWidgetState(scope, (await getWidget(scope, app.id))!, { note: '电脑编辑' })
+  await syncWidgetChanges(host, app.id, signal, true)
+  first.use()
+  await expect(syncWidgetChanges(host, app.id, signal, true)).rejects.toThrow(/其他设备/)
+  expect((await getWidget(scope, app.id))?.state).toEqual(edited.state)
+  await changeWidgetCopy(host, app.id, edited.revision, 'data', 'pause', await remote('data'), signal)
+  second.use()
+  await syncWidgetChanges(host, app.id, signal, true)
+  expect((await getWidget(scope, app.id))?.sync?.data).toBeUndefined()
+  expect(JSON.stringify(sent)).not.toContain('手机编辑')
+})
 
 function trip() {
   const record = { ...emptyProject('web', 'private goal'), id }

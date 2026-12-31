@@ -98,7 +98,7 @@ flowchart TB
 
 **依赖。** 运行环境提供 React、应用 SDK 和标准组件。平台缓存验证过的依赖，按需加载或打包。自定义 npm 包与 GitHub 项目在隔离环境中安装和构建。每个版本保存依赖来源、解析后的版本或提交以及锁定信息，供复测与恢复。
 
-**应用对话。** 主对话、个人模式和本机应用话题共用消息流、气泡、输入与发送组件。客户端按需求和实例能力选择运行环境。用户明确发送后启动一次制作，恢复话题时沿用进行中的请求或在本机重建预览。使用问题走问答通道。预览内手动填写的记录在首次保存时写入本机。自动检查、使用问题和后续版本修改均与本机业务数据隔离。[聊天组件](../apps/web/Conversation.tsx) · [交互预览](../apps/web/AppConversation.tsx) · [本机话题](../packages/light-apps/projects/session.ts)
+**应用对话。** 主对话、个人模式和本机应用话题共用消息流、气泡、输入与发送组件。客户端识别创建、使用、提问和改版意图，创建时根据计时、绘图、组件和插件等需求选择运行环境。本机用来源消息标识和版本绑定应用，后续操作沿用同一个应用标识。实例会话只向消息接口提交文字和本机应用标记。请求回执恢复时由本人确认继续生成，打开已完成的预览仅执行本机检查。自动检查与真实试用分开。首次发布将同版草稿的试用数据和版本原子写入，后续版本沿用正式数据。[意图](../packages/light-apps/guidance.ts) · [能力选择](../packages/light-apps/projects/protocol.ts) · [交付](../packages/light-apps/widgets/inline.tsx) · [本机话题](../packages/light-apps/projects/session.ts)
 
 **运行隔离。** 第二批采用受限 HTML 和隔离的 JavaScript 运行时。客户端按需加载 Worker，使用 parse5 提取页面和单个内联脚本。每次交互在新的 QuickJS WASM 上下文里执行同步 update(state,event) 和可选的 render(state)。宿主按允许的标签、字段、样式和控件将结果渲染为 React 与 UI SDK 组件。旧版文本绑定里的排版标签只提取可读文字与换行。脚本只接触 JSON 状态和事件。原生桥、网络与登录态留在宿主。[协议](../packages/light-apps/widgets/protocol.ts) · [执行器](../packages/light-apps/widgets/engine.worker.ts) · [界面](../packages/light-apps/widgets/Surface.tsx)
 
@@ -126,7 +126,7 @@ Web 和 React 工程通过独立 Worker 按需加载 esbuild WASM。构建器只
 
 网页的脚本只在不透明来源的沙箱中运行。Web 和 Electron 用受限 iframe 承载中继页，手机将中继页放在无 Capacitor 桥的独立 WebView。中继页与子帧用专用端口传递有限操作。宿主校验调用方和参数，再请求使用者逐次确认外部能力。浏览器内执行的同步 JS 受所在渲染进程的调度限制。[沙箱页](../apps/web/public/fioly-sandbox.html) · [宿主通道](../packages/light-apps/projects/frameTransport.ts) · [授权调度](../packages/light-apps/projects/operations.ts)
 
-支持工程生成的实例声明 `appProjects`。插件和自定义函数的同步 JavaScript 入口 `handle(input, db)` 在执行设备的受限 QuickJS Worker 里运行。旧函数数据经本人确认后移交本机，实例继续核对历史回执。`projectSync` 提供本人按范围启停同步和清除副本的接口。应用、使用数据与开发记录各自维护版本和操作编号，更新前复核账号会话、预期版本、摘要与共享存储额度。[旧函数](../packages/light-apps/projects/function-routes.ts) · [执行限制](../packages/light-apps/projects/function-engine.ts) · [个人同步](../packages/light-apps/projects/sync-routes.ts)
+支持工程生成的实例声明 `appProjects`。插件和自定义函数的同步 JavaScript 入口 `handle(input, db)` 在执行设备的受限 QuickJS Worker 里运行。旧函数数据经本人确认后移交本机，实例继续核对历史回执。`projectSync` 提供本人按范围启停同步和清除副本的接口。`widgetSync` 在同一接口中按 `widget:` 前缀分派普通轻应用，独立校验版本、数据与修改需求。三个范围分别维护授权代次、版本和操作编号，更新前复核账号会话、预期版本、摘要与共享存储额度。试用记录、来源关联与插件授权保留在本机。[旧函数](../packages/light-apps/projects/function-routes.ts) · [执行限制](../packages/light-apps/projects/function-engine.ts) · [个人同步](../packages/light-apps/projects/sync-routes.ts) · [轻应用副本](../packages/light-apps/widgets/sync.ts)
 
 #### 服务器资源预算
 

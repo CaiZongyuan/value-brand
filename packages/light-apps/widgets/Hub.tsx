@@ -9,15 +9,16 @@ import type { LocalList } from '../store'
 import { exportWidget, getWidget, importWidget, listWidgets, removeWidget, saveWidgetState, subscribeWidgets } from './store'
 import { forgetTopic, useDevelopmentTopics } from './topics'
 import { projectId, ProjectShelf, useProjects } from '../projects/library'
-import { appKind, requestedKind } from '../projects/protocol'
+import { appKind } from '../projects/protocol'
 import { importProject } from '../projects/store'
 import type { ProjectKind } from '../projects/contract'
-import type { ModelSetupProps, Widget, WidgetHost, WidgetState } from './types'
+import type { ModelSetupProps, Widget, WidgetDeveloper, WidgetHost, WidgetState } from './types'
 import './widgets.css'
 
 const Studio = lazy(async () => ({ default: (await import('./Studio')).Studio }))
 const ProjectPage = lazy(async () => ({ default: (await import('../projects/ProjectPage')).ProjectPage }))
 const Runtime = lazy(async () => ({ default: (await import('./Runtime')).Runtime }))
+const WidgetSync = lazy(async () => ({ default: (await import('../projects/ProjectSync')).WidgetSync }))
 const Spaces = lazy(async () => ({ default: (await import('../Spaces.tsx')).Spaces }))
 const CreateSpace = lazy(async () => ({ default: (await import('../Spaces.tsx')).CreateSpace }))
 const Plugins = lazy(async () => ({ default: (await import('./Plugins')).Plugins }))
@@ -26,7 +27,7 @@ const Watches = lazy(async () => ({ default: (await import('../watches/view')).W
 type Page = { kind: 'home' | 'plugins' | 'watches' } | { kind: 'spaces'; id?: string }
   | { kind: 'run'; value: Widget } | { kind: 'build'; id?: string; value?: Widget; request?: string }
   | { kind: 'resume'; id: string }
-  | { kind: 'project'; id?: string; create?: ProjectKind; prompt?: string; edit: boolean; submitted?: boolean; example?: boolean }
+  | { kind: 'project'; id?: string; create?: ProjectKind; prompt?: string; edit: boolean; submitted?: boolean; example?: boolean; connection?: WidgetDeveloper }
 
 export type HubProps = {
   host: WidgetHost
@@ -137,6 +138,7 @@ function Installed({ host, initial, edit, share, close }: {
     <Runtime key={updated} host={host} id={app.id} title={version.title} html={version.html} state={app.state}
       readOnly={conflict} commit={commit} onBusy={setSaving} />
     <footer className="widget-actions">
+      {host.widgetSync && <Suspense><WidgetSync host={host} app={app} disabled={saving || conflict} reload={refresh} /></Suspense>}
       {share && <Button onClick={() => share(app)} disabled={saving || conflict}><UsersRound />{t('创建协作空间', 'Create shared space')}</Button>}
       <Button onClick={download} disabled={saving} data-agent-confirm={t('导出源码、版本和本机数据', 'Export source, versions and local data')}>
         <Download />{t('导出应用', 'Export app')}
@@ -156,8 +158,8 @@ export function Hub({ host, revision = 0, onShare, initialPrompt, initialTopic, 
   const [page, setPage] = useState<Page>(() => {
     if (initialTopic && projectId(initialTopic)) return { kind: 'project', id: projectId(initialTopic), edit: true }
     if (initialTopic) return { kind: 'resume', id: initialTopic }
-    const create = initialPrompt && (host.projectDeveloper ? appKind(initialPrompt) : requestedKind(initialPrompt))
-    if (create && (host.projectDeveloper || !host.develop)) {
+    const create = initialPrompt && appKind(initialPrompt)
+    if (create && (host.projectDeveloper || host.server || !host.develop)) {
       return { kind: 'project', create, edit: true, submitted, prompt: initialPrompt?.replace(/^\/(web|react|plugin)\b\s*/i, '') }
     }
     if (initialPrompt !== undefined) return { kind: 'build', request: initialPrompt }
@@ -210,8 +212,8 @@ export function Hub({ host, revision = 0, onShare, initialPrompt, initialTopic, 
     return () => { generation++; unsubscribe(); window.removeEventListener('focus', refresh) }
   }, [scope, page])
   const home = () => setPage({ kind: 'home' })
-  const openProject = (create: ProjectKind, goal: string, example?: boolean) => {
-    setPage({ kind: 'project', create, edit: true, prompt: goal, submitted: !!goal, example })
+  const openProject = (create: ProjectKind, goal: string, example?: boolean, connection?: WidgetDeveloper) => {
+    setPage({ kind: 'project', create, edit: true, prompt: goal, submitted: !!goal, example, connection })
   }
   const open = (value: Widget) => setPage({ kind: 'run', value })
   const collaborate = api && server && userId && host.collaborative ? (source: LocalList | Widget) => setCopy(source) : undefined
@@ -227,7 +229,8 @@ export function Hub({ host, revision = 0, onShare, initialPrompt, initialTopic, 
   }
 
   function content() {
-    if (page.kind === 'project') return <ProjectPage host={host} modelSetup={modelSetup} onDevelopment={onDevelopment}
+    if (page.kind === 'project') return <ProjectPage modelSetup={modelSetup} onDevelopment={onDevelopment}
+      host={page.connection ? { ...host, ...page.connection } : host}
       id={page.id} create={page.create} prompt={page.prompt} edit={page.edit} submitted={page.submitted} example={page.example}
       home={returnToChat ?? home} />
     if (page.kind === 'resume') return <p role="status">{t('正在打开对话…', 'Opening chat…')}</p>
@@ -253,7 +256,8 @@ export function Hub({ host, revision = 0, onShare, initialPrompt, initialTopic, 
         </div>}
       widgets={<>
         {(error || projects.error) && <p role="alert" className="vb-error">{error || projects.error}</p>}
-        <ProjectShelf host={host} records={projects.records} open={(id, edit) => setPage({ kind: 'project', id, edit })} />
+        <ProjectShelf host={host} records={projects.records} widgets={widgets} openWidget={open}
+          open={(id, edit) => setPage({ kind: 'project', id, edit })} />
         {hasDrafts && <h2>{t('草稿', 'Drafts')}</h2>}
         {projectDrafts.map(record => <Button key={record.id} variant="plain" className="local-row"
           onClick={() => setPage({kind: 'project', id: record.id, edit: true})}>

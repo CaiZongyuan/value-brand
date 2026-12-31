@@ -2,8 +2,12 @@ import { lazy, Suspense, useMemo, useState } from 'react'
 import type { LocalAppIntent } from '../../client-runtime/draft'
 import { Button } from '../../ui/controls'
 import { t } from '../../ui/i18n'
-import { inlineIntent } from '../guidance'
-import { explicitProjectKind } from '../projects/protocol'
+import { appIntent, expenseCommand } from '../guidance'
+import { useApprovals } from '../projects/approvals'
+import { projectId, projectKey } from '../projects/library'
+import { appKind } from '../projects/protocol'
+import { emptyProject, openSession } from '../projects/session'
+import { deleteProject, getProject, saveProject } from '../projects/store'
 import { appRequest } from './client'
 import { build, message } from './inline-development'
 import { getWidget, newId } from './store'
@@ -12,6 +16,7 @@ import { widgetLimits, type WidgetHost } from './types'
 import './inline.css'
 
 const InlineApp = lazy(async () => ({ default: (await import('./InlineApp')).InlineApp }))
+const InlineProject = lazy(async () => ({ default: (await import('../projects/InlineProject')).InlineProject }))
 const prefix = 'fioly.inline:'
 type Source = { id: string; version?: number; localApp?: boolean }
 export type InlineLink = LocalAppIntent & { status?: 'ask' | 'declined' | 'entered' | 'manual' }
@@ -24,7 +29,7 @@ function readLink(key: string): InlineLink | undefined {
   try {
     const raw = localStorage.getItem(key)
     const link = raw && JSON.parse(raw)
-    if (typeof link?.id === 'string' && ['create', 'revise', 'use'].includes(link.kind)) return link
+    if (typeof link?.id === 'string' && link.id && ['create', 'revise', 'use', 'ask'].includes(link.kind)) return link
   } catch { /* A remote message can outlive its local attachment. */ }
 }
 
@@ -33,23 +38,37 @@ export async function discardInlineApps(scope: string, room?: string) {
   const keys = Object.keys(localStorage).filter(key => key.startsWith(start))
   for (const key of keys) {
     const link = readLink(key)
-    if (link?.kind === 'create' && !(await getWidget(scope, link.id))) forgetTopic(scope, link.id)
+    if (link?.kind === 'create') {
+      const id = projectId(link.id)
+      if (id) {
+        const record = await getProject(scope, id)
+        if (record && !record.versions.length) {
+          const session = openSession(scope, record)
+          session.stop()
+          await session.flush()
+          const latest = await getProject(scope, id)
+          if (latest && !latest.versions.length) await deleteProject(scope, latest)
+        }
+      } else if (!(await getWidget(scope, link.id))) forgetTopic(scope, link.id)
+    }
     localStorage.removeItem(key)
   }
 }
 
-export function appAction(text: string, current?: string, mode: 'instance' | 'personal' = 'instance'): { editor?: string; intent?: LocalAppIntent } {
+export function appAction(text: string, current?: string): { editor?: string; intent?: LocalAppIntent } {
   const prompt = text.trim()
-  const editor = appRequest(prompt)
-  if (/^\/(?:app|web|react|plugin)\b/i.test(prompt) || explicitProjectKind(prompt)) return { editor }
-  const kind = inlineIntent(prompt, mode === 'instance' && editor !== undefined, !!current)
-  if (!kind) return { editor }
+  if (prompt.startsWith('/')) return { editor: appRequest(prompt) }
+  const kind = appIntent(prompt, !!current)
+  if (!kind) return {}
   if (prompt.length > widgetLimits.request) return { editor: prompt }
-  return { intent: { id: kind === 'create' ? newId() : current!, kind }, editor: prompt }
+  if (kind !== 'create') return current ? { intent: { id: current, kind } } : {}
+  const id = newId()
+  return { intent: { id: appKind(prompt) ? projectKey(id) : id, kind }, editor: prompt }
 }
 
 export function useInlineApps(host: WidgetHost | undefined, room: string, sources?: Source[]) {
   const scope = host?.scope
+  const approval = useApprovals()
   const [revision, refresh] = useState(0)
   const [selected, select] = useState<string>()
   const [error, setError] = useState('')
@@ -70,6 +89,12 @@ export function useInlineApps(host: WidgetHost | undefined, room: string, source
     refresh(value => value + 1)
   }
 
+  function supports(intent: LocalAppIntent) {
+    if (intent.kind === 'use') return !!host
+    if (intent.kind === 'ask') return !!host?.model
+    return projectId(intent.id) ? !!host?.projectDeveloper : !!host?.develop
+  }
+
   async function accept(source: Source, intent: LocalAppIntent, request: string, recovered = false) {
     if (!host || !scope) return
     const key = keyFor(scope, room, source)
@@ -77,7 +102,21 @@ export function useInlineApps(host: WidgetHost | undefined, room: string, source
     select(undefined)
     try {
       if (readLink(key)) return
-      if (intent.kind === 'create') {
+      const id = projectId(intent.id)
+      if (id && intent.kind === 'create') {
+        const project = await getProject(scope, id)
+        if (project) {
+          if (recovered) update(key, project.turns.length ? intent : { ...intent, status: 'ask' })
+          return
+        }
+        const draft = emptyProject(appKind(request) ?? 'web', request)
+        const saved = await saveProject(scope, { ...draft, id })
+        if (recovered || !host.projectDeveloper) update(key, { ...intent, status: 'ask' })
+        else {
+          update(key, intent)
+          void openSession(scope, saved).run(approval.approve, { model: host.projectDeveloper })
+        }
+      } else if (intent.kind === 'create') {
         if (hasTopic(scope, intent.id)) return
         const session = openDevelopment(scope, undefined, intent.id, request)
         session.save({ origin: key })
@@ -88,6 +127,7 @@ export function useInlineApps(host: WidgetHost | undefined, room: string, source
           void build(session, host.develop, request)
         }
       } else if (intent.kind === 'use') {
+        if (id || !expenseCommand.test(request.trim())) return update(key, intent)
         update(key, { ...intent, status: 'manual' })
         if (recovered) return
         const { recordExpense } = await import('./inline-usage')
@@ -103,10 +143,15 @@ export function useInlineApps(host: WidgetHost | undefined, room: string, source
     const key = keyFor(scope, room, source)
     if (active !== source.id) return <Button className="inline-hint" onClick={() => select(source.id)}>
       {t('在这里打开应用', 'Open app here')}</Button>
+    const id = projectId(link.id)
+    const view = () => open(link.id)
     return <Suspense fallback={<p role="status">{t('正在打开…', 'Opening…')}</p>}>
-      <InlineApp key={key + (link.status === 'entered' ? ':entered' : '')} host={host} request={request} link={link}
-        open={() => open(link.id)} update={next => update(key, next)} />
+      {id ? <InlineProject key={key} id={id} host={host} request={request} action={link.kind}
+        pending={link.status === 'ask'} open={view}
+        resolve={accepted => update(key, { ...link, status: accepted ? undefined : 'declined' })} />
+        : <InlineApp key={key + (link.status === 'entered' ? ':entered' : '')} host={host} request={request} link={link}
+          open={view} update={next => update(key, next)} />}
     </Suspense>
   }
-  return { current, accept, reply, error }
+  return { current, accept, reply, error, supports, modal: approval.modal }
 }

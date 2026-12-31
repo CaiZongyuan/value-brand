@@ -20,7 +20,7 @@ type Props = {
   topicId?: string
   submitted?: boolean
   onDevelopment?: (id?: string) => void
-  openProject: (kind: ProjectKind, goal: string, example?: boolean) => void
+  openProject: (kind: ProjectKind, goal: string, example?: boolean, connection?: WidgetDeveloper) => void
   onClose: () => void
   onPublished: (app: Widget) => void
 }
@@ -108,9 +108,9 @@ export function Studio({ host, base, prompt, topicId, submitted, openProject, on
     const goal = request.trim()
     if (busy || !goal) return
     const kind = appKind(goal)
-    if (kind && !code && !current && !turns.length && host.projectDeveloper && !connection) {
+    if (kind && !code && !current && !turns.length && (host.projectDeveloper || host.server || connection)) {
       session.save({ prompt: '' })
-      openProject(kind, goal)
+      openProject(kind, goal, false, connection)
       return
     }
     if (!developer.develop) return
@@ -145,6 +145,7 @@ export function Studio({ host, base, prompt, topicId, submitted, openProject, on
   const canRestore = code && (code !== html || !available)
   return <>
     <AppConversation title={title} assistant={host.assistantName} turns={turns.map(reply)} draft={request}
+      openSaved={base ? () => onPublished(base) : undefined}
       change={value => session.save({ prompt: value }, false)} send={send} busy={running} stop={() => session.stop()}
       canSend={!busy && (!!developer.develop || (!code && !!host.projectDeveloper))} back={onClose} history={base ? () => showHistory(true) : undefined}
       save={ready ? () => void work('publish') : undefined} saving={stage === 'publish'} saveDisabled={interacting} updating={!!current}

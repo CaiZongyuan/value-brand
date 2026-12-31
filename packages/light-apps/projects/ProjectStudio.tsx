@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Button, Modal } from '../../ui/controls'
 import { getLocale, t } from '../../ui/i18n'
 import { useDirectoryBack } from '../../directory/Confirm'
@@ -33,15 +33,28 @@ export function projectReply(turn: ProjectTurn): AppTurn {
   return { request, at, answer: answer || t('做好了，试试看。想调整哪里，直接告诉我。', 'It’s ready to try. Tell me what you’d like to change.') }
 }
 
-export function ProjectPreview({ checked, trial, onFailure }: {
-  checked: CheckedProject; trial: RefObject<ProjectData | undefined>; onFailure: (message: string) => void
+export function ProjectPreview({ checked, session, onFailure }: {
+  checked: CheckedProject; session: ProjectSession; onFailure: (message: string) => void
 }) {
   const { project, build } = checked
-  if (project.kind === 'plugin') return <PluginConsole project={project} />
-  return <Surface html={build.html} preview requests={signal => {
-    trial.current = undefined
-    return isolatedCalls(project, signal, data => { trial.current = data })
-  }} onFailure={onFailure} />
+  const [initial, setInitial] = useState<{ checked: CheckedProject; data?: ProjectData }>()
+  const failure = useRef(onFailure)
+  failure.current = onFailure
+  useEffect(() => {
+    let active = true
+    session.restoreTrial().then(data => {
+      if (active) setInitial({ checked, data })
+    }, () => {
+      if (active) failure.current(t('试用记录暂时打不开，请重新加载。', 'Reopen to restore your trial entries.'))
+    })
+    return () => { active = false; void session.flush() }
+  }, [checked, session])
+  if (initial?.checked !== checked) return <p role="status">{t('正在打开预览…', 'Opening preview…')}</p>
+  function persist(data: ProjectData) {
+    if (session.read().checked === checked) session.saveTrial(data)
+  }
+  if (project.kind === 'plugin') return <PluginConsole project={project} trial={initial.data} onTrial={persist} />
+  return <Surface html={build.html} preview requests={signal => isolatedCalls(project, signal, persist, initial.data)} onFailure={onFailure} />
 }
 
 function VersionList({ versions, restore, close }: {
@@ -62,7 +75,6 @@ export function ProjectStudio({ session, host, modelSetup: Setup, home, publishe
   const snapshot = useSyncExternalStore(session.subscribe, session.read)
   const { record, working, checked, storageError, saving } = snapshot
   const { draft, prompt, turns, versions } = record
-  const trial = useRef<ProjectData>(undefined)
   const [history, showHistory] = useState(false)
   const [setup, configure] = useState(false)
   const [connection, connect] = useState<WidgetDeveloper>()
@@ -127,10 +139,11 @@ export function ProjectStudio({ session, host, modelSetup: Setup, home, publishe
     onConnect={value => { connect(value); configure(false) }} />
   return <>
     <AppConversation title={blank ? t('创建应用', 'Create app') : draft.title} assistant={host.assistantName}
+      openSaved={current ? published : undefined}
       turns={turns.map(projectReply)} draft={prompt} change={text => session.write(text)} send={() => execute(true)}
       busy={working} stop={() => session.stop()} canSend={!busy && !!model}
       back={home} history={current ? () => showHistory(true) : undefined} updating={!!current} saving={saving}
-      save={publishable ? async () => { if (await session.publish(trial.current)) published() } : undefined}
+      save={publishable ? async () => { if (await session.publish()) published() } : undefined}
       confirmation={t('将需求和当前应用发给 ', 'Send request and app to ') + label}
       extra={manage}
       notice={<div className="vb-app-notice">
@@ -142,7 +155,7 @@ export function ProjectStudio({ session, host, modelSetup: Setup, home, publishe
         {reopening && <p role="status">{t('正在打开预览…', 'Opening preview…')}</p>}
         {!blank && !checked && !working && !reopening && <Button disabled={busy} onClick={() => execute(false, t('看看现在的效果', 'Show the current app'))}>{t('打开预览', 'Open preview')}</Button>}
       </div>}
-      preview={checked && <ProjectPreview checked={checked} trial={trial} onFailure={setIssue} />} />
+      preview={checked && <ProjectPreview checked={checked} session={session} onFailure={setIssue} />} />
     {history && <VersionList versions={versions} close={() => showHistory(false)} restore={restore} />}
     {approval.modal}
   </>

@@ -18,7 +18,7 @@ export type ServerInfo = {
     neuTts?: boolean; localOnly?: boolean; membership?: boolean; listShares?: boolean; messageReceipt?: boolean
     mobilePush?: ('android' | 'ios')[]
     lightSpaces?: boolean; widgetModel?: boolean; widgetPlugins?: boolean; lightWatches?: boolean
-    appProjects?: boolean; projectFunctions?: boolean; projectSync?: boolean; inlineApps?: boolean
+    appProjects?: boolean; projectFunctions?: boolean; projectSync?: boolean; widgetSync?: boolean; inlineApps?: boolean
     deviceTools?: boolean; communityAppointments?: boolean
   }
 }

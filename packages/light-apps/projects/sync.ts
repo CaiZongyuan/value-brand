@@ -43,7 +43,7 @@ function endpoint(id: string, part: Part) {
   return syncPath + '/' + encodeURIComponent(projectId.parse(id)) + '/' + part
 }
 
-async function hash(input: unknown) {
+export async function hash(input: unknown) {
   if (!crypto.subtle) throw new Error(t('请通过 HTTPS 或安装版使用个人同步。', 'Use HTTPS or the installed app for personal sync.'))
   const bytes = new TextEncoder().encode(JSON.stringify(input))
   const result = await crypto.subtle.digest('SHA-256', bytes)
@@ -72,7 +72,7 @@ function checkMigration(local: LocalCopy, part: Part) {
   }
 }
 
-function withLink(current: SyncLinks, part: Part, version: number, grant: number, digest: string) {
+export function withLink(current: SyncLinks, part: Part, version: number, grant: number, digest: string) {
   const next = { ...current }
   if (grant) next[part] = { version, grant, digest }
   else delete next[part]
@@ -93,30 +93,43 @@ export async function changeCopy(host: SyncHost, local: LocalCopy, part: Part, a
   remote: Summary | undefined, signal: AbortSignal) {
   const { id } = local.record
   if (local.scope !== host.scope || (remote && (remote.projectId !== id || remote.part !== part))) throw new ProjectConflict()
-  const version = remote?.version ?? 0
   let value: Snapshot | undefined
   if (action === 'start' || action === 'update') {
     checkMigration(local, part)
     value = parseSnapshot(part, snapshot(local.record, local.data.value, part))
   }
+  const result = await submitCopy(host, id, part, action, remote, value, signal, async () => {
+    const current = await localCopy(local.scope, id)
+    if (!current || local.scope !== host.scope || current.record.revision !== local.record.revision ||
+      current.data.generation !== local.data.generation || (value && part === 'data' && JSON.stringify(current.data) !== JSON.stringify(local.data)) ||
+      JSON.stringify(current.links[part]) !== JSON.stringify(local.links[part])) throw new ProjectConflict()
+  })
+  await saveLink(local.scope, local, part, result.version, result.grant, result.digest, signal)
+}
+
+export async function submitCopy(host: SyncHost, id: string, part: Part, action: Action,
+  remote: Summary | undefined, value: unknown, signal: AbortSignal, checkCurrent: () => Promise<void>) {
+  if (remote && (remote.projectId !== id || remote.part !== part)) throw new ProjectConflict()
+  const version = remote?.version ?? 0
   const digest = value ? await hash(value) : ''
   const requestId = await hash([id, part, action, version, digest])
-  const current = await localCopy(local.scope, id)
-  if (!current || local.scope !== host.scope || current.record.revision !== local.record.revision ||
-    current.data.generation !== local.data.generation || (value && part === 'data' && JSON.stringify(current.data) !== JSON.stringify(local.data)) ||
-    JSON.stringify(current.links[part]) !== JSON.stringify(local.links[part])) throw new ProjectConflict()
+  await checkCurrent()
   const result = confirmation.parse(await request(host, endpoint(id, part), signal,
     jsonPost({ requestId, version, action, value })))
   const expectedGrant = action === 'start' ? version + 1 : action === 'update' ? remote?.grant : 0
   if (result.version !== version + 1 || result.grant !== expectedGrant) throw new ProjectConflict()
-  await saveLink(local.scope, local, part, result.version, result.grant, digest, signal)
+  return { ...result, digest }
 }
 
 export async function readSnapshot(host: SyncHost, remote: Summary, signal: AbortSignal) {
+  return readCopy(host, remote, signal, parseSnapshot)
+}
+
+export async function readCopy<T>(host: SyncHost, remote: Summary, signal: AbortSignal, parse: (part: Part, raw: unknown) => T) {
   const { projectId: id, part, version, digest, grant } = remote
   if (!digest) throw new ProjectConflict()
   const response = detail.parse(await request(host, endpoint(id, part) + '?version=' + version, signal))
-  const value = parseSnapshot(part, response.value)
+  const value = parse(part, response.value)
   if (response.version !== version || response.digest !== digest || response.grant !== grant || await hash(value) !== digest) {
     throw new ProjectConflict()
   }
