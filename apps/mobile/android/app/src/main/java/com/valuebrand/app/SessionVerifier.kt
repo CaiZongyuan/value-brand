@@ -76,7 +76,8 @@ internal object SessionVerifier {
         OkHttpClient.Builder()
             .followRedirects(false)
             .followSslRedirects(false)
-            .retryOnConnectionFailure(false)
+            // Only GETs use this client. A pooled socket can close between two foreground sync checks.
+            .retryOnConnectionFailure(true)
             .cookieJar(CookieJar.NO_COOKIES)
             .cache(null)
             .proxy(Proxy.NO_PROXY)

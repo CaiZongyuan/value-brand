@@ -34,6 +34,7 @@ class SessionVerifierTest {
             exchange.use {
                 requests.add(exchange)
                 val (status, text) = answer(exchange.requestURI.path)
+                if (status == 0) return@use
                 val body = text.toByteArray()
                 exchange.responseHeaders.add("Set-Cookie", "unexpected=1; Path=/")
                 if (status in 300..399) exchange.responseHeaders.add("Location", "/redirected")
@@ -61,6 +62,15 @@ class SessionVerifierTest {
 
     private fun sync(input: JSONObject) = runBlocking {
         SessionVerifier.syncPage(input, { login() }) { if (current.get()) "login-1" else "login-2" }
+    }
+
+    @Test fun interruptedKeepAliveRetriesOnlyTheReadAtTheSameCursor() {
+        val page = """{"changes":[],"cursor":7,"more":false}"""
+        answer = { if (requests.size == 2) 0 to "" else 200 to page }
+        assertEquals(200, sync(request(7)).getInt("status"))
+        assertEquals(200, sync(request(7)).getInt("status"))
+        assertEquals(3, requests.size)
+        assertTrue(requests.all { it.requestMethod == "GET" && it.requestURI.toString() == "/api/sync?after=7&compact=1" })
     }
 
     @Test fun syncOnlyUsesTheStoredOriginAndProjectsVisibleChangeFields() {
