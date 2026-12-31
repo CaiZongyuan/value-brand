@@ -10,7 +10,7 @@
 
 ## 同批交付表
 
-当前处于 N0。已完成的接口与构建检查见[起点记录](#n0-起点记录)。下一项共同交付是[主对话页契约](#对话页怎样接入)，两端按同一组状态变化开发。
+下表列出各阶段的目标。当前交付范围和实际验证结果见[已集成的预览版](#已集成的预览版)。
 
 | 批次与依赖 | 共同交付 | Android | iOS | 通过条件 |
 | --- | --- | --- | --- | --- |
@@ -87,7 +87,7 @@ flowchart TB
 | 停止、重新生成和审批 | 分别按运行 ID、原消息和操作编号处理。用户主动重新生成创建新执行。审批核对操作对象、参数版本、接收方和过期时间 | 回执不明先查执行记录或目标。已执行的外部操作保留结果。停止、拒绝、过期和权限撤回有各自的终态 |
 | 离开 | 先确认最新草稿保存并记录阅读位置，再释放页面订阅、录音和播报。宿主继续维护连接和当前设备任务 | 从原生页返回花园属于导航。应用实际离开前台时才按 A7 释放租约，按用户授权接续。若 WebView 显隐与应用状态不一致，先修正生命周期输入再扩大试用 |
 
-**要区分的编号。** `/api/sync` 的 `cursor` 指向账号变更，`Message.seq` 表示对话内顺序，`Message.version` 表示单条消息修订。页面版本只服务于原生页增量更新。`clientMessageId` 绑定同一次发送，正式消息 ID 用于历史合并，`runId` 标识执行。服务端目前的历史消息未携带客户端编号，丢失回执时按原载荷与编号重试，再用正式 ID 合并。连续两次发送相同正文仍是两条消息。若后续要自动核对待发气泡，先向原发送者增加可选的编号回读并验证旧实例兼容。[重试实验](native-mobile-research.md#一次消息重试对原生页的影响)
+**要区分的编号。** `/api/sync` 的 `cursor` 指向账号变更，`Message.seq` 表示对话内顺序，`Message.version` 表示单条消息修订。页面版本只服务于原生页增量更新。`clientMessageId` 绑定同一次发送，正式消息 ID 用于历史合并，`runId` 标识执行。支持 `messageReceipt` 的实例可按编号查本人已接收的消息。客户端逐项核对发送者、正文、引用、附件、提及和锁定的执行位置。旧实例或无法确认时保留原请求供手动重试。连续两次发送相同正文仍是两条消息。[回执接口](../packages/messaging/index.ts) · [匹配规则](../packages/client-runtime/receipt.ts)
 
 **失败处理。** 登录恢复的 401 或 403 使旧登录失效。单个对话的 403、404 或 410 清理对应缓存。同步请求的 409 要重置游标并重新取得可见内容。消息提交的 409 要检查编号冲突或目标设备状态。请求超时只能说明回执未知。切换执行位置需要用户作出新选择。恢复过程中任何旧登录的回调都不能写入新账号。
 
@@ -139,6 +139,58 @@ PM 先冻结共享契约和合成样例。启动每一批时按 [工作树约定
 | 性能 | 同设备、同账号样本、同构建类型对照旧页与原生页。建议短对话和千条混合消息各测，先预热，再重复冷启动与滚动。记录样本数、首个可输入时刻、首段可见正文、卡顿帧、峰值内存、包体和后台耗电。分别列出模拟器和实机结果，首轮据实测确定预算。[性能记录](performance.md) |
 
 新增或切换默认入口前，先核对 P9 场景与现有客户端对照。发生跨账号可见、重复正式回复、重复外部写入、草稿丢失或应用数据损坏时，立即切回已验证入口，保留脱敏复现步骤并修复。发布按平台分别检查签名、渠道与升级链。
+
+## 已集成的预览版
+
+本轮在现有安装工程内接入原生聊天。执行 `pnpm native:android` 生成独立调试包 `.artifacts/native/android/Fioly-Native-Preview.apk`。Fioly 预览包使用 `com.valuebrand.app.nativepreview`，可与发行版并存。执行 `pnpm native:ios` 把同一套预览资源同步到 [Vivian 工程](../apps/mobile/ios/README.md)，随后在 Mac 上构建和签名。两条命令都在构建时开启 `VITE_NATIVE_CHAT=1`。[预览构建](../apps/mobile/native-preview.mjs)
+
+| 批次 | 集成提交 | 已接入的路径 | 验收范围 |
+| --- | --- | --- | --- |
+| N0 | `0a526b0` | 产品、验收、双登录与设备隔离基线 | [起点记录](#n0-起点记录) |
+| N1–N2 | `a0caa2e` | [共同帧](../packages/contracts/native-chat.ts)、[共享收发](../packages/client-runtime/messages.ts)、[Compose](../apps/mobile/android/app/src/main/java/com/valuebrand/app/FiolyChatPlugin.kt)、[SwiftUI 和 UIKit](../apps/mobile/ios/App/FiolyChat.swift) | Android 模拟器覆盖升级后沿用原登录，继续旧草稿、接受回复，在原生页、完整页与花园间接续新草稿 |
+| N3 | `96754ea`、`329149b` | 分页、引用、停止、重生成、格式化消息、附件条目和工具状态 | 文件预览、确认卡、复杂 Markdown 和上下文详情可进入完整页。审批或权限失效时释放覆盖页 |
+| N4 | `646db26`、`ed28836` | [原生身份校验](../apps/mobile/session.ts)、[按登录与对话分区的草稿](../packages/client-runtime/draft.ts)和[回执核对](../packages/client-runtime/receipt.ts) | Android 模拟器读回私有 SQLite，故障注入核对重开、确认和清除。iOS 在 Linux 测试了平台无关的 Swift 与 SQLite 逻辑 |
+| N5–N6 | `329149b` | 真人私聊与群聊、结构化提及交接、原生底栏、可选远程提醒 | Android 模拟器从原生底栏切到消息、进入真人私聊并发送。群聊撤权、同名提及、跨账号与通知轮换用合成数据验证。花园、消息目录、服务、设置和管理页面仍由包内 React 渲染 |
+| N7 | `0fce8f2` | [前后台释放与重新领取](../packages/device-client/host.ts)、现有设备工具、[隔离应用](adr/0017-widget-runtime.md) | 快速锁屏再解锁时先等旧租约释放。手机保留 Pi Worker 与轻应用脚本运行环境，原生页交还完整页处理需要本人确认的操作 |
+| N8 | `fd8e8d9` | Android ARM64 独立预览包，iOS 原生工程与预览资源 | 已用调试签名在 Android 16 模拟器完成覆盖升级。正式签名、设备回归和 Apple 构建单独验收 |
+
+### 最终预览验收
+
+在 `fd8e8d9` 的独立源码快照运行 `pnpm install --offline --frozen-lockfile`、`pnpm typecheck`、`pnpm build`、`pnpm native:ios` 和 `pnpm native:android :app:testDebugUnitTest :app:lintDebug --offline`，均退出 0。Android 使用 JBR 25.0.2、SDK 37、NDK 27.1.12297006。应用 ID 为 `com.valuebrand.app.nativepreview`，版本码 700999。语音版限制为 ARM64，避免系统按 Compose 的图形库选择缺少 NeuTTS 的架构。
+
+| 核对项 | 结果 |
+| --- | --- |
+| 自动化 | `CENTRIFUGO_TEST_DOCKER=1 pnpm exec vitest run --maxWorkers=2` 通过 1098 项，跳过 5 项，分别为 3 项 macOS 专用测试、RustFS 和真实 npm 仓库。`node --test scripts/release/release.test.mjs` 通过 10 项 |
+| Hono CLI | 9 组共 259 步通过。核心 24、双端 33、设备 20、模型控制 26、会员 31、投票 37、分享 24、协作 51、轻应用 13 |
+| Android | 75 项 JVM 测试通过，Lint 0 错误、5 警告。调试签名与升级样本证书相同。`apksigner verify` 和 `zipalign -c -P 16 4` 通过。已核对中英文 TinyASR、ARM64 NeuTTS、JNI 动态库、模型及许可证 |
+| iOS | 所有 Swift 应用文件通过语法解析。Linux Swift 6.0.3 运行聊天、会话与 SQLite、通知三套逻辑测试通过。Mac 离线，待 Xcode 目标编译、签名和真机验证 |
+| 交付文件 | `Fioly-Native-Preview-0.7.0-arm64.apk`，229254225 字节，SHA-256 为 `e73b601e86ba82d8782ca2b64c1a7c11aa9ed0a8cce101ec95323e9e0c622c28` |
+
+`08a2027` 集成了 [原生游标接口](../packages/contracts/native-sync.ts)、设备查询和输入工具交接。手机用登录中的安全凭据按账号补拉，消费完各页后按预期旧游标原子提交。模拟器从首版草稿库升级后保留版本 7 的已清除记录，并建立一个独立账号游标。用最终安装包新建话题、输入中文并发送，数据库游标从 43 前进到 52。加号、语音、通话和执行位置由原生入口交给已有控件处理。完整页可手动重新进入原生对话。
+
+复验中发现 Android 空闲后复用已关闭的连接会短暂报告断线。`SessionVerifierTest.interruptedKeepAliveRetriesOnlyTheReadAtTheSameCursor` 在修复前得到 503，修复后得到 200。只读请求允许 OkHttp 恢复失效连接，模拟器连续多次空闲 30 秒对账返回 200。消息提交仍按同次请求编号恢复。
+
+真实系统推送、实体设备的语音输出与中文输入法、正式签名连续升级、耗电和长对话性能对照待验。当前默认发行入口与原生预览入口可分别打包。
+
+### 故障复验
+
+Android 16 模拟器，WebView 133.0.6943.137，使用本地开发实例和测试账号。基线包与预览包在同一调试安装身份下覆盖安装。核对原生主对话、完整页、再次打开原生页和返回花园时的草稿。第一次导入旧草稿后，原生数据库版本为 1。确认发送后版本为 3，正文清空。
+
+停止实例，提交新消息，确认 SQLite 保留待发编号与目标，再结束进程并离线重开。从登录页进入本机应用，新建清单并勾选一项。恢复网络、重开后，客户端通过原生 HTTP 核实账号，主动查询待发编号，服务器收到的自动发送次数为零。手动重试后，测试实例在正式写入完成时把成功响应替换为 503。客户端再次查回执，实例仅有一次消息提交、一次设备领取、一次完成、一个执行和一条助手回复。数据库版本从 5 到 7，待发内容清空。本机清单仍显示已完成 1/1。回显用于验证调用次数和恢复路径，真实模型耗时另测。
+
+回到完整页可继续使用同一份资料。如需关闭原生入口，使用常规 Web 构建重新打包。重新开启时检查最后确认的草稿版本，版本一致才接收旧入口后来产生的编辑。原生库版本较新时以库中的值或删除标记为准。正式安装的回退依赖保留读取能力的升级包与原签名。
+
+### 按需启用系统通知
+
+实例按已配置的通道在 `/api/server-info` 公开 `capabilities.mobilePush`。已登录客户端在通知获准后向 `PUT /api/mobile/push` 提交平台、设备令牌、登录代次和语言。撤权时调用 `DELETE /api/mobile/push`。退出登录时对应登记和积压提醒随会话删除。通道缺失时继续使用本地提醒和前台补拉。[客户端](../apps/mobile/push.ts) · [持久队列](../packages/auth/mobile-push.ts) · [通道适配](../apps/server/mobile-push.ts)
+
+- Android 构建时设置 `FIOLY_ANDROID_GOOGLE_SERVICES` 指向与应用 ID 匹配的 `google-services.json`。服务端 `FIOLY_FCM_CREDENTIALS` 指向具备 FCM 发送权限的服务账号 JSON。正式和预览安装各自匹配客户端包名。缺少匹配项的构建使用本地通知。
+- iOS 使用[可选签名配置](../apps/mobile/ios/README.md#按需启用-apns)。服务端 `FIOLY_APNS_CREDENTIALS` 指向含 `teamId`、`keyId`、`topic`、`privateKey` 和布尔值 `sandbox` 的 JSON 文件。应用 ID、描述文件与发送环境需要匹配。
+- 推送仅携带通用提醒和定位字段。按登录与对话合并积压提醒，发送前检查有效会话、当前成员区间和未读位置。模拟通道覆盖令牌轮换、失效、重复通知、退群、换号与重试。真实送达需在已配置的 Android、iOS 安装上分别验证。
+
+### 语音资源
+
+需要 Android 本机语音时，`VALUE_BRAND_ANDROID_SPEECH` 指向经过校验的 NeuTTS 模型和 ARM64 引擎目录，`ANDROID_NDK` 指向编译用 NDK。`VALUE_BRAND_SPEECH_RUNTIME` 指向已准备中英文 TinyASR 资源的 Speech Runtime 目录，`VALUE_BRAND_SPEECH_NOTICES` 指向与发行工作流一致的许可证及源码目录。具体文件见[发行工作流](../.github/workflows/release.yml)和[语音打包](../apps/mobile/android-speech.mjs)。
 
 ## N0 起点记录
 
