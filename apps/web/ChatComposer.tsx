@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState, type RefObject, type ReactNode } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject, type ReactNode } from 'react'
+import type { ComposeTool } from '../mobile/native-chat'
 import { createFileInputController, FileInput, FileInputDropzone, FileInputTrigger } from '@ui-sdk/react/file-input'
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@ui-sdk/react/menu'
 import {
@@ -45,6 +46,7 @@ type Props = {
   onLastRun?: () => void
   conversationBar?: ReactNode
   voice?: VoiceOptions
+  initialTool?: ComposeTool
   stop: () => void
   send: () => Promise<void>
 }
@@ -75,7 +77,8 @@ function Prompts({ choose, hidden, compact }: { choose: (value: string) => void;
   )
 }
 
-function ComposerMenu({ attach, record, disabled, count, openGroup, openHandoff, onLastRun, onBuild }: {
+function ComposerMenu({ attach, record, disabled, count, openGroup, openHandoff, onLastRun, onBuild, defaultOpen }: {
+  defaultOpen: boolean
   attach: () => void
   record: () => void
   disabled: boolean
@@ -88,7 +91,7 @@ function ComposerMenu({ attach, record, disabled, count, openGroup, openHandoff,
   const label = t('添加到对话', 'Add to conversation')
   const addLabel = t('添加附件', 'Attach files')
   return (
-    <Menu>
+    <Menu defaultOpen={defaultOpen}>
       <MenuTrigger className="vb-compose-plus" data-ui-button="ghost" data-ui-icon="" data-ui-round=""
         aria-label={label} title={label}>
         <Plus trigger="none" />
@@ -126,7 +129,7 @@ function ComposerMenu({ attach, record, disabled, count, openGroup, openHandoff,
 
 export function ChatComposer({
   draft, view, room, names, input, replyTarget, working, controlling, welcome, garden, hideCompanion, personal,
-  loaded, openGroup, openHandoff, onLastRun, onBuild, conversationBar, voice, stop, send,
+  loaded, openGroup, openHandoff, onLastRun, onBuild, conversationBar, voice, stop, send, initialTool,
 }: Props) {
   const { state, edit, upload, dismissUpload } = draft
   const { text, mentions, attachments, replyTo, pending, uploading, uploadError, clientMessageId, sendError } = state
@@ -134,7 +137,18 @@ export function ChatComposer({
   const context = useRef<HTMLDivElement>(null)
   const [menu] = useState(() => createTriggerMenuController())
   const [review, setReview] = useState<File[]>()
-  const speech = useVoiceChat(voice, draft, input, view.toast)
+  const speech = useVoiceChat(voice, draft, input, view.toast, initialTool === 'voice')
+  const callRequested = useRef(initialTool === 'call')
+  const openCall = useEffectEvent(() => {
+    callRequested.current = false
+    if (voice && speech.call && !speech.mode && !working && !review) speech.startCall()
+  })
+  useEffect(() => {
+    if (!callRequested.current) return
+    const frame = requestAnimationFrame(openCall)
+    return () => cancelAnimationFrame(frame)
+  }, [])
+  const destination = <Destination room={room.id} defaultOpen={initialTool === 'destination'} />
   const [picker] = useState(createFileInputController)
   const display = useConversationDisplay()
   const group = room.kind === 'group'
@@ -159,7 +173,7 @@ export function ChatComposer({
     <Textarea
       {...(holdField ? phone.gestures : {})}
       ref={input}
-      autoFocus={room.kind === 'topic' && !room.preview && !speech.mode}
+      autoFocus={!initialTool && room.kind === 'topic' && !room.preview && !speech.mode}
       autoResize
       rows={welcome && !phone ? 2 : 1}
       aria-label={label}
@@ -231,7 +245,7 @@ export function ChatComposer({
           <div className="vb-compose-tools">
             <AgentBar />
             {conversationBar}
-            {phone && display && <Destination room={room.id} />}
+            {phone && display && destination}
           </div>
         )}
         <FileInput
@@ -337,15 +351,16 @@ export function ChatComposer({
               {phone && <>
                 {phone.switcher}
                 {phone.voiceMode ? phone.hold : field}
-                {!display && <Destination room={room.id} />}
+                {!display && destination}
               </>}
               {personal ? (
                 <>
                   <VoiceRecorder disabled={busy || full} review={setReview} toast={view.toast}>
-                    {record => <ComposerMenu attach={() => picker.open()} record={record} disabled={busy || full} count={attachments.length}
+                    {record => <ComposerMenu defaultOpen={initialTool === 'add' && !busy && !full}
+                      attach={() => picker.open()} record={record} disabled={busy || full} count={attachments.length}
                       openGroup={openGroup} openHandoff={view.community ? openHandoff : undefined} onLastRun={onLastRun} onBuild={onBuild} />}
                   </VoiceRecorder>
-                  {!phone && <Destination room={room.id} />}
+                  {!phone && destination}
                 </>
               ) : (
                 <FileInputTrigger aria-label={addLabel} disabled={full} title={addLabel + ' · ' + limits()} data-ui-button="ghost" data-ui-icon="">

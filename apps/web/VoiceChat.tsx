@@ -17,6 +17,7 @@ import './voice-chat.css'
 
 export type VoiceOptions = {
   messages: Message[]
+  approval: boolean
   assistant: string
   reduced: boolean
   begin(): void
@@ -29,12 +30,17 @@ type Draft = ReturnType<typeof useChatDraft>
 type Selection = { before: string; after: string; original: string }
 const empty = { stable: '', provisional: '', afterPause: false }
 
-function emptyDraft(state: Draft['state']) {
-  return !state.text && !state.replyTo && !state.attachments.length && !state.mentions.length &&
-    !state.pending && !state.uploading && !state.uploadError && !state.clientMessageId
+export function canDictate(state: Draft['state']) {
+  return !state.pending && !state.uploading && !state.uploadError && !state.clientMessageId
 }
 
-export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, input: RefObject<HTMLTextAreaElement | null>, toast: (text: string) => void) {
+export function emptyDraft(state: Draft['state']) {
+  return !state.text && !state.replyTo && !state.attachments.length && !state.mentions.length &&
+    canDictate(state)
+}
+
+export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, input: RefObject<HTMLTextAreaElement | null>,
+  toast: (text: string) => void, initialVoiceMode = false) {
   const lang = useLocale() === 'en' ? 'en-US' : 'zh-CN'
   const service = useContext(SpeechService)
   const speaker = useVoicePreferences()?.speaker
@@ -122,7 +128,7 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
     if (send) void voice?.send(true)
   }
   async function start(choice: Mode) {
-    if (capture.current || !voice || document.hidden) return
+    if (capture.current || !voice || document.hidden || voice.approval) return
     if (choice === 'live') {
       if (!service && !voiceForLanguage(lang)) return toast(voiceError)
       if (!mode && !emptyDraft(draft.snapshot())) return
@@ -230,11 +236,11 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
     : phase === 'ended' ? t('听写已结束', 'Dictation ended') : t('正在听', 'Listening')
   const range = selection.current
   const text = mode === 'dictate' && range && preview ? range.before + preview + range.after : draft.state.text
-  const disabled = !!(draft.state.pending || draft.state.uploading || draft.state.uploadError || draft.state.clientMessageId)
+  const disabled = !canDictate(draft.state)
   const gesture = useDictationGesture(input, !compact && enabled && !live && !disabled, mode === 'dictate',
     () => void start('dictate'), () => writeDraft(), close)
   const phone = usePhoneInput({
-    input, enabled: compact && enabled && !disabled && !live,
+    input, initialVoiceMode, enabled: compact && enabled && !disabled && !live,
     canSend: emptyDraft(draft.state), start: () => void start('dictate'), finish: writeDraft, cancel: close,
   })
   useLayoutEffect(() => { if (!mode) phone.reset() }, [mode, phone.reset])
@@ -264,14 +270,15 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
     <Mic size={20} strokeWidth={1.75} />
   </IconButton>
   const hint = t('开始实时对话，停顿后自动发送并朗读回复', 'Start voice conversation, send after pauses and read replies aloud')
+  const startCall = () => void start('live')
   const call = <IconButton variant="primary" className="vb-submit vb-call" data-ui-round=""
     aria-label={t('开始实时对话', 'Start voice conversation')} title={hint} aria-description={hint} data-agent-confirm={hint}
-    onClick={() => void start('live')}><Wave size={20} strokeWidth={2} /></IconButton>
+    onClick={startCall}><Wave size={20} strokeWidth={2} /></IconButton>
   const feedback = recording && createPortal(<div className="vb-phone-feedback" data-action={phone.action} data-reduced={voice?.reduced || undefined}>
     {preview && <p data-agent-hidden dir="auto">{preview}</p>}
     <VoiceWave energy={energy} reduced={!!voice?.reduced} />
     <strong role="status">{phase === 'preparing' ? status : phone.prompt}</strong>
     <small>{phone.hint}</small>
   </div>, document.body)
-  return { mode, text, controls, dictate, call: emptyDraft(draft.state) && call, phone: compact ? phone : undefined, feedback }
+  return { mode, text, controls, dictate, startCall, call: emptyDraft(draft.state) && call, phone: compact ? phone : undefined, feedback }
 }

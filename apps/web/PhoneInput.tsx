@@ -25,15 +25,16 @@ function actionFor(touch: Touch, x: number, y: number, send: boolean): Action {
   return !send || x - touch.x >= 56 ? 'edit' : 'send'
 }
 
-export function usePhoneInput({ input, enabled, canSend, start, finish, cancel }: {
+export function usePhoneInput({ input, enabled, canSend, start, finish, cancel, initialVoiceMode }: {
   input: RefObject<HTMLTextAreaElement | null>
   enabled: boolean
+  initialVoiceMode?: boolean
   canSend: boolean
   start: () => void
   finish: (send: boolean) => void
   cancel: () => void
 }) {
-  const [voiceMode, setVoiceMode] = useState(false)
+  const [voiceMode, setVoiceMode] = useState(enabled && !!initialVoiceMode)
   const [action, setAction] = useState<Action>()
   const touch = useRef<Touch>(null)
   const focus = useRef(false)
