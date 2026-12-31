@@ -3,6 +3,7 @@ import type { LocalAppIntent } from '../../client-runtime/draft'
 import { Button } from '../../ui/controls'
 import { t } from '../../ui/i18n'
 import { inlineIntent } from '../guidance'
+import { explicitProjectKind } from '../projects/protocol'
 import { appRequest } from './client'
 import { build, message } from './inline-development'
 import { getWidget, newId } from './store'
@@ -37,14 +38,13 @@ export async function discardInlineApps(scope: string, room?: string) {
   }
 }
 
-export function appAction(text: string, current?: string): { editor?: string; intent?: LocalAppIntent } {
+export function appAction(text: string, current?: string, mode: 'instance' | 'personal' = 'instance'): { editor?: string; intent?: LocalAppIntent } {
   const prompt = text.trim()
   const editor = appRequest(prompt)
-  if (/^\/(?:app|web|react|plugin)\b/i.test(prompt) || /网页|插件|多文件|\b(?:react|tsx|jsx|npm|web app|plugin|html5?|canvas|svg)\b/i.test(prompt)) {
-    return { editor }
-  }
-  const kind = inlineIntent(prompt, editor !== undefined, !!current)
-  if (!kind || prompt.length > widgetLimits.request) return { editor: kind ? prompt : undefined }
+  if (/^\/(?:app|web|react|plugin)\b/i.test(prompt) || explicitProjectKind(prompt)) return { editor }
+  const kind = inlineIntent(prompt, mode === 'instance' && editor !== undefined, !!current)
+  if (!kind) return { editor }
+  if (prompt.length > widgetLimits.request) return { editor: prompt }
   return { intent: { id: kind === 'create' ? newId() : current!, kind }, editor: prompt }
 }
 

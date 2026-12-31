@@ -45,16 +45,25 @@ export function Surface({ html, preview, requests, onFailure }: Props) {
     }
   }, [html, preview])
   return <div className="project-surface">
-    {issue && <div role="alert" className="vb-error">{issue}</div>}
+    {issue && !preview && <div role="alert" className="vb-error">{t('应用运行遇到问题，请重新打开或让助手修改。', 'Reopen this app or ask the assistant for changes.')}</div>}
     {!issue && !ready && <p role="status">{t('正在启动应用…', 'Starting app…')}</p>}
     <div className="project-frame" ref={area} />
   </div>
 }
 
+function resultText(value: unknown): string {
+  if (Array.isArray(value)) return value.map(resultText).join('\n')
+  if (value && typeof value === 'object') {
+    return Object.entries(value).map(([key, item]) => key + ' · ' + resultText(item)).join('\n')
+  }
+  if (typeof value === 'boolean') return value ? t('是', 'Yes') : t('否', 'No')
+  return value == null ? '' : String(value)
+}
+
 export function PluginConsole({ project, installed }: {
   project: Project; installed?: { scope: string; id: string; version: ProjectVersion }
 }) {
-  const [raw, setInput] = useState('{}')
+  const [raw, setInput] = useState('')
   const [output, result] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -68,33 +77,35 @@ export function PluginConsole({ project, installed }: {
     setBusy(true)
     setError('')
     try {
-      const value = JSON.parse(raw)
+      let value: unknown = raw.trim() || {}
+      if (raw.trim()) {
+        try { value = JSON.parse(raw) } catch { /* This tool accepts plain text as well. */ }
+      }
+      let output: unknown
       if (installed) {
         const { scope, id, version } = installed
-        const response = await invokePlugin(scope, id, version, value, task.signal)
-        result(JSON.stringify(response, null, 2))
+        output = await invokePlugin(scope, id, version, value, task.signal)
       } else {
         const response = await runLocalFunction(entrySource(project), value, temporary.current, task.signal)
         temporary.current = response.db
-        result(JSON.stringify(response.result, null, 2))
+        output = response.result
       }
-    } catch (reason) {
-      setError(reason instanceof SyntaxError ? t('请输入有效的 JSON。', 'Enter valid JSON.') : failureText(reason))
+      result(resultText(output) || t('已完成', 'Done'))
+    } catch {
+      setError(t('处理失败，检查输入内容后再试。', 'Check the input and try again.'))
     } finally {
       setBusy(false)
       running.current = undefined
     }
   }
-  const label = t('插件输入（JSON）', 'Plugin input (JSON)')
+  const label = t('输入要处理的内容', 'What would you like to process?')
   return <section className="project-plugin">
     <h2>{project.title}</h2>
-    {installed && <><p>{t('在其他应用中调用，输入参数和结果由你逐次确认。', 'Call from another app with your approval each time.')}</p>
-      <code>await fioly.plugin({JSON.stringify(installed.id)}, {'{}'})</code></>}
     <label>{label}<Textarea aria-label={label} value={raw} onValueChange={setInput} rows={5} spellCheck={false} disabled={busy} /></label>
-    <Button variant="primary" disabled={busy || !raw.trim()} onClick={() => void run()}
+    <Button variant="primary" disabled={busy} onClick={() => void run()}
       data-agent-confirm={installed ? t('运行插件并更新本机数据', 'Run the plugin and update local data') : undefined}>
-      {busy ? t('正在运行…', 'Running…') : t('运行插件', 'Run plugin')}
+      {busy ? t('处理中…', 'Working…') : t('运行', 'Run')}
     </Button>
-    {error ? <p role="alert" className="vb-error">{error}</p> : output && <pre className="project-text" role="status">{output}</pre>}
+    {error ? <p role="alert" className="vb-error">{error}</p> : output && <p className="project-text" role="status">{output}</p>}
   </section>
 }

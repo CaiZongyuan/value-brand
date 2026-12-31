@@ -403,6 +403,23 @@ test('runs all three development examples in QuickJS and meters the mock plugin 
   privateStorage()
 })
 
+test('a retried inline ledger is billed once, then the revision uses its source to add splitting', async () => {
+  vi.stubEnv('MODEL_GATEWAY', 'mock')
+  const { post, calls, privateStorage } = await server()
+  const generate = (request: string, requestId: string, html?: string) => post({
+    purpose: 'develop', requestId, prompt: widgetProtocol + '\n' + JSON.stringify({ request, html }),
+  })
+  const id = randomUUID()
+  const first = await generate('做个旅行记账本', id)
+  expect(first.text).toContain('data-bind="ledgerTotal"')
+  expect(first.text).not.toContain('data-bind="share"')
+  expect(await generate('做个旅行记账本', id)).toEqual(first)
+  const revised = await generate('加上多人分账', randomUUID(), first.text)
+  expect(revised.text).toContain('data-bind="share"')
+  expect(calls().map(row => row.state)).toEqual(['settled', 'settled'])
+  privateStorage()
+})
+
 test('the project developer accepts multi-file sources separately from ordinary chat and retains no source', async () => {
   vi.stubEnv('MODEL_CATALOG', JSON.stringify([{ id: 'fast', contextWindow: 1_000_000 }]))
   const { post, privateStorage } = await server()

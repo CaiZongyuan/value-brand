@@ -10,10 +10,11 @@ import type { Conversation, Message, ViewProps } from '../../packages/contracts'
 import { AgentBar, useConversationDisplay } from '../../packages/agent-ui'
 import { Companion } from '../../packages/companion'
 import { Destination, ExecutionNote } from '../../packages/device-client'
-import { Button, IconButton, Textarea } from '../../packages/ui/controls'
+import { ComposerForm, MessageField, SendMessage } from './Conversation'
+import { Button, IconButton } from '../../packages/ui/controls'
 import {
-  ArrowUp, ArrowUpRight, AtSign, CalendarDays, Clock3, Compass, FileText, HandHeart, LoaderCircle,
-  MapPin, Paperclip, Plus, RefreshCcw, Reply, Sparkles, Square, UserRoundPlus, X,
+  ArrowUpRight, AtSign, CalendarDays, Clock3, Compass, FileText, HandHeart, LoaderCircle,
+  MapPin, Paperclip, Plus, Reply, Sparkles, UserRoundPlus, X,
 } from '../../packages/ui/icons'
 import { getLocale, t } from '../../packages/ui/i18n'
 import { Bloom } from './ui'
@@ -108,7 +109,7 @@ function ComposerMenu({ attach, record, disabled, count, openGroup, openHandoff,
           <UserRoundPlus />{t('发起群聊', 'Start group chat')}
         </MenuItem>}
         {onBuild && <MenuItem value="build" onSelect={onBuild} disabled={disabled}>
-          <Sparkles />{t('制作轻应用', 'Build an app')}
+          <Sparkles />{t('创建应用', 'Create app')}
         </MenuItem>}
         <MenuItem value="record" onSelect={record} disabled={disabled}
           data-agent-confirm={t('启用麦克风并开始录音', 'Use the microphone and start recording')}>
@@ -174,7 +175,7 @@ export function ChatComposer({
     .map(person => ({ value: person.id, label: names.get(person.id) + (person.kind === 'agent' ? ' · AI' : '') }))
   const label = t('输入消息', 'Message')
   const field = (
-    <Textarea
+    <MessageField composing={composing}
       {...(holdField ? phone.gestures : {})}
       ref={input}
       autoFocus={!initialTool && room.kind === 'topic' && !room.preview && !speech.mode}
@@ -188,8 +189,6 @@ export function ChatComposer({
         : personal ? t('和 ', 'Ask ') + view.profile.assistant + t(' 聊聊…', ' anything…')
         : group ? t('输入消息，@ 提及助手', 'Message or @ an assistant') : t('输入消息…', 'Write a message…')}
       onValueChange={value => { if (!speech.mode) edit({ text: value }) }}
-      onCompositionStart={() => { composing.current = true }}
-      onCompositionEnd={() => { composing.current = false }}
     />
   )
   function change(changes: Parameters<typeof edit>[0]) {
@@ -219,8 +218,7 @@ export function ChatComposer({
         </h1>
       )}
       {garden && suggestions}
-      <form
-        className="vb-compose"
+      <ComposerForm input={input} composing={composing} canSend={canSend}
         data-phone={!!phone || undefined}
         data-holding={phone?.action}
         onInput={event => {
@@ -229,19 +227,9 @@ export function ChatComposer({
             menu.setOpen(true)
           }
         }}
-        onSubmit={event => {
-          event.preventDefault()
-          if (!canSend || composing.current) return
+        send={() => {
           if (group) menu.close()
-          if (!window.matchMedia('(pointer: coarse)').matches) input.current?.focus()
           void send()
-        }}
-        onKeyDown={event => {
-          if (event.target !== input.current || event.defaultPrevented || event.key !== 'Enter' || event.shiftKey) return
-          if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return
-          if (!event.ctrlKey && !event.metaKey && window.matchMedia('(pointer: coarse)').matches) return
-          event.preventDefault()
-          if (!event.repeat) event.currentTarget.requestSubmit()
         }}
       >
         {speech.feedback}
@@ -379,23 +367,13 @@ export function ChatComposer({
                   <AtSign />
                 </IconButton>
               )}
-              {working && !hasContent && !pending ? (
-                <IconButton className="vb-submit" variant="primary" data-ui-round="" disabled={controlling}
-                  onClick={stop} aria-label={t('停止生成', 'Stop generating')}>
-                  <Square size={16} fill="currentColor" />
-                </IconButton>
-              ) : voice && !review && speech.call ? speech.call : (
-                <IconButton className="vb-submit" variant="primary" data-ui-round="" type="submit" disabled={!canSend}
-                  onMouseDown={event => event.preventDefault()}
-                  data-agent-confirm={t('将消息发送到当前对话', 'Send this message to the current conversation')}
-                  aria-label={pending ? t('正在发送', 'Sending') : retry ? t('重试发送', 'Retry send') : t('发送', 'Send')}>
-                  {pending ? <LoaderCircle className="vb-spin" /> : retry ? <RefreshCcw /> : <ArrowUp />}
-                </IconButton>
-              )}
+              {working && !hasContent && !pending ? <SendMessage key="stop" stop={stop} disabled={controlling} />
+                : voice && !review && speech.call ? speech.call
+                  : <SendMessage key="send" disabled={!canSend} pending={!!pending} retry={retry} />}
             </div>}
           </FileInputDropzone>
         </FileInput>
-      </form>
+      </ComposerForm>
       {review && <ReviewAttachments files={review} cancel={() => setReview(undefined)} confirm={files => {
         setReview(undefined)
         void upload(files)

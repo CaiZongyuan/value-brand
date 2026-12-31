@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { appointmentPath, appointmentPlugin } from '../../contracts/appointment'
 import type { Project, ProjectCall } from './contract'
 import { createProjectData } from './data'
 import * as functions from './functions'
@@ -53,6 +54,39 @@ test('a running development topic is reattached and publication preserves files 
   expect(await data({op:'db.get',args:['entries','private']})).toBe('Stored amount')
 })
 
+test('reopening a local draft restores preview without a new message, first save keeps only the interactive trial', async () => {
+  const editor = openSession(scope, emptyProject('web', 'Build a demo'))
+  const model = vi.fn(async () => source)
+  await editor.run(approve, { model })
+  const original = editor.read().record
+  expect(model).toHaveBeenCalledWith(expect.any(String), expect.any(AbortSignal), expect.any(Function), original.id)
+  const restored = openSession(scope, (await getProject(scope, original.id))!)
+  await restored.reopenPreview(approve, new AbortController().signal)
+  expect(restored.read().checked?.build.html).toBe(source)
+  expect(restored.read().record.turns).toEqual(original.turns)
+  expect(model).toHaveBeenCalledOnce()
+  const trial = { state: { minutes: 30 }, tables: {}, files: {} }
+  restored.write('这个应用怎么用？')
+  const ask = vi.fn(async (_message: string) => '先添加一个动作。')
+  await restored.run(approve, { model, ask })
+  expect(ask.mock.calls[0][0]).toContain('这个应用怎么用？')
+  expect(ask.mock.calls[0][0]).not.toContain('minutes')
+  expect(ask).toHaveBeenCalledWith(expect.any(String), expect.any(AbortSignal), undefined, original.id)
+  expect(model).toHaveBeenCalledOnce()
+  const saved = await restored.publish(trial)
+  expect(saved?.versions).toHaveLength(1)
+  expect(saved?.turns[0].version).toBe(1)
+  expect(saved?.turns[1].answer).toBe('先添加一个动作。')
+  expect(saved?.turns[1].version).toBeUndefined()
+  const data = createProjectData(scope, original.id, false)
+  expect(await data({op:'state.get', args:[]})).toEqual(trial.state)
+  await data({op:'state.set', args:[{ minutes: 45 }]})
+  restored.write('Change the title')
+  await restored.run(approve, { model: async () => source.replace('Demo', 'Fitness') })
+  expect((await restored.publish(trial))?.versions).toHaveLength(2)
+  expect(await data({op:'state.get', args:[]})).toEqual({ minutes: 45 })
+})
+
 test('failed checks and cancellation cannot replace a published version or consume a second late response', async () => {
   const record = emptyProject('web','Build a demo')
   const editor = openSession(scope,record)
@@ -75,6 +109,32 @@ test('failed checks and cancellation cannot replace a published version or consu
   expect(restored?.versions).toHaveLength(1)
   expect(restored?.turns.at(-1)?.status).toBe('stopped')
   expect(restored?.draft.files['index.html']).toBe(source)
+})
+
+test('the appointment plugin uses only the designated community capability and the approved project version', async () => {
+  const project = emptyProject('web', 'Appointments')
+  const version = { number: 1, createdAt: Date.now(), project: project.draft, lock: {} }
+  const saved = await saveProject(scope, { ...project, versions: [version] })
+  const start = Math.ceil(Date.now() / 60_000) * 60_000
+  const command = { action: 'apply', actorId: 'alice', grantId: crypto.randomUUID(), memberVersion: 1, coachVersion: 1,
+    contentVersion: 1, counterpart: 'Coach', start, appointmentId: null, expectedVersion: 0 }
+  const requestId = crypto.randomUUID()
+  const api = vi.fn().mockResolvedValueOnce({ enabled: true, actions: [command] })
+    .mockResolvedValueOnce({ requestId }).mockResolvedValueOnce({ start, status: 'pending', id: 'private' })
+  const review = { modal: undefined, approve, plugin: vi.fn() }
+  const host = { scope, server: 'https://test.invalid', userId: 'alice', api }
+  const signal = new AbortController().signal
+  const request = { op: 'plugin', args: [appointmentPlugin, { action: 'apply' }] }
+  await expect(applicationCalls(host, saved.id, version, review, signal)(request)).rejects.toThrow()
+  expect(api).not.toHaveBeenCalled()
+  const call = applicationCalls({ ...host, communityAppointments: true }, saved.id, version, review, signal)
+  await expect(call(request)).resolves.toEqual({ start, status: 'pending' })
+  expect(review.plugin).not.toHaveBeenCalled()
+  expect(approve).toHaveBeenCalledOnce()
+  expect(api.mock.calls.map(([url]) => url)).toEqual([appointmentPath, appointmentPath + '/prepare', appointmentPath])
+  expect(JSON.parse(api.mock.calls[2][1].body)).toEqual({
+    source: { kind: 'project', projectId: saved.id, version: 1 }, command, requestId, confirmed: true,
+  })
 })
 
 test('published functions run locally with per-call consent and isolated durable state even offline', async () => {

@@ -1137,6 +1137,17 @@ function devices(dispatch: DeviceBroker['dispatch'], tools: LocalToolName[] = ['
   fixture.services.devices = { capabilities: () => tools, dispatch, close() {} }
 }
 
+it('keeps codemode off the instance even when a device can run scripts', async () => {
+  const dispatch = vi.fn()
+  devices(dispatch, ['codemode'])
+  request.mockResolvedValueOnce(metered())
+  await fixture.agent.respond(run, fixture.onText, signal)
+  const names = payload().tools.map((tool: { function: { name: string } }) => tool.function.name)
+  expect(names).toContain('search')
+  expect(names).not.toContain('codemode')
+  expect(dispatch).not.toHaveBeenCalled()
+})
+
 function toolCall(index: number, id: string, name: string, args: object = {}) {
   return { index, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }
 }

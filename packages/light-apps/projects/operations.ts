@@ -28,7 +28,7 @@ async function invokeLocal(scope: string, id: string, version: ProjectVersion, i
       checkVersion(record, version)
       const data = storedData(row.data)
       if (fn?.requiresMigration && !data.localFunctions) {
-        throw new WidgetError(t('请先在「管理工程」核对旧函数数据和回执。', 'Review legacy function data and receipts in Manage project first.'))
+        throw new WidgetError(t('请先在「管理应用」核对旧函数数据和回执。', 'Review legacy function data and receipts in Manage app first.'))
       }
       const state = fn ? data.value.functions?.[fn.name] ?? {} : data.value.state
       return { generation: data.generation, revision: record!.revision, state }

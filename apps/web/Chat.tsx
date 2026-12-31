@@ -1,6 +1,7 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowDown, Smartphone } from '../../packages/ui/icons'
+import { ChatDock, ChatFeed } from './Conversation'
+import { Smartphone } from '../../packages/ui/icons'
 import { Button, IconButton } from '../../packages/ui/controls'
 import { t, useLocale } from '../../packages/ui/i18n'
 import { jsonPost, type Conversation, type Message, type ViewProps } from '../../packages/contracts'
@@ -42,7 +43,7 @@ type Props = {
   server: string
   instanceId: string
   openGroup: () => void
-  onBuild?: (prompt: string) => void
+  onBuild?: (prompt: string, submitted?: boolean) => void
   appGeneration?: boolean
   appHost?: WidgetHost
   inlineApps?: boolean
@@ -173,7 +174,6 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   const paged = !!native && !native.full && !source && !state.replyTo
   const { entries, error, received, retry, read, earlier, loadAll, hasEarlier } = useMessages(view, room.id, paged)
   const apps = useInlineApps(personal ? appHost : undefined, room.id, entries)
-  const [editorRequest, setEditorRequest] = useState<string>()
   const canGenerate = inlineApps && !!appHost?.develop
   const [localRequest, setLocalRequest] = useState<string>()
   const voicePreferences = useVoicePreferences()
@@ -231,10 +231,10 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   const inCall = !!native && !native.full && voiceMode === 'live'
   const resume = !!source || (!inCall && !native?.returning && !!(working || error || room.unread || state.replyTo || state.clientMessageId))
   const garden = resume ? undefined : landing
-  const welcome = personal && !garden && !resume && !editorRequest && entries?.length === 0
+  const welcome = personal && !garden && !resume && entries?.length === 0
   const mobile = !!native
   const unsupported = useMemo(() => mobile && entries?.some(row =>
-    row.conversationId !== room.id || (!native?.landing && 'localApp' in row && row.localApp === true) ||
+    row.conversationId !== room.id || (!native?.landing && row.localApp) ||
     !native?.landing && row.sender.kind === 'agent' && row.text.includes('/api/files/')),
   [mobile, native?.landing, entries, room.id])
   const unavailable = !entries && (!!error || navigator.onLine === false)
@@ -450,9 +450,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     }
     if (sent) {
       received(sent)
-      if (intent && 'localApp' in sent && sent.localApp === true) {
-        await apps.accept({ id: sent.id, version: sent.version }, intent, sent.text)
-      }
+      if (intent && sent.localApp) await apps.accept(sent, intent, sent.text)
       if (read && readGeneration.current === generation && !document.hidden) {
         setReadSource(sent.id)
         if (!view.refreshMessages) retry()
@@ -463,7 +461,6 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   async function submit(showFull?: () => void, close?: () => void) {
     const { text, attachments, replyTo, mentions, clientMessageId, pending, localApp } = draft.snapshot()
     if (pending || (replyTo && !messages.has(replyTo))) return
-    setEditorRequest(undefined)
     const appCommand = personal && onBuild && !attachments.length && !mentions.length && !replyTo && !clientMessageId
     const action = appCommand ? appAction(text, apps.current) : undefined
     const intent = localApp ?? action?.intent
@@ -478,15 +475,8 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
       return
     }
     if (onBuild && action?.editor !== undefined) {
-      if (intent) {
-        garden?.continueChat()
-        showFull?.()
-        latest()
-        setEditorRequest(action.editor)
-        return
-      }
       showFull?.()
-      onBuild(action.editor)
+      onBuild(action.editor, true)
       draft.edit({ text: '' })
       return
     }
@@ -539,8 +529,8 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   )), [garden, nativeOpen, entries, messages, names, user.id, room.kind, personal, localRequest, client, attachmentScope, toast, draft.state.pending, reply, control, controlling, locale,
     insights, display, byRun, firstLoaded, loadMore, readReply])
   const conversation = personal && onDevelopment && history ? entries?.map((message, index) => {
-    if (message.sender.id !== user.id || !('localApp' in message && message.localApp === true)) return history[index]
-    return <Fragment key={message.id}>{history[index]}{apps.reply({ ...message, localApp: true }, message.text, onDevelopment)}</Fragment>
+    if (message.sender.id !== user.id || !message.localApp) return history[index]
+    return <Fragment key={message.id}>{history[index]}{apps.reply(message, message.text, onDevelopment)}</Fragment>
   }) : history
 
   return (
@@ -554,64 +544,54 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
         working={working} latest={entries?.at(-1)} typing={!!voiceMode || !!draft.state.text.trim() || !!draft.state.attachments.length}
         open={homeOpen} onOpenChange={setHomeOpen} controlling={!!controlling}
         stop={() => working && control(working, 'stop')} />}
-      <div className="vb-feed" ref={feed} hidden={!!garden} onScroll={onScroll} tabIndex={welcome ? -1 : 0}
+      <ChatFeed ref={feed} hidden={!!garden} onScroll={onScroll} tabIndex={welcome ? -1 : 0}
         onClickCapture={event => {
           if ((event.target as Element).closest('.vb-activity button[aria-expanded="false"]')) holdPosition()
         }}
-        role="region" aria-label={t('对话记录', 'Conversation history')}>
-        <div className="vb-flow">
-          {!!error && (
-            <Button className="vb-chat-warning" variant="ghost" onClick={retry}>
-              {chatError(error)} · {t('重试加载', 'Reload')}
-            </Button>
-          )}
-          {!entries && !error && (
-            <div className="vb-loading" role="status" aria-label={t('正在加载对话', 'Loading conversation')}>
-              <Bloom />
-            </div>
-          )}
-          {entries?.length === 0 && !personal && (
-            <div className="vb-conversation-empty">
-              <Bloom />
-              <h2>{room.title}</h2>
-              <p>{room.kind === 'ops'
-                ? t('询问活动数据，或为一条服务请求准备回复。', 'Ask about events or draft a reply to a service request.')
-                : room.kind === 'group'
-                  ? t('用 @ 选择助手，或直接回复它的消息。', 'Choose an assistant with @ or reply to its message.')
-                  : t('发出第一条消息吧。', 'Send a message to get started.')}</p>
-            </div>
-          )}
-          {view.community && room.kind === 'group' ? <Suspense fallback={history}>
-            <GroupPolls view={view} room={room}>
-              {cards => entries?.map(({ id }, index) => (
-                <Fragment key={id}>{history?.[index]}{cards.get(id)}</Fragment>
-              ))}
-            </GroupPolls>
-          </Suspense> : conversation}
-          {apps.error && <p role="alert" className="vb-error">{apps.error}</p>}
-          {onBuild && (editorRequest || question && !('localApp' in question && question.localApp) && aboutApps(question.text)) && (
-            <div className="vb-app-help">
-              {appGeneration === false && <span>{t('当前服务器尚未提供轻应用生成。可在制作页连接自己的模型，或在服务器升级后重新检测。',
-                'This server does not offer app generation yet. Connect your own model in the editor or check again after an upgrade.')}</span>}
-              <Button onClick={() => {
-                if (editorRequest && state.text.trim() === editorRequest) draft.edit({ text: '' })
-                onBuild(editorRequest ?? '')
-              }}>{t('打开制作页', 'Open app builder')}</Button>
-            </div>
-          )}
-          {view.community && room.kind === 'ops' && user.role === 'admin' && <Suspense fallback={null}>
-            <PollDrafts view={view} />
-          </Suspense>}
-          {personal && !garden && <GroupProposal {...view} roomId={room.id} />}
-          {personal && !garden && <PendingCards {...view} roomId={room.id} />}
-        </div>
-      </div>
-      {!nativeOpen && <div className="vb-dock">
-        {paused && !welcome && !garden && (
-          <Button className="vb-latest" data-ui-round="" onClick={latest}>
-            <ArrowDown size={16} />{changed ? t('有新消息', 'New messages') : t('回到最新', 'Jump to latest')}
+      >
+        {!!error && (
+          <Button className="vb-chat-warning" variant="ghost" onClick={retry}>
+            {chatError(error)} · {t('重试加载', 'Reload')}
           </Button>
         )}
+        {!entries && !error && (
+          <div className="vb-loading" role="status" aria-label={t('正在加载对话', 'Loading conversation')}>
+            <Bloom />
+          </div>
+        )}
+        {entries?.length === 0 && !personal && (
+          <div className="vb-conversation-empty">
+            <Bloom />
+            <h2>{room.title}</h2>
+            <p>{room.kind === 'ops'
+              ? t('询问活动数据，或为一条服务请求准备回复。', 'Ask about events or draft a reply to a service request.')
+              : room.kind === 'group'
+                ? t('用 @ 选择助手，或直接回复它的消息。', 'Choose an assistant with @ or reply to its message.')
+                : t('发出第一条消息吧。', 'Send a message to get started.')}</p>
+          </div>
+        )}
+        {view.community && room.kind === 'group' ? <Suspense fallback={history}>
+          <GroupPolls view={view} room={room}>
+            {cards => entries?.map(({ id }, index) => (
+              <Fragment key={id}>{history?.[index]}{cards.get(id)}</Fragment>
+            ))}
+          </GroupPolls>
+        </Suspense> : conversation}
+        {apps.error && <p role="alert" className="vb-error">{apps.error}</p>}
+        {onBuild && question && !question.localApp && aboutApps(question.text) && (
+          <div className="vb-app-help">
+            {appGeneration === false && <span>{t('当前服务器尚未提供轻应用生成。可以连接自己的模型，或在服务器升级后重新检测。',
+              'This server does not offer app generation yet. Connect your own model or check again after an upgrade.')}</span>}
+            <Button onClick={() => onBuild('')}>{t('创建应用', 'Create app')}</Button>
+          </div>
+        )}
+        {view.community && room.kind === 'ops' && user.role === 'admin' && <Suspense fallback={null}>
+          <PollDrafts view={view} />
+        </Suspense>}
+        {personal && !garden && <GroupProposal {...view} roomId={room.id} />}
+        {personal && !garden && <PendingCards {...view} roomId={room.id} />}
+      </ChatFeed>
+      {!nativeOpen && <ChatDock paused={!!paused && !welcome && !garden} latest={latest} changed={changed}>
         <ChatComposer {...{ draft, view, room, welcome, personal, names, input, openGroup, working }}
           initialTool={supported && !native?.blocked ? tool : undefined}
           voice={voice}
@@ -628,7 +608,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
           controlling={!!controlling}
           send={submit}
         />
-      </div>}
+      </ChatDock>}
       {insights && inspected && (
         <RunHistory api={api} runs={replies} selected={inspected} select={inspect} />
       )}

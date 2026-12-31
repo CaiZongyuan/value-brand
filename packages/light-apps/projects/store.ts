@@ -15,6 +15,8 @@ const timestamp = count.check(z.lte(8_640_000_000_000_000))
 const message = z.string().check(z.maxLength(16_384))
 const turn = z.strictObject({
   request: message,
+  answer: z.optional(message),
+  summary: z.optional(message),
   startedAt: timestamp,
   status: z.enum(['running', 'ready', 'failed', 'stopped']),
   steps: boundedArray(64, z.string().check(z.maxLength(1024))),
@@ -83,21 +85,27 @@ async function save(scope: string, record: ProjectRecord, initialData?: ProjectD
   const result = recordSchema.safeParse(record)
   if (!result.success) throw new Error('工程草稿、开发记录或版本信息无效。')
   const snapshot = result.data
-  const saved = await access(scope, snapshot.id, 'readwrite', ['record'], (row, write) => {
+  const saved = await access(scope, snapshot.id, 'readwrite', initialData ? ['record', 'data'] : ['record'], (row, write) => {
     const current = storedRecord(row.record, snapshot.id)
     if ((current?.revision ?? 0) !== snapshot.revision) throw new ProjectConflict()
     const previous = typeof row.record === 'number' ? positive.parse(row.record) : snapshot.revision
     const next = nextRecord(snapshot, previous, current?.updatedAt ?? 0)
-    if (current) write({ record: next })
-    else write({ record: next, data: { generation: next.revision, value: initialData ?? emptyData(), localFunctions: true } })
+    if (!current) {
+      write({ record: next, data: { generation: next.revision, value: initialData ?? emptyData(), localFunctions: true } })
+    } else if (initialData && !current.versions.length && next.versions.length === 1) {
+      const data = storedData(row.data)
+      const { state, tables, files, functions } = data.value
+      const empty = [state, tables, files, functions ?? {}].every(part => !Object.keys(part).length)
+      write({ record: next, data: empty ? { ...data, value: initialData } : data })
+    } else write({ record: next })
     return next
   })
   notify(scope)
   return saved
 }
 
-export function saveProject(scope: string, record: ProjectRecord): Promise<ProjectRecord> {
-  return save(scope, record)
+export function saveProject(scope: string, record: ProjectRecord, trial?: ProjectData): Promise<ProjectRecord> {
+  return save(scope, record, trial && parseData(trial))
 }
 
 export async function deleteProject(scope: string, { id, revision }: ProjectRecord): Promise<void> {

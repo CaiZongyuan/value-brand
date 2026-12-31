@@ -170,7 +170,7 @@ test('a failed notification rolls back changes and the original request can be r
 })
 
 test('isolated projects must review the host-selected operation, still be installed and receive only the approved projection', async () => {
-  const host = { scope: 'local', server: 'https://example.test', userId: 'an', api: env.api('an'), plugins: true }
+  const host = { scope: 'local', server: 'https://example.test', userId: 'an', api: env.api('an'), communityAppointments: true }
   const version: ProjectVersion = { number: 1, createdAt: 1, lock: {}, project: {
     title: 'Studio', entry: 'index.html', kind: 'web', format: 1, files: {}, dependencies: {}, functions: {}, tests: [],
   } }

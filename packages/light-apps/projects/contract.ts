@@ -19,6 +19,8 @@ export type BuildResult = { html: string; lock: PackageLock }
 export type ProjectVersion = { number: number; createdAt: number; project: Project; lock: PackageLock }
 export type ProjectTurn = {
   request: string
+  answer?: string
+  summary?: string
   startedAt: number
   status: 'running' | 'ready' | 'failed' | 'stopped'
   steps: string[]

@@ -108,6 +108,7 @@
 }
 .fioly-surface :is([data-slot='progress-indicator'], [data-slot='meter-indicator']) { display: block; height: 100%; background: var(--fioly-ink) }
 .fioly-surface output { font-weight: 600; white-space: pre-wrap }
+.fioly-bound-text { white-space: pre-line }
 .fioly-surface table { width: 100%; border-collapse: collapse; font-size: var(--text-sm) }
 .fioly-surface :is(th, td) { text-align: start; padding: var(--s2); border-block-end: 1px solid var(--line) }
 .fioly-surface th { background: var(--wash) }

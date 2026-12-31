@@ -115,7 +115,7 @@ export function mountProjectFunctions(app: App, services: Services): void {
       const row = receipt.get(caller.owner, id, name)
       const receipts: Receipt[] = JSON.parse(String(row?.receipts ?? '[]'))
       const prior = receipts.find(item => item.requestId === requestId)
-      if (!prior) throw new UserError('服务器函数已停用，请升级客户端并在管理工程中核对旧数据', 410)
+      if (!prior) throw new UserError('服务器函数已停用，请升级客户端并在管理应用中核对旧数据', 410)
       if (prior.digest !== digest) throw conflict()
       return prior.result
     })

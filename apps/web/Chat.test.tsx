@@ -14,7 +14,7 @@ import type { AgentPreferences, AgentSettings, ConversationRun, RunInsights } fr
 import { setLocale } from '../../packages/ui/i18n'
 import { listApps, openList } from '../../packages/light-apps/store'
 import { listWidgets } from '../../packages/light-apps/widgets/store'
-import { discardInlineApps } from '../../packages/light-apps/widgets/inline'
+import { appAction, discardInlineApps } from '../../packages/light-apps/widgets/inline'
 import * as sandbox from '../../packages/light-apps/widgets/sandbox'
 import { prepareWidget } from '../../packages/light-apps/widgets/engine'
 import { Chat } from './Chat'
@@ -267,6 +267,15 @@ test('其他设备收到清单回复时只展示建议，主动试用后才创�
   expect((await screen.findByRole('checkbox', { name: /勾选「护照」/ })).getAttribute('aria-checked')).toBe('true')
 })
 
+test('explicit app and project requests keep their dedicated conversation even with an active inline app', () => {
+  expect(appAction('/app 旅行记账本', 'existing')).toEqual({ editor: '旅行记账本' })
+  for (const text of ['帮我做一个 Web 应用', '做个多文件工程', 'Build a React travel ledger', '/plugin 查询单位', '/web 旅行']) {
+    expect(appAction(text, 'existing')).toEqual({ editor: text })
+  }
+  expect(appAction('How do I build a React app?', 'existing').intent).toBeUndefined()
+  expect(appAction('Add a chart', 'existing').intent).toEqual({ kind: 'revise', id: 'existing' })
+})
+
 test('主对话和独立话题在原消息分别交付同名应用，模型只收到当前需求，手动输入留在本机', async () => {
   const main = await f.create({ kind: 'main' })
   const topic = await f.create({ kind: 'topic', title: '夏季旅行' })
@@ -297,26 +306,59 @@ test('主对话和独立话题在原消息分别交付同名应用，模型只�
   expect(await listWidgets(scope)).toHaveLength(2)
 })
 
-test('旧实例收到制作需求时可带入制作页，用户选择前保留原草稿', async () => {
+test('断线后在原对话重试沿用请求编号，确认改版才发送源码和新请求', async () => {
+  const room = await f.create({ kind: 'main' })
+  const initial = '<title>随行</title><label>随笔<input name="notes"></label>'
+  vi.spyOn(sandbox, 'runWidget').mockImplementation(async (html, state) => ({ html, state }))
+  const model = vi.fn<(prompt: string) => string>()
+    .mockImplementationOnce(() => { throw new TypeError('Network error') })
+    .mockReturnValueOnce(initial)
+    .mockReturnValueOnce(initial + '<label>地点<input name="place"></label>')
+  const { requests } = await syncWorkspace(room.id, false, model)
+  await screen.findByText('规划京都三日游')
+  const send = (value: string) => {
+    fireEvent.input(field(), { target: { value } })
+    fireEvent.click(button('发送'))
+  }
+  send('帮我做个旅行手记轻应用')
+  fireEvent.click(await screen.findByRole('button', { name: '重新生成' }, { timeout: 4000 }))
+  await screen.findByLabelText('随笔')
+  send('加上地点')
+  const revise = await screen.findByRole('button', { name: '发送并生成修改版' })
+  await waitFor(() => expect(revise).toHaveProperty('disabled', false))
+  expect(model).toHaveBeenCalledTimes(2)
+  fireEvent.click(revise)
+  await screen.findByLabelText('地点', {}, { timeout: 4000 })
+  const calls = requests.filter(path => path.startsWith('/api/light-apps/model'))
+  expect(calls).toHaveLength(3)
+  expect(calls[0]).toMatch(/\?requestId=.+/)
+  expect(calls[1]).toBe(calls[0])
+  expect(calls[2]).not.toBe(calls[0])
+  expect(JSON.parse(model.mock.calls[2][0].split('\n').at(-1)!)).toMatchObject({ request: '加上地点', html: initial })
+  expect((await f.messages(room.id)).map(row => row.text)).toEqual(['帮我做个旅行手记轻应用', '加上地点'])
+})
+
+test('旧实例发送制作需求时直接进入创建应用，连接助手前保留原需求', async () => {
   const room = await f.create({ kind: 'main' })
   const { requests } = await syncWorkspace(room.id)
   await screen.findByText('规划京都三日游')
   fireEvent.input(field(), { target: { value: '做个旅行记账本' } })
   fireEvent.click(button('发送'))
-  expect(field().value).toBe('做个旅行记账本')
-  fireEvent.click(await screen.findByRole('button', { name: '打开制作页' }))
-  expect(await screen.findByLabelText('你想做什么？')).toHaveProperty('value', '做个旅行记账本')
+  await screen.findByRole('heading', { name: '创建应用' })
+  expect(screen.getByLabelText('输入消息')).toHaveProperty('value', '做个旅行记账本')
+  expect(button('重新检测')).toBeTruthy()
+  expect(await f.messages(room.id)).toEqual([])
   expect(requests.some(path => /localApp|light-apps\/model/.test(path))).toBe(false)
 })
 
-test('私聊中的 /app 命令只打开本机编辑器，需求不进入聊天和消息同步', async () => {
+test('私聊中的 /app 命令在旧实例保留需求，需求不进入聊天和消息同步', async () => {
   const room = await f.create({ kind: 'main' })
   const { requests } = await syncWorkspace(room.id)
   const user = userEvent.setup({ pointerEventsCheck: 0 })
   await screen.findByText('规划京都三日游')
   await user.type(field(), '/app My private calculator{Enter}')
-  await screen.findByRole('heading', { name: '制作轻应用' }, { timeout: 4000 })
-  expect(screen.getByLabelText('你想做什么？')).toHaveProperty('value', 'My private calculator')
+  await screen.findByRole('heading', { name: '创建应用' }, { timeout: 4000 })
+  expect(screen.getByLabelText('输入消息')).toHaveProperty('value', 'My private calculator')
   expect(button('重新检测')).toBeTruthy()
   const configure = await agent.act({ steps: [{ ref: '连接自己的模型', action: 'press' }] })
   expect(configure.ok, configure.error?.message).toBe(true)
@@ -327,7 +369,7 @@ test('私聊中的 /app 命令只打开本机编辑器，需求不进入聊天�
   expect(JSON.stringify(agent.snapshot())).not.toContain('temporary-test-key')
   await user.click(button('使用此模型'))
   expect(screen.getByDisplayValue('My private calculator')).toBeTruthy()
-  expect(button('生成轻应用')).toHaveProperty('disabled', false)
+  expect(button('发送')).toHaveProperty('disabled', false)
   expect(JSON.stringify(localStorage)).not.toContain('temporary-test-key')
   expect(requests.some(path => path.includes('light-apps/model'))).toBe(false)
   expect(await f.messages(room.id)).toEqual([])
@@ -339,13 +381,15 @@ test('开发需求进入可搜索的本机话题，和普通消息及其他新�
   const user = userEvent.setup({ pointerEventsCheck: 0 })
   await screen.findByText('规划京都三日游')
   await user.type(field(), '/app Tea ledger{Enter}')
-  await screen.findByRole('button', { name: '开发话题：Tea ledger' }, { timeout: 4000 })
+  await screen.findByRole('button', { name: '应用对话：Tea ledger' }, { timeout: 4000 })
   fireEvent.click(screen.getAllByRole('button', { name: '应用' })[0])
-  fireEvent.click(await screen.findByRole('button', { name: '制作轻应用' }))
-  expect(await screen.findByLabelText('你想做什么？')).toHaveProperty('value', '')
+  const create = await screen.findByRole('button', { name: '创建应用' })
+  expect(screen.queryByText(/新建工程|网页应用|React 工程|自定义插件|粘贴 HTML|编辑源码/)).toBeNull()
+  fireEvent.click(create)
+  expect(await screen.findByLabelText('输入消息')).toHaveProperty('value', '')
   fireEvent.click(button('搜索对话'))
   fireEvent.input(await screen.findByLabelText('搜索名称或近期内容'), { target: { value: 'tea' } })
-  const result = await screen.findByRole('button', { name: /Tea ledger.*本机开发话题/ })
+  const result = await screen.findByRole('button', { name: /Tea ledger.*本机应用/ })
   fireEvent.click(result)
   await screen.findByDisplayValue('Tea ledger')
   expect(requests.some(path => path.includes('light-apps/model'))).toBe(false)
@@ -359,8 +403,8 @@ test('旧实例的私聊里询问轻应用时能看到当前限制并直接进�
   await f.messages(room.id)
   await syncWorkspace(room.id)
   await screen.findByText(/当前服务器尚未提供轻应用生成/)
-  fireEvent.click(button('打开制作页'))
-  expect(await screen.findByLabelText('你想做什么？')).toHaveProperty('value', '')
+  fireEvent.click(button('创建应用'))
+  expect(await screen.findByLabelText('输入消息')).toHaveProperty('value', '')
 })
 
 test('打开未读对话后仅刷新会话列表，已读回执不会重拉个人资料和消息', async () => {

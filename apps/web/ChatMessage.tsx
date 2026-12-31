@@ -14,7 +14,7 @@ import { readAttachment } from './attachmentCache'
 import { MessageAttachment } from './MessageAttachment'
 import { ReadAloud } from './ReadAloud'
 import { ChecklistReply } from './LocalLists'
-import { Bloom } from './ui'
+import { ChatBubble, Timestamp } from './Conversation'
 
 const Activity = lazy(() => import('../../packages/agent-ui/activity'))
 
@@ -122,15 +122,6 @@ const Answer = memo(function Answer({ ref, text, streaming, download, downloadLa
   )
 })
 
-function Timestamp({ at }: { at: number }) {
-  const date = new Date(at)
-  const today = new Date().toDateString() === date.toDateString()
-  const time = date.toLocaleString(getLocale(), {
-    ...(today ? {} : { month: 'short', day: 'numeric' }), hour: '2-digit', minute: '2-digit',
-  })
-  return <time dateTime={date.toISOString()}>{time}</time>
-}
-
 export function ChatMessage({ message, autoRead, quote, userId, names, group, personal, localRequest, client, attachmentScope, toast, onReply, control, controlling, inspect, display, activity, openContext }: Props) {
   const [copied, setCopied] = useState(false)
   const mine = message.sender.id === userId
@@ -173,92 +164,81 @@ export function ChatMessage({ message, autoRead, quote, userId, names, group, pe
     <Answer ref={answer} text={message.status === 'failed' ? localizeError(message.text) : message.text}
       streaming={streaming && display?.motion !== false} download={download} downloadLabel={t('下载', 'Download')} />
   )
+  const actions = <>
+    {mine && (
+      <span className="vb-delivery">
+        <Timestamp at={message.createdAt} />
+        <Check size={16} /><span className="vb-chat-sr">{t('已送达', 'Delivered')}</span>
+      </span>
+    )}
+    <span role="status" className={streaming ? 'vb-working' : 'vb-chat-status'} data-state={message.status}>
+      {streaming && !liveProcess && (display && !queued ? t('处理中…', 'Working…') : streamingStatus(message))}
+      {message.status === 'stopped' && t('已停止', 'Stopped')}
+      {message.status === 'failed' && t('回复未完成', 'Reply incomplete')}
+      {copied && t('已复制', 'Copied')}
+    </span>
+    {streaming ? canControl && (
+      <IconButton aria-label={t('停止回复 · ', 'Stop reply from ') + who} disabled={!!controlling}
+        onClick={() => control(message, 'stop')}><Square size={16} /></IconButton>
+    ) : (
+      <>
+        {!!message.text && (
+          <IconButton aria-label={t('复制', 'Copy')} onClick={copy}>
+            {copied ? <Check size={16} /> : <Copy size={16} />}
+          </IconButton>
+        )}
+        {agent && message.status === 'sent' && !!message.text.trim() && (
+          <ReadAloud key={JSON.stringify([attachmentScope, message.conversationId, message.id])} automatic={autoRead}
+            answer={answer} text={message.text} seq={message.seq} toast={toast} />
+        )}
+        <IconButton aria-label={t('引用回复', 'Reply')} disabled={!onReply} onClick={() => onReply?.(message.id)}>
+          <Reply size={16} />
+        </IconButton>
+        {canControl && (
+          <IconButton aria-label={t('重新生成', 'Regenerate')} disabled={!!controlling}
+            onClick={() => control(message, 'retry')}>
+            {controlling === message.runId ? <LoaderCircle size={16} className="vb-spin" /> : <RefreshCcw size={16} />}
+          </IconButton>
+        )}
+      </>
+    )}
+    {inspect && (
+      <IconButton aria-label={t('调用详情', 'Run details') + ' · ' + who + ' · ' + message.seq.toLocaleString(getLocale())}
+        aria-haspopup="dialog" title={t('调用详情', 'Run details')} onClick={inspect}><Workflow size={16} /></IconButton>
+    )}
+  </>
   return (
-    <article className={'vb-message' + (mine ? ' vb-owner' : '')} id={'vb-message-' + message.id} tabIndex={-1}
-      aria-label={mine ? t('我的消息', 'My message') : who}>
-      {!mine && (
-        <div className="vb-byline">
-          {agent ? <Bloom /> : <span className="vb-initial" aria-hidden="true">{Array.from(who)[0]}</span>}
-          <strong>{who}</strong>
-          {agent && <small>AI</small>}
-          {agent && message.execution && <small>{t('设备任务', 'Device task')}</small>}
-          <Timestamp at={message.createdAt} />
+    <ChatBubble id={'vb-message-' + message.id} mine={mine} agent={agent} who={who}
+      at={message.createdAt} execution={!!message.execution} actions={actions}>
+      {quote && (!agent || group) && (
+        <Button variant="plain" className="vb-quote" onClick={() => {
+          const original = document.getElementById('vb-message-' + quote.id)
+          original?.scrollIntoView({ block: 'center' })
+          original?.focus({ preventScroll: true })
+        }}>
+          <span>{names.get(quote.sender.id) ?? quote.sender.name} · {excerpt(quote)}</span>
+        </Button>
+      )}
+      {!!message.mentions?.length && (
+        <div className="vb-mentions">
+          {message.mentions.map(id => <span key={id}>@{names.get(id) ?? t('成员', 'Member')}</span>)}
         </div>
       )}
-      <div className="vb-bubble">
-        {quote && (!agent || group) && (
-          <Button variant="plain" className="vb-quote" onClick={() => {
-            const original = document.getElementById('vb-message-' + quote.id)
-            original?.scrollIntoView({ block: 'center' })
-            original?.focus({ preventScroll: true })
-          }}>
-            <span>{names.get(quote.sender.id) ?? quote.sender.name} · {excerpt(quote)}</span>
-          </Button>
-        )}
-        {!!message.mentions?.length && (
-          <div className="vb-mentions">
-            {message.mentions.map(id => <span key={id}>@{names.get(id) ?? t('成员', 'Member')}</span>)}
-          </div>
-        )}
-        {message.attachments?.map(file => (
-          <MessageAttachment key={file.id} file={file} request={client.request} scope={attachmentScope}
-            download={download} onError={reason => toast(chatError(reason))} />
-        ))}
-        {agent && display && inspect ? (
-          <Suspense fallback={liveProcess && <span role="status">{streamingStatus(message)}</span>}>
-            <Activity message={message} run={activity} preferences={display} openContext={openContext}
-              api={!group && quote?.sender.id === userId ? client.api : undefined} />
-          </Suspense>
-        ) : display?.tools !== 'hidden' && !!message.toolSteps?.length && <ToolProgress steps={message.toolSteps} />}
-        {body && personal && message.status === 'sent' && !message.voiceCall && !quote?.voiceCall ? (
-          <ChecklistReply scope={attachmentScope} source={JSON.stringify([message.conversationId, message.id])}
-            existingOnly={!!message.replyTo && message.replyTo !== localRequest} text={message.text}>{body}</ChecklistReply>
-        ) : body}
-        {!agent && <span className="vb-plain">{message.text}</span>}
-      </div>
-      <div className="vb-message-actions">
-        {mine && (
-          <span className="vb-delivery">
-            <Timestamp at={message.createdAt} />
-            <Check size={16} /><span className="vb-chat-sr">{t('已送达', 'Delivered')}</span>
-          </span>
-        )}
-        <span role="status" className={streaming ? 'vb-working' : 'vb-chat-status'} data-state={message.status}>
-          {streaming && !liveProcess && (display && !queued ? t('处理中…', 'Working…') : streamingStatus(message))}
-          {message.status === 'stopped' && t('已停止', 'Stopped')}
-          {message.status === 'failed' && t('回复未完成', 'Reply incomplete')}
-          {copied && t('已复制', 'Copied')}
-        </span>
-        {streaming ? canControl && (
-          <IconButton aria-label={t('停止回复 · ', 'Stop reply from ') + who} disabled={!!controlling}
-            onClick={() => control(message, 'stop')}><Square size={16} /></IconButton>
-        ) : (
-          <>
-            {!!message.text && (
-              <IconButton aria-label={t('复制', 'Copy')} onClick={copy}>
-                {copied ? <Check size={16} /> : <Copy size={16} />}
-              </IconButton>
-            )}
-            {agent && message.status === 'sent' && !!message.text.trim() && (
-              <ReadAloud key={JSON.stringify([attachmentScope, message.conversationId, message.id])} automatic={autoRead}
-                answer={answer} text={message.text} seq={message.seq} toast={toast} />
-            )}
-            <IconButton aria-label={t('引用回复', 'Reply')} disabled={!onReply} onClick={() => onReply?.(message.id)}>
-              <Reply size={16} />
-            </IconButton>
-            {canControl && (
-              <IconButton aria-label={t('重新生成', 'Regenerate')} disabled={!!controlling}
-                onClick={() => control(message, 'retry')}>
-                {controlling === message.runId ? <LoaderCircle size={16} className="vb-spin" /> : <RefreshCcw size={16} />}
-              </IconButton>
-            )}
-          </>
-        )}
-        {inspect && (
-          <IconButton aria-label={t('调用详情', 'Run details') + ' · ' + who + ' · ' + message.seq.toLocaleString(getLocale())}
-            aria-haspopup="dialog" title={t('调用详情', 'Run details')} onClick={inspect}><Workflow size={16} /></IconButton>
-        )}
-      </div>
-    </article>
+      {message.attachments?.map(file => (
+        <MessageAttachment key={file.id} file={file} request={client.request} scope={attachmentScope}
+          download={download} onError={reason => toast(chatError(reason))} />
+      ))}
+      {agent && display && inspect ? (
+        <Suspense fallback={liveProcess && <span role="status">{streamingStatus(message)}</span>}>
+          <Activity message={message} run={activity} preferences={display} openContext={openContext}
+            api={!group && quote?.sender.id === userId ? client.api : undefined} />
+        </Suspense>
+      ) : display?.tools !== 'hidden' && !!message.toolSteps?.length && <ToolProgress steps={message.toolSteps} />}
+      {body && personal && message.status === 'sent' && !message.voiceCall && !quote?.voiceCall ? (
+        <ChecklistReply scope={attachmentScope} source={JSON.stringify([message.conversationId, message.id])}
+          existingOnly={!!message.replyTo && message.replyTo !== localRequest} text={message.text}>{body}</ChecklistReply>
+      ) : body}
+      {!agent && <span className="vb-plain">{message.text}</span>}
+    </ChatBubble>
   )
 }

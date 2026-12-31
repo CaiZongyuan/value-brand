@@ -160,7 +160,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   )
   const [panel, setPanel] = useState<Panel>(null)
   const [share, setShare] = useState<ShareTarget>()
-  const [appPrompt, setAppPrompt] = useState<string>()
+  const [appPrompt, setAppPrompt] = useState<{ text: string; submitted: boolean; fromLibrary: boolean }>()
   const [resumeTopic, setResumeTopic] = useState<string>()
   const [libraryVisit, visitLibrary] = useState(0)
   const [editingTopic, setEditingTopic] = useState<string>()
@@ -211,7 +211,8 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   const main = rooms.find((r) => r.kind === 'main')
   const current = page === 'chat' && roomId ? rooms.find((r) => r.id === roomId) : main
   const topics = [...rooms.filter(r => r.kind === 'topic'), ...developmentTopics].sort((a, b) => b.updatedAt - a.updatedAt)
-  const active = page === 'chat' && ['direct', 'group'].includes(current?.kind ?? '') ? 'messages' : page
+  const appChat = page === 'chat' && (!!appPrompt || !!resumeTopic)
+  const active = page === 'chat' && !appChat && ['direct', 'group'].includes(current?.kind ?? '') ? 'messages' : page
   const unread = rooms
     .filter((r) => ['direct', 'group'].includes(r.kind))
     .reduce((n, r) => n + r.unread, invites)
@@ -302,6 +303,8 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   }, [sharing, session.server, info.id, navigate, toast])
   const openRoom = useCallback(
     (id: string, messageId?: string, notification = false) => {
+      setAppPrompt(undefined)
+      setResumeTopic(undefined)
       setSource(messageId ? { roomId: id, messageId } : undefined)
       setFullChat(!!messageId || notification)
       setReturning(false)
@@ -531,8 +534,20 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
       setPanel(null)
       return
     }
-    navigate('apps')
+    navigate('chat')
+    visitLibrary(n => n + 1)
     setResumeTopic(id)
+  }
+  function startApp(text: string, submitted = false) {
+    setResumeTopic(undefined)
+    setAppPrompt({ text, submitted, fromLibrary: page === 'apps' })
+    setPage('chat')
+    visitLibrary(n => n + 1)
+  }
+  function leaveAppChat() {
+    if (appPrompt?.fromLibrary) navigate('apps')
+    else if (current) openRoom(current.id)
+    else navigate('chat')
   }
   const localMatches = panel === 'search' ? developmentTopics.filter(topic =>
     topic.title.toLowerCase().includes(draft.trim().toLowerCase())) : []
@@ -559,7 +574,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
     unread: id === 'messages' ? unread : 0,
   }))
   const backToMessages = active === 'messages' && page === 'chat'
-  const privateChat = ready && page === 'chat' && (current?.kind === 'main' || current?.kind === 'topic')
+  const privateChat = ready && page === 'chat' && !appChat && (current?.kind === 'main' || current?.kind === 'topic')
   const nativeRoom = current && current.kind !== 'ops' && (current.kind !== 'direct' ||
     current.members.length === 2 && current.members.every(member => member.kind === 'human')) ? current.kind : undefined
   function navigateFromChat(tab: MobileTab) {
@@ -568,7 +583,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
     if (garden) setReturning(true)
     else if (current?.kind === 'main') setFullChat(true)
   }
-  const currentTitle = page === 'apps' && editingTopic ? t('开发话题', 'App development')
+  const currentTitle = appChat || editingTopic ? profile.assistant
     : page === 'chat' && current ? roomTitle(current) : page === 'membership' ? membershipTitle : titles[page]
   const label = {
     new: t('新建话题', 'New topic'),
@@ -651,12 +666,12 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
             className="vb-nav-btn"
             title={r.title}
             onClick={() => openRoom(r.id)}
-            aria-current={page === 'chat' && current?.id === r.id ? 'page' : undefined}
+            aria-current={page === 'chat' && !appChat && current?.id === r.id ? 'page' : undefined}
           >
             <span>{r.title}</span>
           </button>
         ) : <Button key={'app:' + r.id} variant="plain" className="vb-nav-btn" title={r.title}
-          aria-label={t('开发话题：', 'App topic: ') + r.title} aria-current={editingTopic === r.id ? 'page' : undefined}
+          aria-label={t('应用对话：', 'App conversation: ') + r.title} aria-current={editingTopic === r.id ? 'page' : undefined}
           onClick={() => continueTopic(r.id)}>
           <Sparkles size={16} /><span>{r.title}</span>{r.working && <small>{t('制作中', 'Working')}</small>}
         </Button>)}
@@ -757,7 +772,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                   />
                 </div>}
                 <span className="vb-flex" />
-                {page === 'chat' && current?.kind === 'group' && (
+                {page === 'chat' && !appChat && current?.kind === 'group' && (
                   <>
                     <Suspense>
                       <Collaborate view={view} room={current} />
@@ -821,11 +836,13 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                 </div>
               )}
               <main className="vb-view" id="main" tabIndex={-1}>
-                {page === 'apps' ? (
+                {page === 'apps' || appChat ? (
                   <LocalApps key={libraryVisit} initialTopic={resumeTopic} onDevelopment={setEditingTopic}
-                    host={widgetHost}
+                    host={{ ...widgetHost, assistantName: profile.assistant }}
                     revision={appRevision} modelSetup={WidgetModelSetup}
-                    initialPrompt={appPrompt} onShare={sharing ? list => setShare({ list }) : undefined} />
+                    initialPrompt={appPrompt?.text} submitted={appPrompt?.submitted}
+                    onCreate={() => startApp('')} returnToChat={appChat ? leaveAppChat : undefined}
+                    onShare={sharing ? list => setShare({ list }) : undefined} />
                 ) : !ready || (!current && !error) ? (
                   <div className="vb-loading" aria-busy="true" aria-label={t('正在加载', 'Loading')}>
                     <Bloom />
@@ -844,7 +861,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                         view={view}
                         client={client}
                         room={current}
-                        onBuild={request => { navigate('apps'); setAppPrompt(request) }}
+                        onBuild={startApp}
                         appHost={widgetHost} inlineApps={inlineApps} onDevelopment={continueTopic}
                         appGeneration={!!appInfo.capabilities?.widgetModel}
                         server={session.server}
@@ -975,7 +992,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                         </button>
                       ))}
                       {localMatches.map(topic => <Button key={'app:' + topic.id} variant="plain" onClick={() => continueTopic(topic.id)}>
-                        <Sparkles /><span>{topic.title}<small>{t('本机开发话题', 'Local app topic')}</small></span>
+                        <Sparkles /><span>{topic.title}<small>{t('本机应用', 'Local app')}</small></span>
                       </Button>)}
                     </div>
                   </form>

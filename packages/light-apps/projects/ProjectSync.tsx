@@ -98,7 +98,7 @@ export function useProjectSync(host: WidgetHost, record: ProjectRecord, managing
       window.removeEventListener('focus', schedule)
     }
   }, [host.scope, host.api, enabled, record.id, record.revision, managing])
-  if (pending && functions) return t('旧函数待迁移，请在「管理工程」中核对数据和回执。', 'Review legacy data and receipts in Manage project to migrate functions.')
+  if (pending && functions) return t('旧函数待迁移，请在「管理应用」中核对数据和回执。', 'Review legacy data and receipts in Manage app to migrate functions.')
   return issue
 }
 
@@ -152,7 +152,7 @@ export function ProjectSync({ host, session, home }: { host: WidgetHost; session
               await update(signal)
             })} />}
           {legacy.functions.length > 0 && <Confirm disabled={busy} label={t('清除旧数据', 'Erase legacy data')}
-            title={t('清除此工程的旧函数数据和回执', 'Erase this project’s legacy data and receipts')}
+            title={t('清除此应用的旧函数数据和回执', 'Erase this app’s legacy data and receipts')}
             detail={target + t('。永久删除以上函数的实例状态和旧回执。', '. Permanently erase these functions’ instance state and receipts.')}
             onConfirm={() => run(async signal => {
               await clearLegacy(host, record.id, legacy.version, signal)
@@ -235,7 +235,7 @@ export function SyncShelf({ host, ids, open }: {
   useDirectoryBack(!!copies, () => setCopies(undefined))
   if (!supportsSync(host)) return null
   const target = destination(host)
-  const title = t('从其他设备接续工程', 'Continue a project from another device')
+  const title = t('从其他设备接续应用', 'Continue an app from another device')
   const load = () => task.run(async signal => setCopies(await listCopies(host, signal)))
   return <>
     <Button disabled={task.busy} onClick={load}>{title}</Button>
@@ -245,18 +245,18 @@ export function SyncShelf({ host, ids, open }: {
       <small>{target}</small>
       {task.issue && <p role="alert" className="vb-error">{task.issue}</p>}
       <Button disabled={task.busy} onClick={load}>{t('刷新列表', 'Refresh list')}</Button>
-      {!copies.length && <p>{t('在原设备的「管理工程」中开启个人同步。', 'Enable personal sync in Manage project on the original device.')}</p>}
+      {!copies.length && <p>{t('在原设备的「管理应用」中开启个人同步。', 'Enable personal sync in Manage app on the original device.')}</p>}
       <div className="project-sync">
         {[...new Set(copies.map(item => item.projectId))].map(id => {
           const items = copies.filter(item => item.projectId === id)
-          const name = items.find(item => item.title)?.title ?? t('同步工程', 'Synced project')
+          const name = items.find(item => item.title)?.title ?? t('同步应用', 'Synced app')
           return <section key={id}>
             <strong>{name}</strong><small>{id}</small>
-            {ids.includes(id) ? <Button onClick={() => open(id, true)}>{t('打开本机工程', 'Open local project')}</Button>
+            {ids.includes(id) ? <Button onClick={() => open(id, true)}>{t('打开本机应用', 'Open local app')}</Button>
               : items.map(item => <Confirm key={item.part} disabled={task.busy} variant="primary"
                 label={label(item.part) + ' · ' + status(item)} title={t('接续', 'Restore') + ' · ' + name + ' · ' + label(item.part) + ' · ' + id}
                 detail={target + ' → ' + contents(item.part) + (item.grant ? t('。在本机继续同步此范围。', '. Sync this scope on this device.') : '') +
-                  t('其他内容可从「管理工程」收回。', ' Restore other content in Manage project.')}
+                  t('其他内容可从「管理应用」收回。', ' Restore other content in Manage app.')}
                 onConfirm={() => task.run(async signal => {
                   const saved = await restoreCopy(host, item, undefined, signal)
                   if (!signal.aborted) open(saved.id, true)

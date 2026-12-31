@@ -49,13 +49,13 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-test('Manage project exposes three named scopes, requires human confirmation and sends only the selected history', async () => {
+test('Manage app exposes three named scopes, requires human confirmation and sends only the selected history', async () => {
   const user = userEvent.setup()
   const agent = createAgent()
   const saved = await saveProject(scope, { ...emptyProject('web', 'private goal'), id: 'trip' })
   const api = vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce({ version: 1, grant: 1 }).mockResolvedValue([copy])
   render(<ProjectPage host={connection(api)} id={saved.id} edit home={vi.fn()} />)
-  await user.click(await button('管理工程'))
+  await user.click(await button('管理应用'))
   expect(api).not.toHaveBeenCalled()
   await user.click(await button('个人同步'))
   const start = await button('开启同步 · 开发记录')
@@ -81,12 +81,12 @@ test('on another device the shelf fetches a selected copy only after confirmatio
   const value = { kind: 'web', prompt: 'continue', turns: [] }
   const digest = fingerprint(value)
   const api = vi.fn().mockResolvedValueOnce([{ ...copy, digest }]).mockResolvedValueOnce({ version: 1, grant: 1, digest, value })
-  render(<ProjectShelf records={[]} onCreate={vi.fn()} open={open} host={connection(api)} />)
-  const entry = await button('从其他设备接续工程')
+  render(<ProjectShelf records={[]} open={open} host={connection(api)} />)
+  const entry = await button('从其他设备接续应用')
   expect(api).not.toHaveBeenCalled()
   entry.focus()
   await user.keyboard('{Enter}')
-  await user.click(await button(/接续 · 同步工程 · 开发记录 · trip/))
+  await user.click(await button(/接续 · 同步应用 · 开发记录 · trip/))
   expect(api).toHaveBeenCalledOnce()
   await user.click(await button(/^确认开发记录/))
   await waitFor(() => expect(open).toHaveBeenCalledWith('trip', true))

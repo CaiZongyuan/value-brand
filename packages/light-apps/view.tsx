@@ -9,7 +9,7 @@ import { FileInput, FileInputTrigger } from '@ui-sdk/react/file-input'
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
 import { saveAttachment } from '../../apps/mobile/bridge.ts'
 import { useDirectoryBack } from '../directory/Confirm.tsx'
-import { Button, IconButton, Input, Textarea } from '../ui/controls.tsx'
+import { Button, IconButton, Input, Textarea, Modal } from '../ui/controls.tsx'
 import { getLocale, t, useLocale } from '../ui/i18n.ts'
 import { ArrowLeft, Check, ChevronRight, Download, FileText, ListChecks, PencilLine, Plus, X } from '../ui/icons.tsx'
 import { createListWriter, type ListEdit, type ListWrite } from './list-writer.ts'
@@ -25,6 +25,7 @@ type LibraryProps = {
   onShare?: (list: LocalList) => void
   onCollaborate?: (list: LocalList) => void
   actions?: ReactNode
+  tools?: ReactNode
   widgets?: ReactNode
   hasWidgets?: boolean
   onImportWidget?: (raw: string) => Promise<void>
@@ -108,7 +109,7 @@ async function createBlank(scope: string) {
   }
 }
 
-function Library({ scope, onShare, onCollaborate, actions, widgets, hasWidgets, onImportWidget, modalOpen }: LibraryProps) {
+function Library({ scope, onShare, onCollaborate, actions, tools, widgets, hasWidgets, onImportWidget, modalOpen }: LibraryProps) {
   const [active, setActive] = useState<string>()
   const [previous, setPrevious] = useState<string>()
   function back() {
@@ -118,13 +119,13 @@ function Library({ scope, onShare, onCollaborate, actions, widgets, hasWidgets, 
   return (
     <div className="local-apps" key={active}>
       {active ? <Editor scope={scope} id={active} onBack={back} onShare={onShare} onCollaborate={onCollaborate} modalOpen={modalOpen} />
-        : <AppList scope={scope} previous={previous} open={setActive} actions={actions} widgets={widgets}
+        : <AppList scope={scope} previous={previous} open={setActive} actions={actions} tools={tools} widgets={widgets}
             hasWidgets={hasWidgets} onImportWidget={onImportWidget} />}
     </div>
   )
 }
 
-function AppList({ scope, previous, open, actions, widgets, hasWidgets, onImportWidget }: LibraryProps & { previous?: string; open: (id: string) => void }) {
+function AppList({ scope, previous, open, actions, tools, widgets, hasWidgets, onImportWidget }: LibraryProps & { previous?: string; open: (id: string) => void }) {
   useLocale()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<'create' | 'import'>()
@@ -134,7 +135,9 @@ function AppList({ scope, previous, open, actions, widgets, hasWidgets, onImport
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
-  const choose = t('导入 JSON', 'Import JSON')
+  const choose = t('导入备份', 'Import backup')
+  const [managing, manage] = useState(false)
+  useDirectoryBack(managing, () => manage(false))
 
   async function create(file?: File) {
     setBusy(true)
@@ -160,21 +163,29 @@ function AppList({ scope, previous, open, actions, widgets, hasWidgets, onImport
     }
   }
 
+  const options = <div className="local-actions">
+    <Button variant={actions ? 'outline' : 'primary'} disabled={busy} autoFocus={!!previous} onClick={() => create()}>
+      <Plus aria-hidden="true" />{t('新建清单', 'New checklist')}
+    </Button>
+    <FileInput aria-label={choose} value={[]} accept=".json,application/json" maxSize={(onImportWidget ? 8 : 1) * 1024 * 1024} disabled={busy}
+      onReject={() => setError('import')} onValueChange={files => { if (files[0]) void create(files[0]) }}>
+      <FileInputTrigger data-ui-button="outline"><FileText size={18} aria-hidden="true" />{choose}</FileInputTrigger>
+    </FileInput>
+    {tools}
+  </div>
   return (
     <section className="local-page">
       <header className="local-actions local-heading">
         <h1>{t('本机应用', 'Local apps')}</h1>
         <div className="local-actions">
           {actions}
-          <Button variant={actions ? 'outline' : 'primary'} disabled={busy} autoFocus={!!previous} onClick={() => create()}>
-            <Plus aria-hidden="true" />{t('新建清单', 'New checklist')}
-          </Button>
-          <FileInput aria-label={choose} value={[]} accept=".json,application/json" maxSize={(onImportWidget ? 8 : 1) * 1024 * 1024} disabled={busy}
-            onReject={() => setError('import')} onValueChange={files => { if (files[0]) void create(files[0]) }}>
-            <FileInputTrigger data-ui-button="outline"><FileText size={18} aria-hidden="true" />{choose}</FileInputTrigger>
-          </FileInput>
+          {actions ? <Button variant="ghost" onClick={() => manage(true)}>{t('管理', 'Manage')}</Button> : options}
         </div>
       </header>
+      {managing && <Modal title={t('应用管理', 'Manage apps')} onClose={() => manage(false)}>
+        {options}
+        {error && <p className="vb-error" role="alert">{t('操作失败，请检查备份文件或可用空间。', 'Check the backup and available storage.')}</p>}
+      </Modal>}
       {widgets}
       {error && <p className="vb-error" role="alert">{error === 'import'
         ? onImportWidget ? t('请选择导出的清单或轻应用 JSON 文件。', 'Choose an exported checklist or app JSON file.')
@@ -185,8 +196,8 @@ function AppList({ scope, previous, open, actions, widgets, hasWidgets, onImport
         <div className="local-empty">
           <ListChecks size={36} aria-hidden="true" />
           <p>{t('这台设备上还没有应用', 'No apps on this device yet')}</p>
-          <small>{t('试着问助手「旅行要带什么」，再把回复中的清单保存到这里。',
-            'Ask your assistant for a packing list, then save it here from the reply.')}</small>
+          <small>{t('直接告诉助手「帮我做个健身打卡应用」，就能在对话里试用。',
+            'Ask your assistant to make a workout tracker and try it in the chat.')}</small>
         </div>
       )}
       {!!apps.data?.length && <>

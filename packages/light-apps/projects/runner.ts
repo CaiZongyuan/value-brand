@@ -1,5 +1,5 @@
 import { t } from '../../ui/i18n'
-import type { AppFrame, BuildResult, FrameOptions, PackageLock, Project, ProjectCall, ProjectRecord } from './contract'
+import type { AppFrame, BuildResult, FrameOptions, PackageLock, Project, ProjectCall, ProjectData, ProjectRecord } from './contract'
 import { createProjectData } from './data'
 import { loadPackages, type PackageSource } from './npm'
 import { compileProject } from './compiler'
@@ -73,8 +73,8 @@ export async function buildProject(project: Project, lock: PackageLock | undefin
   return built
 }
 
-export function isolatedCalls(project: Project, signal: AbortSignal) {
-  const data = createProjectData('preview', 'preview', true)
+export function isolatedCalls(project: Project, signal: AbortSignal, onWrite?: (data: ProjectData) => void) {
+  const data = createProjectData('preview', 'preview', true, onWrite)
   const states = new Map<string, Record<string, unknown>>()
   return async (call: ProjectCall) => {
     signal.throwIfAborted()

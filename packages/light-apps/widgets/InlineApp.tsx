@@ -6,7 +6,7 @@ import { Runtime } from './Runtime'
 import { build, message, publishPreview } from './inline-development'
 import type { InlineLink } from './inline'
 import { getWidget, saveWidgetState, subscribeWidgets } from './store'
-import { hasTopic, openDevelopment, recentRequests, type DevelopmentSession } from './topics'
+import { hasTopic, openDevelopment, previewReady, recentRequests, type DevelopmentSession } from './topics'
 import type { Widget, WidgetHost, WidgetState } from './types'
 import './widgets.css'
 
@@ -61,7 +61,7 @@ function Card({ host, link, request, update, open, session, base, onReload }: Pr
   const [failed, setFailed] = useState(false)
   const controller = useRef<AbortController>(undefined)
   const current = app?.versions.at(-1)
-  const ready = !!preview && topic.sourceDraft === undefined && last?.status === 'ready'
+  const ready = previewReady(topic)
   const candidate = !!current && ready && !official
   const installed = !!current && !candidate
   const title = installed ? current.title : topic.title
@@ -158,7 +158,7 @@ function Card({ host, link, request, update, open, session, base, onReload }: Pr
       state={app?.state ?? topic.trial ?? empty} preview={!installed} readOnly={publishing || conflict || (!app && running)}
       commit={commit} onBusy={value => { setBusy(value); if (value) setFailed(false) }} onTrial={app ? undefined : session.saveTrial}
       onFailure={() => setFailed(true)} />}
-    {ready && !installed && <small>{t('启动、' + preview.tested + ' 项交互和重开检查通过。', 'Startup, ' + preview.tested + ' interactions and reload passed. ')}</small>}
+    {ready && preview && !installed && <small>{t('启动、' + preview.tested + ' 项交互和重开检查通过。', 'Startup, ' + preview.tested + ' interactions and reload passed. ')}</small>}
     <small>{candidate ? t('试用副本使用模拟服务，发布时沿用正式版最新记录。', 'Preview uses simulated services. Publishing keeps the latest live records.')
       : installed ? t('已保存到应用 · 记录保存在本机', 'Saved to apps · Records stay on this device')
       : t('试用输入保存在本机，保存到应用后可离线使用。', 'Trial entries stay here. Save the app for offline use.')}
@@ -176,7 +176,7 @@ function Card({ host, link, request, update, open, session, base, onReload }: Pr
           try { session.discard(app); setError('') } catch (reason) { setError(message(reason)) }
         }}>{t('放弃新版', 'Discard update')}</Button>
       </>}
-      <Button variant="ghost" disabled={busy || publishing} onClick={open}>{t('开发与版本', 'Edit & versions')}</Button>
+      <Button variant="ghost" disabled={busy || publishing} onClick={open}>{t('让助手修改', 'Ask for changes')}</Button>
     </footer>
   </section>
 }

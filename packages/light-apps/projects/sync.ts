@@ -181,7 +181,7 @@ export async function syncChanges(host: SyncHost, id: string, signal: AbortSigna
         await changeCopy(host, local, part, 'update', remote, signal)
       } else if (allowRestore && digest === link.digest) {
         await restoreCopy(host, remote, local, signal)
-      } else throw new Error(t('其他设备有更新，请在「管理工程」中核对。', 'Review changes from another device in Manage project.'))
+      } else throw new Error(t('其他设备有更新，请在「管理应用」中核对。', 'Review changes from another device in Manage app.'))
     } catch (error) {
       failure ??= error
     }

@@ -1,8 +1,9 @@
 import { t } from '../../ui/i18n'
+import { answerAppQuestion, asksAboutApp } from '../app-chat'
 import { ledgerRequest, splitRequest } from '../guidance'
 import { getWidget, publishWidget, WidgetConflict } from './store'
-import { recentRequests, type DevelopmentSession } from './topics'
-import type { WidgetModel } from './types'
+import { previewReady, recentRequests, type DevelopmentSession } from './topics'
+import type { WidgetModel, WidgetState } from './types'
 
 export function message(reason: unknown) {
   if (reason instanceof WidgetConflict) return t('应用已更新，请返回应用重新打开，核对修改。', 'The app changed. Reopen it to review your edits.')
@@ -18,11 +19,17 @@ function generationModel(model: WidgetModel, goal: string, history: string[], to
   return (prompt, signal, progress) => model(instructions + '\n' + prompt, signal, progress, topicId)
 }
 
-export async function build(session: DevelopmentSession, model: WidgetModel, goal: string) {
+export async function build(session: DevelopmentSession, model: WidgetModel, goal: string, ask?: WidgetModel) {
   const history = recentRequests(session.topic)
   const html = session.topic.sourceDraft ?? session.topic.html
-  const signal = session.start(goal, 'generate')
+  const question = html && asksAboutApp(goal) && ask
+  const signal = session.start(goal, question ? 'ask' : 'generate')
   try {
+    if (question) {
+      const answer = await answerAppQuestion(question, goal, session.topic.title, html, signal, session.topic.id)
+      session.finish({ status: 'ready', answer })
+      return
+    }
     const [{ developWidget }, { runWidget }] = await Promise.all([import('./development'), import('./sandbox')])
     let stage: 'generate' | 'repair' = 'generate'
     const generate = generationModel(model, goal, history, session.topic.id)
@@ -46,16 +53,16 @@ export async function build(session: DevelopmentSession, model: WidgetModel, goa
   }
 }
 
-export async function publishPreview(session: DevelopmentSession, signal: AbortSignal) {
+export async function publishPreview(session: DevelopmentSession, signal: AbortSignal, trialState?: WidgetState) {
   const { topic, scope } = session
   const { html, preview, origin, trial, id, version } = topic
-  if (!preview || topic.sourceDraft !== undefined || topic.turns.at(-1)?.status !== 'ready') throw new WidgetConflict()
+  if (!preview || !previewReady(topic) || topic.turns.at(-1)?.status === 'working') throw new WidgetConflict()
   const [{ initialize }, { runWidget }, { parseMarkup }] = await Promise.all([
     import('./development'), import('./sandbox'), import('./markup'),
   ])
   const base = version ? await getWidget(scope, id) : undefined
   if ((base?.versions.at(-1)?.version ?? 0) !== version) throw new WidgetConflict()
-  const state = base?.state ?? trial ?? {}
+  const state = base?.state ?? trialState ?? trial ?? {}
   const probe = await runWidget(html, state, initialize, signal)
   parseMarkup(probe.html)
   for (const [field, records] of Object.entries(state)) {

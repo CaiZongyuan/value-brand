@@ -113,7 +113,7 @@ function execute(data: ProjectData, { op, args }: z.infer<typeof command>) {
   return null
 }
 
-export function createProjectData(scope: string, id: string, preview: boolean): (call: ProjectCall) => Promise<unknown> {
+export function createProjectData(scope: string, id: string, preview: boolean, onWrite?: (data: ProjectData) => void): (call: ProjectCall) => Promise<unknown> {
   let memory = JSON.stringify(emptyData())
   let generation: number | undefined
   return async input => {
@@ -124,7 +124,10 @@ export function createProjectData(scope: string, id: string, preview: boolean): 
     if (preview) {
       const draft = JSON.parse(memory)
       const result = execute(draft, call)
-      if (writing) memory = encode(draft)
+      if (writing) {
+        memory = encode(draft)
+        onWrite?.(draft)
+      }
       return result
     }
     const result = await access(scope, id, writing ? 'readwrite' : 'readonly', ['data'], ({ data }, write) => {
