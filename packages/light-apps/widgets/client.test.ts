@@ -21,6 +21,16 @@ test('only deliberate app requests open the local editor', () => {
   expect(appRequest('/app  记录咖啡开支')).toBe('记录咖啡开支')
 })
 
+test('uses the shared creation intent and keeps explicit runtime commands for the project selector', () => {
+  for (const text of ['做一个带休息倒计时的健身教练', '做个旅行记账本', 'I need a habit tracker', '/web  hello', '/react', '/plugin test']) {
+    expect(appRequest('  ' + text + '  ')).toBe(text)
+  }
+  expect(appRequest('  /APP   record workout  ')).toBe('record workout')
+  for (const text of ['再记一笔', '你做的应用怎么用', '加上多人分账', 'Don’t make an app', '/reactive build an app']) {
+    expect(appRequest(text)).toBeUndefined()
+  }
+})
+
 test('the instance advertises development, collaboration, watches, sync and appointments separately', async () => {
   const api = vi.fn().mockResolvedValue({ text: 'ok' })
   const legacy = instanceHost('demo', session, { ...info, capabilities: { projectFunctions: true, widgetPlugins: true } }, api)

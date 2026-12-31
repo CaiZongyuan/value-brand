@@ -1,4 +1,5 @@
 import { t } from '../ui/i18n'
+import { appIntent } from './guidance'
 import type { WidgetModel } from './widgets/types'
 
 // The generator can append internal check details to an otherwise useful reply.
@@ -12,8 +13,7 @@ export function appSummary(value?: string) {
 
 // A question in an app conversation must not submit a revision or replace its preview.
 export function asksAboutApp(text: string) {
-  if (/帮我(?:改|做|加|删|换)|请(?:改|加|删|换)|改成|加上|添加一个|去掉|换成|\b(?:please|can you) (?:add|change|remove|make)\b/i.test(text)) return false
-  return /怎么用|如何使用|怎样使用|怎么操作|怎么(?:添加|记录|保存|修改|删除|查看)|为什么|哪里|在哪|怎么回事|能做什么|有哪些功能|介绍一下|解释一下|\b(?:how (?:to|can I|do I|does)|what (?:is|does|can)|why|where)\b/i.test(text)
+  return appIntent(text, true) === 'ask'
 }
 
 export async function answerAppQuestion(model: WidgetModel, question: string, title: string, program: string, signal: AbortSignal, appId: string) {
