@@ -7,6 +7,7 @@ import { ArrowLeft, ChevronRight, Download, FileText, PencilLine, Settings2, Spa
 import { LocalApps } from '../view'
 import type { LocalList } from '../store'
 import { exportWidget, getWidget, importWidget, listWidgets, removeWidget, saveWidgetState, subscribeWidgets } from './store'
+import { forgetTopic, useDevelopmentTopics } from './topics'
 import type { ModelSetupProps, Widget, WidgetHost, WidgetState } from './types'
 import './widgets.css'
 
@@ -18,7 +19,8 @@ const Plugins = lazy(async () => ({ default: (await import('./Plugins')).Plugins
 const Watches = lazy(async () => ({ default: (await import('../watches/view')).Watches }))
 
 type Page = { kind: 'home' | 'plugins' | 'watches' } | { kind: 'spaces'; id?: string }
-  | { kind: 'run'; value: Widget } | { kind: 'build'; value?: Widget; request?: string }
+  | { kind: 'run'; value: Widget } | { kind: 'build'; id?: string; value?: Widget; request?: string }
+  | { kind: 'resume'; id: string }
 
 export type HubProps = {
   host: WidgetHost
@@ -26,6 +28,8 @@ export type HubProps = {
   onShare?: (list: LocalList) => void
   revision?: number
   initialPrompt?: string
+  initialTopic?: string
+  onDevelopment?: (id?: string) => void
 }
 
 function problem(error: unknown) {
@@ -105,7 +109,7 @@ function Installed({ host, initial, edit, share, close }: {
   async function remove() {
     try {
       await removeWidget(host.scope, app)
-      try { localStorage.removeItem('fioly.widget-draft:' + JSON.stringify([host.scope, app.id])) } catch { /* Local drafts may be disabled. */ }
+      try { forgetTopic(host.scope, app.id) } catch { /* Local drafts may be disabled. */ }
       close()
     }
     catch (reason) { setError(problem(reason)) }
@@ -137,10 +141,16 @@ function Installed({ host, initial, edit, share, close }: {
   </section>
 }
 
-export function Hub({ host, revision = 0, onShare, initialPrompt, modelSetup }: HubProps) {
+export function Hub({ host, revision = 0, onShare, initialPrompt, initialTopic, onDevelopment, modelSetup }: HubProps) {
   useLocale()
   const { api, userId, server, scope } = host
-  const [page, setPage] = useState<Page>(initialPrompt === undefined ? { kind: 'home' } : { kind: 'build', request: initialPrompt })
+  const [page, setPage] = useState<Page>(() => {
+    if (initialTopic) return { kind: 'resume', id: initialTopic }
+    if (initialPrompt !== undefined) return { kind: 'build', request: initialPrompt }
+    return { kind: 'home' }
+  })
+  const topics = useDevelopmentTopics(scope)
+  const drafts = topics.filter(topic => !topic.version)
   const [widgets, setWidgets] = useState<Widget[]>([])
   const [error, setError] = useState('')
   const [copy, setCopy] = useState<LocalList | Widget>()
@@ -149,6 +159,18 @@ export function Hub({ host, revision = 0, onShare, initialPrompt, modelSetup }: 
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
+  useEffect(() => {
+    if (page.kind !== 'resume') return
+    let active = true
+    void getWidget(scope, page.id).then(value => {
+      if (active) setPage({ kind: 'build', value, id: page.id })
+    }).catch(reason => {
+      if (!active) return
+      setPage({ kind: 'home' })
+      setError(problem(reason))
+    })
+    return () => { active = false }
+  }, [page, scope])
   useEffect(() => {
     if (page.kind !== 'home') return
     let generation = 0
@@ -176,9 +198,10 @@ export function Hub({ host, revision = 0, onShare, initialPrompt, modelSetup }: 
   }
 
   function content() {
+    if (page.kind === 'resume') return <p role="status">{t('正在打开开发话题…', 'Opening development topic…')}</p>
     if (page.kind === 'build') {
       const base = page.value
-      return <Studio host={host} base={base} prompt={page.request} modelSetup={modelSetup}
+      return <Studio host={host} base={base} prompt={page.request} topicId={page.id} onDevelopment={onDevelopment} modelSetup={modelSetup}
         onPublished={open} onClose={() => base ? open(base) : home()} />
     }
     if (page.kind === 'run') return <Installed host={host} initial={page.value} share={collaborate}
@@ -187,7 +210,7 @@ export function Hub({ host, revision = 0, onShare, initialPrompt, modelSetup }: 
     if (page.kind === 'watches' && api && server) return <Watches api={api} server={server} revision={revision} onClose={home} />
     if (page.kind === 'spaces' && api && userId) return <Spaces api={api} userId={userId} revision={revision} initialId={page.id}
       onClose={home} renderWidget={input => <Runtime key={input.id} {...input} />} />
-    return <LocalApps scope={scope} onShare={onShare} onCollaborate={collaborate} hasWidgets={!!widgets.length}
+    return <LocalApps scope={scope} onShare={onShare} onCollaborate={collaborate} hasWidgets={!!widgets.length || !!drafts.length}
       onImportWidget={install} modalOpen={!!copy}
       actions={<Button variant="primary" onClick={() => setPage({ kind: 'build' })}><Sparkles />{t('制作轻应用', 'Build an app')}</Button>}
       widgets={<>
@@ -197,6 +220,16 @@ export function Hub({ host, revision = 0, onShare, initialPrompt, modelSetup }: 
           {host.watches && <Button variant="ghost" onClick={() => setPage({ kind: 'watches' })}><Clock3 />{t('查价任务', 'Price watches')}</Button>}
         </div>
         {error && <p role="alert" className="vb-error">{error}</p>}
+        {drafts.length > 0 && <h2>{t('开发话题', 'Development topics')}</h2>}
+        {drafts.map(topic => <div key={topic.id} className="dev-draft">
+          <Button variant="plain" className="local-row" onClick={() => setPage({ kind: 'resume', id: topic.id })}
+            aria-label={t('继续开发「' + topic.title + '」', 'Continue building “' + topic.title + '”')}>
+            <Sparkles /><span><strong>{topic.title}</strong><small>{topic.working ? t('制作中…', 'Working…') : t('本机草稿', 'Local draft')}</small></span><ChevronRight />
+          </Button>
+          <Confirm label={t('删除', 'Delete')} title={t('删除草稿「' + topic.title + '」', 'Delete draft “' + topic.title + '”')}
+            detail={t('将删除这个话题的草稿和开发对话。', 'This deletes the draft and its development conversation.')}
+            disabled={topic.working} onConfirm={async () => { forgetTopic(scope, topic.id) }} />
+        </div>)}
         {widgets.length > 0 && <h2>{t('轻应用', 'Apps')}</h2>}
         {widgets.map(widget => {
           const current = widget.versions.at(-1)!

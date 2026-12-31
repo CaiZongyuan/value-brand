@@ -58,7 +58,7 @@ export class WidgetConflict extends Error {
   }
 }
 
-function newId() {
+export function newId() {
   return crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-')
 }
 
@@ -203,8 +203,9 @@ export function getWidget(scope: string, id: string): Promise<Widget | undefined
 async function writeWidget(
   scope: string, base: Widget | undefined, state: WidgetState,
   history: (current: Widget | undefined, updatedAt: number) => Widget['versions'],
+  draftId?: string,
 ): Promise<Widget> {
-  const id = base === undefined ? newId() : base.id
+  const id = base?.id ?? draftId ?? newId()
   const revision = base?.revision
   const snapshot = stateSchema.safeParse(state)
   if (!snapshot.success) throw new Error('应用数据无效或超出大小限制。')
@@ -221,6 +222,7 @@ async function writeWidget(
 
 export async function publishWidget(
   scope: string, base: Widget | undefined, source: WidgetSource, request: string, state: WidgetState,
+  draftId?: string,
 ): Promise<Widget> {
   const { title, html } = source
   return writeWidget(scope, base, state, (current, updatedAt) => {
@@ -230,7 +232,7 @@ export async function publishWidget(
     const createdAt = Math.max(updatedAt, previous?.createdAt ?? 0)
     const entry = versionSchema.parse({ title, html, request, version, createdAt })
     return [...history, entry].slice(-widgetLimits.versions)
-  })
+  }, draftId)
 }
 
 export function saveWidgetState(scope: string, base: Widget, state: WidgetState): Promise<Widget> {

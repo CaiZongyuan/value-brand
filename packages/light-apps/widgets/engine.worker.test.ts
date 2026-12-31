@@ -172,7 +172,9 @@ test('checks the UTF-8 size of the complete edited HTML before running or stagin
   expect(stage.mock.calls).toEqual([['generate'], ['repair']])
 })
 
-test.each(['模型输出过长，请精简需求后重试。', 'The model response was truncated.'])(
+test.each(['模型输出过长，请精简需求后重试。', 'The model response was truncated.',
+  '模型已达到本次输出上限，内容未生成完整。请切换模型或分步修改。', '生成内容达到输出上限，请切换模型或分步修改。',
+  'The app reached the output limit. Change models or split up the changes.'])(
   'recovers from %s with a single short patch', async message => {
     const model = vi.fn().mockRejectedValueOnce(new Error(message + ' private-provider-detail')).mockResolvedValueOnce(patch('计数', '总计'))
     const onProgress = vi.fn()

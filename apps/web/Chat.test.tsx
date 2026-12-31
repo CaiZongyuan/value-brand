@@ -268,6 +268,25 @@ test('私聊中的 /app 命令只打开本机编辑器，需求不进入聊天�
   expect(await f.messages(room.id)).toEqual([])
 })
 
+test('开发需求进入可搜索的本机话题，和普通消息及其他新草稿隔离', async () => {
+  const room = await f.create({ kind: 'main' })
+  const { requests } = await syncWorkspace(room.id)
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  await screen.findByText('规划京都三日游')
+  await user.type(field(), '/app Tea ledger{Enter}')
+  await screen.findByRole('button', { name: '开发话题：Tea ledger' }, { timeout: 4000 })
+  fireEvent.click(screen.getAllByRole('button', { name: '应用' })[0])
+  fireEvent.click(await screen.findByRole('button', { name: '制作轻应用' }))
+  expect(await screen.findByLabelText('你想做什么？')).toHaveProperty('value', '')
+  fireEvent.click(button('搜索对话'))
+  fireEvent.input(await screen.findByLabelText('搜索名称或近期内容'), { target: { value: 'tea' } })
+  const result = await screen.findByRole('button', { name: /Tea ledger.*本机开发话题/ })
+  fireEvent.click(result)
+  await screen.findByDisplayValue('Tea ledger')
+  expect(requests.some(path => path.includes('light-apps/model'))).toBe(false)
+  expect(await f.messages(room.id)).toEqual([])
+})
+
 test('旧实例的私聊里询问轻应用时能看到当前限制并直接进入制作页', async () => {
   const room = await f.create({ kind: 'main' })
   f.services.respond = async () => '请描述一下你的问题。'

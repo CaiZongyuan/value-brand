@@ -19,6 +19,7 @@ import { Preferences } from './Preferences'
 import { PersonalChat } from './PersonalChat'
 import { LocalApps } from './LocalLists'
 import { personalDeveloper, personalHost } from '../../packages/light-apps/widgets/client'
+import { stopDevelopment } from '../../packages/light-apps/widgets/topics'
 import type { ModelSetupProps } from '../../packages/light-apps/widgets/types'
 import './personal.css'
 
@@ -190,6 +191,7 @@ function Setup({ scope, instance, onExit, onStart }: Omit<Props, 'scope'> & {
 
 export function PersonalMode(props: Props) {
   const { instance, onExit, scope } = props
+  useEffect(() => () => stopDevelopment(scope), [scope])
   const [active, setActive] = useState<PersonalSession>()
   const [apps, showApps] = useState(false)
   const [appPrompt, setAppPrompt] = useState<string>()

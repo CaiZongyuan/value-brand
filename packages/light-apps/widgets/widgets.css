@@ -19,7 +19,7 @@
 [data-preset='garden'] .widget-page h1 { font-family: var(--sans); font-weight: 650; letter-spacing: -.035em }
 .widget-page h2 { font-size: var(--text-lg); font-weight: 600 }
 .widget-page small { display: block; color: var(--muted); font-size: var(--text-sm) }
-.widget-actions, .widget-tools, .widget-examples {
+.widget-actions, .widget-tools {
   display: flex;
   align-items: center;
   gap: var(--s2);
@@ -30,33 +30,23 @@ header.widget-actions > :first-child { padding-inline: var(--s2); margin-inline-
 .widget-tools { margin-block: calc(-1 * var(--s2)) var(--s3); gap: var(--s1) }
 .widget-tools [data-ui-button] { padding-inline: var(--s2); color: var(--accent) }
 .widget-tools svg, .widget-actions svg { width: 18px; height: 18px }
-.widget-code, .widget-check, .widget-build, .widget-history section, .widget-runtime {
+.widget-code, .widget-history section, .widget-runtime {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--s3);
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.widget-build {
-  padding: var(--s4);
-  background: var(--panel);
-  border-radius: var(--r-xl);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow);
-}
 .widget-runtime > .fioly-surface { box-shadow: var(--shadow) }
 .widget-page [data-slot='field'] { display: grid; gap: var(--s2) }
 .widget-page [data-slot='textarea'] { width: 100%; resize: vertical; line-height: 1.55 }
 .widget-code textarea { font: 14px/1.6 ui-monospace, Consolas, monospace; white-space: pre-wrap }
 .widget-code > button { justify-self: end }
-.widget-build .widget-actions { justify-content: flex-end }
 .widget-history section { padding-block: var(--s3); border-bottom: 1px solid var(--line); gap: var(--s1) }
 .widget-history section button { justify-self: start; margin-block-start: var(--s2) }
 .widget-history p { white-space: pre-wrap; max-height: 14em; overflow: auto }
 .widget-page .vb-error { white-space: pre-wrap }
-.widget-check { scroll-margin-block: var(--s3) }
 @media (max-width: 480px) {
   .widget-actions [data-ui-button] { padding-inline: var(--s3) }
-  .widget-examples { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)) }
-  .widget-page .widget-code textarea { font-size: 16px }
+  .widget-code textarea { font-size: 16px }
 }

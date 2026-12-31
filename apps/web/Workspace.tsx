@@ -61,6 +61,7 @@ import { Chat } from './Chat'
 import { LocalApps } from './LocalLists'
 import { WidgetModelSetup } from './PersonalMode'
 import { instanceHost } from '../../packages/light-apps/widgets/client'
+import { stopDevelopment, useDevelopmentTopics } from '../../packages/light-apps/widgets/topics'
 import { sharedListId } from '../../packages/light-apps/links'
 import type { ShareTarget } from './AppShares'
 import { useGardenScene } from './Garden'
@@ -156,6 +157,12 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   const [panel, setPanel] = useState<Panel>(null)
   const [share, setShare] = useState<ShareTarget>()
   const [appPrompt, setAppPrompt] = useState<string>()
+  const [resumeTopic, setResumeTopic] = useState<string>()
+  const [libraryVisit, visitLibrary] = useState(0)
+  const [editingTopic, setEditingTopic] = useState<string>()
+  const clientKey = JSON.stringify([session.server, info.id, user.id])
+  const developmentTopics = useDevelopmentTopics(clientKey)
+  useEffect(() => () => stopDevelopment(clientKey), [clientKey])
   const [updatedAppInfo, setUpdatedAppInfo] = useState<ServerInfo>()
   const appInfo = updatedAppInfo ?? info
   const [appRevision, refreshApps] = useState(0)
@@ -189,7 +196,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   const { api } = client
   const main = rooms.find((r) => r.kind === 'main')
   const current = page === 'chat' && roomId ? rooms.find((r) => r.id === roomId) : main
-  const topics = rooms.filter((r) => r.kind === 'topic')
+  const topics = [...rooms.filter(r => r.kind === 'topic'), ...developmentTopics].sort((a, b) => b.updatedAt - a.updatedAt)
   const active = page === 'chat' && ['direct', 'group'].includes(current?.kind ?? '') ? 'messages' : page
   const unread = rooms
     .filter((r) => ['direct', 'group'].includes(r.kind))
@@ -245,6 +252,8 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
     setFullChat(false)
     setReturning(false)
     setAppPrompt(undefined)
+    setResumeTopic(undefined)
+    if (next === 'apps') visitLibrary(n => n + 1)
     setPage(next)
     drawer(false)
     setPanel(null)
@@ -496,6 +505,17 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
     if (room.kind === 'main') return profile.assistant
     return room.title
   }
+  function continueTopic(id: string) {
+    if (editingTopic === id) {
+      drawer(false)
+      setPanel(null)
+      return
+    }
+    navigate('apps')
+    setResumeTopic(id)
+  }
+  const localMatches = panel === 'search' ? developmentTopics.filter(topic =>
+    topic.title.toLowerCase().includes(draft.trim().toLowerCase())) : []
   const matches =
     panel === 'search'
       ? rooms.filter((r) =>
@@ -524,7 +544,8 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
     if (garden) setReturning(true)
     else if (current?.kind === 'main') setFullChat(true)
   }
-  const currentTitle = page === 'chat' && current ? roomTitle(current) : page === 'membership' ? membershipTitle : titles[page]
+  const currentTitle = page === 'apps' && editingTopic ? t('开发话题', 'App development')
+    : page === 'chat' && current ? roomTitle(current) : page === 'membership' ? membershipTitle : titles[page]
   const label = {
     new: t('新建话题', 'New topic'),
     search: t('搜索对话', 'Search chats'),
@@ -541,7 +562,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
         title={titles[key]}
         aria-label={titles[key]}
         aria-current={
-          active === key && (bottom || key !== 'chat' || current?.kind !== 'topic') ? 'page' : undefined
+          active === key && (bottom || (!editingTopic && (key !== 'chat' || current?.kind !== 'topic'))) ? 'page' : undefined
         }
         onClick={() => navigate(key)}
       >
@@ -600,7 +621,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
       </nav>
       <div className="vb-list-heading">{t('最近话题', 'Recent topics')}</div>
       <div className="vb-topics">
-        {topics.map((r) => (
+        {topics.map((r) => 'kind' in r ? (
           <button
             key={r.id}
             className="vb-nav-btn"
@@ -610,7 +631,11 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
           >
             <span>{r.title}</span>
           </button>
-        ))}
+        ) : <Button key={'app:' + r.id} variant="plain" className="vb-nav-btn" title={r.title}
+          aria-label={t('开发话题：', 'App topic: ') + r.title} aria-current={editingTopic === r.id ? 'page' : undefined}
+          onClick={() => continueTopic(r.id)}>
+          <Sparkles size={16} /><span>{r.title}</span>{r.working && <small>{t('制作中', 'Working')}</small>}
+        </Button>)}
         {ready && !topics.length && (
           <button className="vb-blank-link" disabled={creating} onClick={() => void createTopic()}>
             <Plus size={16} />
@@ -632,7 +657,6 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
       </div>
     </>
   )
-  const clientKey = JSON.stringify([session.server, info.id, user.id])
   return (
     <SessionDrafts api={api} session={session} info={info} rooms={rooms}>
     <VoicePreferences key={clientKey} storageKey={'vb-voice:' + clientKey} service={info.capabilities?.neuTts ? client.request : undefined}>
@@ -729,7 +753,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                   </>
                 )}
                 {privateChat && <AutoReadButton />}
-                {page === 'apps' && sharing && <Button variant="ghost" onClick={() => setShare({ manage: true })}>
+                {page === 'apps' && !editingTopic && sharing && <Button variant="ghost" onClick={() => setShare({ manage: true })}>
                   {t('清单链接', 'List links')}
                 </Button>}
                 {privateChat && (
@@ -774,7 +798,8 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
               )}
               <main className="vb-view" id="main" tabIndex={-1}>
                 {page === 'apps' ? (
-                  <LocalApps host={instanceHost(clientKey, session, appInfo, api, platform === 'android' || platform === 'ios', setUpdatedAppInfo)}
+                  <LocalApps key={libraryVisit} initialTopic={resumeTopic} onDevelopment={setEditingTopic}
+                    host={instanceHost(clientKey, session, appInfo, api, platform === 'android' || platform === 'ios', setUpdatedAppInfo)}
                     revision={appRevision} modelSetup={WidgetModelSetup}
                     initialPrompt={appPrompt} onShare={sharing ? list => setShare({ list }) : undefined} />
                 ) : !ready || (!current && !error) ? (
@@ -891,6 +916,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                     onSubmit={(event) => {
                       event.preventDefault()
                       if (matches.length) openRoom(matches[0].id)
+                      else if (localMatches.length) continueTopic(localMatches[0].id)
                     }}
                   >
                     <Input
@@ -906,7 +932,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                       placeholder={t('搜索名称或近期内容…', 'Search titles or recent messages…')}
                     />
                     <div className="vb-results">
-                      {matches.length === 0 && (
+                      {matches.length === 0 && localMatches.length === 0 && (
                         <p className="vb-muted" role="status">
                           {t('未找到对话，试试其他关键词。', 'No chats found. Try another search.')}
                         </p>
@@ -920,6 +946,9 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                           </span>
                         </button>
                       ))}
+                      {localMatches.map(topic => <Button key={'app:' + topic.id} variant="plain" onClick={() => continueTopic(topic.id)}>
+                        <Sparkles /><span>{topic.title}<small>{t('本机开发话题', 'Local app topic')}</small></span>
+                      </Button>)}
                     </div>
                   </form>
                 )}

@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState, type ComponentType } from 'react'
-import { Field, FieldLabel } from '@ui-sdk/react/field'
+import { useEffect, useRef, useState, useSyncExternalStore, type ComponentType } from 'react'
 import { Button, Textarea } from '../../ui/controls'
-import { ArrowLeft, Check, RefreshCcw, Sparkles, Square } from '../../ui/icons'
+import { ArrowLeft, ArrowUp, Check, Clock3, Eye, FileText, HandHeart, ListChecks, MessageCircle, Notebook, RefreshCcw, Sparkles, Square } from '../../ui/icons'
 import { getLocale, t, useLocale } from '../../ui/i18n'
 import { useDirectoryBack } from '../../directory/Confirm'
 import { checkWidget, developWidget, initialize, readSource } from './development'
@@ -10,93 +9,151 @@ import { parseMarkup } from './markup'
 import { Runtime } from './Runtime'
 import { runWidget } from './sandbox'
 import { publishWidget, WidgetConflict } from './store'
-import { widgetLimits, type ModelSetupProps, type Widget, type WidgetDeveloper, type WidgetHost, type WidgetSource, type WidgetVersion } from './types'
+import { Conversation } from './Conversation'
+import { openDevelopment, type DevelopmentSession } from './topics'
+import { widgetLimits, type ModelSetupProps, type Widget, type WidgetDeveloper, type WidgetHost, type WidgetSource } from './types'
+import './studio.css'
 
 type Props = {
   host: WidgetHost
   modelSetup?: ComponentType<ModelSetupProps>
   base?: Widget
   prompt?: string
+  topicId?: string
+  onDevelopment?: (id?: string) => void
   onClose: () => void
   onPublished: (app: Widget) => void
 }
 
-type Checked = { source: WidgetSource; tested: number; repaired?: boolean; request: string }
-type Stage = 'connect' | 'generate' | 'check' | 'repair' | 'publish'
 const empty = {}
+const exampleIcons = [ListChecks, HandHeart, Notebook, Sparkles]
 
-function draftFor(key: string, version: number) {
-  try {
-    const draft = JSON.parse(localStorage.getItem(key) || 'null')
-    if (draft?.version === version && typeof draft.html === 'string' && typeof draft.prompt === 'string') return draft as {
-      html: string; prompt: string
-    }
-  } catch { /* Storage can be unavailable. */ }
+function message(reason: unknown) {
+  if (reason instanceof WidgetConflict) return t('应用已更新，请返回应用重新打开，核对修改。', 'The app changed. Reopen it to review your edits.')
+  return reason instanceof Error ? reason.message.slice(0, 500) : t('操作未完成，请重试。', 'Please try again.')
 }
 
-export function Studio({ host, base, prompt, modelSetup: ModelSetup, onClose, onPublished }: Props) {
+function exampleDetails() {
+  return [t('计算每人应付金额', 'Split a group expense'), t('跟踪阅读和运动进度', 'Track reading and exercise'),
+    t('随时记下灵感', 'Capture ideas as they come'), t('试用时间、网页与助手', 'Try the clock, web and assistant')]
+}
+
+function Examples({ mobile, choose }: { mobile: boolean; choose: (source: WidgetSource) => void }) {
+  const details = exampleDetails()
+  return <section className="dev-examples">
+    <h2>{t('从本机示例开始', 'Start with an offline example')}</h2>
+    <div>{widgetExamples(mobile).map((source, index) => {
+      const Icon = exampleIcons[index]
+      return <Button key={source.title} className="dev-example" variant="plain" aria-label={source.title} onClick={() => choose(source)}>
+        <Icon size={22} /><strong>{source.title}</strong><span>{details[index]}</span>
+      </Button>
+    })}</div>
+  </section>
+}
+
+async function build(session: DevelopmentSession, model: WidgetDeveloper['develop'], goal: string, history: string[]) {
+  const html = session.topic.sourceDraft ?? session.topic.html
+  const signal = session.start(goal, 'generate')
+  try {
+    let stage: 'generate' | 'repair' = 'generate'
+    const result = await developWidget(model, goal, html, runWidget, signal, phase => {
+      if (signal.aborted) return
+      if (phase !== 'check') stage = phase
+      session.progress(phase)
+    }, {
+      history,
+      onRetry: reason => { if (!signal.aborted) session.progress('repair', undefined, reason) },
+      onProgress: characters => { if (!signal.aborted) session.progress(stage, characters) },
+    })
+    signal.throwIfAborted()
+    const { source, tested, edits, features } = result
+    if (source.html === html) throw new Error(t('这次没有产生修改，请指出想改的功能。', 'No changes were made. Name a feature to change.'))
+    session.finish({ status: 'ready', tested, edits, features }, {
+      html: source.html, title: source.title, sourceDraft: undefined, preview: { title: source.title, request: goal, tested },
+    })
+  } catch (reason) {
+    if (!signal.aborted) session.finish({ status: 'failed', error: message(reason) }, { prompt: goal })
+  }
+}
+
+export function Studio({ host, base, prompt, topicId, onDevelopment, modelSetup: ModelSetup, onClose, onPublished }: Props) {
   useLocale()
   const current = base?.versions.at(-1)
-  const version = current?.version ?? 0
-  const key = 'fioly.widget-draft:' + JSON.stringify([host.scope, base?.id ?? null])
-  const [draft] = useState(() => prompt ? undefined : draftFor(key, version))
-  const [request, setRequest] = useState(prompt || draft?.prompt || '')
-  const [html, setHtml] = useState(draft?.html ?? current?.html ?? '')
-  const [editing, setEditing] = useState(!!draft?.html || (!host.develop && !ModelSetup && !!current))
+  const [session] = useState(() => openDevelopment(host.scope, base, topicId, prompt))
+  const { topic, unsaved } = useSyncExternalStore(session.subscribe, session.read)
+  const { html, prompt: request, preview, turns } = topic
+  const last = turns.at(-1)
+  const running = last?.status === 'working'
+  const code = topic.sourceDraft ?? html
+  const [editing, setEditing] = useState(() => topic.sourceDraft !== undefined ||
+    (!!html && !preview && (html !== current?.html || (!host.develop && !ModelSetup))))
   const [configuring, configure] = useState(false)
   const [connection, setConnection] = useState<WidgetDeveloper>()
   const developer = connection ?? host
-  const [checked, setChecked] = useState<Checked>()
   const [history, showHistory] = useState(false)
-  const [stage, setStage] = useState<Stage>()
+  const [showApp, showPreview] = useState(editing)
+  const [trial, restartTrial] = useState(0)
+  const [stage, setStage] = useState<'connect' | 'publish'>()
   const [error, setError] = useState('')
-  const [unsaved, setUnsaved] = useState(false)
   const controller = useRef<AbortController>(undefined)
-  const preview = useRef<HTMLDivElement>(null)
-  const busy = !!stage
-  const status = {
-    connect: t('正在检测服务器…', 'Checking server…'),
-    generate: t('正在编写应用…', 'Writing the app…'),
-    check: t('正在测试交互和重新打开…', 'Testing controls and reload…'),
-    repair: t('正在根据测试结果修复…', 'Repairing a failed check…'),
-    publish: t('正在保存到本机…', 'Saving on this device…'),
-  }
-  useEffect(() => () => controller.current?.abort(), [])
+  const input = useRef<HTMLTextAreaElement>(null)
+  const canvas = useRef<HTMLDivElement>(null)
+  const busy = running || !!stage
+  const ready = !!preview && html !== current?.html && code === html && last?.status === 'ready'
+  const previous = turns.filter(turn => turn.steps.includes('generate') && (turn.status === 'ready' || turn.status === 'published'))
+    .slice(-3).map(turn => turn.request)
   useEffect(() => {
-    if (checked) preview.current?.scrollIntoView({ block: 'start' })
-  }, [checked])
+    onDevelopment?.(session.topic.id)
+    if (session.topic.turns.at(-1)?.status !== 'working') session.save({})
+    return () => {
+      controller.current?.abort()
+      session.leave()
+      onDevelopment?.()
+    }
+  }, [session, onDevelopment])
   useEffect(() => {
-    try {
-      if (request || html !== (current?.html ?? '')) localStorage.setItem(key, JSON.stringify({ version, html, prompt: request }))
-      else localStorage.removeItem(key)
-      setUnsaved(false)
-    } catch { setUnsaved(true) }
-  }, [key, version, request, html, current])
+    if (last?.status === 'ready' && topic.sourceDraft === undefined) {
+      setEditing(false)
+      showPreview(true)
+    }
+  }, [last?.status, last?.at])
 
-  function stop() {
-    controller.current?.abort()
-    controller.current = undefined
-    setStage(undefined)
-  }
   function back() {
     if (stage === 'publish') return
     if (configuring) return configure(false)
     if (history) return showHistory(false)
-    stop()
+    if (editing) {
+      setEditing(false)
+      showPreview(false)
+      return
+    }
+    if (showApp && window.matchMedia('(max-width: 800px)').matches) return showPreview(false)
     onClose()
   }
   useDirectoryBack(true, back)
 
-  async function work(action: (signal: AbortSignal) => Promise<void>) {
-    if (controller.current) return
+  async function work(action: 'connect' | 'publish') {
+    if (busy || controller.current) return
     const task = new AbortController()
+    const { signal } = task
     controller.current = task
     setError('')
-    try { await action(task.signal) }
-    catch (reason) {
-      if (task.signal.aborted) return
-      if (reason instanceof WidgetConflict) setError(t('应用已更新。请返回应用重新打开，核对修改。', 'The app changed. Reopen it to review your edits.'))
-      else setError(reason instanceof Error ? reason.message.slice(0, 500) : t('操作未完成，请重试。', 'Please try again.'))
+    setStage(action)
+    try {
+      if (action === 'connect' && host.recheckModel) {
+        const result = await host.recheckModel(signal)
+        if (!signal.aborted) setConnection(result)
+      } else if (action === 'publish' && preview && ready) {
+        const state = base?.state ?? {}
+        const probe = await runWidget(html, state, initialize, signal)
+        parseMarkup(probe.html)
+        signal.throwIfAborted()
+        const app = await publishWidget(host.scope, base, { title: preview.title, html }, preview.request, state, topic.id)
+        session.publishedAs(app)
+        if (!signal.aborted) onPublished(app)
+      }
+    } catch (reason) {
+      if (!signal.aborted) setError(message(reason))
     } finally {
       if (controller.current === task) {
         controller.current = undefined
@@ -105,148 +162,152 @@ export function Studio({ host, base, prompt, modelSetup: ModelSetup, onClose, on
     }
   }
 
-  function reconnect() {
-    const recheck = host.recheckModel
-    if (!recheck) return
-    void work(async signal => {
-      setStage('connect')
-      const result = await recheck(signal)
-      signal.throwIfAborted()
-      setConnection(result)
-    })
-  }
-
   function generate() {
-    const model = developer.develop
-    if (!model || !request.trim()) return
     const goal = request.trim()
-    void work(async signal => {
-      setChecked(undefined)
-      const result = await developWidget(model, goal, html, runWidget, signal, (phase, proposed) => {
-        setStage(phase)
-        if (proposed !== undefined) setHtml(proposed)
-      })
-      signal.throwIfAborted()
-      setHtml(result.source.html)
-      setChecked({ ...result, request: goal })
-      setEditing(false)
-      setRequest('')
-    })
+    if (busy || !developer.develop || !goal) return
+    setError('')
+    setEditing(false)
+    showPreview(false)
+    void build(session, developer.develop, goal, previous)
   }
 
-  function check(raw: string, note: string) {
-    void work(async signal => {
-      setStage('check')
-      setChecked(undefined)
-      setHtml(raw)
-      showHistory(false)
+  async function check(raw: string, note: string) {
+    if (busy) return
+    setError('')
+    showHistory(false)
+    const signal = session.start(note, 'check')
+    try {
       const source = readSource(raw, current?.title)
-      const tested = await checkWidget(source, runWidget, signal)
+      let features: string[] = []
+      const tested = await checkWidget(source, runWidget, signal, names => { features = names })
       signal.throwIfAborted()
-      setHtml(source.html)
-      setChecked({ source, tested, request: note })
-      setEditing(false)
-    })
+      session.finish({ status: 'ready', tested, features }, {
+        title: source.title, html: source.html, sourceDraft: undefined, preview: { title: source.title, request: note, tested },
+      })
+    } catch (reason) {
+      if (!signal.aborted) {
+        session.finish({ status: 'failed', error: message(reason) })
+        showPreview(false)
+      }
+    }
   }
 
-  function publish() {
-    if (!checked) return
-    void work(async signal => {
-      setStage('publish')
-      const state = base?.state ?? {}
-      const probe = await runWidget(checked.source.html, state, initialize, signal)
-      parseMarkup(probe.html)
-      signal.throwIfAborted()
-      const app = await publishWidget(host.scope, base, checked.source, checked.request, state)
-      if (signal.aborted) return
-      try { localStorage.removeItem(key) } catch { /* The published version already exists. */ }
-      onPublished(app)
-    })
+  const retry = () => {
+    if (last) session.save({ prompt: last.request })
+    showPreview(false)
+    input.current?.focus()
   }
-
-  const chooseVersion = (entry: WidgetVersion) => check(entry.html, t('恢复版本 ', 'Restore version ') + entry.version)
-  const sourceChanged = html !== current?.html
-  return <section className="widget-page widget-studio">
-    <header className="widget-actions">
-      <Button variant="ghost" onClick={back} disabled={stage === 'publish'}><ArrowLeft />{t('返回', 'Back')}</Button>
-      {base && !configuring && <Button disabled={busy} onClick={() => showHistory(value => !value)} aria-expanded={history}>
-        {history ? t('返回编辑', 'Back to editing') : t('版本记录', 'Version history')}
+  const previewAvailable = !!html && (!!preview || html === current?.html)
+  const showSource = () => { setEditing(!editing); showPreview(!editing) }
+  const mobileToggle = () => showPreview(!showApp)
+  const heading = preview?.title ?? current?.title ?? t('制作轻应用', 'Build an app')
+  const examples = !html && !running && <Examples mobile={!!host.calendar}
+    choose={source => void check(source.html, t('从示例创建「' + source.title + '」', 'Start with “' + source.title + '”'))} />
+  return <section className="dev-topic" data-app={showApp || undefined} data-empty={!html || undefined}>
+    <header className="dev-bar">
+      <Button variant="ghost" aria-label={t('返回', 'Back')} onClick={back} disabled={stage === 'publish'}>
+        <ArrowLeft /><span>{t('返回', 'Back')}</span>
+      </Button>
+      <h1 title={heading}>{heading}</h1>
+      {base && !configuring && <Button variant="ghost" disabled={busy} onClick={() => showHistory(value => !value)} aria-expanded={history}
+        aria-label={history ? t('返回编辑', 'Back to editing') : t('版本记录', 'Version history')}>
+        <Clock3 /><span>{history ? t('返回编辑', 'Back to editing') : t('版本记录', 'Version history')}</span>
       </Button>}
+      {!history && !configuring && <>
+        <Button variant="ghost" className="dev-switch" onClick={mobileToggle} disabled={!previewAvailable && !editing && !showApp}>
+          {showApp ? <MessageCircle /> : <Eye />}{showApp ? t('对话', 'Chat') : editing ? t('源码', 'Source') : t('预览', 'Preview')}
+        </Button>
+        {ready && <Button variant="primary" disabled={busy} onClick={() => void work('publish')}
+          data-agent-confirm={t('发布到本机并保留现有数据', 'Publish locally and keep existing data')}>
+          <Check />{stage === 'publish' ? t('正在保存…', 'Saving…') : base ? t('发布新版本', 'Publish update') : t('保存到应用', 'Save to apps')}
+        </Button>}
+      </>}
     </header>
-    <h1>{current ? current.title : t('制作轻应用', 'Build an app')}</h1>
+    {unsaved && <p role="alert" className="vb-error">{t('本机空间不足或其他窗口已修改话题，当前修改未保存。', 'Storage is full or the topic changed elsewhere. Changes are unsaved.')}</p>}
+    {error && <p role="alert" className="vb-error">{error}</p>}
     {configuring && ModelSetup ? <ModelSetup server={host.server ?? ''} onCancel={() => configure(false)}
       onConnect={model => { setConnection(model); configure(false) }} />
-    : history && base ? <div className="widget-history">
+    : history && base ? <div className="widget-page widget-history">
       {base.versions.slice().reverse().map(entry => <section key={entry.version}>
         <strong>{entry.title} · v{entry.version}</strong>
         <small>{new Date(entry.createdAt).toLocaleString(getLocale())}</small>
         <p>{entry.request}</p>
-        {entry.version === version ? <small>{t('当前版本', 'Current version')}</small>
-          : <Button onClick={() => chooseVersion(entry)}>{t('预览并恢复 v', 'Preview and restore v') + entry.version}</Button>}
+        {entry.version === current?.version ? <small>{t('当前版本', 'Current version')}</small>
+          : <Button onClick={() => void check(entry.html, t('恢复版本 ', 'Restore version ') + entry.version)}>{t('预览并恢复 v', 'Preview and restore v') + entry.version}</Button>}
       </section>)}
-    </div> : <>
-      {developer.develop || ModelSetup || host.recheckModel ? <form className="widget-build" onSubmit={e => { e.preventDefault(); generate() }}>
-        <Field>
-          <FieldLabel>{html ? t('告诉助手你想怎么改', 'What would you like to change?') : t('你想做什么？', 'What should the app do?')}</FieldLabel>
-          <Textarea value={request} onValueChange={setRequest} rows={3} maxLength={widgetLimits.request} disabled={busy}
-            placeholder={html ? t('例如，增加一个重置按钮', 'For example, add a reset button')
-              : t('做一个旅行分账计算器，可以输入总金额和人数', 'Build a travel calculator that splits expenses by headcount')} />
-        </Field>
-        {developer.develop ? <small>{t('将需求', 'Send your request')}{html && t('及当前源码', ' and current source')}
-          {t('发给 ', ' to ')}<bdi>{developer.modelLabel}</bdi>{t('。测试失败时自动修复一次，可能额外消耗额度。', '. One automatic repair may use additional credits.')}</small>
-          : host.api ? <small><bdi>{host.server}</bdi>{t(' 暂不支持生成轻应用。可以连接自己的模型，或请管理员升级服务器后重新检测。',
-            ' does not offer app generation yet. Connect your own model or check again after the administrator updates the server.')}</small>
-          : <small>{t('连接模型后可以按需求生成。也可以直接试用下方示例。', 'Connect a model to generate an app or try an example below.')}</small>}
-        <div className="widget-actions">
-          {!developer.develop && host.recheckModel && <Button type="button" disabled={busy} onClick={reconnect}>
-            <RefreshCcw />{t('重新检测', 'Check again')}
-          </Button>}
-          {ModelSetup && !host.develop && <Button type="button" variant={connection ? 'ghost' : 'primary'} disabled={busy}
-            onClick={() => { setError(''); configure(true) }}>
-            {connection ? t('切换模型', 'Switch model') : t('连接自己的模型', 'Connect your own model')}
-          </Button>}
-          {developer.develop && <Button variant="primary" type="submit" disabled={busy || !request.trim()}
-            data-agent-confirm={t('将本次开发需求和源码交给模型', 'Send request and source to the model')}>
-            <Sparkles />{html ? t('生成修改版', 'Revise app') : t('生成轻应用', 'Generate app')}
-          </Button>}
+    </div> : <div className="dev-body">
+      <div className="dev-dialogue">
+        <Conversation turns={turns} busy={busy} retry={retry} openPreview={() => {
+          setEditing(false)
+          showPreview(true)
+          if (canvas.current) {
+            canvas.current.scrollTop = 0
+            canvas.current.focus()
+          }
+        }} />
+        <div className="dev-compose">
+          {!developer.develop && <div className="dev-provider">
+            {host.api ? <small><bdi>{host.server}</bdi>{t(' 尚未开放应用生成。请连接自己的模型，或在服务器升级后重新检测。',
+              ' does not offer app generation yet. Connect your own model or check again after an upgrade.')}</small>
+              : <small>{t('连接模型后可以按需求生成，也可以直接试用本机示例。', 'Connect a model to build an app or try an offline example.')}</small>}
+            {host.recheckModel && <Button disabled={busy} onClick={() => void work('connect')}><RefreshCcw />
+              {stage === 'connect' ? t('检测中…', 'Checking…') : t('重新检测', 'Check again')}</Button>}
+            {ModelSetup && <Button variant="primary" disabled={busy} onClick={() => { setError(''); configure(true) }}>
+              {t('连接自己的模型', 'Connect your own model')}</Button>}
+          </div>}
+          <form className="dev-input" onSubmit={event => { event.preventDefault(); generate() }}>
+            {(developer.develop || ModelSetup || host.recheckModel) && <Textarea ref={input}
+              aria-label={html ? t('告诉助手你想怎么改', 'What would you like to change?') : t('你想做什么？', 'What should the app do?')}
+              value={request} onValueChange={value => session.save({ prompt: value }, false)} rows={3}
+              maxLength={widgetLimits.request} disabled={busy}
+              onKeyDown={event => {
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && developer.develop &&
+                  (event.ctrlKey || event.metaKey || window.matchMedia('(pointer: fine)').matches)) {
+                  event.preventDefault()
+                  generate()
+                }
+              }}
+              placeholder={html ? t('继续说说你想改哪里…', 'Describe your next change…')
+                : t('例如，做一个按类别统计的旅行预算本…', 'Build a travel budget by category…')} />}
+            <div className="dev-input-actions">
+              <Button variant="ghost" type="button" disabled={busy} aria-expanded={editing} onClick={showSource}>
+                <FileText size={16} />{editing ? t('收起源码', 'Hide source') : html ? t('编辑源码', 'Edit source') : t('粘贴 HTML', 'Paste HTML')}
+              </Button>
+              {connection && ModelSetup && !host.develop && <Button variant="ghost" type="button" disabled={busy}
+                onClick={() => configure(true)}>{t('切换模型', 'Switch model')}</Button>}
+              {running ? <Button type="button" onClick={() => session.stop()}><Square size={15} />{t('停止', 'Stop')}</Button>
+                : developer.develop && <Button type="submit" variant="primary" disabled={busy || !request.trim()}
+                  data-agent-confirm={t('将需求和当前源码发给 ', 'Send the request and current source to ') + developer.modelLabel}>
+                  {html ? t('生成修改版', 'Revise app') : t('生成轻应用', 'Generate app')}<ArrowUp size={17} />
+                </Button>}
+            </div>
+          </form>
+          {developer.develop && <small className="dev-consent">
+            {t('需求', 'Request')}{code && t('、源码', ', source')}{!!previous.length && t('和最近 ' + previous.length + ' 条需求', ' and ' + previous.length + ' recent requests')}
+            {' → '}<bdi>{developer.modelLabel}</bdi>{t('。失败时可自动重试一次并计费。', '. One automatic retry may use extra credits.')}
+          </small>}
         </div>
-      </form> : <small>{t('可在本机试用示例或编辑 HTML。联网并连接模型后可以按需求生成。',
-        'Try an example or edit HTML locally. Connect a model online to generate an app.')}</small>}
-      {error && <p className="vb-error" role="alert">{error}</p>}
-      {!base && !html && <>
-        <h2>{t('从本机示例开始', 'Start with an offline example')}</h2>
-        <div className="widget-examples">
-          {widgetExamples(!!host.calendar).map(({ title, html }) => <Button key={title} disabled={busy}
-            onClick={() => check(html, t('从示例创建', 'Created from an example'))}>{title}</Button>)}
-        </div>
-      </>}
-      <div className="widget-actions">
-        <Button variant="ghost" disabled={busy} aria-expanded={editing} onClick={() => setEditing(value => !value)}>
-          {editing ? t('收起源码', 'Hide source') : html ? t('编辑源码', 'Edit source') : t('粘贴 HTML', 'Paste HTML')}
-        </Button>
-        {stage && <span role="status">{status[stage]}</span>}
-        {busy && stage !== 'publish' && <Button onClick={stop}><Square />{t('停止', 'Stop')}</Button>}
       </div>
-      {editing && <div className="widget-code">
-        <Textarea aria-label={t('轻应用 HTML 源码', 'App HTML source')} value={html} dir="ltr" spellCheck={false}
-          autoCapitalize="off" rows={10} disabled={busy} maxLength={widgetLimits.html}
-          onValueChange={value => { setChecked(undefined); setError(''); setHtml(value) }} />
-        <Button disabled={busy || !html.trim()} onClick={() => check(html, request.trim() || t('手动编辑', 'Edited manually'))}>
-          <RefreshCcw />{t('测试并预览', 'Test and preview')}
-        </Button>
-      </div>}
-      {unsaved && <p role="alert" className="vb-error">{t('本机空间不足，开发草稿尚未保存。', 'Local draft could not be saved.')}</p>}
-      {checked && <div className="widget-check" ref={preview}>
-        <h2>{t('试用', 'Preview')} · {checked.source.title}</h2>
-        <small role="status">{checked.repaired && t('已自动修复。', 'Repaired. ')}
-          {t('已检查启动、', 'Tested startup, ')}{checked.tested}{t(' 项交互和重开。试用数据独立。', ' interactions and reload. Preview data is separate.')}</small>
-        <Runtime id="preview" title={checked.source.title} html={checked.source.html}
-          state={empty} preview readOnly={false} commit={async () => {}} onFailure={message => { setChecked(undefined); setError(message) }} />
-        <Button variant="primary" disabled={busy || !sourceChanged} onClick={publish}
-          data-agent-confirm={t('发布到本机并保留现有数据', 'Publish locally and keep existing data')}>
-          <Check />{base ? t('发布新版本', 'Publish update') : t('保存到应用', 'Save to apps')}
-        </Button>
-      </div>}
-    </>}
+      <div className="dev-canvas" ref={canvas} tabIndex={-1}>
+        {editing ? <div className="widget-code">
+          <Textarea aria-label={t('轻应用 HTML 源码', 'App HTML source')} value={code} dir="ltr" spellCheck={false}
+            autoCapitalize="off" rows={10} disabled={busy} maxLength={widgetLimits.html}
+            onValueChange={value => session.save({ sourceDraft: value }, false)} />
+          <Button disabled={busy || !code.trim()} onClick={() => void check(code, request.trim() || t('手动编辑', 'Edited manually'))}>
+            <RefreshCcw />{t('测试并预览', 'Test and preview')}
+          </Button>
+        </div> : previewAvailable ? <div className="dev-preview">
+          <header><strong>{t('交互预览', 'Live preview')}</strong>
+            <Button variant="ghost" onClick={() => restartTrial(n => n + 1)}><RefreshCcw size={16} />{t('重置试用', 'Reset preview')}</Button>
+          </header>
+          <Runtime key={trial} id="preview" title={preview?.title || current?.title || ''} html={html}
+            state={empty} preview readOnly={false} commit={async () => {}}
+            onFailure={issue => { setError(issue); session.save({ preview: undefined }) }} />
+          <small>{t('试用数据只在本次预览中生效。', 'Preview data lasts for this trial only.')}</small>
+        </div> : examples || <div className="dev-wait"><Sparkles /><p>{running
+          ? t('检查通过后在这里试用', 'Preview will appear once checks pass')
+          : t('可以修改源码或继续对话', 'Edit the source or continue the conversation')}</p></div>}
+      </div>
+    </div>}
   </section>
 }

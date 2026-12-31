@@ -1,0 +1,158 @@
+.dev-topic {
+  container: development / inline-size;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.dev-topic :is(h1, h2, p, ol) { margin: 0 }
+.dev-topic small, .dev-feed time { font-size: var(--text-xs); color: var(--muted) }
+.dev-bar, .dev-preview > header, .dev-input-actions, .dev-byline, .dev-draft, .dev-outcome, .dev-provider {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+.dev-bar {
+  padding: var(--s2) var(--gutter) var(--s2) var(--s2);
+  border-block: 1px solid var(--line);
+}
+.dev-bar h1 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 var(--text-base)/1.5 var(--sans);
+  flex: 1;
+}
+.dev-bar [data-ui-button] { padding-inline: var(--s3) }
+.dev-bar .dev-switch { display: none }
+.dev-topic > .vb-error { padding: var(--s2) var(--gutter) }
+.dev-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(340px, 39%) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.dev-dialogue { display: flex; flex-direction: column; min-width: 0; min-height: 0 }
+.dev-feed, .dev-canvas {
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--gutter);
+  overscroll-behavior: contain;
+}
+.dev-feed { flex: 1; display: flex; flex-direction: column; gap: var(--s6) }
+.dev-welcome { margin-block: auto; padding-block: var(--s4) }
+.dev-welcome > svg { color: var(--accent); margin-bottom: var(--s3) }
+.dev-welcome h2 { font-size: clamp(22px, 2.4cqw, 30px); line-height: 1.35; letter-spacing: -.03em }
+.dev-welcome p { margin-top: var(--s3); color: var(--muted); max-width: 28em }
+.dev-turn > .dev-request {
+  background: var(--wash);
+  border-radius: var(--r-lg) var(--r-lg) var(--s1) var(--r-lg);
+  width: fit-content;
+  max-width: 94%;
+  white-space: pre-wrap;
+  padding: var(--s3) var(--s4);
+  margin-inline-start: auto;
+}
+.dev-byline { margin-block: var(--s4) var(--s2); font-size: var(--text-sm) }
+.dev-byline svg { color: var(--accent) }
+.dev-byline time { margin-inline-start: auto }
+.dev-steps { list-style: none; padding: 0; font-size: var(--text-sm); color: var(--muted) }
+.dev-steps li { display: flex; align-items: center; gap: var(--s2); min-height: var(--s7) }
+.dev-steps svg { color: var(--success); flex: none }
+.dev-steps [data-active], .dev-steps [data-active] svg { color: var(--accent) }
+.dev-steps [data-failed] svg { color: var(--danger) }
+.dev-steps small { font-variant-numeric: tabular-nums; margin-inline-start: auto }
+@media (prefers-reduced-motion: no-preference) {
+  .dev-steps [data-active] svg { animation: dev-rotate 1s linear infinite }
+}
+@keyframes dev-rotate { to { transform: rotate(1turn) } }
+.dev-outcome { font-size: var(--text-sm); margin-top: var(--s1) }
+.dev-turn .dev-features { margin-top: var(--s2); font-size: var(--text-sm) }
+.dev-turn [data-ui-button] { padding-inline: var(--s2); color: var(--accent); font-size: var(--text-sm) }
+.dev-turn .vb-error { margin-block: var(--s2); white-space: pre-wrap }
+.dev-compose {
+  padding: var(--s3) var(--s4) max(var(--s4), env(safe-area-inset-bottom));
+  max-height: 75%; overflow: auto;
+}
+.dev-provider { flex-wrap: wrap; gap: var(--s2); margin-bottom: var(--s3) }
+.dev-provider small { width: 100%; font-size: var(--text-sm) }
+.dev-provider [data-ui-button] { padding-inline: var(--s3) }
+.dev-input {
+  padding: var(--s2);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow);
+}
+.dev-input:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus) }
+.dev-input [data-slot='textarea'] {
+  display: block; width: 100%; min-height: 64px; max-height: 24dvh; border: none; padding: var(--s2);
+  background: transparent; outline: none; box-shadow: none; font-size: var(--text-base); resize: vertical;
+}
+.dev-input-actions { flex-wrap: wrap; gap: var(--s1) }
+.dev-input-actions [data-ui-button] { font-size: var(--text-sm); padding-inline: var(--s2); gap: var(--s1) }
+.dev-input-actions [data-ui-button]:last-child:not(:only-child) { margin-inline-start: auto; padding-inline: var(--s3) }
+.dev-consent { display: block; line-height: 1.55; margin: var(--s2) var(--s2) 0 }
+.dev-canvas {
+  display: flex;
+  flex-direction: column;
+  border-inline-start: 1px solid var(--line);
+  background: radial-gradient(ellipse at 90% 6%, color-mix(in srgb, var(--sky, var(--accent)) 9%, transparent), transparent 68%),
+    radial-gradient(ellipse at 8% 92%, var(--peach), transparent 60%), color-mix(in srgb, var(--sidebar) 48%, var(--bg));
+}
+.dev-canvas > * { width: min(100%, 840px); margin-inline: auto }
+.dev-canvas .widget-code { flex: 1; grid-template-rows: 1fr auto; gap: var(--s3) }
+.dev-canvas .widget-code textarea { width: 100%; resize: none; padding: var(--s4) }
+.dev-preview > header { justify-content: space-between; margin-bottom: var(--s3) }
+.dev-preview > header button { color: var(--muted); min-height: var(--hit); padding: var(--s1) var(--s2) }
+.dev-preview > small { display: block; margin: var(--s2) 0 }
+.dev-preview .fioly-surface { max-height: none; overflow: visible; box-shadow: var(--shadow) }
+.dev-wait, .dev-examples { margin-block: auto; padding-block: var(--s3) }
+.dev-wait { text-align: center; color: var(--muted) }
+.dev-wait svg { margin: 0 auto var(--s2) }
+.vb-topics .vb-nav-btn small { white-space: nowrap; flex-shrink: 0; font-size: var(--text-xs); color: var(--accent) }
+.dev-examples h2 { font-size: var(--text-base); margin-bottom: var(--s4) }
+.dev-examples > div { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: var(--s3) }
+.dev-example {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  text-align: start;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--panel) 85%, transparent);
+  padding: var(--s5);
+  box-shadow: var(--shadow);
+}
+.dev-example:hover { background: var(--panel); border-color: var(--accent) }
+.dev-example svg { margin-bottom: var(--s5); color: var(--accent) }
+.dev-example:nth-child(2) svg { color: var(--success) }
+.dev-example:nth-child(3) svg { color: var(--warning) }
+.dev-example strong { font-size: var(--text-base) }
+.dev-example span { font-size: var(--text-sm); color: var(--muted) }
+.dev-draft .local-row { flex: 1 }
+.dev-draft [data-ui-button='danger'] { flex: none }
+@container development (max-width: 760px) {
+  .dev-body { display: flex; flex-direction: column; overflow: auto }
+  .dev-bar { padding: var(--s1) var(--s2); gap: var(--s1) }
+  .dev-bar [data-ui-button] { padding-inline: var(--s2) }
+  .dev-bar [aria-expanded] span, .dev-bar > button:first-child span, .dev-bar [data-ui-button='primary'] svg { display: none }
+  .dev-bar .dev-switch:not(:disabled) { display: inline-flex }
+  .dev-dialogue { flex: 1 }
+  .dev-topic[data-app] .dev-dialogue, .dev-topic:not([data-app]) .dev-canvas { display: none }
+  .dev-topic:not([data-app]) .dev-body:has(.dev-examples) .dev-dialogue { display: contents }
+  .dev-topic:not([data-app]) .dev-body:has(.dev-examples) .dev-feed { flex: none; overflow: visible; padding-bottom: 0 }
+  .dev-topic:not([data-app]) .dev-body:has(.dev-examples) .dev-compose { order: 2; flex: none; max-height: none; padding-bottom: var(--s2) }
+  .dev-topic:not([data-app]) .dev-canvas:has(.dev-examples) { display: block; order: 3; flex: none; padding-top: 0; border: none; background: none }
+  .dev-canvas { flex: 1; border-inline: none }
+  .dev-example { padding: var(--s3); gap: var(--s1) }
+  .dev-example svg { margin-bottom: var(--s1) }
+  .dev-example span { font-size: var(--text-xs) }
+  .dev-welcome { padding: 0 }
+  .dev-welcome > svg { display: none }
+  .dev-welcome p, .dev-examples h2 { margin-block: var(--s1) }
+}
