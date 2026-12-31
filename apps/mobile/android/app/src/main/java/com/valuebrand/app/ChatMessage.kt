@@ -42,7 +42,8 @@ internal fun ChatMessage(page: ChatPage, row: ChatRow, quote: ChatRow?, reply: (
     val colors = MaterialTheme.colorScheme
     val side = if (row.mine) Alignment.End else Alignment.Start
     Column(Modifier.fillMaxWidth().padding(top = 12.dp).semantics { isTraversalGroup = true }, horizontalAlignment = side) {
-        if (!row.mine) {
+        val conversation = frame.roomKind == "group" || frame.roomKind == "direct"
+        if (!row.mine || conversation) {
             Text(row.name, Modifier.padding(bottom = 4.dp), color = colors.primary, fontWeight = FontWeight.SemiBold,
                 fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -51,7 +52,7 @@ internal fun ChatMessage(page: ChatPage, row: ChatRow, quote: ChatRow?, reply: (
                 RoundedCornerShape(20.dp, 20.dp, 8.dp, 20.dp)).padding(horizontal = 16.dp, vertical = 12.dp)
                 else Modifier.fillMaxWidth()
             Column(bubble) {
-                if (quote != null && row.mine) {
+                if (quote != null && (row.mine || conversation)) {
                     TextButton(onClick = locate) {
                         Text(quote.excerpt(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -80,7 +81,8 @@ internal fun ChatMessage(page: ChatPage, row: ChatRow, quote: ChatRow?, reply: (
                 }
                 if (row.text.isNotEmpty()) {
                     SelectionContainer {
-                        Text(row.text, color = colors.onSurface, fontSize = 16.sp, lineHeight = 25.sp)
+                        if (row.mine) Text(row.text, color = colors.onSurface, fontSize = 16.sp, lineHeight = 25.sp)
+                        else Column { ChatMarkdown(row.text) }
                     }
                 }
             }

@@ -10,6 +10,25 @@ def product = appVersion.product
 def hasIconSet = product.iconSet != null
 def launcher = product.icon ? '@drawable/product_icon' : '@drawable/ic_launcher'
 def deviceSpeech = project.findProperty('deviceSpeech') == 'true'
+def previewSuffix = project.findProperty('nativePreview') == 'true' ? '.nativepreview' : ''
+
+// FIOLY_ANDROID_GOOGLE_SERVICES points to the Android client's google-services.json.
+def googleServices = providers.environmentVariable('FIOLY_ANDROID_GOOGLE_SERVICES').orNull
+def firebase = googleServices ? new groovy.json.JsonSlurper().parse(file(googleServices), 'UTF-8') : null
+def messaging = [:]
+if (firebase) {
+    [debug: product.androidId + previewSuffix, release: product.androidId].each { variant, packageName ->
+        def client = firebase.client?.find { it.client_info?.android_client_info?.package_name == packageName }
+        if (!client) return
+        def values = [
+            google_app_id: client.client_info.mobilesdk_app_id,
+            google_api_key: client.api_key?.find { it.current_key }?.current_key,
+            gcm_defaultSenderId: firebase.project_info?.project_number,
+            project_id: firebase.project_info?.project_id,
+        ]
+        if (values.values().every { it instanceof String && !it.isBlank() }) messaging[variant] = values
+    }
+}
 
 android {
     namespace = 'com.valuebrand.app'
@@ -17,6 +36,7 @@ android {
     buildFeatures {
         buildConfig = true
         compose = true
+        resValues = true
     }
     defaultConfig {
         applicationId = product.androidId
@@ -32,7 +52,11 @@ android {
     }
     buildTypes {
         debug {
-            if (project.findProperty('nativePreview') == 'true') applicationIdSuffix = '.nativepreview'
+            if (previewSuffix) applicationIdSuffix = previewSuffix
+        }
+        messaging.each { variant, values ->
+            def buildType = getByName(variant)
+            values.each { key, value -> buildType.resValue 'string', key, value }
         }
     }
     compileOptions {
@@ -47,6 +71,15 @@ android {
     sourceSets.main.res.srcDir(layout.buildDirectory.dir('productResources').get().asFile)
 }
 
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    if (messaging.containsKey(variant.name)) {
+        variant.sources.kotlin.addStaticSourceDirectory('src/fcm/kotlin')
+        variant.sources.manifests.addStaticManifestFile('src/fcm/AndroidManifest.xml')
+    } else {
+        variant.sources.kotlin.addStaticSourceDirectory('src/noFcm/kotlin')
+    }
+}
+
 dependencies {
     implementation project(':capacitor-android')
     implementation 'androidx.appcompat:appcompat:1.8.0'
@@ -54,7 +87,15 @@ dependencies {
     implementation 'androidx.compose.material3:material3:1.4.0'
     implementation 'androidx.health.connect:connect-client:1.1.0'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'org.commonmark:commonmark:0.24.0'
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0'
+    messaging.keySet().each { variant ->
+        add(variant + 'Implementation', 'com.google.firebase:firebase-messaging:25.0.1')
+        add(variant + 'Implementation', 'com.google.android.gms:play-services-base:18.5.0')
+        add(variant + 'Implementation', 'org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.11.0')
+        constraints.add(variant + 'Implementation', 'com.google.guava:guava:33.3.1-android')
+        constraints.add(variant + 'Implementation', 'org.jetbrains.kotlin:kotlin-parcelize-runtime:2.2.10')
+    }
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20250517'
     testImplementation 'org.xerial:sqlite-jdbc:3.41.2.2'

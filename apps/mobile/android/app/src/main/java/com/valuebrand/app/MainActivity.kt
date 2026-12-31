@@ -26,6 +26,7 @@ class MainActivity : BridgeActivity() {
         })
         registerPlugin(HostPlugin::class.java)
         registerPlugin(FiolySessionPlugin::class.java)
+        registerPlugin(FiolyPushPlugin::class.java)
         registerPlugin(CalendarPlugin::class.java)
         registerPlugin(HealthPlugin::class.java)
         registerPlugin(DocumentsPlugin::class.java)
@@ -43,15 +44,14 @@ class MainActivity : BridgeActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val content = findViewById<View>(android.R.id.content)
         val web = bridge.webView
-        var keyboardVisible = false
         ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
             val types = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or
                 WindowInsetsCompat.Type.ime()
             val safe = insets.getInsets(types)
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
             val visible = insets.isVisible(WindowInsetsCompat.Type.ime())
-            if (visible != keyboardVisible) {
-                keyboardVisible = visible
+            if (visible != chat.keyboardVisible) {
+                chat.keyboardVisible = visible
                 web.evaluateJavascript("document.documentElement?.toggleAttribute('data-keyboard', $visible)", null)
             }
             WindowInsetsCompat.CONSUMED

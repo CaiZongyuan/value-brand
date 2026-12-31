@@ -79,6 +79,48 @@ internal object ChatIcon {
                 strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round, pathBuilder = draw)
         }.build()
 
+    val Messages = line("Messages") {
+        moveTo(4f, 3f)
+        horizontalLineTo(14f)
+        quadTo(16f, 3f, 16f, 5f)
+        verticalLineTo(11f)
+        quadTo(16f, 13f, 14f, 13f)
+        horizontalLineTo(7f)
+        lineTo(2f, 16f)
+        verticalLineTo(5f)
+        quadTo(2f, 3f, 4f, 3f)
+        moveTo(19f, 8f)
+        quadTo(22f, 8f, 22f, 11f)
+        verticalLineTo(21f)
+        lineTo(17f, 18f)
+        horizontalLineTo(11f)
+        quadTo(9f, 18f, 9f, 16f)
+    }
+    val Apps = line("Apps") {
+        for (y in listOf(5f, 12f, 19f)) {
+            moveTo(3f, y)
+            lineTo(4.5f, y + 1.5f)
+            lineTo(7f, y - 1.5f)
+            moveTo(11f, y)
+            horizontalLineTo(21f)
+        }
+    }
+    val Services = line("Services") {
+        moveTo(2f, 12f)
+        arcTo(10f, 10f, 0f, false, true, 22f, 12f)
+        arcTo(10f, 10f, 0f, false, true, 2f, 12f)
+        horizontalLineTo(22f)
+        moveTo(12f, 2f)
+        curveTo(6f, 7f, 6f, 17f, 12f, 22f)
+        curveTo(18f, 17f, 18f, 7f, 12f, 2f)
+    }
+    val Profile = line("Profile") {
+        moveTo(7.5f, 7f)
+        arcTo(4.5f, 4.5f, 0f, false, true, 16.5f, 7f)
+        arcTo(4.5f, 4.5f, 0f, false, true, 7.5f, 7f)
+        moveTo(4f, 21f)
+        curveTo(4f, 12f, 20f, 12f, 20f, 21f)
+    }
     val Back = line("Back") {
         moveTo(20f, 12f)
         horizontalLineTo(4f)
