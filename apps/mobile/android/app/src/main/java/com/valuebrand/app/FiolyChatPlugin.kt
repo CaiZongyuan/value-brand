@@ -36,7 +36,7 @@ class FiolyChatPlugin : Plugin() {
 
     @PluginMethod
     fun capabilities(call: PluginCall) {
-        call.resolve(JSObject().put("checklist", 1).put("garden", 1))
+        call.resolve(JSObject().put("checklist", 1).put("garden", 1).put("voice", 1))
     }
 
     @PluginMethod
@@ -93,6 +93,8 @@ class FiolyChatPlugin : Plugin() {
         return true
     }
 
+    internal fun interruptVoice() = pages.current?.interruptVoice() == true
+
     internal fun invalidate() {
         document++
         pages.current?.let { dismissPage(it.frame.pageId) }
@@ -104,6 +106,7 @@ class FiolyChatPlugin : Plugin() {
 
     override fun handleOnPause() {
         resumed = false
+        interruptVoice()
     }
 
     override fun handleOnDestroy() = invalidate()

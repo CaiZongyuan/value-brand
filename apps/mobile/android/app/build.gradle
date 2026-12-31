@@ -111,6 +111,9 @@ tasks.withType(Test).configureEach {
     def garden = rootProject.file('../../../tests/native-garden.json')
     inputs.file(garden)
     systemProperty 'fioly.chat.garden', garden.absolutePath
+    def voice = rootProject.file('../../../tests/native-voice.json')
+    inputs.file(voice)
+    systemProperty 'fioly.chat.voice', voice.absolutePath
 }
 
 def webDist = rootProject.file(findProperty('webDist') ?: '../../web/dist')

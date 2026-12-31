@@ -98,6 +98,35 @@ private fun MessageText(row: ChatRow) {
 }
 
 @Composable
+internal fun AutoReadButton(page: ChatPage) {
+    val frame = page.frame
+    val enabled = frame.automatic ?: return
+    val label = if (enabled) frame.t("关闭自动朗读", "Disable auto-read") else frame.t("开启自动朗读", "Enable auto-read")
+    ChatButton(if (enabled) ChatIcon.Read else ChatIcon.Silent, label, !page.closing) { page.automatic(!enabled) }
+}
+
+@Composable
+private fun NarrationButtons(page: ChatPage, row: ChatRow) {
+    val frame = page.frame
+    val suffix = " · " + row.seq
+    val enabled = !page.closing && !page.voiceBusy
+    when (row.narration) {
+        "idle" -> ChatButton(ChatIcon.Read, frame.t("朗读回复", "Read aloud") + suffix, enabled) {
+            page.narrate(row, NarrationOp.Start)
+        }
+        "playing" -> ChatButton(ChatIcon.Pause, frame.t("暂停朗读", "Pause reading") + suffix, enabled) {
+            page.narrate(row, NarrationOp.Pause)
+        }
+        "paused" -> ChatButton(ChatIcon.Play, frame.t("继续朗读", "Resume reading") + suffix, enabled) {
+            page.narrate(row, NarrationOp.Resume)
+        }
+    }
+    if (row.allows(NarrationOp.Stop)) {
+        ChatButton(ChatIcon.Stop, frame.t("停止朗读", "Stop reading") + suffix, enabled) { page.narrate(row, NarrationOp.Stop) }
+    }
+}
+
+@Composable
 private fun MessageActions(page: ChatPage, row: ChatRow, reply: (String) -> Unit) {
     val frame = page.frame
     val colors = MaterialTheme.colorScheme
@@ -136,7 +165,8 @@ private fun MessageActions(page: ChatPage, row: ChatRow, reply: (String) -> Unit
                     }
                 }
             }
-            ChatButton(ChatIcon.Reply, frame.t("引用回复", "Reply"), !page.sending && !page.closing) { reply(row.id) }
+            ChatButton(ChatIcon.Reply, frame.t("引用回复", "Reply"), page.canCompose) { reply(row.id) }
+            if (row.narration != null) NarrationButtons(page, row)
         }
         if (row.regenerateAllowed) {
             ChatButton(ChatIcon.Refresh, frame.t("重新生成", "Regenerate"), page.canControl) {

@@ -25,6 +25,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +37,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -72,10 +75,23 @@ internal fun DestinationButton(page: ChatPage, modifier: Modifier = Modifier) {
 }
 
 @Composable
-internal fun ChatComposer(page: ChatPage, reply: ChatRow?, input: FocusRequester, compact: Boolean) {
+internal fun ChatComposer(page: ChatPage, reply: ChatRow?, active: Boolean, compact: Boolean) {
     val frame = page.frame
     val colors = MaterialTheme.colorScheme
     val home = frame.home != null
+    val input = remember { FocusRequester() }
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(page.holdMode, page.requestKeyboard, page.voiceBusy, active) {
+        if (page.holdMode) {
+            focus.clearFocus()
+            keyboard?.hide()
+        } else if (page.requestKeyboard && active && !page.voiceBusy) {
+            page.requestKeyboard = false
+            input.requestFocus()
+            keyboard?.show()
+        }
+    }
     var focused by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = if (compact) 4.dp else 12.dp)) {
         val warning = when {
@@ -111,39 +127,41 @@ internal fun ChatComposer(page: ChatPage, reply: ChatRow?, input: FocusRequester
                         Text(reply?.excerpt() ?: frame.t("原消息不可用，请取消引用", "Original unavailable. Remove this reply."),
                             Modifier.weight(1f), color = colors.primary, fontSize = 14.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        ChatButton(ChatIcon.Close, frame.t("取消引用", "Cancel reply"), !page.sending && !page.closing) {
+                        ChatButton(ChatIcon.Close, frame.t("取消引用", "Cancel reply"), page.canCompose) {
                             page.reply(null)
-                            input.requestFocus()
+                            page.showKeyboard()
                         }
                     }
                 }
                 Row(verticalAlignment = Alignment.Bottom) {
                     if (!home) AddButton(page)
-                    BasicTextField(
-                        value = page.editor,
-                        onValueChange = { value ->
-                            if (home && page.editor.text != value.text) page.wakeGarden(SystemClock.uptimeMillis())
-                            page.edit(value)
-                        },
-                        modifier = Modifier.weight(1f).padding(horizontal = if (home) 14.dp else 4.dp)
-                            .focusRequester(input).onFocusChanged { focused = it.isFocused }
-                            .semantics { contentDescription = frame.t("输入消息", "Message") },
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
-                        cursorBrush = SolidColor(colors.primary),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-                        readOnly = page.sending || page.closing,
-                        maxLines = if (compact) 2 else if (home) 4 else 5,
-                        decorationBox = { field ->
-                            Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 12.dp),
-                                contentAlignment = Alignment.CenterStart) {
-                                if (page.editor.text.isEmpty()) {
-                                    Text(frame.t("输入消息…", "Write a message…"), color = colors.onSurfaceVariant,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Box(Modifier.weight(1f).dictationGesture(page, active)) {
+                        if (page.holdMode) HoldButton(page) else BasicTextField(
+                            value = page.editor,
+                            onValueChange = { value ->
+                                if (home && page.editor.text != value.text) page.wakeGarden(SystemClock.uptimeMillis())
+                                page.edit(value)
+                            },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = if (home) 14.dp else 4.dp)
+                                .focusRequester(input).onFocusChanged { focused = it.isFocused }
+                                .semantics { contentDescription = frame.t("输入消息", "Message") },
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+                            cursorBrush = SolidColor(colors.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                            readOnly = !page.canCompose,
+                            maxLines = if (compact) 2 else if (home) 4 else 5,
+                            decorationBox = { field ->
+                                Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.CenterStart) {
+                                    if (page.editor.text.isEmpty()) {
+                                        Text(frame.t("输入消息…", "Write a message…"), color = colors.onSurfaceVariant,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    field()
                                 }
-                                field()
-                            }
-                        },
-                    )
+                            },
+                        )
+                    }
                     if (!home) SendButtons(page)
                 }
                 if (home) Row(verticalAlignment = Alignment.CenterVertically) {
@@ -177,9 +195,10 @@ private fun SendButtons(page: ChatPage) {
     val frame = page.frame
     val colors = MaterialTheme.colorScheme
     if (frame.personal) {
-        ChatButton(ChatIcon.Microphone, frame.t("切换语音输入", "Switch to voice input"), page.canCompose) {
-            page.compose(ComposerTool.Voice)
-        }
+        val label = if (page.holdMode) frame.t("切换键盘输入", "Switch to keyboard")
+            else frame.t("切换语音输入", "Switch to voice input")
+        val enabled = if (page.holdMode) page.canCompose else page.canDictate
+        ChatButton(if (page.holdMode) ChatIcon.Keyboard else ChatIcon.Microphone, label, enabled, page::toggleVoiceInput)
     }
     val call = page.canCall
     FilledIconButton(
