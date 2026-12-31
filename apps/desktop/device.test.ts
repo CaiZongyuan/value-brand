@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { DeviceHooks, DeviceJob, DeviceOutcome } from '../../packages/contracts/device.ts'
-import { chooseFolder, forgetFolder, listFolder, readFile, runDesktop } from './device-client.ts'
+import { chooseFolder, deviceFetch, forgetFolder, listFolder, readFile, runDesktop } from './device-client.ts'
 
 const require = createRequire(import.meta.url)
 const { installDeviceBridge, clearDeviceSession } = require('./device.cjs')
@@ -40,7 +40,7 @@ function bridge() {
     app: new EventEmitter(), BrowserWindow: { fromWebContents: () => win }, ipcMain: { handle: channels.set.bind(channels) },
     utilityProcess: { fork }, session: { defaultSession: { registerPreloadScript: vi.fn() } },
     powerMonitor, dialog: { showOpenDialog },
-  })
+  }, (text: string) => text.includes('instance-credential'))
   vi.stubGlobal('window', new EventTarget())
   exposeDeviceBridge({
     contextBridge: { exposeInMainWorld: (name: string, host: unknown) => Object.assign(window, { [name]: host }) },
@@ -61,6 +61,58 @@ function launch() {
   host.child.emit('spawn')
   return { ...host, controller, hooks, result }
 }
+
+it('allows only the trusted foreground frame and rejects the active instance credential', async () => {
+  const { trusted, powerMonitor } = bridge()
+  const signal = new AbortController().signal
+  const url = 'https://prices.example.org/'
+  trusted.mockReturnValueOnce(false)
+  await expect(deviceFetch({ method: 'GET', url }, signal)).rejects.toThrow('未授权')
+  powerMonitor.emit('lock-screen')
+  await expect(deviceFetch({ method: 'GET', url }, signal)).rejects.toThrow('前台')
+  powerMonitor.emit('unlock-screen')
+  await expect(deviceFetch({ method: 'GET', url: url + '?q=instance%2Dcredential' }, signal)).rejects.toThrow('凭据')
+  await expect(deviceFetch({
+    method: 'POST', url, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+    headers: { Authorization: 'Bearer instance-credential' },
+  }, signal)).rejects.toThrow('凭据')
+})
+
+it('cancels just the requested lookup, discards late answers and releases all slots on interruption', async () => {
+  vi.useFakeTimers()
+  const { sender } = bridge()
+  const dns: { lookup(): Promise<import('node:dns').LookupAddress[]> } = require('node:dns/promises')
+  const https: typeof import('node:https') = require('node:https')
+  const request = vi.spyOn(https, 'request').mockImplementation(() => { throw new Error('Unexpected connection') })
+  let reply!: () => void
+  const pending = new Promise<{ address: string; family: number }[]>(resolve => {
+    reply = () => resolve([{ address: '93.184.216.34', family: 4 }])
+  })
+  const lookup = vi.spyOn(dns, 'lookup').mockReturnValue(pending)
+  const input = { url: 'https://prices.example.org/', method: 'GET' } as const
+  await expect(deviceFetch(input, AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' })
+  expect(lookup).not.toHaveBeenCalled()
+  const controller = new AbortController()
+  const cancelled = deviceFetch(input, controller.signal)
+  const fetch = () => deviceFetch(input, new AbortController().signal)
+  const others = [fetch(), fetch(), fetch()]
+  await expect(fetch()).rejects.toThrow('过多')
+  controller.abort()
+  await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' })
+  others.push(fetch())
+  window.dispatchEvent(new Event('pagehide'))
+  await Promise.all(others.map(result => expect(result).rejects.toMatchObject({ name: 'AbortError' })))
+  const timeout = expect(fetch()).rejects.toThrow('超时')
+  await vi.advanceTimersByTimeAsync(10_000)
+  await timeout
+  const navigation = fetch()
+  sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+  await expect(navigation).rejects.toThrow()
+  reply()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(request).not.toHaveBeenCalled()
+  expect(vi.getTimerCount()).toBe(0)
+})
 
 it('keeps leases, storage keys and the parent environment out of the utility process and routes both RPCs', async () => {
   const { fork, child, hooks, result, ipcRenderer } = launch()

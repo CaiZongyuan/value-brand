@@ -23,7 +23,10 @@ mkdirSync(app, { recursive: true })
 writeFileSync(path.join(app, 'package.json'), JSON.stringify({
   name: product.assetPrefix.toLowerCase(), version: manifest.version, main: 'main.cjs', product,
 }))
-for (const file of ['main.cjs', 'preload.cjs', 'icons.cjs', 'device.cjs', 'device-preload.cjs', 'device-files.cjs', 'update.cjs']) {
+for (const file of [
+  'main.cjs', 'preload.cjs', 'icons.cjs', 'device.cjs', 'device-preload.cjs', 'device-files.cjs',
+  'device-fetch.cjs', 'device-mcp.cjs', 'update.cjs',
+]) {
   cpSync(path.join(import.meta.dirname, file), path.join(app, file))
 }
 cpSync(path.join(import.meta.dirname, 'out/device-worker.cjs'), path.join(app, 'device-worker.cjs'))

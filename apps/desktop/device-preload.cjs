@@ -2,6 +2,8 @@
 function exposeDeviceBridge({ contextBridge, ipcRenderer } = require('electron')) {
   contextBridge.exposeInMainWorld('vivianDevice', {
     command: (key, command) => ipcRenderer.invoke('device:command', key, command),
+    fetch: (key, input) => ipcRenderer.invoke('device:fetch', key, input),
+    cancelFetch: key => ipcRenderer.invoke('device:cancel-fetch', key),
     onEvent(key, callback) {
       const listener = (_event, attempt, message) => {
         if (attempt === key) callback(message)

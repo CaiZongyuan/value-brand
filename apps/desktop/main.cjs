@@ -124,12 +124,23 @@ function showNotification({ roomId, locale }) {
 
 function trusted(event) {
   const frame = event.senderFrame
-  return frame && mainWindow && frame === mainWindow.webContents.mainFrame && frame.url.split('#')[0] === entry
+  return frame && mainWindow && event.sender === mainWindow.webContents
+    && frame === mainWindow.webContents.mainFrame && frame.url.split('#')[0] === entry
 }
 
 function installBridge() {
   const file = path.join(app.getPath('userData'), 'session.bin')
   let queue = Promise.resolve()
+  let instanceToken = ''
+  function sessionToken(value) {
+    try {
+      const token = JSON.parse(value)?.token
+      return typeof token === 'string' ? token : ''
+    } catch {
+      return ''
+    }
+  }
+  installDeviceBridge(trusted, require('electron'), text => !!instanceToken && text.includes(instanceToken))
   ipcMain.on('host:config', event => {
     event.returnValue = !trusted(event) || !allowLoopback ? '' : process.env.VITE_SERVER_URL || 'http://127.0.0.1:4310'
   })
@@ -159,6 +170,7 @@ function installBridge() {
     if (!existsSync(file)) return null
     await checkStorage()
     const { result } = await safeStorage.decryptStringAsync(readFileSync(file))
+    instanceToken = sessionToken(result)
     return result
   })
   handle('host:save-session', async value => {
@@ -166,6 +178,7 @@ function installBridge() {
     clearNotifications()
     if (value === null) {
       rmSync(file, { force: true })
+      instanceToken = ''
       return
     }
     if (typeof value !== 'string' || !value || value.length > 65536) throw new Error('会话格式无效')
@@ -173,6 +186,7 @@ function installBridge() {
     const encrypted = await safeStorage.encryptStringAsync(value)
     writeFileSync(file + '.tmp', encrypted, { mode: 0o600 })
     renameSync(file + '.tmp', file)
+    instanceToken = sessionToken(value)
   })
   handle('host:notify', options => existsSync(file) && showNotification(options))
 }
@@ -212,7 +226,6 @@ app.whenReady().then(() => {
     callback(grant)
   })
   installBridge()
-  installDeviceBridge(trusted)
   installUpdates(trusted, product, () => mainWindow?.webContents.send('host:update-changed'))
   createWindow()
   app.on('activate', () => {

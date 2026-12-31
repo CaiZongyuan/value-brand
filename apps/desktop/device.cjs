@@ -1,5 +1,6 @@
 const fs = require('node:fs')
 const path = require('node:path')
+const { createNetwork } = require('./device-fetch.cjs')
 
 const timeoutMs = 180_000
 let current
@@ -73,6 +74,7 @@ function start(state, utilityProcess, key, job) {
 }
 
 function cancelAccess(state) {
+  state.network.clear()
   state.access.abort()
   state.access = new AbortController()
 }
@@ -100,7 +102,7 @@ function clearDeviceSession() {
   current = undefined
 }
 
-function installDeviceBridge(trusted, electron = require('electron')) {
+function installDeviceBridge(trusted, electron = require('electron'), containsInstanceToken) {
   const { app, BrowserWindow, ipcMain, powerMonitor, session, utilityProcess, dialog } = electron
   session.defaultSession.registerPreloadScript({
     type: 'frame', filePath: path.join(__dirname, 'device-preload.cjs'), matches: ['app://localhost/index.html'],
@@ -127,7 +129,10 @@ function installDeviceBridge(trusted, electron = require('electron')) {
         clearDeviceSession()
         const window = BrowserWindow.fromWebContents(sender)
         if (!window) throw new Error('无法访问当前窗口')
-        current = { sender, window, access: new AbortController(), folder: null, attempt: null }
+        current = {
+          sender, window, access: new AbortController(), folder: null, attempt: null,
+          network: createNetwork(containsInstanceToken),
+        }
         sender.on('did-start-navigation', navigate)
         sender.on('render-process-gone', clearDeviceSession)
         sender.on('destroyed', clearDeviceSession)
@@ -142,6 +147,8 @@ function installDeviceBridge(trusted, electron = require('electron')) {
     })
   }
 
+  handle('fetch', (state, key, input) => state.network.fetch(key, input))
+  handle('cancel-fetch', (state, key) => state.network.cancel(key))
   handle('command', (state, key, command) => {
     if (command.type === 'start') return start(state, utilityProcess, key, command.job)
     if (!state.attempt || state.attempt.key !== key) return
