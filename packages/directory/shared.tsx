@@ -2,7 +2,7 @@
 
 import { InputClear, InputGroup } from '@ui-sdk/react/input'
 import { useEffect, useRef, useState } from 'react'
-import { jsonPost, type Participant, type ViewProps } from '../contracts/index.ts'
+import { jsonPost, type Conversation, type Participant, type ViewProps } from '../contracts/index.ts'
 import { Button, Input } from '../ui/controls.tsx'
 import { getLocale, t } from '../ui/i18n.ts'
 import { Search, Sparkles, UsersRound, X } from '../ui/icons.tsx'
@@ -10,6 +10,10 @@ import { Search, Sparkles, UsersRound, X } from '../ui/icons.tsx'
 export type DirectoryProps = ViewProps & {
   people: Participant[]
   onClose: () => void
+}
+
+export function roomsForUser(rooms: Conversation[], userId: string) {
+  return rooms.filter(room => room.members.some(member => member.kind === 'human' && member.id === userId))
 }
 
 export function isMine(person: Participant, userId: string) {
@@ -95,7 +99,7 @@ function errorMessage(error: Error) {
 
 type Resource<T> = { data?: T; failure?: Error }
 
-export function useResource<T>({ api, revision }: ViewProps, path: string | null) {
+export function useResource<T>({ api, revision }: Pick<ViewProps, 'api' | 'revision'>, path: string | null) {
   const [resource, setResource] = useState<Resource<T>>({})
   const [retry, setRetry] = useState(0)
   useEffect(() => {
@@ -110,7 +114,8 @@ export function useResource<T>({ api, revision }: ViewProps, path: string | null
     }).catch(reason => {
       if (signal.aborted) return
       const failure = reason instanceof Error ? reason : new Error()
-      const revoked = 'status' in failure && (failure.status === 401 || failure.status === 403 || failure.status === 404)
+      const status = 'status' in failure ? failure.status : undefined
+      const revoked = status === 401 || status === 403 || status === 404 || status === 410
       setResource(previous => ({ data: revoked ? undefined : previous.data, failure }))
     })
     return () => controller.abort()
