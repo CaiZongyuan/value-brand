@@ -15,6 +15,7 @@ import { createInsights, type Insight } from './insights.ts'
 import { createRunContent } from './run-content.ts'
 import { createModel, modelFailure } from './model.ts'
 import { createTools, RunDoc } from './tools.ts'
+import { mountWidgetModel } from './widget-model.ts'
 
 const maxConcurrentRuns = 4
 
@@ -71,6 +72,7 @@ export function createAgent(services: Services, app?: import('../contracts/serve
   mkdirSync(directory, { recursive: true })
   const active = new Map<string, Promise<string>>()
   const shutdown = new AbortController()
+  if (app) mountWidgetModel(app, services, accounts, { active, maxConcurrentRuns, shutdown: shutdown.signal })
 
   async function execute(run: Run, onText: (text: string) => void, signal: AbortSignal, insight: Insight, usage: RunUsage) {
     const stop = new AbortController()
@@ -92,7 +94,8 @@ export function createAgent(services: Services, app?: import('../contracts/serve
       throw new UserError('仅本人的私人对话可使用设备执行。', 403)
     }
     if (run.execution && !services.devices) throw new UserError('设备执行服务不可用，请选择服务端。', 503)
-    const provider = createModel(run.source.text, insight, check, error => stop.abort(error),
+    const mock = () => ({ text: '【开发模式 · 回显】' + run.source.text.slice(0, 500), tokensPerSecond: 60 })
+    const provider = createModel(mock, insight, check, error => stop.abort(error),
       () => journal?.begin('round:' + journal.turns.length))
     const { model, models } = provider
     usage.model = model.provider + '/' + model.id

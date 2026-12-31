@@ -5,14 +5,18 @@ import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.l
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import { UserError } from '../contracts/server.ts'
 import { interruptible } from './context.ts'
-import type { Insight } from './insights.ts'
+import type { createModelAccess, Insight } from './insights.ts'
 
-function configuredProvider(input: string, run: Insight): Provider {
+type ModelRun = ReturnType<typeof createModelAccess> & { beginRound?: Insight['beginRound'] }
+type MockReply = () => { text: string; tokensPerSecond?: number }
+
+function configuredProvider(mock: MockReply, run: ModelRun): Provider {
   const choice = run.check()
   const { mode, apiKey, disableThinking } = run.catalog
   if (mode === 'mock') {
-    const dev = fauxProvider({ provider: 'development', tokensPerSecond: 60 })
-    dev.setResponses([fauxAssistantMessage('【开发模式 · 回显】' + input.slice(0, 500))])
+    const { text, tokensPerSecond } = mock()
+    const dev = fauxProvider({ provider: 'development', tokensPerSecond })
+    dev.setResponses([fauxAssistantMessage(text)])
     return dev.provider
   }
   const { api, id } = choice
@@ -55,20 +59,23 @@ function configuredProvider(input: string, run: Insight): Provider {
   })
 }
 
-export function createModel(input: string, run: Insight, authorize: () => void, refuse: (error: unknown) => void,
+export function createModel(mock: MockReply, run: ModelRun, authorize: () => void, refuse: (error: unknown) => void,
   beforeStream?: () => void) {
-  const provider = configuredProvider(input, run)
+  const provider = configuredProvider(mock, run)
   const models = createModels()
   // Gate the actual provider stream. Pi's extension hooks alone are advisory.
   models.setProvider({
     ...provider,
     streamSimple(model, transcript, options) {
-      let attempt: ReturnType<Insight['attempt']> | undefined
+      let attempt: ReturnType<ModelRun['attempt']> | undefined
       let round: ReturnType<Insight['beginRound']> | undefined
       let status: number | undefined
       return lazyStream(model, async () => {
         try {
-          if (run.catalog.mode === 'new-api') await run.preparePricing()
+          if (run.catalog.mode === 'new-api') {
+            const pricing = run.preparePricing()
+            await (options?.signal ? interruptible(pricing, options.signal) : pricing)
+          }
           authorize()
           options?.signal?.throwIfAborted()
           const outputLimit = Math.min(model.maxTokens, run.reasoning === 'off' ? 2048 : 20480)
@@ -86,7 +93,7 @@ export function createModel(input: string, run: Insight, authorize: () => void, 
           }
           // A denied reservation or credential lookup never started a billable provider request.
           beforeStream?.()
-          round = run.beginRound(transcript, attempt.id, apiKey)
+          round = run.beginRound?.(transcript, attempt.id, apiKey)
           return provider.streamSimple({ ...model, baseUrl, maxTokens: attempt.maxTokens }, transcript, {
             ...options, apiKey, maxTokens: attempt.maxTokens, maxRetries: 0,
             onProviderStreamEvent(event, selected) {
@@ -99,13 +106,20 @@ export function createModel(input: string, run: Insight, authorize: () => void, 
             },
           })
         } catch (error) {
-          if (attempt) run.reject(attempt.id)
+          if (attempt) {
+            run.reject(attempt.id)
+            attempt = undefined
+          }
           refuse(error)
           throw error
         }
       }, {
         onEvent(event) {
-          round?.stream(event, status)
+          if (attempt && (event.type === 'done' || event.type === 'error')) {
+            const message = event.type === 'done' ? event.message : event.error
+            run.settle(attempt.id, message.usage, status)
+          }
+          round?.stream(event)
         },
       }, options?.signal)
     },

@@ -1,10 +1,11 @@
 import type { AssistantMessageEvent, TranscriptContext, Usage } from '@earendil-works/pi-ai'
-import type { RunInsights } from '../contracts/agent.ts'
+import type { Reasoning, RunInsights } from '../contracts/agent.ts'
 import type { Message } from '../contracts/index.ts'
 import { type App, type Run, type Services, UserError } from '../contracts/server.ts'
 import { describeFile } from '../files/media.ts'
 import type { RunUsage } from './index.ts'
 import { type Accounts, billingSubject, denied, type MemberFunding, ModelError } from '../model-gateway/accounts.ts'
+import type { CatalogModel } from '../model-gateway/catalog.ts'
 import { meter } from '../model-gateway/meter.ts'
 import { digest, interruptible, personalRun } from './context.ts'
 import { measureContext, promptSources, responseSummary, type ToolMeasurements } from './measurements.ts'
@@ -14,6 +15,40 @@ import { createRunContent } from './run-content.ts'
 export { publicRun }
 
 type ToolStep = NonNullable<Message['toolSteps']>[number]
+
+// Provider access and billing do not require a chat run, transcript archive or Pi storage.
+export function createModelAccess(accounts: Accounts, subject: Parameters<Accounts['check']>[0], usage: ReturnType<typeof meter>,
+  { model, reasoning }: { model?: CatalogModel; reasoning: Reasoning }, turn?: string) {
+  const catalog = accounts.catalog()
+  function check() {
+    if (!catalog.models.length && catalog.mode === 'new-api') {
+      throw new UserError('暂无可用模型，请管理员在「模型账户」配置 New API 渠道并同步。', 503)
+    }
+    if (!catalog.models.length) throw new UserError('尚未配置助手模型，请管理员设置 MODEL_ID。', 503)
+    if (!model?.levels.includes(reasoning)) throw denied()
+    accounts.check(subject, model.id)
+    return model
+  }
+  function credentials(funding?: MemberFunding) {
+    return accounts.credentials(subject, check(), funding)
+  }
+  function preparePricing() {
+    return accounts.preparePricing(subject, check().id)
+  }
+  function attempt(transcript: TranscriptContext, outputLimit: number) {
+    const selected = check()
+    const key = turn ?? digest(transcript.messages.map(({ role, content }) => ({ role, content })))
+    // Reserve by UTF-8 byte size plus framing, independently of the approximate UI token breakdown.
+    const bound = Buffer.byteLength(JSON.stringify(transcript.messages)) + 256
+    // Pi enforces a minimum of 16 for Responses. Budget-based Claude thinking also needs answer room.
+    let minOutput = selected.api === 'openai-responses' ? 16 : 1
+    if (selected.api === 'anthropic-messages' && reasoning !== 'off' && !selected.compat?.forceAdaptiveThinking) {
+      minOutput = 2048
+    }
+    return usage.reserve(selected.id, key, bound, outputLimit, minOutput)
+  }
+  return { catalog, reasoning, check, credentials, preparePricing, attempt, reject: usage.reject, settle: usage.settle }
+}
 
 export function createInsights(services: Pick<Services, 'db'> & { dir?: string }, accounts: Accounts, app?: App,
   content = createRunContent(services)) {
@@ -63,39 +98,14 @@ export function createInsights(services: Pick<Services, 'db'> & { dir?: string }
     }
     const usage = meter(db, accounts, run.id, subject)
     const replay = progress.status !== 'running'
-    const model = catalog.models.find(item => item.id === progress.model)
+    const model = previous && previous.mode !== catalog.mode ? undefined : catalog.models.find(item => item.id === progress.model)
+    const access = createModelAccess(accounts, subject, usage, { model, reasoning: progress.reasoning })
+    const { check, credentials, preparePricing } = access
     function save() {
       if (replay) return
       db.prepare('UPDATE agent_runs SET progress=? WHERE runId=?').run(JSON.stringify(progress), run.id)
     }
     if (resuming) save()
-    function check() {
-      if (!catalog.models.length && catalog.mode === 'new-api') {
-        throw new UserError('暂无可用模型，请管理员在「模型账户」配置 New API 渠道并同步。', 503)
-      }
-      if (!catalog.models.length) throw new UserError('尚未配置助手模型，请管理员设置 MODEL_ID。', 503)
-      if (!model?.levels.includes(progress.reasoning) || (previous && previous.mode !== catalog.mode)) throw denied()
-      accounts.check(subject, model.id)
-      return model
-    }
-    function credentials(funding?: MemberFunding) {
-      return accounts.credentials(subject, check(), funding)
-    }
-    function preparePricing() {
-      return accounts.preparePricing(subject, progress.model)
-    }
-    function attempt(transcript: TranscriptContext, outputLimit: number) {
-      const selected = check()
-      const body = transcript.messages.map(({ role, content }) => ({ role, content }))
-      // Reserve by UTF-8 byte size plus framing, independently of the approximate UI token breakdown.
-      const bound = Buffer.byteLength(JSON.stringify(transcript.messages)) + 256
-      // Pi enforces a minimum of 16 for Responses. Budget-based Claude thinking also needs answer room.
-      let minOutput = selected.api === 'openai-responses' ? 16 : 1
-      if (selected.api === 'anthropic-messages' && progress.reasoning !== 'off' && !selected.compat?.forceAdaptiveThinking) {
-        minOutput = 2048
-      }
-      return usage.reserve(progress.model, digest(body), bound, outputLimit, minOutput)
-    }
     function updateTokens() {
       const totals = usage.totals()
       progress.inputTokens = totals.unknown ? null : totals.inputTokens
@@ -150,13 +160,12 @@ export function createInsights(services: Pick<Services, 'db'> & { dir?: string }
           round.publicSummary = summary
         }
       }
-      function stream(event: AssistantMessageEvent, httpStatus?: number) {
+      function stream(event: AssistantMessageEvent) {
         if (round.status !== 'running') return
         capture?.(event)
         const now = Date.now()
         if (event.type === 'done' || event.type === 'error') {
           const counts = (event.type === 'done' ? event.message : event.error).usage
-          usage.settle(id, counts, httpStatus)
           readCounts(round, counts)
           endRound(round, event.type === 'done' ? 'done' : event.reason === 'aborted' ? 'stopped' : 'failed', now)
           updateTokens()
@@ -277,8 +286,7 @@ export function createInsights(services: Pick<Services, 'db'> & { dir?: string }
       progress.runtime = 'handoff'
       save()
     }
-    return { check, attempt, preparePricing, credentials, beginRound, reject: usage.reject, readAttachment, tool, finish, handoff, reconcile,
-      catalog, reasoning: progress.reasoning }
+    return { ...access, beginRound, readAttachment, tool, finish, handoff, reconcile }
   }
 }
 
