@@ -40,6 +40,10 @@ function newId() {
   return crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-')
 }
 
+export function newListItem(text: string) {
+  return { id: newId(), text, checked: false }
+}
+
 function partition(scope: string) {
   if (typeof scope !== 'string' || !scope) throw new Error('缺少本机清单的存储范围。')
   return databaseName + ':' + JSON.stringify(scope) + ':'
@@ -170,7 +174,7 @@ export async function openList(scope: string, id: string, seed?: ListSeed): Prom
     if (!parsed.success) throw parsed.error
     return {
       id, title: parsed.data.title, draft: '', saved: false, updatedAt: Date.now(), revision: lastRevision + 1,
-      items: parsed.data.items.map(text => ({ id: newId(), text, checked: false })),
+      items: parsed.data.items.map(newListItem),
     }
   })
 }

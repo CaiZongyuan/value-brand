@@ -1,5 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import type { NativeChatAction, NativeChatFrame, NativeChatPlugin, NativeChatRow } from '../../packages/contracts/native-chat'
+import type { NativeChatAction, NativeChatFrame, NativeChatPlugin, NativeChatRow, NativeChecklistAction } from '../../packages/contracts/native-chat'
+import { listLimits } from '../../packages/light-apps/limits'
 import { platform } from './bridge'
 
 export function supportsNativeChat() {
@@ -35,7 +36,7 @@ export function chatFrames(pageId: string) {
       next.set(row.id, current)
       if (snapshot || !last || last.version !== current.version || last.name !== current.name ||
         last.text !== current.text || last.replyTo !== current.replyTo || last.canStop !== current.canStop ||
-        last.canRegenerate !== current.canRegenerate || stepsChanged(last, current)) changed.push(current)
+        last.canRegenerate !== current.canRegenerate || last.checklist !== current.checklist || stepsChanged(last, current)) changed.push(current)
     }
     const removed = snapshot ? [] : [...known.keys()].filter(id => !next.has(id))
     const key = JSON.stringify(controls)
@@ -47,9 +48,23 @@ export function chatFrames(pageId: string) {
   }
 }
 
+function validChecklist(action: NativeChecklistAction) {
+  if (typeof action.id !== 'string' || !action.id) return false
+  if (action.op === 'use') return true
+  if (!Number.isSafeInteger(action.revision) || action.revision < 1) return false
+  switch (action.op) {
+    case 'check': return typeof action.itemId === 'string' && !!action.itemId && typeof action.checked === 'boolean'
+    case 'remove': return typeof action.itemId === 'string' && !!action.itemId
+    case 'draft': case 'add': return typeof action.text === 'string' && action.text.length <= listLimits.item
+    case 'save': case 'retry': case 'reload': return true
+    default: return false
+  }
+}
+
 function valid(action: NativeChatAction) {
   if (!Number.isSafeInteger(action.serial) || action.serial < 1) return false
   switch (action.kind) {
+    case 'checklist': return validChecklist(action)
     case 'send': case 'edit': return typeof action.text === 'string'
     case 'stop': case 'regenerate': case 'reply': return typeof action.id === 'string'
     case 'read': return Number.isSafeInteger(action.seq) && action.seq > 0
@@ -68,6 +83,7 @@ export function openNativeChat(receive: (action: NativeChatAction) => void, fall
   let active = true
   let presenting = false
   let writing = false
+  let checklistSupported = false
   let serial = 0
   let gap: ReturnType<typeof setTimeout> | undefined
   const queued = new Map<number, NativeChatAction>()
@@ -91,6 +107,12 @@ export function openNativeChat(receive: (action: NativeChatAction) => void, fall
     let snapshot = false
     try {
       while (active) {
+        if (!checklistSupported && current.rows.some(row => row.checklist)) {
+          const capabilities = await plugin.capabilities?.()
+          if (!active) return
+          if (capabilities?.checklist !== 1) return failed()
+          checklistSupported = true
+        }
         const next = frame(current, snapshot)
         if (!next) break
         if (!presenting) {

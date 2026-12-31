@@ -19,6 +19,44 @@ test('shared frames include only changed rows, preserve newer versions and remov
   expect(frame(view(second), true)).toEqual({ ...second, base: undefined, revision: 4 })
 })
 
+test('Kyoto checklist changes independently of the stored reply and the conversation draft', () => {
+  const [, , initial, patch] = frames as NativeChatFrame[]
+  const frame = chatFrames(initial.pageId)
+  expect(frame(view(initial))).toEqual(initial)
+  expect(frame({ ...view(patch), rows: [initial.rows[0], ...patch.rows] })).toEqual(patch)
+  const checked = patch.rows[0]
+  if (checked.checklist?.state !== 'ready') throw new Error('Expected a local list')
+  const draft = { ...checked, checklist: { ...checked.checklist, draft: '充电器和线', pending: true } }
+  expect(frame({ ...view(patch), rows: [initial.rows[0], draft] })).toMatchObject({ rows: [draft], revision: 3, base: 2 })
+  expect(frame({ ...view(patch), rows: [initial.rows[0], draft] })).toBeUndefined()
+})
+
+test('native checklist actions require supported operations and bounded fields before consuming a serial', async () => {
+  const initial = frames[2] as NativeChatFrame
+  const plugin = {
+    capabilities: vi.fn(async () => ({ checklist: 1 })),
+    addListener: vi.fn<NativeChatPlugin['addListener']>().mockResolvedValue({ remove: async () => {} }),
+    present: vi.fn<NativeChatPlugin['present']>().mockResolvedValue(undefined),
+    update: vi.fn<NativeChatPlugin['update']>().mockResolvedValue({ resync: false }),
+    dismiss: vi.fn<NativeChatPlugin['dismiss']>().mockResolvedValue(undefined),
+  }
+  const receive = vi.fn()
+  const page = openNativeChat(receive, vi.fn(), plugin)
+  page.update(view(initial))
+  await vi.waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  const { pageId } = plugin.present.mock.calls[0][0]
+  const send = plugin.addListener.mock.calls[0][1]
+  const command = { pageId, serial: 1, kind: 'checklist' as const, id: 'pack', revision: 1 }
+  send({ ...command, op: 'draft', text: 'x'.repeat(241) })
+  send({ ...command, op: 'check', itemId: '', checked: true })
+  send({ ...command, op: 'add', revision: 0, text: 'invalid' })
+  expect(receive).not.toHaveBeenCalled()
+  send({ ...command, op: 'add', text: '充电器' })
+  send({ ...command, op: 'add', text: '重复' })
+  expect(receive).toHaveBeenCalledExactlyOnceWith({ ...command, op: 'add', text: '充电器' })
+  page.close()
+})
+
 test('room kind, unread counts and speaker labels update independently of the message revision', () => {
   const frame = chatFrames(first.pageId)
   const group: ChatView = { ...view(first), roomKind: 'group', tabs: [

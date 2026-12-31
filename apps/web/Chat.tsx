@@ -7,7 +7,7 @@ import { jsonPost, type Conversation, type Message, type ViewProps } from '../..
 import type { createClient } from '../../packages/client-runtime'
 import { accessLost, conversationHistory, type ChatSyncView } from '../../packages/client-runtime/messages'
 import { useNativeChat, type NativeRoute } from './useNativeChat'
-import { extractChecklist } from '../../packages/light-apps/seed'
+import { useNativeChecklists } from './useNativeChecklists'
 import { conversationRuns, RunHistory, useConversationDisplay } from '../../packages/agent-ui'
 import { useConversationInsights } from '../../packages/agent-ui/conversation-insights'
 import { ConversationBar } from '../../packages/agent-ui/ConversationBar'
@@ -221,8 +221,8 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   const mobile = !!native
   const unsupported = useMemo(() => mobile && entries?.some(row =>
     row.conversationId !== room.id ||
-    row.sender.kind === 'agent' && (row.text.includes('/api/files/') || personal && row.status === 'sent' && extractChecklist(row.text))),
-  [mobile, entries, room.id, personal])
+    row.sender.kind === 'agent' && row.text.includes('/api/files/')),
+  [mobile, entries, room.id])
   const unavailable = !entries && (!!error || navigator.onLine === false)
   const group = room.kind === 'group'
   const member = room.members.some(person => person.kind === 'human' && person.id === user.id)
@@ -232,6 +232,9 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     !unsupported && !state.attachments.length && !state.mentions.length && !state.uploading && !state.uploadError &&
     !unavailable && !accessLost(error) && !accessLost(state.sendError) &&
     !(state.replyTo && entries && !messages.has(state.replyTo))
+  const checklists = useNativeChecklists(attachmentScope, messages,
+    !!native && personal && supported && !native.full && !native.landing && !native.blocked,
+    localRequest, native?.showFull)
   const rows = useMemo(() => mobile && supported && entries?.map(message => {
     const { id, seq, version, status, sender } = message
     const original = message.replyTo ? messages.get(message.replyTo) : undefined
@@ -243,9 +246,10 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
       id, seq, version, status, text, replyTo: original?.id,
       mine: sender.id === user.id, name: names.get(sender.id) ?? sender.name,
       attachments: message.attachments, toolSteps: message.toolSteps,
+      checklist: checklists.rows.get(id),
       canStop: allowed && status === 'streaming', canRegenerate: allowed && status !== 'streaming',
     }
-  }), [mobile, entries, supported, names, user.id, controlling, messages, group, personal, locale])
+  }), [mobile, entries, supported, names, user.id, controlling, messages, group, personal, locale, checklists.rows])
   const { active: nativeOpen, canReopen } = useNativeChat(api, native, supported, native && rows && !state.restoring ? {
     rows, title: room.kind === 'main' ? view.profile.assistant : room.title, locale, garden: native.garden,
     roomKind: native.roomKind, tabs: native.tabs, connection: native.connection,
@@ -263,6 +267,9 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
       return
     }
     switch (action.kind) {
+      case 'checklist':
+        checklists.act(action)
+        break
       case 'compose':
         if (!personal && action.tool !== 'add') return
         if (document.hidden || current.pending || current.restoring || current.uploading || current.uploadError) return

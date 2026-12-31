@@ -6,6 +6,9 @@ import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { saveAttachment } from '../../apps/mobile/bridge.ts'
 import { setLocale } from '../ui/i18n.ts'
+import type { NativeChatFrame } from '../contracts/native-chat.ts'
+import frames from '../../tests/native-chat-frames.json'
+import { extractChecklist } from './seed.ts'
 import * as store from './store.ts'
 import { InlineList, LocalApps } from './view.tsx'
 
@@ -62,6 +65,37 @@ function checkNames(...names: string[]) {
 function systemBack() {
   act(() => { window.dispatchEvent(new Event('value-brand-back', { cancelable: true })) })
 }
+
+test('Web 与 Electron 渲染器重放手机的京都清单，按相同操作保存并离线恢复', async () => {
+  const [, , initial, patch] = frames as NativeChatFrame[]
+  const row = initial.rows[1]
+  const before = row.checklist
+  const after = patch.rows[0].checklist
+  const source = extractChecklist(row.text)
+  if (!source || before?.state !== 'ready' || after?.state !== 'ready') throw new Error('Invalid checklist fixture')
+  const key = JSON.stringify([initial.pageId, row.id])
+  const page = render(<InlineList scope={scope} id={key} seed={source} />)
+  await screen.findByRole('heading', { name: before.title })
+  const action = await agent.act({ steps: [
+    { ref: '添加一项', action: 'setValue', args: [before.draft] },
+    { ref: '勾选「护照」', action: 'toggle' },
+    { ref: '保存到应用', action: 'press' },
+  ] })
+  expect(action.ok, action.error?.message).toBe(true)
+  await screen.findByText('已保存到应用')
+  page.unmount()
+  await store.discardTemporaryLists(scope)
+  const [saved] = await listApps(scope)
+  expect(saved.items.map(({ text, checked }) => ({ text, checked }))).toEqual(
+    after.items.map(({ text, checked }) => ({ text, checked })),
+  )
+  const backup = store.exportList(saved)
+  const copy = await store.importList('other-device', backup)
+  expect(copy.id).not.toBe(key)
+  expect(copy.draft).toBe(after.draft)
+  expect(store.exportList(copy)).toBe(backup)
+  expect(await listApps(scope)).toHaveLength(1)
+})
 
 test('聊天首次勾选立即暂存，保存到应用和重新打开时沿用原记录、勾选和未提交的草稿', async () => {
   const user = userEvent.setup()

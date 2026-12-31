@@ -12,8 +12,9 @@ import { useDirectoryBack } from '../directory/Confirm.tsx'
 import { Button, IconButton, Input, Textarea } from '../ui/controls.tsx'
 import { getLocale, t, useLocale } from '../ui/i18n.ts'
 import { ArrowLeft, Check, ChevronRight, Download, FileText, ListChecks, PencilLine, Plus, X } from '../ui/icons.tsx'
+import { createListWriter, type ListEdit, type ListWrite } from './list-writer.ts'
 import {
-  deleteList, exportList, importList, ListConflict, listApps, listLimits, listSize, openList,
+  deleteList, exportList, importList, ListConflict, listApps, listLimits, listSize, newListItem, openList,
   saveList, subscribeLists, type ListSeed, type LocalList,
 } from './store.ts'
 import './view.css'
@@ -212,58 +213,24 @@ function AppList({ scope, previous, open, actions, widgets, hasWidgets, onImport
 }
 
 function useChecklist(scope: string, id: string, seed: ListSeed | undefined, paused: boolean) {
-  const [pending, setPending] = useState<LocalList>()
-  const [failure, setFailure] = useState<'save' | 'conflict'>()
-  const latest = useRef<LocalList>(undefined)
-  const writing = useRef<Promise<boolean>>(undefined)
+  const [{ pending, failure }, setWrite] = useState<ListWrite>({})
   const source = useLocalData(scope, async initial => (await openList(scope, id, initial ? seed : undefined)) ?? null,
     paused || !!pending, id)
+  const [writer] = useState(() => createListWriter(scope, ({ pending, failure, committed }) => {
+    setWrite({ pending, failure })
+    if (committed) source.setData(committed)
+  }))
 
-  // Keep one write in flight. New edits use its returned revision, never its older field values.
-  async function flush() {
-    setFailure(undefined)
-    try {
-      while (latest.current) {
-        const snapshot = latest.current
-        const saved = await saveList(scope, snapshot)
-        if (latest.current === snapshot) {
-          latest.current = undefined
-          source.setData(saved)
-          setPending(undefined)
-        } else {
-          latest.current = { ...latest.current, revision: saved.revision }
-        }
-      }
-      return true
-    } catch (error) {
-      setFailure(error instanceof ListConflict ? 'conflict' : 'save')
-      return false
-    } finally {
-      writing.current = undefined
-    }
-  }
-
-  function save() {
-    writing.current ??= flush()
-    return writing.current
-  }
-
-  function change(fields: Partial<Pick<LocalList, 'title' | 'draft' | 'saved' | 'items'>>) {
-    const value = latest.current ?? source.data
-    if (!value) return
-    latest.current = { ...value, ...fields }
-    setPending(latest.current)
-    if (!failure) void save()
+  function change(fields: ListEdit) {
+    if (source.data) writer.change(source.data, fields)
   }
 
   function discard() {
-    latest.current = undefined
-    setPending(undefined)
-    setFailure(undefined)
+    writer.discard()
     source.retry()
   }
 
-  return { source, list: pending ?? source.data, change, save, discard, failure, pending, writing }
+  return { source, list: pending ?? source.data, change, save: writer.retry, discard, failure, pending, writer }
 }
 
 type EditorProps = LibraryProps & { id: string; seed?: ListSeed; onBack?: () => void }
@@ -277,7 +244,7 @@ function Editor({ scope, id, seed, onBack, onShare, onCollaborate, modalOpen }: 
   const issue = useRef<HTMLDivElement>(null)
   const composing = useRef(false)
   const rename = useRef<HTMLButtonElement>(null)
-  const { source, list, change, save, discard, failure, pending, writing } = useChecklist(scope, id, seed,
+  const { source, list, change, save, discard, failure, pending, writer } = useChecklist(scope, id, seed,
     confirm || deleting || name !== undefined)
 
   function finishRename() {
@@ -291,7 +258,7 @@ function Editor({ scope, id, seed, onBack, onShare, onCollaborate, modalOpen }: 
     if (name !== undefined) return finishRename()
     if (failure) return issue.current?.focus()
     if (deleting) return
-    if (writing.current && !await writing.current) return
+    if (writer.writing && !await writer.writing) return
     onBack?.()
   }
   useDirectoryBack(!!onBack && !modalOpen, back)
@@ -420,7 +387,7 @@ function ListItems({ list, disabled, change }: {
         event.preventDefault()
         const text = list.draft.trim()
         if (composing.current || !text || full || disabled) return
-        change({ items: [...list.items, { id: newId(), text, checked: false }], draft: '' })
+        change({ items: [...list.items, newListItem(text)], draft: '' })
         input.current?.focus()
       }}>
         <Input ref={input} aria-label={add} placeholder={add} value={list.draft} maxLength={listLimits.item}

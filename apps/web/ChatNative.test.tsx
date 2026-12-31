@@ -4,7 +4,9 @@ import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Draft } from '../../packages/contracts'
-import type { NativeChatAction, NativeChatPlugin } from '../../packages/contracts/native-chat'
+import type { NativeChatAction, NativeChatFrame, NativeChatPlugin } from '../../packages/contracts/native-chat'
+import * as lists from '../../packages/light-apps/store'
+import frames from '../../tests/native-chat-frames.json'
 import { fixture } from '../../packages/messaging/tests/fixture'
 import * as runtime from '../../packages/client-runtime'
 import * as deviceHost from '../../packages/device-client/host'
@@ -16,6 +18,7 @@ import { Workspace } from './Workspace'
 import * as transcription from './localTranscription'
 
 const plugin = vi.hoisted(() => ({
+  capabilities: vi.fn<NonNullable<NativeChatPlugin['capabilities']>>(),
   addListener: vi.fn<NativeChatPlugin['addListener']>(),
   present: vi.fn<NativeChatPlugin['present']>(),
   update: vi.fn<NativeChatPlugin['update']>(),
@@ -88,6 +91,7 @@ beforeEach(() => {
   sessionHost.openDraft.mockResolvedValue({ generation: 'login', revision: 0 })
   sessionHost.saveDraft.mockImplementation(async ({ revision }) => ({ revision: revision + 1 }))
   plugin.addListener.mockResolvedValue({ remove: async () => {} })
+  plugin.capabilities.mockResolvedValue({ checklist: 1 })
   plugin.present.mockResolvedValue(undefined)
   plugin.update.mockResolvedValue({ resync: false })
   plugin.dismiss.mockResolvedValue(undefined)
@@ -150,6 +154,115 @@ function workspace(garden = false, messageReceipt = false, token = 'test', commu
 function post(text: string) {
   return f.chat.post(id, { id: 'alice', name: 'alice', kind: 'human' }, text, crypto.randomUUID())
 }
+
+const kyoto = (frames as NativeChatFrame[])[2]
+const checklistText = kyoto.rows[1].text
+const localScope = JSON.stringify(['http://localhost', 'demo', 'alice'])
+
+function currentChecklist() {
+  const page = plugin.present.mock.calls.at(-1)?.[0]
+  const changes = plugin.update.mock.calls.map(([frame]) => frame).filter(frame => frame.pageId === page?.pageId)
+  const row = [page, ...changes].flatMap(frame => frame?.rows ?? []).findLast(item => item.checklist)
+  if (row?.checklist?.state !== 'ready') throw new Error('No interactive checklist yet')
+  return { id: row.id, ...row.checklist }
+}
+
+test('a native Kyoto reply can be edited and saved exactly once, then reopened offline through the shared library', async () => {
+  vi.spyOn(bridge, 'platform', 'get').mockReturnValue('android')
+  f.services.respond = async () => checklistText
+  const { sent, requests, refresh, unmount } = workspace()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  const chat = actions()
+  await act(async () => chat({ kind: 'send', text: kyoto.rows[0].text }))
+  await waitFor(async () => expect((await f.messages(id)).at(-1)?.text).toBe(checklistText))
+  await act(async () => refresh())
+  const list = await waitFor(currentChecklist)
+  expect(list).toMatchObject({ title: '京都行李', items: [{ text: '护照', checked: false }, { text: '雨伞' }] })
+  const command = { kind: 'checklist' as const, id: list.id, revision: list.revision }
+  const save = vi.spyOn(lists, 'saveList')
+  await act(async () => {
+    chat({ ...command, op: 'check', itemId: list.items[0].id, checked: true })
+    chat({ ...command, op: 'draft', text: '充电' })
+    chat({ ...command, op: 'add', text: '充电器' })
+    chat({ ...command, op: 'remove', itemId: list.items[1].id })
+    chat({ ...command, op: 'draft', text: '未提交内容' })
+    chat({ ...command, op: 'save' })
+    chat({ ...command, op: 'save' })
+  })
+  await waitFor(() => expect(currentChecklist()).toMatchObject({
+    saved: true, pending: false, draft: '未提交内容', items: [{ text: '护照', checked: true }, { text: '充电器' }],
+  }))
+  expect(save.mock.calls.filter(([, value]) => value.saved)).toHaveLength(1)
+  expect(plugin.dismiss).not.toHaveBeenCalled()
+  expect(plugin.capabilities).toHaveBeenCalledOnce()
+  expect(sent.map(message => message.text)).toEqual([kyoto.rows[0].text])
+  expect(requests.some(path => path.includes('/light-apps'))).toBe(false)
+  expect((await f.messages(id)).at(-1)?.text).toBe(checklistText)
+  unmount()
+  vi.stubGlobal('fetch', vi.fn())
+  const { LocalApps } = await import('../../packages/light-apps/view')
+  render(<LocalApps scope={localScope} />)
+  await screen.findByRole('button', { name: /打开「京都行李」/ })
+  const result = await agent.act({ steps: [{ ref: '打开「京都行李」', action: 'press' }] })
+  expect(result.ok, result.error?.message).toBe(true)
+  expect((await screen.findByRole('checkbox', { name: /护照/ })).getAttribute('aria-checked')).toBe('true')
+  expect(screen.getByDisplayValue('未提交内容')).toBeTruthy()
+  expect(screen.getByText('充电器')).toBeTruthy()
+  expect(await lists.listApps(localScope)).toHaveLength(1)
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+test('another device opts in locally, rejects stale edits after a competing write and ignores old pages', async () => {
+  f.services.respond = async () => checklistText
+  f.chat.send(f.alice, id, { text: kyoto.rows[0].text, clientMessageId: 'elsewhere' })
+  const reply = await vi.waitFor(async () => {
+    const row = (await f.messages(id)).at(-1)!
+    expect(row.text).toBe(checklistText)
+    return row
+  })
+  const key = JSON.stringify([id, reply.id])
+  const { switchAccount } = workspace()
+  await waitFor(() => expect(last().rows.at(-1)?.checklist).toEqual({ state: 'available' }))
+  const chat = actions()
+  expect(await lists.openList(localScope, key)).toBeUndefined()
+  await act(async () => chat({ kind: 'checklist', id: reply.id, op: 'use' }))
+  const list = await waitFor(currentChecklist)
+  const value = await lists.openList(localScope, key)
+  await act(async () => { await lists.saveList(localScope, { ...value!, draft: '新草稿' }) })
+  await waitFor(() => expect(currentChecklist().draft).toBe('新草稿'))
+  const command = { kind: 'checklist' as const, id: list.id, op: 'draft' as const, text: '过期输入' }
+  await act(async () => chat({ ...command, revision: list.revision }))
+  const revision = currentChecklist().revision
+  switchAccount()
+  await waitFor(() => expect(plugin.present).toHaveBeenCalledTimes(2))
+  await act(async () => chat({ ...command, revision }))
+  expect((await lists.openList(localScope, key))?.draft).toBe('新草稿')
+  expect(JSON.stringify(last())).not.toContain('新草稿')
+})
+
+test('failed local checklist storage keeps the edit for retry without duplicating a saved list', async () => {
+  f.chat.post(id, { id: 'agent:alice', name: 'Vivian', kind: 'agent' }, checklistText, 'packing')
+  workspace()
+  const list = await waitFor(currentChecklist)
+  const chat = actions()
+  const command = { kind: 'checklist' as const, id: list.id, revision: list.revision }
+  vi.spyOn(lists, 'saveList').mockRejectedValueOnce(new Error('quota'))
+  await act(async () => chat({ ...command, op: 'save' }))
+  await waitFor(() => expect(currentChecklist()).toMatchObject({ error: 'save', saved: false }))
+  expect(await lists.listApps(localScope)).toHaveLength(0)
+  await act(async () => chat({ ...command, op: 'retry' }))
+  await waitFor(() => expect(currentChecklist()).toMatchObject({ saved: true, pending: false }))
+  expect(await lists.listApps(localScope)).toHaveLength(1)
+})
+
+test('old native hosts fall back to the accessible web editor for checklists', async () => {
+  plugin.capabilities.mockRejectedValueOnce(new Error('unimplemented'))
+  f.chat.post(id, { id: 'agent:alice', name: 'Vivian', kind: 'agent' }, checklistText, 'legacy')
+  workspace()
+  await screen.findByRole('checkbox', { name: /护照/ }, { timeout: 4000 })
+  expect(plugin.capabilities).toHaveBeenCalledOnce()
+  expect(plugin.present.mock.calls.some(([frame]) => frame.rows.some(row => row.checklist))).toBe(false)
+})
 
 async function openFromMessages(name: RegExp) {
   await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
