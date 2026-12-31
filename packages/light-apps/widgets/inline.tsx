@@ -1,8 +1,9 @@
-import { lazy, Suspense, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import type { LocalAppIntent } from '../../client-runtime/draft'
 import { Button } from '../../ui/controls'
 import { t } from '../../ui/i18n'
 import { appIntent, expenseCommand } from '../guidance'
+import { appSummary } from '../app-chat'
 import { useApprovals } from '../projects/approvals'
 import { projectId, projectKey } from '../projects/library'
 import { appKind } from '../projects/protocol'
@@ -66,6 +67,30 @@ export function appAction(text: string, current?: string): { editor?: string; in
   return { intent: { id: appKind(prompt) ? projectKey(id) : id, kind }, editor: prompt }
 }
 
+type PastReply = { request: string; answer?: string; summary?: string }
+
+// Read only the turns for the local apps referenced by this chat. One live preview is enough.
+function usePastReplies(scope: string | undefined, links: Map<string, InlineLink>, active?: string) {
+  const [result, setResult] = useState<{ scope: string; replies: Map<string, PastReply[]> }>()
+  const ids = new Set<string>()
+  for (const [source, link] of links) {
+    if (source !== active && link.kind !== 'use' && !link.status) ids.add(link.id)
+  }
+  const key = JSON.stringify([...ids])
+  useEffect(() => {
+    if (!scope || !ids.size) return
+    let ignore = false
+    const replies = new Map<string, PastReply[]>()
+    void Promise.allSettled([...ids].map(async id => {
+      const project = projectId(id)
+      if (project) replies.set(id, (await getProject(scope, project))?.turns ?? [])
+      else if (hasTopic(scope, id)) replies.set(id, openDevelopment(scope, undefined, id).topic.turns)
+    })).then(() => { if (!ignore) setResult({ scope, replies }) })
+    return () => { ignore = true }
+  }, [scope, key, active])
+  if (result && result.scope === scope) return result.replies
+}
+
 export function useInlineApps(host: WidgetHost | undefined, room: string, sources?: Source[]) {
   const scope = host?.scope
   const approval = useApprovals()
@@ -83,6 +108,7 @@ export function useInlineApps(host: WidgetHost | undefined, room: string, source
   }, [scope, room, sources, revision])
   const active = selected && links.has(selected) ? selected : Array.from(links.keys()).at(-1)
   const current = active ? links.get(active)?.id : undefined
+  const previous = usePastReplies(scope, links, active)
 
   function update(key: string, link: InlineLink) {
     localStorage.setItem(key, JSON.stringify(link))
@@ -141,8 +167,16 @@ export function useInlineApps(host: WidgetHost | undefined, room: string, source
     const link = links.get(source.id)
     if (!link) return <p className="inline-hint">{t('应用和记录保存在制作它的设备上。', 'Open this app on the device where you created it.')}</p>
     const key = keyFor(scope, room, source)
-    if (active !== source.id) return <Button className="inline-hint" onClick={() => select(source.id)}>
-      {t('在这里打开应用', 'Open app here')}</Button>
+    if (active !== source.id) {
+      const turn = !link.status && link.kind !== 'use' ? previous?.get(link.id)?.findLast(item => item.request === request.trim()) : undefined
+      const text = turn?.answer || appSummary(turn?.summary)
+      return <>
+        {text && <p className="vb-plain" dir="auto">{text}</p>}
+        {link.status === 'entered' && <p>{t('已记入本机账本。', 'Recorded in your local ledger.')}</p>}
+        {(!text || link.kind === 'create') && <Button className="inline-hint" onClick={() => select(source.id)}>
+          {t('在这里打开应用', 'Open app here')}</Button>}
+      </>
+    }
     const id = projectId(link.id)
     const view = () => open(link.id)
     return <Suspense fallback={<p role="status">{t('正在打开…', 'Opening…')}</p>}>

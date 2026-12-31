@@ -125,7 +125,7 @@ function Card({ host, id, request, action, pending, resolve, open, session, relo
   const materials = ask ? t('问题和当前应用的程序', 'Your question and the current program')
     : blank ? t('这次需求', 'Your request')
     : t('这次需求、当前程序和最近最多三条制作需求', 'Your request, the current program and up to three recent requests')
-  const summary = preview && turn === last && appSummary(turn?.summary)
+  const summary = turn?.status === 'ready' && appSummary(turn.summary)
   const response = turn?.answer || summary
   return <>
     {expanded && visible && response && <p className="vb-plain" dir="auto">{response}</p>}

@@ -321,6 +321,7 @@ test('在主聊天制作健身教练，试填、问答、保存与接续共用�
   await waitFor(async () => expect((await listProjects(scope))[0].versions).toHaveLength(1))
   send('开始训练')
   await waitFor(() => expect(frames.at(-1)?.preview).toBe(false))
+  await screen.findByText('点「开始训练」跟练。')
   expect(await frames.at(-1)!.onCall({ op: 'state.get', args: [] })).toEqual({ note: '私密训练记录' })
   expect(model).toHaveBeenCalledTimes(2)
   expect(await listWidgets(scope)).toEqual([])

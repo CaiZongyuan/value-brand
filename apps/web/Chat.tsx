@@ -1,6 +1,6 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ChatDock, ChatFeed } from './Conversation'
+import { ChatBubble, ChatDock, ChatFeed } from './Conversation'
 import { Smartphone } from '../../packages/ui/icons'
 import { Button, IconButton } from '../../packages/ui/controls'
 import { t, useLocale } from '../../packages/ui/i18n'
@@ -529,7 +529,10 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     insights, display, byRun, firstLoaded, loadMore, readReply])
   const conversation = personal && onDevelopment && history ? entries?.map((message, index) => {
     if (message.sender.id !== user.id || !message.localApp) return history[index]
-    return <Fragment key={message.id}>{history[index]}{apps.reply(message, message.text, onDevelopment)}</Fragment>
+    return <Fragment key={message.id}>
+      {history[index]}
+      <ChatBubble agent who={appHost?.assistantName || 'Fio'}>{apps.reply(message, message.text, onDevelopment)}</ChatBubble>
+    </Fragment>
   }) : history
 
   return (
