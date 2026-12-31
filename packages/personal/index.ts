@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
+import type { Context } from 'hono'
 import { z } from 'zod'
-import { UserError, type AgentContext, type App, type Personal, type Run, type Services, type ToolSpec } from '../contracts/server.ts'
+import type { User } from '../contracts/index.ts'
+import { UserError, type AgentContext, type App, type AppEnv, type Personal, type Run, type Services, type ToolSpec } from '../contracts/server.ts'
 import { command, eventInput, goalProposal, parse, planInput, profileInput, skillInput } from './input.ts'
-import { chatSource, PersonalData } from './personal.ts'
+import { chatSource, PersonalData, withdrawalRequest } from './personal.ts'
 import { reference, Store } from './store.ts'
 import { localAt } from './time.ts'
 import { openCard, receiptTimeout, type Attention, type Dashboard, type Plan, type Proposal } from './types.ts'
@@ -51,6 +53,20 @@ export function createPersonal(app: App, services: Services): Personal & { valid
   const data = new PersonalData(store)
   const { scheduler } = data
   const valid = (run: Run) => scheduler.valid(run)
+  const sessions = services.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='auth_session'").get()
+    ? services.db.prepare('SELECT 1 FROM auth_session WHERE id=? AND userId=? AND expiresAt>?') : undefined
+
+  function writeAs<T>(c: Context<AppEnv>, action: (user: User) => T) {
+    return store.transaction(() => {
+      // The body can finish after logout. Check before room creation and idempotent replay too.
+      const owner = c.get('user').id
+      const session = c.get('authSession')
+      if (sessions && (!session || !sessions.get(session.id, owner, new Date().toISOString()))) {
+        throw new UserError('请重新登录', 401)
+      }
+      return action(store.account(owner))
+    })
+  }
 
   function privateRun(run: Run) {
     const id = run.requester.id
@@ -202,9 +218,10 @@ export function createPersonal(app: App, services: Services): Personal & { valid
   app.get('/api/profile', c => c.json(store.settings(store.account(c.get('user').id)).profile))
   app.post('/api/profile', async c => {
     const profile = parse(profileInput, await c.req.json().catch(() => null))
-    const user = store.account(c.get('user').id)
-    const current = store.settings(user)
-    store.transaction(() => store.put(user.id, 'settings', { ...current, profile, version: current.version + 1 }))
+    writeAs(c, user => {
+      const current = store.settings(user)
+      store.put(user.id, 'settings', { ...current, profile, version: current.version + 1 })
+    })
     return c.json(profile)
   })
   app.get('/api/personal', c => {
@@ -254,22 +271,34 @@ export function createPersonal(app: App, services: Services): Personal & { valid
   })
   app.post('/api/personal', async c => {
     const cmd = parse(command, await c.req.json().catch(() => null))
-    const user = store.account(c.get('user').id)
-    const room = services.chat.main(user)
-    const outcome = store.once(user.id, 'command:' + cmd.requestId, cmd, () => data.apply(user, cmd, room))
-    if (cmd.action === 'claim' && outcome) {
-      const card = store.require(user.id, 'card', outcome.id, outcome.version)
-      if (card.state !== 'writing' || card.device !== cmd.device || Date.now() >= Math.min(card.expires, card.updated + receiptTimeout)
-        || !store.privateRoom(user.id, card.source)) {
-        throw new UserError('日历操作已失效', 409)
+    const result = writeAs(c, user => {
+      const outcome = store.once(user.id, 'command:' + cmd.requestId, cmd, () => data.apply(user, cmd, services.chat.main(user)))
+      if (cmd.action === 'claim' && outcome) {
+        const card = store.require(user.id, 'card', outcome.id, outcome.version)
+        if (card.state !== 'writing' || card.device !== cmd.device || Date.now() >= Math.min(card.expires, card.updated + receiptTimeout)
+          || !store.privateRoom(user.id, card.source)) {
+          throw new UserError('日历操作已失效', 409)
+        }
       }
-    }
-    return c.json(outcome)
+      return outcome
+    })
+    return c.json(result)
   })
 
   return {
     profile: user => store.settings(user).profile,
     context, valid,
+    forget(run) {
+      // Only an explicit withdrawal may run before model admission. Keep the normal
+      // privacy, source ordering and idempotency checks in the extractor.
+      if (run.id.startsWith('plan:') || !withdrawalRequest.test(run.source.text.trim())) return false
+      return store.transaction(() => {
+        if (!privateRun(run)) return false
+        const removed = data.extract(run.requester, run.source, false, run.contextPolicy?.memoryEnabled)
+        // An unfinished source has no memory row yet. Only acknowledge a recorded withdrawal.
+        return !!removed || store.withdrawn(run.requester.id, chatSource(run.source), '')
+      })
+    },
     observe(run) {
       if (run.id.startsWith('plan:') || !privateRun(run)) return
       data.extract(run.requester, run.source, true, run.contextPolicy?.memoryEnabled)

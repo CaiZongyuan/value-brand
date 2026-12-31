@@ -11,7 +11,7 @@ const sensitive = /健康|医|病|过敏|症|药|孕|手术|血|诊|心理|抑�
 const temporary = /这次|本次|这回|今天|明天|后天|今晚|明晚|这周|周[一二三四五六日天]|本周|下周|这个月|本月|暂时|临时|现在想|这两天|最近|[一二三四五六七八九十\d]+张票/
 const stable = /^(?:我(?:一直|平时|通常|一般|比较|更|很|最|特别|向来|总是|都)?(?:喜欢|偏爱|偏好|不喜欢|讨厌|习惯|爱好|倾向于)|以后(?:都|请|帮我|优先)|我的偏好是)/
 const explicit = /^(?:请|麻烦)?(?:你)?(?:帮我)?(?:记住|记下|记得|请记住|长期记住|永久记住)[，,：:\s]*/
-const forget = /^(?:请|麻烦)?(?:你)?(?:帮我)?(?:忘记|忘掉|删除记忆|不要再记住|别再记)[，,：:\s]*/
+export const withdrawalRequest = /^(?:请|麻烦)?(?:你)?(?:帮我)?(?:忘记|忘掉|删除记忆|不要再记住|别再记)[，,：:\s]*/
 const change = /^(?:请|麻烦)?你?(?:帮我)?(?:以后|永久|长期|今后)?(?:[把将](?:我的)?(?:长期)?偏好)?(?:永久)?(?:更正为?|纠正为?|(?:修?改|调整)[为成])[，,：:\s]*/
 const correction = /^(?:以后|永久|从现在起|今后)/
 
@@ -139,7 +139,7 @@ export class PersonalData {
   extract(user: User, message: SourceMessage, completed: boolean, memoryEnabled = true) {
     const raw = message.text.trim()
     const owner = user.id
-    const remove = forget.test(raw)
+    const remove = withdrawalRequest.test(raw)
     const editing = change.test(raw)
     const correcting = editing || correction.test(raw)
     const deliberate = explicit.test(raw) || (editing && /以后|永久|长期|今后|偏好/.test(raw))
@@ -158,7 +158,7 @@ export class PersonalData {
       if (automatic && !this.store.settings(user).profile.autoMemory) return null
       const memories = this.store.list(owner, 'memory')
       if (remove) {
-        const phrase = raw.replace(forget, '').replace(/[。！!]|这条记忆|这个偏好|的偏好|关于/g, '').trim()
+        const phrase = raw.replace(withdrawalRequest, '').replace(/[。！!]|这条记忆|这个偏好|的偏好|关于/g, '').trim()
         if (phrase.length < 2) return null
         const matches = memories.filter(m => m.text.includes(phrase) || phrase.includes(m.text))
         if (matches.length > 1) return null

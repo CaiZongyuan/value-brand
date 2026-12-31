@@ -275,6 +275,9 @@ export function createAgent(services: Services, app?: import('../contracts/serve
     }
     signal.throwIfAborted()
     authorize(services, run)
+    if (personalRun(run) && services.personal.forget?.(run)) {
+      return '已处理这条消息的遗忘请求。原聊天记录仍会保留，之后重新保存的记忆以新操作为准。'
+    }
     const insight = start(run)
     const work = execute(run, onText, signal, insight, usage)
     active.set(run.id, work)

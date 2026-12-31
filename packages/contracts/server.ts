@@ -52,6 +52,7 @@ export interface AgentContext {
 export type Respond = (run: Run, onText: (fullText: string) => void, signal: AbortSignal) => Promise<string>
 export interface Personal {
   profile: (user: User) => Profile
+  forget?: (run: Run) => boolean
   context: (run: Run) => AgentContext
   observe: (run: Run, answer: string) => void
   start: () => void
