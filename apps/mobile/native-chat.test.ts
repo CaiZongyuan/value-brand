@@ -1,12 +1,60 @@
 import { expect, test, vi } from 'vitest'
-import type { NativeChatFrame, NativeChatPlugin } from '../../packages/contracts/native-chat'
+import type { NativeChatFrame, NativeChatPlugin, NativeGarden } from '../../packages/contracts/native-chat'
 import frames from '../../tests/native-chat-frames.json'
+import home from '../../tests/native-garden.json'
 import { chatFrames, openNativeChat, type ChatView } from './native-chat'
 
 const [first, second] = frames as NativeChatFrame[]
 function view({ protocol, pageId, base, revision, removed, ...data }: NativeChatFrame): ChatView {
   return data
 }
+
+test('garden frames negotiate once and malformed or retired actions cannot consume a valid command', async () => {
+  const plugin = {
+    capabilities: vi.fn(async () => ({ garden: 1 })),
+    addListener: vi.fn<NativeChatPlugin['addListener']>().mockResolvedValue({ remove: async () => {} }),
+    present: vi.fn<NativeChatPlugin['present']>().mockResolvedValue(undefined),
+    update: vi.fn<NativeChatPlugin['update']>().mockResolvedValue({ resync: false }),
+    dismiss: vi.fn<NativeChatPlugin['dismiss']>().mockResolvedValue(undefined),
+  }
+  const receive = vi.fn()
+  const page = openNativeChat(receive, vi.fn(), plugin)
+  const initial = { ...view(first), rows: [], earlier: false, home: home as NativeGarden }
+  page.update(initial)
+  await vi.waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
+  const { pageId } = plugin.present.mock.calls[0][0]
+  const send = plugin.addListener.mock.calls[0][1]
+  const command = { kind: 'garden' as const, pageId, serial: 1 }
+  send({ ...command, op: 'invalid' as 'continue' })
+  send({ ...command, op: 'prompt', index: -1 })
+  send({ ...command, op: 'prompt', index: 0.5 })
+  send({ ...command, op: 'light', mode: 'invalid' as 'auto' })
+  send({ ...command, op: 'wake', pageId: 'retired' })
+  expect(receive).not.toHaveBeenCalled()
+  send({ ...command, op: 'light', mode: 'cycle' })
+  send({ ...command, op: 'prompt', index: 1 })
+  expect(receive).toHaveBeenCalledExactlyOnceWith({ ...command, op: 'light', mode: 'cycle' })
+  page.update({ ...initial, ack: 1, home: { ...initial.home, mode: 'cycle' } })
+  expect(plugin.capabilities).toHaveBeenCalledOnce()
+  expect(plugin.update.mock.calls[0][0]).toMatchObject({ base: 1, revision: 2, rows: [], home: { mode: 'cycle' } })
+  page.close()
+  send({ ...command, serial: 2, op: 'newTopic' })
+  expect(receive).toHaveBeenCalledOnce()
+})
+
+test('a host without a garden capability detaches the listener before any presentation', async () => {
+  const remove = vi.fn(async () => {})
+  const plugin = {
+    addListener: vi.fn<NativeChatPlugin['addListener']>().mockResolvedValue({ remove }),
+    present: vi.fn<NativeChatPlugin['present']>(), update: vi.fn<NativeChatPlugin['update']>(), dismiss: vi.fn<NativeChatPlugin['dismiss']>(),
+  }
+  const fallback = vi.fn()
+  const page = openNativeChat(vi.fn(), fallback, plugin)
+  page.update({ ...view(first), rows: [], earlier: false, home: home as NativeGarden })
+  await vi.waitFor(() => expect(fallback).toHaveBeenCalledOnce())
+  expect(plugin.present).not.toHaveBeenCalled()
+  expect(remove).toHaveBeenCalledOnce()
+})
 
 test('shared frames include only changed rows, preserve newer versions and remove missing IDs', () => {
   const frame = chatFrames(first.pageId)

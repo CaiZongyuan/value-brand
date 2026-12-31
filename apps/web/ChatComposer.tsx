@@ -51,8 +51,8 @@ type Props = {
   send: () => Promise<void>
 }
 
-function Prompts({ choose, hidden, compact }: { choose: (value: string) => void; hidden: boolean; compact?: boolean }) {
-  const prompts = [
+export function chatPrompts(compact = false) {
+  return [
     {
       Icon: MapPin, label: compact ? t('周末看展', 'Exhibits') : t('周末去哪看展？', 'Find a weekend exhibit'),
       text: t('周末想和两位朋友一起看展，帮我看看有什么活动。', 'Find an exhibition for me and two friends this weekend.'),
@@ -66,9 +66,12 @@ function Prompts({ choose, hidden, compact }: { choose: (value: string) => void;
       text: t('请每周一上午 9 点帮我关注新的艺术活动。', 'Look for new art events every Monday at 9 AM and let me know.'),
     },
   ]
+}
+
+function Prompts({ choose, hidden, compact }: { choose: (value: string) => void; hidden: boolean; compact?: boolean }) {
   return (
     <div className="vb-prompts" inert={hidden}>
-      {prompts.map(({ Icon, label, text }) => (
+      {chatPrompts(compact).map(({ Icon, label, text }) => (
         <Button key={label} data-ui-round="" onClick={() => choose(text)}>
           <Icon size={compact ? 16 : 18} />{label}{!compact && <ArrowUpRight size={16} />}
         </Button>

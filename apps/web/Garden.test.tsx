@@ -34,7 +34,7 @@ const room: Conversation = {
 function Home() {
   const garden = useGardenScene()!
   return <Garden controls={{ ...garden, continueChat: vi.fn() }} view={view} room={room} header={header}
-    typing={false} reduced={false} covered={false} follow={vi.fn()} />
+    typing={false} reduced={false} covered={false} openProfile={vi.fn()} />
 }
 
 beforeEach(() => {
