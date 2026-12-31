@@ -9,6 +9,8 @@ import { secureHeaders } from 'hono/secure-headers'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { UserError, type AppEnv, type Services, type Base } from '../../packages/contracts/server.ts'
 import { createAuth, createNotify, mountRealtime } from '../../packages/auth/index.ts'
+import { mountMobilePush } from '../../packages/auth/mobile-push.ts'
+import { mobilePushChannels } from './mobile-push.ts'
 import { createChat } from '../../packages/messaging/index.ts'
 import { createPersonal } from '../../packages/personal/index.ts'
 import { createFiles } from '../../packages/files/index.ts'
@@ -27,6 +29,8 @@ import { loadVoices, mountSpeech } from './speech.ts'
 import { product, webIdentity } from '../../products/config.ts'
 
 export async function createApplication(dir: string, startWorkers = true) {
+  const channels = await mobilePushChannels()
+  const mobilePush = Object.keys(channels)
   mkdirSync(dir, { recursive: true })
   const db = new DatabaseSync(join(dir, 'app.sqlite'))
   db.exec(
@@ -94,6 +98,7 @@ export async function createApplication(dir: string, startWorkers = true) {
       capabilities: {
         polls: community, memberInvitations: true, membership: true, media: true, localOnly: true, listShares: true,
         messageReceipt: true,
+        ...(mobilePush.length && { mobilePush }),
         lightSpaces: true, widgetModel: true, widgetPlugins: true, lightWatches: true, ...(voices && { neuTts: true }),
       },
       community,
@@ -124,6 +129,7 @@ export async function createApplication(dir: string, startWorkers = true) {
   }
   services.devices = createDeviceBroker(app, services)
   const chat = createChat(app, services)
+  const push = mountMobilePush(app, db, channels)
   services.chat = chat
   const content = createRunContent(services)
   mountConversationInsights(app, db, chat.visibleFrom, content.attachThinking)
@@ -149,12 +155,14 @@ export async function createApplication(dir: string, startWorkers = true) {
   }
   if (startWorkers) {
     auth.start()
+    push?.start()
     gateway?.start()
     services.chat.pump()
     services.personal.start()
     watches.start()
   }
   async function close() {
+    push?.close()
     await watches.close()
     await gateway?.close()
     services.personal.close()

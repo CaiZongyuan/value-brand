@@ -13,6 +13,7 @@ export type ServerInfo = {
   model: string | null
   capabilities?: {
     neuTts?: boolean; localOnly?: boolean; membership?: boolean; listShares?: boolean; messageReceipt?: boolean
+    mobilePush?: ('android' | 'ios')[]
     lightSpaces?: boolean; widgetModel?: boolean; widgetPlugins?: boolean; lightWatches?: boolean
   }
 }

@@ -321,7 +321,10 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
       window.removeEventListener('online', resume)
     }
   }, [api, revision])
-  useEffect(() => onNotification(id => openRoom(id, undefined, true)), [openRoom])
+  const pushRegistered = useRef(false)
+  useEffect(() => onNotification(id => openRoom(id, undefined, true), {
+    server: session.server, serverId: info.id, userId: user.id, api, platforms: info.capabilities?.mobilePush,
+  }, enabled => { pushRegistered.current = enabled }), [openRoom, session.server, info.id, user.id, api, info.capabilities?.mobilePush])
   useEffect(() => {
     let active = true
     api<Conversation[]>('/api/conversations')
@@ -331,7 +334,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
         setRooms(rows)
         for (const r of rows) {
           const previous = previousUnread.current.get(r.id)
-          if (document.hidden && previous !== undefined && r.unread > previous) {
+          if (document.hidden && !pushRegistered.current && previous !== undefined && r.unread > previous) {
             void showNotification(r.id).catch(() => {})
           }
         }

@@ -2,6 +2,7 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor
 import type { CalendarEvent } from '../../packages/contracts/index.ts'
 import { getLocale, t } from '../../packages/ui/i18n'
 import { clientProduct } from '../../products/client'
+import { registerPush, type PushOptions } from './push'
 
 type OpenRoom = (roomId: string) => void
 interface DesktopHost {
@@ -101,11 +102,13 @@ export async function showNotification(roomId: string): Promise<boolean> {
   return false
 }
 
-export function onNotification(openRoom: OpenRoom): () => void {
+export function onNotification(openRoom: OpenRoom, options?: PushOptions, registered?: (enabled: boolean) => void): () => void {
   if (desktop) return desktop.onNotification(openRoom)
-  if (!isMobile) return () => {}
+  const system = platform
+  if (system !== 'android' && system !== 'ios') return () => {}
   let active = true
   let subscription: PluginListenerHandle | undefined
+  let stopPush: (() => void) | undefined
   async function receive() {
     if (!active) return
     const { roomId } = await mobile.takeNotification()
@@ -116,9 +119,11 @@ export function onNotification(openRoom: OpenRoom): () => void {
     subscription = handle
     await receive()
     if (active) await mobile.requestNotifications()
+    if (active && options && registered) stopPush = registerPush(system, options, registered)
   }).catch(() => {})
   return () => {
     active = false
+    stopPush?.()
     void subscription?.remove()
   }
 }
