@@ -1,0 +1,98 @@
+.fioly-surface {
+  contain: inline-size layout paint style;
+  isolation: isolate;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  max-height: max(18rem, 70dvh);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: var(--s4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-xl);
+  background: linear-gradient(145deg, color-mix(in srgb, var(--sky, var(--wash)) 14%, var(--panel)), var(--panel) 60%);
+  color: var(--fg);
+  font: var(--text-base)/1.5 var(--sans);
+  text-align: start;
+  white-space: normal;
+}
+.fioly-surface :where(h1, h2, h3, h4, h5, h6, p, ul, ol, dl, figure, section, article, fieldset, table) {
+  margin: 0;
+  margin-block-end: var(--s3);
+}
+.fioly-surface :where(h1, h2, h3, h4, h5, h6) { line-height: 1.3; font-weight: 650 }
+.fioly-surface h1 { font-size: var(--s6) }
+.fioly-surface h2 { font-size: var(--text-lg) }
+.fioly-surface :where(h3, h4, h5, h6) { font-size: var(--text-base) }
+.fioly-surface :where(ul, ol) { padding-inline-start: var(--s6) }
+.fioly-surface ul { list-style: disc }
+.fioly-surface ol { list-style: decimal }
+.fioly-surface :where(li, div, section, fieldset) { min-width: 0 }
+.fioly-surface :where(label, legend) { font-size: var(--text-sm); font-weight: 550 }
+.fioly-surface label { display: block; margin-block: var(--s2) }
+.fioly-surface label:has([data-slot='checkbox']) {
+  display: flex;
+  gap: var(--s2);
+  align-items: center;
+  min-height: var(--control);
+  margin-block: 0;
+  cursor: pointer;
+}
+.fioly-surface :is([data-slot='input'], [data-slot='textarea'], [data-slot='select-trigger']) {
+  max-width: 100%;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control);
+  margin-block: var(--s1);
+  padding: var(--s2) var(--s3);
+  border: 1px solid var(--edge);
+  border-radius: var(--r-md);
+  font: 400 var(--text-base)/1.4 var(--sans);
+  background: var(--panel);
+  color: var(--fg);
+}
+.fioly-surface textarea { resize: vertical }
+.fioly-surface input[type='range'] { padding-inline: 0; accent-color: var(--accent) }
+.fioly-surface [data-ui-button] { margin-block: var(--s1); white-space: normal }
+.fioly-surface :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.fioly-surface [data-slot='select-trigger'], .fioly-options [data-slot='select-item'] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  text-align: start;
+}
+.fioly-options {
+  width: var(--anchor-width);
+  max-width: calc(100vw - var(--s8));
+  max-height: min(20rem, var(--available-height));
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  background: var(--panel);
+  color: var(--fg);
+  font: 400 var(--text-base)/1.4 var(--sans);
+  padding: var(--s1);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-lg);
+}
+.fioly-options [data-slot='select-item'] { min-height: var(--control); padding: var(--s2) var(--s3); border-radius: var(--r-sm); cursor: pointer }
+.fioly-options [data-highlighted] { background: var(--wash) }
+.fioly-options [data-selected] { color: var(--accent); font-weight: 600 }
+.fioly-surface :is([data-slot='progress'], [data-slot='meter']) { display: block }
+.fioly-surface :is([data-slot='progress-track'], [data-slot='meter-track']) {
+  display: block;
+  height: var(--s3);
+  margin-block: var(--s2);
+  border-radius: var(--r-pill);
+  overflow: hidden;
+  background: var(--wash);
+}
+.fioly-surface :is([data-slot='progress-indicator'], [data-slot='meter-indicator']) { display: block; height: 100%; background: var(--accent) }
+.fioly-surface output { font-weight: 600; white-space: pre-wrap }
+.fioly-surface table { width: 100%; border-collapse: collapse; font-size: var(--text-sm) }
+.fioly-surface :is(th, td) { text-align: start; padding: var(--s2); border-block-end: 1px solid var(--line) }
+.fioly-surface th { background: var(--wash) }
+.fioly-surface > :last-child { margin-block-end: 0 }
