@@ -251,8 +251,32 @@ test('私聊中的 /app 命令只打开本机编辑器，需求不进入聊天�
   await screen.findByText('规划京都三日游')
   await user.type(field(), '/app My private calculator{Enter}')
   await screen.findByRole('heading', { name: '制作轻应用' }, { timeout: 4000 })
+  expect(screen.getByLabelText('你想做什么？')).toHaveProperty('value', 'My private calculator')
+  expect(button('重新检测')).toBeTruthy()
+  const configure = await agent.act({ steps: [{ ref: '连接自己的模型', action: 'press' }] })
+  expect(configure.ok, configure.error?.message).toBe(true)
+  const key = await screen.findByLabelText('API 密钥')
+  fireEvent.input(screen.getByLabelText('接口地址'), { target: { value: 'https://models.example.test/v1' } })
+  fireEvent.input(screen.getByLabelText('模型名称'), { target: { value: 'test-provider' } })
+  fireEvent.input(key, { target: { value: 'temporary-test-key' } })
+  expect(JSON.stringify(agent.snapshot())).not.toContain('temporary-test-key')
+  await user.click(button('使用此模型'))
+  expect(screen.getByDisplayValue('My private calculator')).toBeTruthy()
+  expect(button('生成轻应用')).toHaveProperty('disabled', false)
+  expect(JSON.stringify(localStorage)).not.toContain('temporary-test-key')
   expect(requests.some(path => path.includes('light-apps/model'))).toBe(false)
   expect(await f.messages(room.id)).toEqual([])
+})
+
+test('旧实例的私聊里询问轻应用时能看到当前限制并直接进入制作页', async () => {
+  const room = await f.create({ kind: 'main' })
+  f.services.respond = async () => '请描述一下你的问题。'
+  f.chat.send(f.alice, room.id, { text: '为什么制作轻应用只有四个示例？', clientMessageId: 'app-help' })
+  await f.messages(room.id)
+  await syncWorkspace(room.id)
+  await screen.findByText(/当前服务器尚未提供轻应用生成/)
+  fireEvent.click(button('打开制作页'))
+  expect(await screen.findByLabelText('你想做什么？')).toHaveProperty('value', '')
 })
 
 test('打开未读对话后仅刷新会话列表，已读回执不会重拉个人资料和消息', async () => {

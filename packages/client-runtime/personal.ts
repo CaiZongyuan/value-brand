@@ -1,4 +1,4 @@
-import { checklistInstructionFor } from '../light-apps/seed.ts'
+import { personalChatInstruction } from '../light-apps/guidance.ts'
 
 export type PersonalConfig = {
   provider: 'openai' | 'anthropic'
@@ -116,7 +116,7 @@ export async function personalReply(
     return index === turns.length - 1 ? [user] : []
   })
   const anthropic = config.provider === 'anthropic'
-  const instruction = mode === 'chat' ? checklistInstructionFor(turns.at(-1)?.prompt ?? '') : undefined
+  const instruction = mode === 'chat' ? personalChatInstruction(turns.at(-1)?.prompt ?? '') : undefined
   if (instruction && !anthropic) messages.unshift({ role: 'system', content: instruction })
   const headers = new Headers({ 'Content-Type': 'application/json' })
   if (anthropic) {

@@ -52,6 +52,26 @@ test('local examples pass startup, interaction and reopen tests in QuickJS', asy
   expect((await run(plugin.html, {}, { type: 'plugin', name: 'agent', value: 'hello' })).state.response).toBe('hello')
 })
 
+test('a generated budget tool uses the host font and can calculate without a repair', async () => {
+  const html = '<title>咖啡预算</title><section style="max-width:420px;margin:0 auto;padding:12px;font-family:sans-serif">' +
+    '<label>单价<input type="number" name="price"></label><output data-bind="total"></output></section>' +
+    script('function update(s){s.price ??= "18";s.total = Number(s.price) * 5}')
+  const model = vi.fn().mockResolvedValue(html)
+  const result = await developWidget(model, '每周 5 杯咖啡', '', run, new AbortController().signal, () => {})
+  expect(result.repaired).toBe(false)
+  expect((await run(result.source.html)).state.total).toBe(90)
+  expect(model).toHaveBeenCalledOnce()
+})
+
+test('repair receives the unsupported style name and the original goal', async () => {
+  const model = vi.fn().mockResolvedValueOnce('<title>咖啡预算</title><p style="position:fixed">test</p>')
+    .mockResolvedValueOnce(widgetExamples()[0].html)
+  await developWidget(model, '预算', '', run, new AbortController().signal, () => {})
+  const repair = JSON.parse(model.mock.calls[1][0].split('\n').at(-1))
+  expect(repair.request).toBe('预算')
+  expect(repair.diagnostic).toContain('position')
+})
+
 test('failed app checks drive at most one repair', async () => {
   const source = widgetExamples()[0]
   const model = vi.fn().mockResolvedValueOnce('<title>Broken</title><script>function update(s){throw null}</script>')

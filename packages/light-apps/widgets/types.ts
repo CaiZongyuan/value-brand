@@ -13,6 +13,8 @@ export type Widget = {
   state: WidgetState
 }
 export type WidgetModel = (prompt: string, signal: AbortSignal) => Promise<string>
+export type WidgetDeveloper = { develop: WidgetModel; modelLabel: string }
+export type ModelSetupProps = { server: string; onConnect: (model: WidgetDeveloper) => void; onCancel: () => void }
 export type WidgetHost = {
   scope: string
   api?: Api
@@ -20,6 +22,7 @@ export type WidgetHost = {
   instance?: string
   model?: WidgetModel
   develop?: WidgetModel
+  recheckModel?: (signal: AbortSignal) => Promise<WidgetDeveloper>
   calendar?: WidgetModel
   modelLabel?: string
   userId?: string

@@ -57,6 +57,7 @@ import { Preferences } from './Preferences'
 import { Bloom, errorMessage } from './ui'
 import { Chat } from './Chat'
 import { LocalApps } from './LocalLists'
+import { WidgetModelSetup } from './PersonalMode'
 import { instanceHost } from '../../packages/light-apps/widgets/client'
 import { sharedListId } from '../../packages/light-apps/links'
 import type { ShareTarget } from './AppShares'
@@ -152,6 +153,8 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   const [panel, setPanel] = useState<Panel>(null)
   const [share, setShare] = useState<ShareTarget>()
   const [appPrompt, setAppPrompt] = useState<string>()
+  const [updatedAppInfo, setUpdatedAppInfo] = useState<ServerInfo>()
+  const appInfo = updatedAppInfo ?? info
   const [appRevision, refreshApps] = useState(0)
   const sharing = info.capabilities?.listShares
   const [draft, setDraft] = useState('')
@@ -740,7 +743,8 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
               )}
               <main className="vb-view" id="main" tabIndex={-1}>
                 {page === 'apps' ? (
-                  <LocalApps host={instanceHost(clientKey, session, info, api, platform === 'android' || platform === 'ios')} revision={appRevision}
+                  <LocalApps host={instanceHost(clientKey, session, appInfo, api, platform === 'android' || platform === 'ios', setUpdatedAppInfo)}
+                    revision={appRevision} modelSetup={WidgetModelSetup}
                     initialPrompt={appPrompt} onShare={sharing ? list => setShare({ list }) : undefined} />
                 ) : !ready || (!current && !error) ? (
                   <div className="vb-loading" aria-busy="true" aria-label={t('正在加载', 'Loading')}>
@@ -761,6 +765,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                         client={client}
                         room={current}
                         onBuild={request => { navigate('apps'); setAppPrompt(request) }}
+                        appGeneration={!!appInfo.capabilities?.widgetModel}
                         server={session.server}
                         instanceId={info.id}
                         native={privateChat && supportsNativeChat() ? {

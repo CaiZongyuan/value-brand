@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType } from 'react'
 import { saveAttachment } from '../../../apps/mobile/bridge'
 import { Confirm } from '../../directory/Confirm'
 import { Button, Textarea } from '../../ui/controls'
@@ -7,7 +7,7 @@ import { ArrowLeft, ChevronRight, Download, FileText, PencilLine, Settings2, Spa
 import { LocalApps } from '../view'
 import type { LocalList } from '../store'
 import { exportWidget, getWidget, importWidget, listWidgets, removeWidget, saveWidgetState, subscribeWidgets } from './store'
-import type { Widget, WidgetHost, WidgetState } from './types'
+import type { ModelSetupProps, Widget, WidgetHost, WidgetState } from './types'
 import './widgets.css'
 
 const Studio = lazy(async () => ({ default: (await import('./Studio')).Studio }))
@@ -22,6 +22,7 @@ type Page = { kind: 'home' | 'plugins' | 'watches' } | { kind: 'spaces'; id?: st
 
 export type HubProps = {
   host: WidgetHost
+  modelSetup?: ComponentType<ModelSetupProps>
   onShare?: (list: LocalList) => void
   revision?: number
   initialPrompt?: string
@@ -136,7 +137,7 @@ function Installed({ host, initial, edit, share, close }: {
   </section>
 }
 
-export function Hub({ host, revision = 0, onShare, initialPrompt }: HubProps) {
+export function Hub({ host, revision = 0, onShare, initialPrompt, modelSetup }: HubProps) {
   useLocale()
   const { api, userId, server, scope } = host
   const [page, setPage] = useState<Page>(initialPrompt === undefined ? { kind: 'home' } : { kind: 'build', request: initialPrompt })
@@ -177,7 +178,8 @@ export function Hub({ host, revision = 0, onShare, initialPrompt }: HubProps) {
   function content() {
     if (page.kind === 'build') {
       const base = page.value
-      return <Studio host={host} base={base} prompt={page.request} onPublished={open} onClose={() => base ? open(base) : home()} />
+      return <Studio host={host} base={base} prompt={page.request} modelSetup={modelSetup}
+        onPublished={open} onClose={() => base ? open(base) : home()} />
     }
     if (page.kind === 'run') return <Installed host={host} initial={page.value} share={collaborate}
       edit={value => setPage({ kind: 'build', value })} close={home} />

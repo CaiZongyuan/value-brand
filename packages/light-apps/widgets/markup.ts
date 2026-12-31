@@ -32,8 +32,8 @@ const inputTypes = new Set([
 ])
 const plugins = new Set(['agent', 'device', 'calendar', 'web', 'mcp'])
 
-function invalid(): never {
-  throw new Error('Invalid widget markup')
+function invalid(reason = '轻应用页面格式不符合要求，请简化布局和控件后重试。'): never {
+  throw new Error(reason)
 }
 
 function field(name: string | undefined) {
@@ -101,7 +101,12 @@ function inlineStyle(source: string): CSSProperties {
     const name = parts[0].trim()
     const property = name === 'background' ? 'background-color' : name
     const value = parts[1].trim().replace(/\s+/g, ' ')
-    if (!allowedStyle(property, value)) invalid()
+    // Fonts always come from the host, including when a model adds its own font stack.
+    if (property === 'font-family') continue
+    if (!allowedStyle(property, value)) {
+      const label = /^[a-z-]{1,40}$/.test(property) ? property : 'style'
+      invalid('不支持此样式或取值（' + label + '），请删除该样式并使用默认布局。')
+    }
     style[property.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = value
   }
   return style
@@ -116,7 +121,7 @@ function readAttributes(element: DefaultTreeAdapterTypes.Element) {
     if (name === 'style') style = inlineStyle(value)
     else if (name === 'class' || name === 'title' || name === 'lang' || name === 'autocomplete') continue
     else if (attributes.has(name)) attrs[name] = value
-    else invalid()
+    else invalid('请移除不支持的控件属性（' + name.slice(0, 48) + '）。')
   }
   if (attrs['data-bind'] !== undefined) field(attrs['data-bind'])
   if (attrs.name !== undefined) field(attrs.name)
@@ -139,6 +144,7 @@ function readControl(element: MarkupElement): Control | undefined {
       return { type: 'plugin', name: plugin, value: attrs['data-input'] === undefined ? '' : field(attrs['data-input']) }
     }
     if (attrs['data-input'] !== undefined) invalid()
+    if (!attrs['data-action']) invalid('请为按钮指定 data-action 或 data-plugin。')
     return { type: 'action', name: field(attrs['data-action']), value: attrs.value ?? '' }
   }
   if (tag !== 'input' && tag !== 'select' && tag !== 'textarea') return
@@ -178,7 +184,8 @@ export function parseMarkup(html: string) {
     treeAdapter: {
       ...defaultTreeAdapter,
       createElement(tag, namespace, attrs) {
-        if (!tags.has(tag) || ++elements > 1500) invalid()
+        if (!tags.has(tag)) invalid('不支持标签 <' + tag.slice(0, 48) + '>，请改用基础 HTML 控件。')
+        if (++elements > 1500) invalid('轻应用页面元素过多，请简化布局。')
         return defaultTreeAdapter.createElement(tag, namespace, attrs)
       },
     },
@@ -209,7 +216,9 @@ export function parseMarkup(html: string) {
       if (inLabel && (tag === 'button' || tag === 'label')) invalid()
       if (disabled && isControl) attrs.disabled = ''
       if (tag === 'option' && parent.nodeName !== 'select') invalid()
-      if (attrs['data-bind'] && (isControl || tag === 'option' || tag === 'br' || tag === 'hr')) invalid()
+      if (attrs['data-bind'] && (isControl || tag === 'option' || tag === 'br' || tag === 'hr')) {
+        invalid('输入控件用 name 绑定，data-bind 只用于显示结果。')
+      }
       const before = entries.length
       const disableChildren = disabled || (tag === 'fieldset' && attrs.disabled !== undefined)
       const nested = visit(child, depth + 1, disableChildren, inLabel || tag === 'label')

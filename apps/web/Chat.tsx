@@ -23,6 +23,7 @@ import { ChatMessage, chatError } from './ChatMessage'
 import { useDestination } from '../../packages/device-client'
 import { AssistantHome, type AssistantSlot } from './AssistantHome'
 import { appRequest } from '../../packages/light-apps/widgets/client'
+import { aboutApps } from '../../packages/light-apps/guidance'
 
 const Handoff = lazy(async () => ({ default: (await import('../../modules/community/view')).Handoff }))
 const GroupPolls = lazy(async () => ({ default: (await import('../../modules/community/Polls')).GroupPolls }))
@@ -37,6 +38,7 @@ type Props = {
   instanceId: string
   openGroup: () => void
   onBuild?: (prompt: string) => void
+  appGeneration?: boolean
   assistant?: AssistantSlot
   native?: NativeRoute
   source?: { roomId: string; messageId: string }
@@ -148,7 +150,7 @@ export function Chat(props: Props) {
   </SpeechService>
 }
 
-function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey, assistant, source, onLocated, onBuild, native }: Props & { draftKey: string }) {
+function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey, assistant, source, onLocated, onBuild, appGeneration, native }: Props & { draftKey: string }) {
   const { api, user, refresh, toast } = view
   const attachmentScope = JSON.stringify([server, instanceId, user.id])
   const personal = room.kind === 'main' || room.kind === 'topic'
@@ -375,6 +377,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     }
     await deliver(automatic)
   }
+  const question = personal && onBuild && !garden && !nativeOpen && entries?.findLast(row => row.sender.id === user.id)
   const history = useMemo(() => garden ? undefined : entries?.map(message => nativeOpen && readReply !== message ? null : (
     <Fragment key={message.id}>
       {message.seq === firstLoaded && <Button variant="ghost" onClick={() => loadMore().catch(reason => toast(chatError(reason)))}>
@@ -448,6 +451,13 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
               ))}
             </GroupPolls>
           </Suspense> : history}
+          {onBuild && question && aboutApps(question.text) && (
+            <div className="vb-app-help">
+              {appGeneration === false && <span>{t('当前服务器尚未提供轻应用生成。可在制作页连接自己的模型，或在服务器升级后重新检测。',
+                'This server does not offer app generation yet. Connect your own model in the editor or check again after an upgrade.')}</span>}
+              <Button onClick={() => onBuild('')}>{t('打开制作页', 'Open app builder')}</Button>
+            </div>
+          )}
           {view.community && room.kind === 'ops' && user.role === 'admin' && <Suspense fallback={null}>
             <PollDrafts view={view} />
           </Suspense>}

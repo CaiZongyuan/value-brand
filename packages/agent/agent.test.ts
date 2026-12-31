@@ -102,6 +102,18 @@ function stored(id: string) {
   return { json: String(row.progress), startedAt: Number(row.startedAt) }
 }
 
+it('explains how to reach the local app editor and recover missing generation in private chat', async () => {
+  const input = { ...run, source: { ...source, text: '制作轻应用只有四个示例，开发助手在哪里？' } }
+  request.mockResolvedValueOnce(response('请打开制作轻应用。'))
+  await fixture.agent.respond(input, fixture.onText, signal)
+  const prompt = payload().messages[0].content
+  expect(prompt).toContain('/app')
+  expect(prompt).toContain('重新检测')
+  expect(prompt).toContain('连接自己的模型')
+  expect(contextFor(fixture.services, { ...input, scope: 'group' }).instructions).not.toContain('/app')
+  expect(contextFor(fixture.services, run).instructions).not.toContain('/app')
+})
+
 it('offers Markdown tasks on personal packing requests while preserving the new topic title protocol', async () => {
   const input = { ...run, source: { ...source, text: '去京都五天要带什么？' } }
   expect(contextFor(fixture.services, input).instructions).toContain(checklistInstruction)

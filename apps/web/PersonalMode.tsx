@@ -18,7 +18,8 @@ import { defaultServerUrl, platform } from '../mobile/bridge'
 import { Preferences } from './Preferences'
 import { PersonalChat } from './PersonalChat'
 import { LocalApps } from './LocalLists'
-import { personalHost } from '../../packages/light-apps/widgets/client'
+import { personalDeveloper, personalHost } from '../../packages/light-apps/widgets/client'
+import type { ModelSetupProps } from '../../packages/light-apps/widgets/types'
 import './personal.css'
 
 type Props = { scope: string; instance: string; onExit: () => void }
@@ -31,8 +32,14 @@ function defaults(provider: PersonalConfig['provider']): PersonalConfig {
   }
 }
 
-function Setup({ scope, instance, onExit, onStart }: Props & { onStart: (value: PersonalSession) => void }) {
-  const [saved] = useState(() => loadPersonalConfig(scope))
+export function WidgetModelSetup({ server, onConnect, onCancel }: ModelSetupProps) {
+  return <Setup instance={server} onExit={onCancel} onStart={session => onConnect(personalDeveloper(session))} />
+}
+
+function Setup({ scope, instance, onExit, onStart }: Omit<Props, 'scope'> & {
+  scope?: string; onStart: (value: PersonalSession) => void
+}) {
+  const [saved] = useState(() => scope ? loadPersonalConfig(scope) : undefined)
   const [config, setConfig] = useState(saved ?? defaults('openai'))
   const [secret, setSecret] = useState('')
   const [failedDelete, setFailedDelete] = useState(false)
@@ -52,6 +59,10 @@ function Setup({ scope, instance, onExit, onStart }: Props & { onStart: (value: 
     const form = event.currentTarget
     setBusy(true)
     const selected = { provider: config.provider, baseUrl: endpoint, model: config.model.trim() }
+    if (!scope) {
+      onStart({ config: selected, secret: token, turns: [] })
+      return
+    }
     try {
       const historyKey = await personalHistoryKey(scope, selected, token)
       if (!form.isConnected) return
@@ -66,13 +77,13 @@ function Setup({ scope, instance, onExit, onStart }: Props & { onStart: (value: 
   return (
     <div className="vb-direct-setup">
       <form className="vb-settings" autoComplete="off" onSubmit={enable}>
-        <div>
+        {scope ? <div>
           <h1>{t('个人模式', 'Personal mode')}</h1>
           <p className="vb-muted">
             {t('直接连接你选择的模型。群聊、实时通知和实例同步在此模式下暂停。',
               'Connect directly to your model. Groups, live notifications and server sync are paused here.')}
           </p>
-        </div>
+        </div> : <h2>{t('连接自己的模型', 'Connect your own model')}</h2>}
         <fieldset>
           <legend>{t('模型供应商', 'Provider')}</legend>
           <RadioGroup<PersonalConfig['provider']>
@@ -121,22 +132,25 @@ function Setup({ scope, instance, onExit, onStart }: Props & { onStart: (value: 
           <FieldDescription className={invalidKey ? 'vb-error' : 'vb-muted'}>
             {invalidKey
               ? t('请检查密钥格式，确保地址和模型名称中没有密钥。', 'Check the key format and remove it from the URL or model ID.')
+              : !scope ? t('密钥只在本次编辑期间使用，退出制作页后清除。', 'The key is kept in memory until you leave the editor.')
               : t('密钥仅本次使用。重新输入相同密钥，可在本机继续该模型的对话。',
                 'The key stays in memory for this session. Enter it again to resume this model’s chat on this device.')}
           </FieldDescription>
         </Field>
         {endpoint && (
           <p className="vb-direct-consent">
-            {t('发送时，仅将本次输入和这段个人对话的历史发往',
-              'When you send, only your message and this personal chat’s history go to')}{' '}
+            {scope ? t('发送时，仅将本次输入和这段个人对话的历史发往',
+              'When you send, only your message and this personal chat’s history go to')
+              : t('点击生成时，将需求和当前源码发往', 'When you generate, your request and current source go to')}{' '}
             <bdi dir="ltr">{endpoint}</bdi>
           </p>
         )}
         <Button type="submit" variant="primary" disabled={busy || !valid}
-          data-agent-confirm={t('启用个人模式，直连 ', 'Enable personal mode for ') + endpoint}>
-          {t('确认开启个人模式', 'Enable personal mode')}
+          data-agent-confirm={(scope ? t('启用个人模式，直连 ', 'Enable personal mode for ') : t('选择开发模型 ', 'Use model at ')) + endpoint}>
+          {scope ? t('确认开启个人模式', 'Enable personal mode') : t('使用此模型', 'Use this model')}
         </Button>
-        {saved && (
+        {!scope && <Button type="button" onClick={onExit}>{t('取消', 'Cancel')}</Button>}
+        {scope && saved && (
           <AlertDialog container={document.body}>
             <AlertDialogTrigger data-ui-button="ghost">{t('删除配置', 'Delete configuration')}</AlertDialogTrigger>
             <AlertDialogBackdrop />
@@ -245,7 +259,7 @@ export function PersonalMode(props: Props) {
         {active ? <PersonalChat {...active} scope={scope} onBuild={prompt => { setAppPrompt(prompt); showApps(true) }} />
           : <Setup {...props} onStart={setActive} />}
       </div>
-      {apps && <LocalApps host={personalHost(scope, active)} initialPrompt={appPrompt} />}
+      {apps && <LocalApps host={personalHost(scope, active)} initialPrompt={appPrompt} modelSetup={WidgetModelSetup} />}
     </main>
   )
 }

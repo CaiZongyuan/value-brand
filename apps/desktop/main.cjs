@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, nativeTheme, net, Notification, protocol, safeStorage, session, shell } = require('electron')
+const { app, BrowserWindow, ipcMain, nativeImage, nativeTheme, net, Notification, protocol, safeStorage, session, shell } = require('electron')
 const { existsSync, readFileSync, renameSync, rmSync, writeFileSync } = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
@@ -130,7 +130,7 @@ function installBridge() {
   ipcMain.on('host:dark-icon', (event, dark) => {
     if (!icons || !trusted(event) || typeof dark !== 'boolean') return
     const next = dark ? icons.dark : icons.light
-    if (next === currentIcon) return
+    if (!next || next === currentIcon) return
     if (app.dock) app.dock.setIcon(next)
     else mainWindow.setIcon(next)
     currentIcon = next
@@ -172,6 +172,14 @@ function installBridge() {
 }
 
 app.whenReady().then(() => {
+  // Some Windows ICO variants decode to an empty image, which makes setIcon throw.
+  if (icons && process.platform === 'win32') {
+    for (const theme of ['light', 'dark']) {
+      let image = nativeImage.createFromPath(icons[theme])
+      if (image.isEmpty()) image = nativeImage.createFromPath(path.join(web, 'icons', theme, 'icon-192.png'))
+      icons[theme] = image.isEmpty() ? undefined : image
+    }
+  }
   protocol.handle('app', loadAsset)
   const allowed = new Set(['clipboard-sanitized-write'])
   if (allowLoopback) {

@@ -36,6 +36,16 @@
 .vb-flow > .vb-loading {
   min-height: 40cqh;
 }
+.vb-app-help {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  margin-block: var(--s3);
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+.vb-app-help span { flex: 1 1 18rem }
 .vb-dock {
   position: relative;
   flex: none;
