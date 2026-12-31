@@ -1,6 +1,7 @@
 FROM rust:1-slim-bookworm AS control
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
+COPY products/blank.json products/vivian.json ./products/
 COPY crates/control-plane/ ./crates/control-plane/
 RUN --mount=type=cache,target=/usr/local/cargo/registry cargo build --locked --release -p value-brand-control
 

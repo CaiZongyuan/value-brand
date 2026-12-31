@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ComponentType } from 'react'
 import { Button, Modal } from '../../ui/controls'
+import { defaultAssistant } from '../../../products/client'
 import { getLocale, t, useLocale } from '../../ui/i18n'
 import { AppConversation, appFailure, type AppTurn } from '../../../apps/web/AppConversation'
 import type { ProjectKind } from '../projects/contract'
@@ -149,7 +150,7 @@ export function Studio({ host, base, prompt, topicId, submitted, openProject, on
       change={value => session.save({ prompt: value }, false)} send={send} busy={running} stop={() => session.stop()}
       canSend={!busy && (!!developer.develop || (!code && !!host.projectDeveloper))} back={onClose} history={base ? () => showHistory(true) : undefined}
       save={ready ? () => void work('publish') : undefined} saving={stage === 'publish'} saveDisabled={interacting} updating={!!current}
-      confirmation={t('将需求和当前应用发送给 ', 'Send request and app to ') + (developer.modelLabel || host.assistantName || 'Fio')}
+      confirmation={t('将需求和当前应用发送给 ', 'Send request and app to ') + (developer.modelLabel || host.assistantName || defaultAssistant)}
       suggestions={<>
         <Button variant="plain" onClick={() => openProject('web', '', true)}>{t('习惯打卡', 'Habit tracker')}</Button>
         <Button variant="plain" onClick={() => openProject('react', '', true)}>{t('旅行记账', 'Travel expenses')}</Button>

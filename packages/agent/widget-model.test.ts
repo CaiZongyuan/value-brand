@@ -534,7 +534,7 @@ test('the project developer accepts multi-file sources separately from ordinary 
   await post({ purpose: 'develop', prompt }, 413)
   expect(await post({ purpose: 'project', prompt })).toEqual({ text: 'private-result' })
   const { messages } = JSON.parse(String(upstream.mock.calls[0][1]?.body))
-  expect(messages[0].content).toContain('Fioly application developer')
+  expect(messages[0].content).toContain('dedicated application developer')
   expect(messages[1].content).toBe(prompt)
   expect(upstream).toHaveBeenCalledOnce()
   privateStorage()

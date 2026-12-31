@@ -1,5 +1,6 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { defaultAssistant } from '../../products/client'
 import { ChatBubble, ChatDock, ChatFeed } from './Conversation'
 import { Smartphone } from '../../packages/ui/icons'
 import { Button, IconButton } from '../../packages/ui/controls'
@@ -531,7 +532,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     if (message.sender.id !== user.id || !message.localApp) return history[index]
     return <Fragment key={message.id}>
       {history[index]}
-      <ChatBubble agent who={appHost?.assistantName || 'Fio'}>{apps.reply(message, message.text, onDevelopment)}</ChatBubble>
+      <ChatBubble agent who={appHost?.assistantName || defaultAssistant}>{apps.reply(message, message.text, onDevelopment)}</ChatBubble>
     </Fragment>
   }) : history
 

@@ -1,5 +1,11 @@
 //! Both modes serve core APIs from the instance database. Only --instance starts the application worker.
-use std::{env, error::Error, net::SocketAddr, path::Path, sync::Arc};
+use std::{
+    env,
+    error::Error,
+    net::SocketAddr,
+    path::Path,
+    sync::{Arc, LazyLock},
+};
 
 use axum::{
     Json, Router,
@@ -20,6 +26,31 @@ use crate::{ApiError, Snapshot, auth, no_store, read_routes, worker};
 
 fn setting(name: &str) -> Option<String> {
     env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Product {
+    name: String,
+    assistant_name: Option<String>,
+    modules: Vec<String>,
+}
+
+// Standalone and degraded routes must see the same build identity as Hono.
+static PRODUCT: LazyLock<Result<Product, &'static str>> = LazyLock::new(|| {
+    let source = match setting("VALUE_BRAND_PRODUCT").as_deref() {
+        Some("blank") => include_str!("../../../products/blank.json"),
+        Some("vivian") | None => include_str!("../../../products/vivian.json"),
+        _ => return Err("unknown VALUE_BRAND_PRODUCT"),
+    };
+    serde_json::from_str(source).map_err(|_| "invalid product settings")
+});
+
+pub(crate) fn default_assistant() -> rusqlite::Result<&'static str> {
+    let product = PRODUCT
+        .as_ref()
+        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+    Ok(product.assistant_name.as_deref().unwrap_or(&product.name))
 }
 
 fn origin(value: &str) -> Option<HeaderValue> {
@@ -156,15 +187,12 @@ fn router(path: &Path, worker: Option<worker::Endpoint>) -> Result<Router, Box<d
             axum::http::header::CONTENT_DISPOSITION,
             axum::http::header::RETRY_AFTER,
         ]);
-    let (product, default_community) = match setting("VALUE_BRAND_PRODUCT").as_deref() {
-        Some("blank") => ("Value Brand", false),
-        Some("vivian") | None => ("Fioly", true),
-        _ => return Err("unknown VALUE_BRAND_PRODUCT".into()),
-    };
+    let product = PRODUCT.as_ref().map_err(|reason| *reason)?;
+    let default_community = product.modules.iter().any(|module| module == "community");
     let community = setting("MODULES").map_or(default_community, |modules| modules != "empty");
     let state = Snapshot::writable(path, community)?;
     let info = json!({
-        "id": state.instance_id, "name": setting("APP_NAME").as_deref().unwrap_or(product),
+        "id": state.instance_id, "name": setting("APP_NAME").as_deref().unwrap_or(&product.name),
         "version": 1, "serverVersion": server_version(), "protocolVersion": 1,
         "community": community, "development": development, "realtime": null, "model": null,
         "capabilities": { "messageReceipt": true, "realtimeSse": true, "lightSpaces": true, "memberInvitations": true }

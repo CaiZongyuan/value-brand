@@ -98,7 +98,7 @@ export function inlineIntent(text: string, appRequested: boolean, current: boole
 
 export function personalChatInstruction(text: string) {
   if (!aboutApps(text)) return checklistInstructionFor(text)
-  return 'Fioly 客户端内置轻应用。用户问使用方法或排错时，按当前问题给出具体操作。' +
+  return '客户端内置轻应用。用户问使用方法或排错时，按当前问题给出具体操作。' +
     '请让用户直接在私聊说需求，例如“帮我做一个健身教练应用”。也可以从「应用 → 创建应用」开始。助手自动选择实现方式，省略技术类型、代码、文件等开发细节。' +
     '支持对话内生成时，可在主对话、话题或个人模式说「做个旅行记账本」，在回复中试用并保存。继续说「加上多人分账」可核对接收方并试用新版。' +
     '在原对话里查看预览、直接说想改什么，再点「保存到应用」。修改时打开应用点「让助手修改」，或回到最近话题。需要快捷命令时可用 /app 加需求。' +

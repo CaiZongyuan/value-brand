@@ -6,7 +6,7 @@ import { UserError, type Services } from '../contracts/server.ts'
 import type { Card, Entry, Execution, Memory, Plan, Ref, Settings, Skill, Source } from './types.ts'
 
 const legacyProfile = { assistant: 'Vivian', tone: '温和、简洁', instructions: '' }
-export const platformAssistant = { ...legacyProfile, assistant: product.assistantName ?? legacyProfile.assistant }
+export const platformAssistant = { ...legacyProfile, assistant: product.assistantName ?? product.name }
 export type AssistantField = keyof typeof platformAssistant
 export const assistantFields = Object.keys(platformAssistant) as AssistantField[]
 

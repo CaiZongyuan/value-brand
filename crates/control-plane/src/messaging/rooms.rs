@@ -89,8 +89,7 @@ impl Chat<'_> {
         {
             return Ok(name);
         }
-        let blank = std::env::var("VALUE_BRAND_PRODUCT").as_deref() == Ok("blank");
-        Ok(if blank { "Vivian" } else { "Fio" }.to_owned())
+        Ok(crate::server::default_assistant()?.to_owned())
     }
 
     fn assistant(&self, id: &str) -> Result<Value, ApiError> {

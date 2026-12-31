@@ -47,7 +47,7 @@ import { CompanionProvider } from '../../packages/companion'
 import { AgentControlsProvider } from '../../packages/agent-ui'
 import { MemberInvitations } from './MemberInvitations'
 import { AttachmentCacheSettings } from './AttachmentCacheSettings'
-import { brandName, clientProduct } from '../../products/client'
+import { brandName, clientProduct, defaultAssistant } from '../../products/client'
 import { AssistantSettings } from './AssistantSettings'
 import { AutoReadButton, VoicePreferences } from './VoiceSettings'
 import { DeviceProvider } from '../../packages/device-client'
@@ -202,7 +202,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   const preferences = useResource<Profile>({ api, revision }, ready ? '/api/profile' : null)
   const invitations = useResource<unknown[]>({ api, revision }, ready ? '/api/invitations' : null)
   const profile = preferences.data ?? {
-    assistant: clientProduct.assistantName ?? clientProduct.name,
+    assistant: defaultAssistant,
     nickname: user.name,
     tone: '',
     instructions: '',

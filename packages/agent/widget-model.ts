@@ -25,8 +25,8 @@ const requestBody = z.strictObject({
 const limit = bodyLimit({ maxSize: 1024 * 1024, onError: () => { throw new UserError('轻应用请求过大。', 413) } })
 const instructions = {
   project: projectInstructions,
-  develop: '按开发协议创建或修改 Fioly 轻应用。新建时返回完整单页 HTML，协议要求局部编辑时只返回精确替换的 JSON 补丁。保留已有状态字段。仅输出所要求的格式。',
-  ask: '你是 Fioly 轻应用中的个人助手。仅根据本次提供的材料简洁回答用户的问题。',
+  develop: '按开发协议创建或修改轻应用。新建时返回完整单页 HTML，协议要求局部编辑时只返回精确替换的 JSON 补丁。保留已有状态字段。仅输出所要求的格式。',
+  ask: '你是轻应用中的个人助手。仅根据本次提供的材料简洁回答用户的问题。',
 }
 
 type Capacity = { active: Map<string, Promise<string>>; maxConcurrentRuns: number; shutdown: AbortSignal }

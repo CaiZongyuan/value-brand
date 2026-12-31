@@ -6,7 +6,7 @@
   <meta http-equiv="X-DNS-Prefetch-Control" content="off">
   <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Fioly App</title>
+  <title>App</title>
   <style>html, body, iframe { display: block; width: 100%; height: 100%; margin: 0; border: 0 }</style>
 </head>
 <body>
@@ -250,7 +250,7 @@ function receive(json) {
   const theme = init.theme === 'dark' ? 'dark' : 'light'
   const script = '(' + install.toString() + ')(...' + JSON.stringify([theme, Boolean(init.preview), maxMessage]) + ')'
   app = document.createElement('iframe')
-  app.title = 'Fioly App'
+  app.title = document.title
   app.style.colorScheme = theme
   app.setAttribute('sandbox', 'allow-scripts')
   app.referrerPolicy = 'no-referrer'

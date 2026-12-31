@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
+import { t } from '../../ui/i18n'
 
 type Client = {
   connect: (send: (json: string) => void | Promise<void>) => void
@@ -27,7 +28,7 @@ export function attachFrame(container: HTMLElement, client: Client) {
 
 function webFrame(container: HTMLElement, client: Client) {
   const frame = document.createElement('iframe')
-  frame.title = 'Fioly App'
+  frame.title = t('应用预览', 'App preview')
   frame.setAttribute('sandbox', 'allow-scripts')
   frame.setAttribute('credentialless', '')
   frame.referrerPolicy = 'no-referrer'

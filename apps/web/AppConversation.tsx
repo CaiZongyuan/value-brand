@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import { ChatBubble, TextConversation } from './Conversation'
+import { defaultAssistant } from '../../products/client'
 import { Button, IconButton } from '../../packages/ui/controls'
 import { ArrowLeft, Check, Clock3, Eye, LoaderCircle, MessageCircle } from '../../packages/ui/icons'
 import { t } from '../../packages/ui/i18n'
@@ -29,7 +30,7 @@ export function AppConversation({ title, assistant, turns, draft, change, send, 
   suggestions?: ReactNode; notice?: ReactNode; confirmation: string; extra?: ReactNode; openSaved?: () => void
 }) {
   const [expanded, expand] = useState(false)
-  const name = assistant || 'Fio'
+  const name = assistant || defaultAssistant
   const show = expanded && !!preview
   const using = (!!openSaved || !!preview) && appIntent(draft, true) === 'use'
   function submit() {

@@ -205,6 +205,11 @@ async function exercise(dir: string) {
     assert.notEqual(other.id, id)
     assert.partialDeepStrictEqual(other, { community: false, name: 'Value Brand' })
     for (const headers of [web, fresh.bearer, { cookie: fresh.cookie }]) await request(origin, '/api/me', headers, undefined, 401)
+    const login = await request(origin, '/api/login', {}, { email: alice.user.email, password: '123qwe' })
+    const { token } = await login.json()
+    const roster = await request(origin, '/api/participants', { authorization: 'Bearer ' + token })
+    const assistants = (await roster.json() as { kind: string; name: string }[]).filter(p => p.kind === 'agent')
+    assert.ok(assistants.length && assistants.every(p => p.name === other.name))
   })
   await serve(database, {}, async origin => {
     await request(origin, '/api/me', fresh.bearer)
