@@ -16,6 +16,7 @@ enum ChatPageTests {
         precondition(snapshot.rows.allSatisfy { $0.checklist == nil })
         try testChecklists(samples, frame: frame)
         try testGarden(frame: frame)
+        try testVoice(samples, frame: frame)
         precondition(ChatPage(patch) == nil)
         precondition(ChatPage(frame(0, ["protocol": 2])) == nil)
         var page = ChatPage(snapshot)!
@@ -118,7 +119,7 @@ enum ChatPageTests {
                 if tool == .add || kind == "main" || kind == "topic" {
                     precondition(action?["kind"] as? String == "compose" && action?["tool"] as? String == tool.rawValue)
                     precondition(action?["pageId"] as? String == room.pageId && action?["serial"] as? Int == 1)
-                    precondition(action?.count == 4 && editor.closing && editor.action(.send) == nil)
+                    precondition(action?.count == 4 && editor.closing == (tool != .call) && editor.action(.send) == nil)
                 } else {
                     precondition(action == nil && !editor.closing)
                 }
@@ -160,6 +161,134 @@ enum ChatPageTests {
         }
         #endif
         print("ChatPage fixtures passed")
+    }
+
+    private static func testVoice(_ samples: [[String: Any]], frame: (Int, [String: Any]) -> ChatFrame) throws {
+        let fixtures = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent()
+        let data = try Data(contentsOf: fixtures.appendingPathComponent("native-voice.json"))
+        let voices = try JSONSerialization.jsonObject(with: data) as! [[String: Any]]
+        let garden = try JSONSerialization.jsonObject(with: Data(contentsOf: fixtures.appendingPathComponent("native-garden.json")))
+        var answer = (samples[1]["rows"] as! [[String: Any]])[0]
+        answer["narration"] = "idle"
+        let empty: [String: Any] = ["text": "", "pending": false, "retry": false]
+        let base: [String: Any] = ["roomKind": "main", "rows": [answer], "automatic": false, "draft": empty]
+        func snapshot(_ fields: [String: Any] = [:]) -> ChatFrame {
+            frame(0, base.merging(fields) { _, new in new })
+        }
+        let caret = NSRange(location: 0, length: 0)
+        for kind in ["group", "direct", NSNull()] as [Any] {
+            var room = ChatPage(snapshot(["roomKind": kind, "voice": voices[1]]))!
+            precondition(room.voice.current == nil && room.automatic == nil && room.narration(for: "a") == nil)
+            precondition(room.voiceAction(.start(caret)) == nil && room.voiceAction(.automatic(true)) == nil)
+            precondition(room.voiceAction(.narrate("a", .start)) == nil && room.voiceAction(.call("call-1", .end)) == nil)
+        }
+        precondition(DictationEnd.choice(translation: CGSize(width: 55, height: -47), canSend: true) == .send)
+        precondition(DictationEnd.choice(translation: CGSize(width: 56, height: 0), canSend: true) == .edit)
+        precondition(DictationEnd.choice(translation: CGSize(width: 56, height: -48), canSend: true) == .cancel)
+        precondition(DictationEnd.choice(translation: .zero, canSend: false) == .edit)
+        var page = ChatPage(snapshot(["home": garden]))!
+        let first = page.voiceAction(.start(caret))!
+        let firstID = first["id"] as! String
+        precondition(first["kind"] as? String == "dictate" && first["op"] as? String == "start" && first.count == 7)
+        precondition(first["serial"] as? Int == 1 && first["pageId"] as? String == "main-a" && UUID(uuidString: firstID) != nil)
+        precondition(page.voiceAction(.start(caret)) == nil && page.action(.garden, garden: .resume) == nil)
+        precondition(page.voiceAction(.dictate("wrong", .send)) == nil && page.edit("误输入", composing: false) == nil)
+        let release = page.voiceAction(.dictate(firstID, .send))!
+        precondition(release["op"] as? String == "send" && release["id"] as? String == firstID && release["serial"] as? Int == 2)
+        precondition(release.count == 5 && page.voiceAction(.dictate(firstID, .send)) == nil)
+        var listening = voices[0]
+        listening["id"] = firstID
+        precondition(page.update(snapshot(["home": garden, "revision": 2, "voice": listening, "ack": 1])) == .applied)
+        precondition(page.voice.current?.preview == "周末去看展" && page.voice.capture?.released == true)
+        precondition(page.voice.current?.level == 0.26 && page.text.isEmpty)
+        precondition(page.update(snapshot(["revision": 3, "ack": 2])) == .applied && !page.voice.busy)
+        let secondID = page.voiceAction(.start(caret))!["id"] as! String
+        precondition(firstID != secondID && page.voiceAction(.dictate(firstID, .edit)) == nil)
+        let cancelled = page.interruptVoice()!
+        precondition(cancelled["id"] as? String == secondID && cancelled["op"] as? String == "cancel" && page.interruptVoice() == nil)
+        listening["id"] = secondID
+        precondition(page.update(snapshot(["revision": 4, "ack": 3, "voice": listening])) == .applied && page.voice.current == nil)
+        precondition(page.update(snapshot(["revision": 5, "ack": 4])) == .applied && page.canDictate)
+        precondition(page.update(snapshot(["revision": 6, "pageId": "stale", "voice": voices[1]])) == .ignored)
+        precondition(page.voice.current == nil && page.voiceAction(.dictate(secondID, .send)) == nil)
+        let thirdID = page.voiceAction(.start(caret))!["id"] as! String
+        var current = listening
+        current["id"] = thirdID
+        precondition(page.update(snapshot(["revision": 6, "ack": 5, "voice": current])) == .applied)
+        var wrongDraft = empty
+        wrongDraft["text"] = "上一次识别"
+        precondition(page.update(snapshot(["revision": 7, "ack": 5, "voice": listening, "draft": wrongDraft])) == .applied)
+        precondition(page.voice.current?.id == thirdID && page.voice.capture?.id == thirdID && page.text.isEmpty)
+        precondition(page.voiceAction(.dictate(thirdID, .edit))?["op"] as? String == "edit")
+        precondition(page.update(snapshot(["revision": 8, "ack": 6])) == .applied && !page.voice.busy)
+
+        var draft = empty
+        draft["text"] = "前🌸后"
+        var editing = ChatPage(snapshot(["roomKind": "topic", "draft": draft]))!
+        precondition(editing.voiceAction(.start(NSRange(location: 1, length: 1))) == nil)
+        precondition(editing.voiceAction(.start(NSRange(location: NSNotFound, length: 2))) == nil)
+        let selected = editing.voiceAction(.start(NSRange(location: 1, length: 2)))!
+        precondition(selected["start"] as? Int == 1 && selected["end"] as? Int == 3 && selected["serial"] as? Int == 1)
+        let edit = editing.voiceAction(.dictate(selected["id"] as! String, .send))!
+        precondition(edit["op"] as? String == "edit" && editing.text == "前🌸后")
+        var quote = empty
+        quote["replyTo"] = "a"
+        var quoting = ChatPage(snapshot(["draft": quote]))!
+        let id = quoting.voiceAction(.start(caret))!["id"] as! String
+        precondition(quoting.voiceAction(.dictate(id, .send))?["op"] as? String == "edit")
+        for flag in ["pending", "retry"] {
+            var blocked = empty
+            blocked[flag] = true
+            var pending = ChatPage(snapshot(["draft": blocked]))!
+            precondition(pending.voiceAction(.start(caret)) == nil && pending.action(.compose, tool: .call) == nil)
+        }
+
+        var call = ChatPage(snapshot(["home": garden]))!
+        let request = call.action(.compose, tool: .call)!
+        precondition(request["tool"] as? String == "call" && !call.closing && call.voice.busy)
+        precondition(call.action(.compose, tool: .call) == nil && call.voiceAction(.start(caret)) == nil)
+        precondition(call.update(snapshot(["revision": 2, "home": garden, "voice": voices[1], "ack": 1])) == .applied)
+        precondition(call.voice.current?.mode == .live && call.voice.current?.pet == .dew && call.frame.home != nil)
+        precondition(call.voice.current?.speaking == true && call.voice.current?.reply == "周六上午有一场花展。")
+        precondition(call.voiceAction(.call("stale", .end)) == nil && call.voiceAction(.call("call-1", .unmute)) == nil)
+        let mute = call.voiceAction(.call("call-1", .mute))!
+        precondition(mute["op"] as? String == "mute" && mute["id"] as? String == "call-1" && mute["kind"] as? String == "call")
+        var muted = voices[1]
+        muted["phase"] = "muted"
+        precondition(call.update(snapshot(["revision": 3, "home": garden, "voice": muted, "ack": 2])) == .applied)
+        precondition(call.voiceAction(.call("call-1", .mute)) == nil)
+        precondition(call.voiceAction(.call("call-1", .unmute))?["op"] as? String == "unmute")
+        precondition(call.voiceAction(.call("call-1", .stop))?["op"] as? String == "stop")
+        precondition(call.interruptVoice()?["op"] as? String == "end" && call.interruptVoice() == nil)
+        precondition(call.update(snapshot(["revision": 4, "home": garden, "voice": voices[1], "ack": 4])) == .applied)
+        precondition(call.voice.current == nil && call.voiceAction(.call("call-1", .mute)) == nil)
+        precondition(call.update(snapshot(["revision": 5, "home": garden, "ack": 5])) == .applied && call.canPrompt)
+        precondition(call.action(.compose, tool: .call) != nil && call.interruptVoice() == nil && call.voice.interruptedCall)
+        precondition(call.update(snapshot(["revision": 6, "ack": 6])) == .applied && !call.voice.busy)
+        var denied = ChatPage(snapshot())!
+        precondition(denied.action(.compose, tool: .call) != nil)
+        precondition(denied.update(snapshot(["revision": 2, "ack": 1])) == .applied && denied.canDictate)
+        precondition(denied.voiceAction(.start(caret)) != nil)
+        precondition(denied.update(snapshot(["revision": 3, "ack": 2])) == .applied && !denied.voice.busy)
+        precondition(denied.edit("改为打字", composing: false) != nil && denied.canSubmit)
+
+        var reading = ChatPage(snapshot())!
+        precondition(reading.voiceAction(.automatic(false)) == nil)
+        let automatic = reading.voiceAction(.automatic(true))!
+        precondition(automatic["kind"] as? String == "automatic" && automatic["enabled"] as? Bool == true && automatic.count == 4)
+        precondition(reading.voiceAction(.narrate("other", .start)) == nil && reading.voiceAction(.narrate("a", .stop)) == nil)
+        let start = reading.voiceAction(.narrate("a", .start))!
+        precondition(start["op"] as? String == "start" && start["id"] as? String == "a" && start["kind"] as? String == "narrate")
+        answer["narration"] = "playing"
+        precondition(reading.update(snapshot(["rows": [answer], "revision": 2, "base": 1, "ack": 2])) == .applied)
+        precondition(reading.voiceAction(.narrate("a", .pause))?["op"] as? String == "pause")
+        answer["narration"] = "paused"
+        precondition(reading.update(snapshot(["rows": [answer], "revision": 3, "base": 2, "ack": 3])) == .applied)
+        precondition(reading.voiceAction(.narrate("a", .resume))?["op"] as? String == "resume")
+        precondition(reading.voiceAction(.narrate("a", .stop))?["op"] as? String == "stop")
+        var legacy = ChatPage(frame(1, ["base": NSNull(), "ack": 0, "roomKind": "main"]))!
+        precondition(legacy.automatic == nil && legacy.voiceAction(.automatic(true)) == nil)
+        precondition(legacy.narration(for: "a") == nil && legacy.voiceAction(.narrate("a", .start)) == nil)
     }
 
     private static func testGarden(frame: (Int, [String: Any]) -> ChatFrame) throws {

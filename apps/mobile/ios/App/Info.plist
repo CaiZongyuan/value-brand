@@ -35,7 +35,7 @@
     <key>NSCameraUsageDescription</key>
     <string>拍摄你要添加到对话的照片。</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>为你拍摄的视频录制声音。</string>
+    <string>用于听写消息、实时语音对话、录制语音附件和为视频录音。</string>
     <key>NSPhotoLibraryUsageDescription</key>
     <string>选取你要添加到对话的照片。</string>
     <key>UIApplicationSceneManifest</key>

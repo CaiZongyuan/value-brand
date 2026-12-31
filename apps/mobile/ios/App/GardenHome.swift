@@ -7,6 +7,8 @@ struct GardenHome: View {
     let connection: String
     let error: String?
     let canPrompt: Bool
+    let automatic: Bool?
+    let changeAutomatic: (Bool) -> Void
     let motion: GardenMotion
     let perform: (GardenAction) -> Void
     let reload: () -> Void
@@ -85,6 +87,10 @@ struct GardenHome: View {
             HStack {
                 lightMenu
                 Spacer(minLength: 4)
+                if let automatic {
+                    AutomaticReading(style: style, enabled: automatic, change: changeAutomatic)
+                        .background(home.phase.glass, in: Circle())
+                }
                 icon("slider.horizontal.3", style.t("装扮花园", "Style your garden"), id: "garden.style", action: .style)
             }
             Text(home.greeting)

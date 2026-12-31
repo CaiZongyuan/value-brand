@@ -1,13 +1,22 @@
 import SwiftUI
 import UIKit
 
-final class ChatComposer: UIStackView, UITextViewDelegate {
+final class ChatComposer: UIStackView, UITextViewDelegate, UIGestureRecognizerDelegate {
     private let target = UIButton(type: .system)
     private let add = UIButton(type: .system)
     private let voice = UIButton(type: .system)
     private let quote = UILabel()
     private let cancelReply = UIButton(type: .system)
     private let editor = UITextView()
+    private let hold = UIButton(type: .system)
+    private let voiceDraft = UIButton(type: .system)
+    private var voiceMode = false
+    private var canDictate = false
+    private var holdOrigin = CGPoint.zero
+    private var heldID: String?
+    private var selection: NSRange?
+    private var editResult: (original: String, suffix: Int)?
+    private var speechStyle: ChatStyle?
     private let placeholder = UILabel()
     private let submit = UIButton(type: .system)
     private lazy var replyBar = UIStackView(arrangedSubviews: [quote, cancelReply])
@@ -21,6 +30,8 @@ final class ChatComposer: UIStackView, UITextViewDelegate {
     var onEdit: ((String, Bool) -> Void)?
     var onAction: ((ChatAction) -> Void)?
     var onCompose: ((ComposeTool) -> Void)?
+    var onDictate: ((NSRange) -> String?)?
+    var onSlide: ((String, CGSize?, Bool) -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -45,6 +56,16 @@ final class ChatComposer: UIStackView, UITextViewDelegate {
         replyBar.alignment = .center
         addArrangedSubview(target)
         addArrangedSubview(replyBar)
+        voiceDraft.isHidden = true
+        voiceDraft.contentHorizontalAlignment = .leading
+        voiceDraft.titleLabel?.lineBreakMode = .byTruncatingTail
+        voiceDraft.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        voiceDraft.accessibilityIdentifier = "chat.voiceDraft"
+        voiceDraft.addTarget(self, action: #selector(voiceInput), for: .touchUpInside)
+        let draftHeight = voiceDraft.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        draftHeight.priority = .defaultHigh
+        draftHeight.isActive = true
+        addArrangedSubview(voiceDraft)
 
         editor.delegate = self
         editor.backgroundColor = .clear
@@ -80,7 +101,29 @@ final class ChatComposer: UIStackView, UITextViewDelegate {
             width.isActive = true
             button.heightAnchor.constraint(equalToConstant: 44).isActive = true
         }
-        let input = UIStackView(arrangedSubviews: [add, editor, voice, submit])
+        let entry = UIView()
+        hold.accessibilityIdentifier = "chat.hold"
+        hold.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        hold.titleLabel?.adjustsFontForContentSizeCategory = true
+        hold.titleLabel?.adjustsFontSizeToFitWidth = true
+        hold.addTarget(self, action: #selector(activateHold(_:event:)), for: .primaryActionTriggered)
+        hold.isHidden = true
+        for surface in [editor, hold] as [UIView] {
+            entry.addSubview(surface)
+            surface.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                surface.topAnchor.constraint(equalTo: entry.topAnchor),
+                surface.bottomAnchor.constraint(equalTo: entry.bottomAnchor),
+                surface.leadingAnchor.constraint(equalTo: entry.leadingAnchor),
+                surface.trailingAnchor.constraint(equalTo: entry.trailingAnchor)
+            ])
+            let gesture = UILongPressGestureRecognizer(target: self, action: #selector(holdChanged(_:)))
+            gesture.minimumPressDuration = 0.28
+            gesture.allowableMovement = 14
+            gesture.delegate = self
+            surface.addGestureRecognizer(gesture)
+        }
+        let input = UIStackView(arrangedSubviews: [add, entry, voice, submit])
         input.alignment = .bottom
         input.spacing = 4
         addArrangedSubview(input)
@@ -97,7 +140,7 @@ final class ChatComposer: UIStackView, UITextViewDelegate {
             let controls = bounds.height - editor.bounds.height
             limit = min(limit, availableHeight - controls)
         }
-        let height = max(44, min(limit, ceil(size.height)))
+        let height = voiceMode ? 44 : max(44, min(limit, ceil(size.height)))
         if editorHeight.constant != height { editorHeight.constant = height }
     }
 
@@ -129,9 +172,15 @@ final class ChatComposer: UIStackView, UITextViewDelegate {
         target.isEnabled = page.canCompose(.destination)
         add.accessibilityLabel = t("添加到对话", "Add to conversation")
         add.isEnabled = page.canCompose(.add)
-        voice.accessibilityLabel = t("切换语音输入", "Switch to voice input")
+        speechStyle = style
+        canDictate = page.canDictate
+        if !page.frame.personal { voiceMode = false }
         voice.isHidden = !page.frame.personal
-        voice.isEnabled = page.canCompose(.voice)
+        voice.isEnabled = canDictate || (voiceMode && !page.voice.busy)
+        hold.isEnabled = canDictate || page.voice.capture != nil
+        hold.setTitle(page.voice.capture == nil ? t("按住说话", "Hold to talk") : t("正在听", "Listening"), for: .normal)
+        hold.accessibilityLabel = t("按住说话", "Hold to talk")
+        hold.accessibilityHint = t("双击开始听写，可转为文字或取消", "Double-tap to dictate, then edit or cancel")
         replyBar.isHidden = page.frame.draft.replyTo == nil
         if let id = page.frame.draft.replyTo {
             if let row = page.rows[id] {
@@ -143,15 +192,26 @@ final class ChatComposer: UIStackView, UITextViewDelegate {
             quote.text = nil
         }
         cancelReply.accessibilityLabel = t("取消引用", "Cancel reply")
-        locked = page.sending || page.closing
+        locked = page.sending || page.closing || page.voice.busy
         cancelReply.isEnabled = !locked
         editor.accessibilityLabel = t("输入消息", "Message")
-        placeholder.text = t("输入消息…", "Write a message…")
+        placeholder.text = canDictate ? t("发消息或按住说话", "Message or hold to talk") : t("输入消息…", "Write a message…")
         placeholder.textColor = UIColor(style.secondary)
         if editor.markedTextRange == nil && !composing && editor.text != page.text {
             editor.text = page.text
+            selection = nil
             setNeedsLayout()
         }
+        if heldID != page.voice.capture?.id { heldID = nil }
+        if !page.voice.busy, let result = editResult {
+            editResult = nil
+            if result.original != page.text && window?.isKeyWindow == true {
+                let offset = max(0, page.text.utf16.count - result.suffix)
+                selection = NSRange(location: offset, length: 0)
+                focus()
+            }
+        }
+        renderVoiceMode()
         renderSubmit(page)
     }
 
@@ -180,7 +240,13 @@ final class ChatComposer: UIStackView, UITextViewDelegate {
         }
     }
 
-    func focus() { editor.becomeFirstResponder() }
+    func focus() {
+        voiceMode = false
+        renderVoiceMode()
+        editor.becomeFirstResponder()
+        if let selection, NSMaxRange(selection) <= editor.text.utf16.count { editor.selectedRange = selection }
+        selection = nil
+    }
 
     func commit() -> Bool {
         if editor.markedTextRange != nil { editor.unmarkText() }
@@ -209,7 +275,73 @@ final class ChatComposer: UIStackView, UITextViewDelegate {
 
     @objc private func chooseDestination() { onCompose?(.destination) }
     @objc private func addToConversation() { onCompose?(.add) }
-    @objc private func voiceInput() { onCompose?(.voice) }
+    @objc private func voiceInput() {
+        if voiceMode { return focus() }
+        guard canDictate, commit() else { return }
+        selection = dictationRange
+        voiceMode = true
+        editor.resignFirstResponder()
+        renderVoiceMode()
+    }
+
+    private func renderVoiceMode() {
+        guard let style = speechStyle else { return }
+        editor.isHidden = voiceMode
+        hold.isHidden = !voiceMode
+        voiceDraft.isHidden = !voiceMode || editor.text.isEmpty
+        voiceDraft.isEnabled = !locked
+        voiceDraft.setTitle(voiceMode ? editor.text : nil, for: .normal)
+        voiceDraft.accessibilityLabel = style.t("编辑草稿", "Edit draft")
+        voiceDraft.accessibilityValue = voiceMode ? editor.text : nil
+        voice.setImage(UIImage(systemName: voiceMode ? "keyboard" : "mic"), for: .normal)
+        voice.accessibilityLabel = voiceMode ? style.t("切换键盘输入", "Switch to keyboard") :
+            style.t("切换语音输入", "Switch to voice input")
+        setNeedsLayout()
+    }
+
+    private var dictationRange: NSRange {
+        let range = selection ?? editor.selectedRange
+        return range.location == NSNotFound ? NSRange(location: editor.text.utf16.count, length: 0) : range
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard canDictate, !locked, !composing, editor.markedTextRange == nil,
+              gestureRecognizer.view === hold || editor.text.isEmpty else { return false }
+        holdOrigin = touch.location(in: window)
+        return true
+    }
+
+    @objc private func activateHold(_ sender: UIButton, event: UIEvent?) {
+        guard event?.type != .touches, canDictate, !locked else { return }
+        _ = onDictate?(dictationRange)
+    }
+
+    @objc private func holdChanged(_ gesture: UILongPressGestureRecognizer) {
+        let point = gesture.location(in: window)
+        let shift = CGSize(width: point.x - holdOrigin.x, height: point.y - holdOrigin.y)
+        switch gesture.state {
+        case .began:
+            guard canDictate, !locked, editor.markedTextRange == nil, !composing,
+                  gesture.view === hold || editor.text.isEmpty else { return }
+            heldID = onDictate?(dictationRange)
+        case .changed, .ended:
+            guard let heldID else { return }
+            if gesture.state == .ended { self.heldID = nil }
+            onSlide?(heldID, shift, gesture.state == .ended)
+        case .cancelled, .failed:
+            if let heldID { onSlide?(heldID, nil, true) }
+            heldID = nil
+        default: break
+        }
+    }
+
+    func finishingDictation(_ choice: DictationEnd) {
+        heldID = nil
+        editResult = nil
+        if choice == .edit {
+            editResult = (editor.text, max(0, editor.text.utf16.count - NSMaxRange(dictationRange)))
+        }
+    }
 
     @objc private func tappedSubmit() {
         guard !locked, editor.markedTextRange == nil, !composing else { return }

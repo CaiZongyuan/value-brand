@@ -1,3 +1,4 @@
+import AVFAudio
 import SwiftUI
 import UIKit
 
@@ -40,6 +41,8 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
     private var style: ChatStyle { ChatStyle(page.frame) }
     private let motion = GardenMotion()
     private var garden: UIHostingController<GardenHome>?
+    private var voiceScreen: UIHostingController<ChatVoiceScreen>?
+    private var releaseChoice = DictationEnd.edit
     private var backdrop: ChatBackdrop { ChatBackdrop(style: style, home: page.frame.home, motion: motion) }
     private lazy var background = UIHostingController(rootView: backdrop)
     private lazy var header = UIHostingController(rootView: topBar)
@@ -134,6 +137,24 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
         }
         composer.onAction = { [weak self] action in self?.perform(action) }
         composer.onCompose = { [weak self] tool in self?.perform(.compose, tool: tool) }
+        composer.onDictate = { [weak self] selection in
+            guard let self, self.foreground, self.page.canDictate else { return nil }
+            if let editor = self.checklistEditor, editor.active, !editor.commit() { return nil }
+            self.releaseChoice = self.page.canSendDictation ? .send : .edit
+            self.performVoice(.start(selection))
+            return self.page.voice.capture?.id
+        }
+        composer.onSlide = { [weak self] id, translation, finished in
+            guard let self, let capture = self.page.voice.capture, capture.id == id, !capture.released else { return }
+            guard let translation, self.foreground else { return self.performVoice(.dictate(id, .cancel)) }
+            let choice = DictationEnd.choice(translation: translation, canSend: capture.canSend && self.page.canSendDictation)
+            if finished {
+                self.performVoice(.dictate(id, choice))
+            } else if self.releaseChoice != choice {
+                self.releaseChoice = choice
+                self.renderVoice()
+            }
+        }
         let swipe = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(swipedBack))
         swipe.edges = .left
         view.addGestureRecognizer(swipe)
@@ -164,6 +185,7 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        interruptVoice()
         motion.setRunning(false)
     }
 
@@ -180,6 +202,8 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
         touch.delegate = self
         view.addGestureRecognizer(touch)
         view.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(interacted(_:))))
+        NotificationCenter.default.addObserver(self, selector: #selector(audioInterrupted(_:)),
+                                               name: AVAudioSession.interruptionNotification, object: nil)
         for name in [UIScene.didActivateNotification, UIScene.willDeactivateNotification,
                      UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification,
                      UIAccessibility.reduceMotionStatusDidChangeNotification] {
@@ -203,10 +227,19 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
         super.pressesBegan(presses, with: event)
     }
 
-    private var gardenActive: Bool {
-        guard let home = page.frame.home, !home.reduced, !UIAccessibility.isReduceMotionEnabled,
-              !page.closing, let window = viewIfLoaded?.window, window.isKeyWindow else { return false }
+    private var foreground: Bool {
+        guard let window = viewIfLoaded?.window, window.isKeyWindow else { return false }
         return window.windowScene?.activationState == .foregroundActive && parent?.presentedViewController == nil
+    }
+
+    private var gardenActive: Bool {
+        page.frame.home?.reduced == false && !UIAccessibility.isReduceMotionEnabled && !page.closing && !page.voice.busy && foreground
+    }
+
+    @objc nonisolated private func audioInterrupted(_ notification: Notification) {
+        guard let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              type == AVAudioSession.InterruptionType.began.rawValue else { return }
+        DispatchQueue.main.async { [weak self] in self?.interruptVoice() }
     }
 
     private func updateMotion() {
@@ -218,6 +251,7 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
         if let scene = notification.object as? UIScene, scene !== window.windowScene { return }
         if let changed = notification.object as? UIWindow, changed !== window { return }
         if notification.name == UIScene.willDeactivateNotification || notification.name == UIWindow.didResignKeyNotification {
+            interruptVoice()
             motion.setRunning(false)
         } else {
             updateMotion()
@@ -248,14 +282,18 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
             composer.send()
         }
     }
-    @objc private func goBack() { perform(.back) }
+    @objc private func goBack() {
+        if page.voice.busy { interruptVoice() }
+        else { perform(.back) }
+    }
     @objc private func swipedBack(_ swipe: UIScreenEdgePanGestureRecognizer) {
         if swipe.state == .ended && swipe.translation(in: view).x > 60 { goBack() }
     }
 
     private var topBar: ChatHeader {
         ChatHeader(style: style, title: page.frame.title, connection: page.frame.connection,
-                   error: page.frame.error) { [weak self] action in self?.perform(action) }
+                   error: page.frame.error, automatic: page.automatic,
+                   changeAutomatic: { [weak self] in self?.performVoice(.automatic($0)) }) { [weak self] action in self?.perform(action) }
     }
 
     private var tabBar: ChatTabBar {
@@ -284,9 +322,10 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
         }
         if let current = garden?.rootView, current.home == home, current.style == style,
            current.title == page.frame.title, current.connection == page.frame.connection,
-           current.error == page.frame.error, current.canPrompt == page.canPrompt { return }
+           current.error == page.frame.error, current.canPrompt == page.canPrompt, current.automatic == page.automatic { return }
         let content = GardenHome(home: home, style: style, title: page.frame.title, connection: page.frame.connection,
-                                 error: page.frame.error, canPrompt: page.canPrompt, motion: motion,
+                                 error: page.frame.error, canPrompt: page.canPrompt, automatic: page.automatic,
+                                 changeAutomatic: { [weak self] in self?.performVoice(.automatic($0)) }, motion: motion,
                                  perform: { [weak self] action in self?.performGarden(action) },
                                  reload: { [weak self] in self?.perform(.refresh) })
         if let garden {
@@ -340,6 +379,59 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
         view.isUserInteractionEnabled = false
     }
 
+    func interruptVoice() {
+        composer.finishingDictation(.cancel)
+        guard let payload = page.interruptVoice() else { return }
+        emit?(payload)
+        renderVoice()
+    }
+
+    private func performVoice(_ action: NativeVoiceAction) {
+        guard let payload = page.voiceAction(action) else { return }
+        if case .dictate = action, let op = payload["op"] as? String, let choice = DictationEnd(rawValue: op) {
+            composer.finishingDictation(choice)
+        }
+        emit?(payload)
+        switch action {
+        case .start, .dictate, .call: renderControls()
+        case .narrate, .automatic: break
+        }
+    }
+
+    private func renderVoice() {
+        let session = page.voice
+        let id = session.current?.id ?? session.capture?.id
+        if let screen = voiceScreen, screen.rootView.id != id {
+            screen.willMove(toParent: nil)
+            screen.view.removeFromSuperview()
+            screen.removeFromParent()
+            voiceScreen = nil
+            UIAccessibility.post(notification: .screenChanged, argument: nil)
+        }
+        guard let id else { return }
+        let content = ChatVoiceScreen(id: id, voice: session.current, title: page.frame.title, style: style,
+                                      phase: page.frame.home?.phase, started: voiceScreen?.rootView.started ?? Date(),
+                                      choice: releaseChoice, canSend: session.capture?.canSend == true && page.canSendDictation,
+                                      released: session.capture?.released == true,
+                                      perform: { [weak self] in self?.performVoice($0) })
+        if let voiceScreen {
+            voiceScreen.rootView = content
+            view.bringSubviewToFront(voiceScreen.view)
+            return
+        }
+        if session.current?.mode == .live { view.endEditing(true) }
+        let controller = UIHostingController(rootView: content)
+        voiceScreen = controller
+        addChild(controller)
+        controller.view.frame = view.bounds
+        controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        controller.view.backgroundColor = .clear
+        controller.view.accessibilityViewIsModal = true
+        view.addSubview(controller.view)
+        controller.didMove(toParent: self)
+        UIAccessibility.post(notification: .screenChanged, argument: nil)
+    }
+
     private func reveal(_ editor: ChecklistEditor) {
         guard editor.isDescendant(of: table) else { return }
         var rect = editor.convert(editor.bounds, to: table).insetBy(dx: 0, dy: -8)
@@ -353,6 +445,10 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
         return ChatBubble(row: row.message, quote: quote, style: style, sending: page.sending,
                           controlling: page.controlling, jump: { [weak self] in self?.jump(to: $0) },
                           perform: { [weak self] in self?.perform($0, id: id) },
+                          narration: page.narration(for: id), narrate: { [weak self, version = row.version] operation in
+                              guard let self, self.page.rows[id]?.version == version else { return }
+                              self.performVoice(.narrate(id, operation))
+                          },
                           checklist: page.checklist(for: id),
                           checklistAction: { [weak self, version = row.version] operation in
                               guard let self, self.page.rows[id]?.version == version else { return false }
@@ -395,7 +491,8 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
             composer.render(page)
             renderMessages()
         case .back, .full, .navigate, .compose:
-            beginHandoff()
+            if page.closing { beginHandoff() }
+            else { renderControls() }
         default:
             break
         }
@@ -406,6 +503,7 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
         let oldHome = page.frame.home
         let oldTabs = page.frame.tabs
         let wasClosing = page.closing
+        let wasSpeaking = page.voice.busy
         let sending = page.sending
         let controlling = page.controlling
         let last = page.ids.last.flatMap { page.rows[$0]?.message }
@@ -416,6 +514,10 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
         }
         let result = page.update(frame)
         guard result == .applied else { return result }
+        if page.voice.current != nil && (!foreground || (page.voice.current?.mode == .live && page.voice.interruptedCall)) {
+            interruptVoice()
+        }
+        if wasSpeaking && !page.voice.busy { scheduleRead() }
         view.isUserInteractionEnabled = !page.closing
         if wasClosing && !page.closing { scheduleRead() }
         if oldStyle != style || oldTabs != frame.tabs {
@@ -451,6 +553,7 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
         updateTabVisibility()
         composer.render(page)
         renderGarden()
+        renderVoice()
         guard page.frame.home == nil else { return }
         header.rootView = topBar
         earlier.setTitle(style.t("加载更早的消息", "Load earlier messages"), for: .normal)
@@ -553,7 +656,7 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
     }
 
     private func scheduleRead() {
-        guard page.frame.home == nil, !scheduledRead else { return }
+        guard page.frame.home == nil, !page.voice.busy, !scheduledRead else { return }
         scheduledRead = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }

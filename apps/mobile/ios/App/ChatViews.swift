@@ -86,6 +86,8 @@ struct ChatHeader: View {
     let title: String
     let connection: String
     let error: String?
+    let automatic: Bool?
+    let changeAutomatic: (Bool) -> Void
     let perform: (ChatAction) -> Void
 
     var body: some View {
@@ -101,6 +103,9 @@ struct ChatHeader: View {
                         Text(connection).font(.caption).foregroundStyle(style.secondary).lineLimit(2)
                     }
                 }.frame(maxWidth: .infinity)
+                if let automatic {
+                    AutomaticReading(style: style, enabled: automatic, change: changeAutomatic)
+                }
                 Button { perform(.full) } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 44, height: 44)
                 }.accessibilityLabel(style.t("完整对话", "Full conversation"))
@@ -179,6 +184,8 @@ struct ChatBubble: View {
     let controlling: Bool
     let jump: (String) -> Void
     let perform: (ChatAction) -> Void
+    let narration: Narration?
+    let narrate: (NarrationControl) -> Void
     let checklist: NativeChecklist?
     let checklistAction: (NativeChecklistAction) -> Bool
     let focusChecklist: (ChecklistEditor) -> Void
@@ -228,6 +235,9 @@ struct ChatBubble: View {
                 if row.mine {
                     RoundedRectangle(cornerRadius: style.garden ? 20 : 12, style: .continuous).fill(style.paper)
                 }
+            }
+            if let narration {
+                ChatNarration(state: narration, style: style, seq: row.seq, perform: narrate)
             }
             HStack(spacing: 0) {
                 if let status {
