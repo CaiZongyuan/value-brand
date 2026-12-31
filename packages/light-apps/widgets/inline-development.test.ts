@@ -86,3 +86,24 @@ test('嵌套记录中的重复行和空值也需要保留', async () => {
   await expect(publishPreview(session, new AbortController().signal)).rejects.toThrow('已有记录')
   expect(await getWidget(scope, app.id)).toEqual(app)
 })
+
+test('账本对象下的记录也要保留，允许改版重算同级汇总和界面状态', async () => {
+  const state = { ledger: { entries: [{ amount: 68.5 }, { amount: 11.5 }], total: '80', view: 'list' } }
+  const app = await publishWidget(scope, undefined, { title: '旅行记账本', html: ledger }, '做个旅行记账本', state)
+  const session = openDevelopment(scope, app)
+  const signal = new AbortController().signal
+  const change = (code: string) => split.replace('state.entries ??= []',
+    'state.entries ??= []; if (state.ledger) { ' + code + ' }')
+  for (const code of ['for (const row of state.ledger.entries) row.amount = 0', 'delete state.ledger']) {
+    await build(session, async () => change(code), '加入分账')
+    await expect(publishPreview(session, signal)).rejects.toThrow('已有记录')
+    expect(await getWidget(scope, app.id)).toEqual(app)
+  }
+
+  await build(session, async () => change(
+    'for (const row of state.ledger.entries) row.people = 2; state.ledger.total = 80; state.ledger.view = "split"'), '保留原账目')
+  const saved = await publishPreview(session, signal)
+  expect(saved.state).toEqual(state)
+  const ready = await sandbox.runWidget(saved.versions.at(-1)!.html, saved.state, initialize)
+  expect(ready.state.ledger).toEqual({ entries: [{ amount: 68.5, people: 2 }, { amount: 11.5, people: 2 }], total: 80, view: 'split' })
+})

@@ -57,7 +57,7 @@ export async function publishPreview(session: DevelopmentSession, signal: AbortS
   const { topic, scope } = session
   const { html, preview, origin, trial, id, version } = topic
   if (!preview || !previewReady(topic) || topic.turns.at(-1)?.status === 'working') throw new WidgetConflict()
-  const [{ initialize, preservesRecords }, { runWidget }, { parseMarkup }] = await Promise.all([
+  const [{ initialize, preservesRecordArrays }, { runWidget }, { parseMarkup }] = await Promise.all([
     import('./development'), import('./sandbox'), import('./markup'),
   ])
   const base = version ? await getWidget(scope, id) : undefined
@@ -65,11 +65,8 @@ export async function publishPreview(session: DevelopmentSession, signal: AbortS
   const state = base?.state ?? trialState ?? trial ?? {}
   const probe = await runWidget(html, state, initialize, signal)
   parseMarkup(probe.html)
-  for (const [field, records] of Object.entries(state)) {
-    if (!Array.isArray(records) || !records.length || !records.some(item => item && typeof item === 'object')) continue
-    if (!preservesRecords(records, probe.state[field])) {
-      throw new Error(t('新版无法保留已有记录，请修改后重试。', 'This version drops existing records. Revise it and try again.'))
-    }
+  if (!preservesRecordArrays(state, probe.state)) {
+    throw new Error(t('新版无法保留已有记录，请修改后重试。', 'This version drops existing records. Revise it and try again.'))
   }
   signal.throwIfAborted()
   session.checkCurrent()

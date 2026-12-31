@@ -20,6 +20,18 @@ export function preservesRecords(before: unknown, after: unknown): boolean {
     Object.hasOwn(after, key) && preservesRecords(value, (after as WidgetState)[key]))
 }
 
+// Walk the old containers even if init removed a whole branch. Outside record
+// arrays the app can recompute totals and reset transient view state.
+export function preservesRecordArrays(before: unknown, after: unknown): boolean {
+  if (!before || typeof before !== 'object') return true
+  if (Array.isArray(before)) {
+    const hasRecords = before.some(item => item !== null && typeof item === 'object')
+    return !hasRecords || preservesRecords(before, after)
+  }
+  const next = after && typeof after === 'object' && !Array.isArray(after) ? after as WidgetState : {}
+  return Object.entries(before).every(([key, value]) => preservesRecordArrays(value, next[key]))
+}
+
 function unfence(raw: string) {
   const cleaned = raw.trim()
   return cleaned.match(/^```(?:html|json)?[ \t]*\r?\n([\s\S]*?)\n```$/i)?.[1]?.trim() ?? cleaned

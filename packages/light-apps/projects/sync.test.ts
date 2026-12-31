@@ -362,6 +362,33 @@ test('CAS, strict envelopes, account isolation, shared byte limits and bounded r
   expect((await call(clear)).status).toBe(401)
 })
 
+test('同步恢复同版数据后旧页面不能发起插件或函数审批，重开后可正常申请', async () => {
+  const { host, scope, local, remote } = await setup()
+  device().use()
+  const original = await saveProject(scope, trip())
+  const review = { modal: undefined, approve: vi.fn(), plugin: vi.fn().mockResolvedValue('ok') }
+  const oldPage = applicationCalls(host, id, original.versions[0], review, signal)
+  const copiedPage = applicationCalls(host, id, structuredClone(original.versions[0]), review, signal)
+  await copiedPage({ op: 'state.get', args: [] })
+  const request = { op: 'plugin', args: ['device', 'time'] }
+  await changeCopy(host, await local(), 'data', 'start', undefined, signal)
+  const restored = await restoreCopy(host, await remote('data'), await local(), signal)
+  expect(restored.versions).toEqual(original.versions)
+  await expect.soft(oldPage(request)).rejects.toBeInstanceOf(ProjectConflict)
+  await expect(copiedPage(request)).rejects.toBeInstanceOf(ProjectConflict)
+  await expect(oldPage({ op: 'server', args: ['count'] })).rejects.toBeInstanceOf(ProjectConflict)
+  expect.soft(review.plugin).not.toHaveBeenCalled()
+  expect(review.approve).not.toHaveBeenCalled()
+  const current = applicationCalls(host, id, restored.versions[0], review, signal)
+  await expect(current(request)).resolves.toBe('ok')
+  expect(review.plugin).toHaveBeenCalledOnce()
+  review.plugin.mockImplementationOnce(async () => {
+    await restoreCopy(host, await remote('data'), await local(), signal)
+    return 'late result'
+  })
+  await expect(current(request)).rejects.toBeInstanceOf(ProjectConflict)
+})
+
 test('old installs require reviewed, version-bound state and receipts before switching locally', async () => {
   const { host, scope, db, sent, local } = await setup()
   const old = device()

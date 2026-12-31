@@ -18,13 +18,16 @@ function rememberRevision(record: ProjectRecord) {
   return record
 }
 
-export function checkVersion(record: ProjectRecord | undefined, version: ProjectVersion, generation?: number) {
+export function checkVersion(record: ProjectRecord | undefined, version: ProjectVersion, generation: number) {
   const current = record?.versions.at(-1)
   const revision = versionRevisions.get(version)
   if (!current || current.number !== version.number || current.createdAt !== version.createdAt ||
-      (generation !== undefined && revision !== undefined && generation > revision) ||
+      (revision !== undefined && generation > revision) ||
       JSON.stringify(current.project) !== JSON.stringify(version.project) ||
       JSON.stringify(current.lock) !== JSON.stringify(version.lock)) throw new ProjectConflict()
+  // A copied version loses its association with the stored record. Pin it on
+  // first use so data calls and plugin approvals observe the same installation.
+  if (revision === undefined) versionRevisions.set(version, record!.revision)
 }
 
 const maxBackupBytes = 8 * 1024 * 1024

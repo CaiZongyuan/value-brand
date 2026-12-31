@@ -4,10 +4,10 @@ import { WidgetError } from '../widgets/engine'
 import type { WidgetHost } from '../widgets/types'
 import { invokeAppointment } from './appointment'
 import type { ProjectCall, ProjectVersion } from './contract'
-import { createInstalledData, parseData, storedData } from './data'
+import { createInstalledData, parseData, storedData, storedGeneration } from './data'
 import { runLocalFunction } from './functions'
 import { access, notifyData, ProjectConflict } from './storage'
-import { checkVersion, getProject, listProjects, storedRecord } from './store'
+import { checkVersion, listProjects, storedRecord } from './store'
 import { builtIns, entrySource, projectFunction } from './runner'
 import type { useApprovals } from './approvals'
 
@@ -55,13 +55,15 @@ export function invokePlugin(scope: string, id: string, version: ProjectVersion,
 
 export function applicationCalls(host: WidgetHost, id: string, version: ProjectVersion, review: Approvals, signal: AbortSignal) {
   const { project } = version
-  const data = createInstalledData(host.scope, id, (record, generation) => {
-    if (signal.aborted) throw new ProjectConflict()
+  const { scope } = host
+  function check(record: unknown, generation: number) {
+    if (signal.aborted || host.scope !== scope) throw new ProjectConflict()
     checkVersion(storedRecord(record, id), version, generation)
-  })
+  }
+  const data = createInstalledData(scope, id, check)
   const valid = async () => {
     signal.throwIfAborted()
-    checkVersion(await getProject(host.scope, id), version)
+    await access(scope, id, 'readonly', ['record', 'data'], row => check(row.record, storedGeneration(row.data)))
     signal.throwIfAborted()
   }
   return async (call: ProjectCall) => {
@@ -80,7 +82,7 @@ export function applicationCalls(host: WidgetHost, id: string, version: ProjectV
             '. Code runs in a local sandbox, can update this function’s private records and returns its result to the app.'),
         content, source,
       }, signal)
-      return invokeLocal(host.scope, id, version, input, signal, {
+      return invokeLocal(scope, id, version, input, signal, {
         name, source, requiresMigration: !!(host.server || host.instance || host.api),
       })
     }
@@ -88,21 +90,27 @@ export function applicationCalls(host: WidgetHost, id: string, version: ProjectV
       return invokeAppointment(host, id, version, input, review.approve, valid, signal)
     }
     if (builtIns.has(name)) {
-      return review.plugin(host, id, project.title, { name, input: input === null ? '' : typeof input === 'string' ? input : content }, signal)
+      const request = { name, input: input === null ? '' : typeof input === 'string' ? input : content }
+      const result = await review.plugin(host, id, project.title, request, signal)
+      await valid()
+      return result
     }
-    const matches = (await listProjects(host.scope)).filter(item => {
+    const matches = (await listProjects(scope)).filter(item => {
       const installed = item.versions.at(-1)?.project
       return installed?.kind === 'plugin' && (item.id === name || installed.title === name)
     })
     if (matches.length !== 1) throw new Error(t('请按已发布插件的唯一名称或编号调用。', 'Use the unique name or ID of a published plugin.'))
     const plugin = matches[0]
     const installed = plugin.versions.at(-1)!
+    await valid()
     await review.approve({ title: t('调用本机插件？', 'Run a local plugin?'),
       detail: project.title + ' → ' + installed.project.title + ' · v' + installed.number + ' · ' + plugin.id +
         t('。插件可更新本机记录，结果返回调用应用。', '. The plugin can update its local data and return results to the app.'),
       content, source: entrySource(installed.project),
     }, signal)
     await valid()
-    return invokePlugin(host.scope, plugin.id, installed, input, signal)
+    const result = await invokePlugin(scope, plugin.id, installed, input, signal)
+    await valid()
+    return result
   }
 }
