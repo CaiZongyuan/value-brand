@@ -1,28 +1,13 @@
-import { z } from 'zod'
 import { widgetLimits } from './types.ts'
 
-export const pluginBase = '/api/light-apps/plugins'
-
-const query = z.strictObject({
-  tool: z.string().regex(/^[\w.-]{1,64}$/),
-  arguments: z.record(z.string().regex(/^[a-zA-Z][\w-]{0,39}$/), z.union([z.string().max(500), z.number(), z.boolean()])),
-})
-
-export function mcpInput(input: string) {
-  if (input.length > widgetLimits.request) return
+export function externalInput(name: string, input: string) {
+  if (input.length > widgetLimits.request || (name !== 'web' && name !== 'mcp')) return
+  if (name === 'web' && /^https:\/\//i.test(input)) return { name: 'read_webpage', args: { url: input } }
   try {
-    const parsed = query.safeParse(JSON.parse(input))
-    if (parsed.success && Object.keys(parsed.data.arguments).length <= 16) return parsed.data
-  } catch {
-    return
-  }
-}
-
-export function webInput(input: string) {
-  if (input.length > widgetLimits.request || !/^https:\/\//i.test(input) || /[\s\\#]/.test(input)) return
-  try {
-    const url = new URL(input)
-    if (!url.port && !url.username && !url.password && url.href.length <= widgetLimits.request) return url.href
+    const args = JSON.parse(input)
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return
+    if (name === 'web') return { name: 'web_search', args: args as Record<string, unknown> }
+    return { name: Object.hasOwn(args, 'arguments') ? 'mcp_query' : 'mcp_list', args: args as Record<string, unknown> }
   } catch {
     return
   }

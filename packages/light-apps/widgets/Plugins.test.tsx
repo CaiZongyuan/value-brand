@@ -4,9 +4,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { connectMcp, disconnectMcp, hasMcp } from '../../device-client/external.ts'
 import { setLocale } from '../../ui/i18n.ts'
 import { PluginApproval, Plugins } from './Plugins.tsx'
-import { pluginBase } from './plugin-input.ts'
 import { setPermission, settingKey } from './plugin-settings.ts'
 import type { PluginCall, WidgetHost } from './types.ts'
 
@@ -42,7 +42,8 @@ afterEach(() => {
   cleanup()
   approved = false
   setLocale('zh-CN')
-  expect(fetch).not.toHaveBeenCalled()
+  disconnectMcp(instance.scope)
+  disconnectMcp('personal')
   vi.unstubAllGlobals()
   vi.clearAllMocks()
   localStorage.clear()
@@ -54,14 +55,14 @@ function names(...expected: string[]) {
   expect(entries.map(entry => entry.label)).toEqual(expect.arrayContaining(expected))
 }
 
-test('键盘切换四种能力，按账号和实例保存；联网只通过当前实例刷新连接', async () => {
+test('键盘切换四种能力，按账号和实例保存；打开设置不联网', async () => {
   const user = userEvent.setup()
-  const api = vi.fn().mockResolvedValue({ mcpTools: ['prices'], mcpStatus: 'ready', searchProviders: ['bing'] })
+  const api = vi.fn()
   const host = { ...instance, api, model: vi.fn(), modelLabel: 'Test model' }
   const view = render(<Plugins host={host} onClose={props.onClose} />)
-  await screen.findByText(/只读工具 · prices/)
+  await waitFor(() => expect(document.activeElement).toBe(button('关闭')))
   expect(screen.getByText('Test model')).toBeTruthy()
-  names('本机插件', '询问助手', '设备时间', '读取网页', 'MCP 查询', '重新检查')
+  names('本机插件', '询问助手', '设备时间', '读取网页', 'MCP 查询', 'MCP 服务地址', '允许的只读工具', '连接并检查')
   expect(screen.getAllByRole('switch')).toHaveLength(4)
   for (const toggle of screen.getAllByRole('switch')) {
     toggle.focus()
@@ -75,8 +76,8 @@ test('键盘切换四种能力，按账号和实例保存；联网只通过当�
   expect(result.ok, result.error?.message).toBe(true)
   expect(screen.getAllByRole('switch', { checked: true })).toHaveLength(4)
   await user.pointer({ keys: '[TouchA]', target: screen.getByRole('switch', { name: '询问助手' }) })
-  expect((await agent.act({ steps: [{ ref: '重新检查', action: 'press' }] })).ok).toBe(true)
-  expect(api.mock.calls.map(([path]) => path)).toEqual(['/api/tools/status', '/api/tools/status'])
+  expect(api).not.toHaveBeenCalled()
+  expect(fetch).not.toHaveBeenCalled()
   view.unmount()
   const reopen = render(<Plugins host={host} onClose={props.onClose} />)
   expect(screen.getAllByRole('switch', { checked: false })).toEqual([screen.getByRole('switch', { name: '询问助手' })])
@@ -158,7 +159,7 @@ test('禁用、未连接或参数错误的请求不外发，旧请求不能用�
   const host = { scope: 'personal' }
   const view = render(review(host, ask))
   expect(screen.getByRole('alert').textContent).toMatch(/模型/)
-  for (const call of [ask, web, mcp, { name: 'other', input: 'private' }]) {
+  for (const call of [ask, mcp, { name: 'other', input: 'private' }]) {
     view.rerender(review(host, call))
     expect(button('仅允许本次').hasAttribute('disabled')).toBe(true)
   }
@@ -169,8 +170,8 @@ test('禁用、未连接或参数错误的请求不外发，旧请求不能用�
   expect(model).not.toHaveBeenCalled()
   view.unmount()
   const api = vi.fn()
-  const connected = render(review({ ...instance, api }, { ...mcp, input: '{}' }))
-  for (const call of [{ ...mcp, input: '{}' }, { ...web, input: 'http://example.org' }]) {
+  const connected = render(review({ ...instance, api }, { ...mcp, input: '{' }))
+  for (const call of [{ ...mcp, input: '{' }, { ...web, input: 'http://example.org' }]) {
     connected.rerender(review({ ...instance, api }, call))
     expect(button('仅允许本次').hasAttribute('disabled')).toBe(true)
   }
@@ -205,66 +206,163 @@ test.each(['cancel', 'escape', 'back', 'account', 'unmount', 'revoke', 'replace'
   expect(props.onResult).not.toHaveBeenCalled()
 })
 
-test('授权尚未返回时取消，重复点击和迟到凭证都不能触发外部调用', async () => {
-  let resolve!: (value: { ticket: string }) => void
-  const api = vi.fn().mockImplementation(() => new Promise(done => { resolve = done }))
-  render(review({ ...instance, api }, web))
+test.each(['cancel', 'account', 'revoke'])('%s 中止本机网页请求，重复点击和迟到结果无效', async action => {
+  const api = vi.fn()
+  let resolve!: (value: Response) => void
+  vi.mocked(fetch).mockImplementation(() => new Promise(done => { resolve = done }))
+  const view = render(review({ ...instance, api }, web))
   const confirm = button('仅允许本次')
   fireEvent.click(confirm)
   fireEvent.click(confirm)
-  expect(api).toHaveBeenCalledOnce()
-  fireEvent.click(button('取消请求'))
-  expect(api.mock.calls[0][1].signal.aborted).toBe(true)
-  await act(async () => resolve({ ticket: 'late' }))
-  expect(api).toHaveBeenCalledOnce()
+  expect(fetch).toHaveBeenCalledOnce()
+  if (action === 'cancel') fireEvent.click(button('取消请求'))
+  if (action === 'account') view.rerender(review({ ...instance, scope: 'bob' }, web))
+  if (action === 'revoke') act(() => { setPermission(settingKey(instance, 'web'), false) })
+  expect(vi.mocked(fetch).mock.calls[0][1]?.signal?.aborted).toBe(true)
+  await act(async () => resolve(new Response('late')))
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(api).not.toHaveBeenCalled()
   expect(props.onResult).not.toHaveBeenCalled()
 })
 
 test('被限流后保留核对内容，拒绝重试不回填，也不泄露服务错误', async () => {
   setLocale('en')
-  const api = vi.fn().mockRejectedValue(Object.assign(new Error('secret'), { status: 429 }))
-  render(review({ ...instance, api }, web))
+  vi.mocked(fetch).mockResolvedValue(new Response('secret', { status: 429 }))
+  render(review(instance, web))
   fireEvent.click(button('Allow once'))
   expect((await screen.findByRole('alert')).textContent).toContain('limit')
   expect(screen.getByRole('alertdialog').textContent).not.toContain('secret')
   expect(screen.getByText(web.input)).toBeTruthy()
   fireEvent.click(button('Deny'))
-  expect(api).toHaveBeenCalledOnce()
+  expect(fetch).toHaveBeenCalledOnce()
   expect(props.onResult).not.toHaveBeenCalled()
   expect(props.onClose).toHaveBeenCalledOnce()
 })
 
-test('MCP 仅核对目标，拒绝后参数留在本机', async () => {
-  const api = vi.fn().mockResolvedValue({ origin: 'https://example.org', connection: 'cfg' })
-  render(review({ ...instance, api }, mcp))
-  await screen.findByText(/https:\/\/example.org · prices/)
-  fireEvent.click(button('拒绝'))
-  expect(api).toHaveBeenCalledExactlyOnceWith(pluginBase + '/mcp', { signal: expect.any(AbortSignal) })
-  expect(props.onResult).not.toHaveBeenCalled()
+test.each([instance, { scope: 'personal' }])('$scope 确认后本机直连网页，兼容旧插件的正文结果', async host => {
+  const api = vi.fn()
+  vi.mocked(fetch).mockResolvedValue(new Response('晴天'))
+  render(review({ ...host, api }, web))
+  expect(screen.getByText(web.input)).toBeTruthy()
+  expect(screen.getByRole('alertdialog').textContent).not.toContain(instance.server)
+  expect(fetch).not.toHaveBeenCalled()
+  fireEvent.click(button('仅允许本次'))
+  await waitFor(() => expect(props.onResult).toHaveBeenCalledExactlyOnceWith('晴天'))
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(web.input, expect.objectContaining({ credentials: 'omit', redirect: 'error' }))
+  expect(api).not.toHaveBeenCalled()
 })
 
-test.each([web, mcp])('$name 显示完整参数，确认后只调用受限的插件入口', async call => {
-  const user = userEvent.setup()
-  const api = vi.fn().mockImplementation(async (path: string) => {
-    if (path === pluginBase + '/mcp') return { origin: 'https://example.org', connection: 'cfg' }
-    if (path === pluginBase + '/approve') return { ticket: 'once' }
-    if (path === pluginBase + '/run') return { value: '晴天' }
-    throw new Error('Unexpected URL')
+test('网页插件搜索显示两个目标，获准后返回结构化结果', async () => {
+  const input = JSON.stringify({ query: '旅行' })
+  const rss = '<rss><item><title>京都</title><link>https://example.com/</link></item></rss>'
+  vi.mocked(fetch).mockResolvedValue(new Response(rss))
+  render(review(instance, { name: 'web', input }))
+  expect(screen.getByRole('alertdialog').textContent).toMatch(/bing\.com.*duckduckgo\.com/)
+  expect(fetch).not.toHaveBeenCalled()
+  fireEvent.click(button('仅允许本次'))
+  await waitFor(() => expect(props.onResult).toHaveBeenCalledOnce())
+  expect(JSON.parse(props.onResult.mock.calls[0][0]).results[0].title).toBe('京都')
+})
+
+const endpoint = 'https://tools.example.org/mcp'
+const token = 'synthetic-token'
+function serve() {
+  vi.mocked(fetch).mockImplementation(async (_url, init) => {
+    const { method, params, id } = JSON.parse(String(init?.body))
+    const rpc = (result: object) => Response.json({ jsonrpc: '2.0', id, result })
+    if (method === 'initialize') return rpc({
+      protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'events', version: '1' },
+    })
+    if (method === 'notifications/initialized') return new Response(null, { status: 202 })
+    if (method === 'tools/list') return rpc({ tools: [{
+      name: 'prices', annotations: { readOnlyHint: true }, inputSchema: { type: 'object' },
+    }] })
+    return rpc({ content: [{ type: 'text', text: '晴天' }] })
   })
-  render(review({ ...instance, api }, call))
-  if (call === mcp) {
-    await screen.findByText(/https:\/\/example.org · prices/)
-    expect(screen.getByRole('alertdialog').textContent).toContain(JSON.stringify(JSON.parse(mcp.input), null, 2))
-    expect(api).toHaveBeenCalledOnce()
-    expect(api.mock.calls[0][1]).not.toHaveProperty('body')
-  } else {
-    expect(screen.getByText(web.input)).toBeTruthy()
-    expect(api).not.toHaveBeenCalled()
-  }
-  await user.click(button('仅允许本次'))
-  expect(props.onResult).toHaveBeenCalledExactlyOnceWith('晴天')
-  const request = { ...call, appId: 'trip', ...(call === mcp && { connection: 'cfg' }) }
-  expect(api.mock.calls.slice(-2).map(([path, init]) => [path, JSON.parse(String(init.body))])).toEqual([
-    [pluginBase + '/approve', request], [pluginBase + '/run', { ticket: 'once', request }],
-  ])
+}
+
+test('个人模式显式连接，令牌仅在内存，复用配置按身份隔离，停用或重开均需重新连接', async () => {
+  serve()
+  const user = userEvent.setup()
+  const host = { scope: 'personal' }
+  const view = render(<Plugins host={host} onClose={props.onClose} />)
+  const field = (label: string) => screen.getByLabelText<HTMLInputElement>(label)
+  await waitFor(() => expect(document.activeElement).toBe(button('关闭')))
+  await user.type(field('MCP 服务地址'), endpoint)
+  await user.type(field('允许的只读工具'), 'prices')
+  await user.type(field('访问令牌（可选）'), token)
+  expect(button('连接并检查').hasAttribute('disabled')).toBe(false)
+  const step = { steps: [{ ref: '连接并检查', action: 'press' }] }
+  expect(JSON.stringify(agent.snapshot())).not.toContain(token)
+  expect((await agent.act(step)).ok).toBe(false)
+  expect(fetch).not.toHaveBeenCalled()
+  approved = true
+  const result = await agent.act(step)
+  expect(result.ok, result.error?.message).toBe(true)
+  await screen.findByText(/已连接的只读工具 · prices/)
+  expect(hasMcp(host.scope)).toBe(true)
+  expect(hasMcp(instance.scope)).toBe(false)
+  expect(JSON.stringify(localStorage)).not.toContain(token)
+  expect(JSON.stringify(sessionStorage)).not.toContain(token)
+  expect(fetch).toHaveBeenCalledTimes(3)
+  expect(vi.mocked(fetch).mock.calls[0][1]?.headers).toMatchObject({ authorization: 'Bearer ' + token })
+  view.rerender(<Plugins host={instance} onClose={props.onClose} />)
+  expect(field('MCP 服务地址').value).toBe('')
+  expect(field('访问令牌（可选）').value).toBe('')
+  view.rerender(<Plugins host={host} onClose={props.onClose} />)
+  const toggle = screen.getByRole('switch', { name: 'MCP 查询' })
+  fireEvent.click(toggle)
+  expect(hasMcp(host.scope)).toBe(false)
+  fireEvent.click(toggle)
+  expect(field('MCP 服务地址').value).toBe(endpoint)
+  expect(field('访问令牌（可选）').value).toBe('')
+  expect(fetch).toHaveBeenCalledTimes(3)
+})
+
+test('MCP 审批只读本机配置，重连后旧请求失效，确认新请求后才调用', async () => {
+  serve()
+  const api = vi.fn()
+  const host = { ...instance, api }
+  const connect = () => connectMcp(host.scope, { endpoint, token, names: ['prices'] }, new AbortController().signal)
+  await connect()
+  vi.mocked(fetch).mockClear()
+  const view = render(review(host, mcp))
+  expect(screen.getByText(endpoint + ' · prices')).toBeTruthy()
+  expect(screen.getByRole('alertdialog').textContent).toContain(JSON.stringify(JSON.parse(mcp.input), null, 2))
+  expect(fetch).not.toHaveBeenCalled()
+  await act(async () => { await connect() })
+  vi.mocked(fetch).mockClear()
+  expect(button('仅允许本次').hasAttribute('disabled')).toBe(true)
+  fireEvent.click(button('拒绝'))
+  expect(fetch).not.toHaveBeenCalled()
+  view.unmount()
+  render(review(host, mcp))
+  fireEvent.click(button('仅允许本次'))
+  await waitFor(() => expect(props.onResult).toHaveBeenCalledExactlyOnceWith('晴天'))
+  expect(JSON.parse(String(vi.mocked(fetch).mock.calls.at(-1)?.[1]?.body))).toMatchObject({
+    method: 'tools/call', params: { name: 'prices', arguments: { city: '京都', max: 300 } },
+  })
+  expect(api).not.toHaveBeenCalled()
+})
+
+test('切换账号或取消连接会中止发现，旧令牌和迟到结果不进入新身份', async () => {
+  const user = userEvent.setup()
+  const host = { scope: 'personal' }
+  const view = render(<Plugins host={host} onClose={props.onClose} />)
+  await waitFor(() => expect(document.activeElement).toBe(button('关闭')))
+  fireEvent.input(screen.getByLabelText('MCP 服务地址'), { target: { value: endpoint } })
+  fireEvent.input(screen.getByLabelText('允许的只读工具'), { target: { value: 'prices' } })
+  vi.mocked(fetch).mockImplementation(() => new Promise(() => {}))
+  await user.click(button('连接并检查'))
+  await waitFor(() => expect(fetch).toHaveBeenCalledOnce())
+  await user.click(button('取消连接'))
+  expect(vi.mocked(fetch).mock.calls[0][1]?.signal?.aborted).toBe(true)
+  await user.type(screen.getByLabelText('访问令牌（可选）'), token)
+  await user.click(button('连接并检查'))
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+  view.rerender(<Plugins host={instance} onClose={props.onClose} />)
+  expect(vi.mocked(fetch).mock.calls[1][1]?.signal?.aborted).toBe(true)
+  expect(hasMcp(instance.scope)).toBe(false)
+  expect(hasMcp(host.scope)).toBe(false)
+  expect(JSON.stringify(localStorage)).not.toContain(token)
 })

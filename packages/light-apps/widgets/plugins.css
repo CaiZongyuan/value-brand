@@ -40,13 +40,21 @@
   background: color-mix(in srgb, var(--accent) 9%, var(--panel));
 }
 .widget-plugin-connection {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s2);
-  justify-content: space-between;
-  align-items: center;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+  padding: var(--s4);
+  border-radius: var(--r-xl);
+  background: color-mix(in srgb, var(--accent) 6%, var(--panel));
 }
-.widget-plugin-connection > div { flex: 1 1 160px }
+.widget-plugin-connection [data-slot='field'] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s2);
+}
+.widget-plugin-connection [data-slot='field-label'] { font-weight: 500 }
+.widget-plugin-connection [data-slot='field-description'] { color: var(--muted); font-size: var(--text-sm) }
+.widget-plugin-connection [data-ui-button] { min-height: var(--s11) }
 .widget-plugin-review {
   display: flex;
   flex-direction: column;
