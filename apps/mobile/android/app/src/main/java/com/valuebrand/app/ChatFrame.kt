@@ -11,6 +11,10 @@ internal enum class MobileTab(val id: String) {
     Chat("chat"), Messages("messages"), Apps("apps"), Services("services"), Me("me"),
 }
 
+internal enum class ComposerTool(val id: String) {
+    Add("add"), Voice("voice"), Call("call"), Destination("destination"),
+}
+
 internal data class ChatTab(val destination: MobileTab, val label: String, val selected: Boolean, val unread: Long)
 
 internal data class ChatRow(
@@ -50,6 +54,8 @@ internal data class ChatFrame(
     val ack: Long,
     val error: String?,
 ) {
+    val personal get() = roomKind == "main" || roomKind == "topic"
+
     companion object {
         fun decode(json: JSONObject): ChatFrame = with(json) {
             require(number("protocol") == 1L)
@@ -117,10 +123,3 @@ private fun JSONObject.optionalString(key: String) = if (has(key)) string(key) e
 private fun JSONObject.optionalArray(key: String) = if (has(key)) getJSONArray(key) else null
 private fun <T> JSONArray?.objects(decode: (JSONObject) -> T): List<T> =
     if (this == null) emptyList() else List(length()) { decode(getJSONObject(it)) }
-
-private fun JSONObject.number(key: String): Long {
-    val value = get(key) as Number
-    val result = value.toLong()
-    require(result in 0..9007199254740991L && result.toDouble() == value.toDouble())
-    return result
-}

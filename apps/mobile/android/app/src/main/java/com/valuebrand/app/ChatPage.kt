@@ -67,6 +67,9 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
     val sending get() = frame.draft.pending || submission > frame.ack
     val retryingDraft get() = frame.draft.retry && lastEdit <= frame.ack
     val canSend get() = !closing && !sending && editor.composition == null && (retryingDraft || editor.text.isNotBlank())
+    val canCompose get() = !closing && !sending
+    val canCall get() = canCompose && frame.personal && !retryingDraft && frame.draft.replyTo == null &&
+        editor.text.isEmpty() && editor.composition == null && frame.rows.none { it.status == "streaming" }
     val canControl get() = !closing && lastControl <= frame.ack
     val canLoadEarlier get() = !closing && frame.earlier && pagination <= frame.ack
 
@@ -146,15 +149,22 @@ internal class ChatPage(initial: ChatFrame, private val emit: (JSONObject) -> Un
         leave("navigate", tab)
     }
 
+    fun compose(tool: ComposerTool) {
+        if (!canCompose || (tool != ComposerTool.Add && !frame.personal)) return
+        if (tool == ComposerTool.Call && !canCall) return
+        leave("compose", tool = tool)
+    }
+
     fun close(full: Boolean = false) = leave(if (full) "full" else "back")
 
-    private fun leave(kind: String, tab: MobileTab? = null) {
+    private fun leave(kind: String, tab: MobileTab? = null, tool: ComposerTool? = null) {
         if (closing) return
         if (editor.composition != null) edit(editor.copy(composition = null))
         closing = true
         pendingTab = tab
         val request = action(kind)
         if (tab != null) request.put("tab", tab.id)
+        if (tool != null) request.put("tool", tool.id)
         emit(request)
     }
 

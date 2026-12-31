@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
 @CapacitorPlugin(name = "FiolySession")
 class FiolySessionPlugin : Plugin() {
     private val session by lazy { SessionStore(context) }
-    private val drafts = lazy { DraftStore(context.applicationContext) }
+    private val database = lazy { DraftStore(context.applicationContext) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var destroyed = false
 
@@ -44,6 +44,45 @@ class FiolySessionPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun openSync(call: PluginCall) {
+        try {
+            session.withCurrentSession { generation ->
+                val owner = login().owner
+                check(!destroyed && MobileOwner.from(call.data) == owner)
+                val cursor = database.value.cursor(owner)
+                call.resolve(JSObject().put("generation", generation).put("cursor", cursor))
+            }
+        } catch (_: Exception) {
+            call.reject("Sync unavailable or session changed")
+        }
+    }
+
+    @PluginMethod
+    fun syncPage(call: PluginCall) {
+        val generation = call.data.opt("generation") as? String ?: return call.resolve(JSObject().put("status", 503))
+        scope.launch {
+            val result = SessionVerifier.syncPage(call.data, ::login) { session.generation }
+            bridge.execute {
+                if (destroyed) return@execute
+                if (session.generation != generation) call.resolve(JSObject().put("status", 503))
+                else call.resolve(JSObject.fromJSONObject(result))
+            }
+        }
+    }
+
+    @PluginMethod
+    fun commitSync(call: PluginCall) {
+        val committed = try {
+            session.withCurrentSession { generation ->
+                !destroyed && database.value.commitSync(call.data, login(), generation)
+            }
+        } catch (_: Exception) {
+            false
+        }
+        call.resolve(JSObject().put("committed", committed))
+    }
+
+    @PluginMethod
     fun openDraft(call: PluginCall) = accessDraft(call, writing = false)
 
     @PluginMethod
@@ -56,8 +95,8 @@ class FiolySessionPlugin : Plugin() {
                 check(!destroyed)
                 val key = DraftKey.from(request, login())
                 val result = if (writing) {
-                    drafts.value.save(DraftChange(key, request, generation))
-                } else drafts.value.open(key, generation)
+                    database.value.save(DraftChange(key, request, generation))
+                } else database.value.open(key, generation)
                 call.resolve(JSObject.fromJSONObject(result))
             }
         } catch (_: Exception) {
@@ -68,6 +107,6 @@ class FiolySessionPlugin : Plugin() {
     override fun handleOnDestroy() {
         destroyed = true
         scope.cancel()
-        if (drafts.isInitialized()) drafts.value.close()
+        if (database.isInitialized()) database.value.close()
     }
 }

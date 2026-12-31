@@ -12,6 +12,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.Proxy
@@ -23,7 +24,16 @@ internal fun JSONObject.requiredString(name: String): String = (get(name) as Str
     require(it.isNotBlank() && !it.contains('\u0000'))
 }
 
+internal fun JSONObject.number(key: String): Long {
+    val value = get(key) as Number
+    val result = value.toLong()
+    require(result in 0..9007199254740991L && result.toDouble() == value.toDouble())
+    return result
+}
+
 internal data class MobileOwner(val server: String, val serverId: String, val userId: String) {
+    val arguments get() = arrayOf(server, serverId, userId)
+
     companion object {
         fun from(request: JSONObject) = MobileOwner(
             request.requiredString("server"), request.requiredString("serverId"), request.requiredString("userId"),
@@ -100,8 +110,8 @@ internal object SessionVerifier {
                 val user = get(saved, "/api/me")
                 if (user.requiredString("id") != saved.owner.userId) return@withTimeoutOrNull sessionStatus("expired")
                 sessionStatus("verified").put("info", info).put("user", user)
-            } catch (_: Expired) {
-                sessionStatus("expired")
+            } catch (error: HttpStatus) {
+                sessionStatus(if (error.code == 401 || error.code == 403) "expired" else "offline")
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -111,13 +121,54 @@ internal object SessionVerifier {
         return if (current()) result else sessionStatus("changed")
     }
 
-    private class Expired : IOException()
+    private class HttpStatus(val code: Int) : IOException()
+
+    suspend fun syncPage(request: JSONObject, login: () -> StoredLogin, current: () -> String?): JSONObject {
+        val unavailable = JSONObject().put("status", 503)
+        val generation = request.opt("generation") as? String ?: return unavailable
+        if (generation != current()) return unavailable
+        val result = try {
+            val after = request.number("after")
+            val saved = login()
+            if (MobileOwner.from(request) != saved.owner || generation != current()) return unavailable
+            val page = get(saved, "/api/sync?after=$after&compact=1")
+            JSONObject().put("status", 200).put("page", syncPayload(page, after))
+        } catch (error: HttpStatus) {
+            when (error.code) {
+                401, 403, 409 -> JSONObject().put("status", error.code)
+                else -> unavailable
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            unavailable
+        }
+        return if (generation == current()) result else unavailable
+    }
+
+    private fun syncPayload(raw: JSONObject, after: Long): JSONObject {
+        val cursor = raw.number("cursor")
+        val more = raw.get("more") as Boolean
+        require(cursor >= after && (!more || cursor > after))
+        val input = raw.getJSONArray("changes")
+        val changes = JSONArray()
+        var previous = after
+        for (index in 0 until input.length()) {
+            val change = input.getJSONObject(index)
+            val seq = change.number("seq")
+            require(seq > previous && seq <= cursor)
+            changes.put(JSONObject().put("seq", seq).put("kind", change.get("kind") as String)
+                .put("key", change.get("key") as String))
+            previous = seq
+        }
+        return JSONObject().put("changes", changes).put("cursor", cursor).put("more", more)
+    }
 
     private suspend fun get(login: StoredLogin, path: String): JSONObject {
         val request = Request.Builder().url(login.owner.server + path)
             .cacheControl(CacheControl.Builder().noCache().noStore().build())
             .header("Accept", "application/json")
-        if (path == "/api/me") {
+        if (path != "/api/server-info") {
             request.header("Authorization", "Bearer " + login.token)
             request.header("X-Expected-User", login.owner.userId)
         }
@@ -130,15 +181,10 @@ internal object SessionVerifier {
                 override fun onResponse(call: Call, response: Response) {
                     val json = try {
                         response.use {
-                            when (it.code) {
-                                401, 403 -> throw Expired()
-                                200 -> {
-                                    val source = requireNotNull(it.body).source()
-                                    if (source.request(1024L * 1024 + 1)) throw IOException()
-                                    JSONObject(source.readUtf8())
-                                }
-                                else -> throw IOException()
-                            }
+                            if (it.code != 200) throw HttpStatus(it.code)
+                            val source = requireNotNull(it.body).source()
+                            if (source.request(1024L * 1024 + 1)) throw IOException()
+                            JSONObject(source.readUtf8())
                         }
                     } catch (error: Exception) {
                         return continuation.resumeWithException(error)

@@ -72,13 +72,12 @@ private fun ChatHeader(page: ChatPage, compact: Boolean) {
                 fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
                 fontFamily = if (frame.garden) FontFamily.SansSerif else FontFamily.Serif,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val status = if (compact) listOf(frame.connection, frame.target).filter { it.isNotBlank() }.joinToString(" · ")
-                else frame.connection
-            if (status.isNotBlank()) {
-                Text(status, color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 17.sp,
+            if (frame.connection.isNotBlank()) {
+                Text(frame.connection, color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 17.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+        if (compact && frame.personal) DestinationButton(page, Modifier.widthIn(max = 96.dp))
         TextButton(onClick = { page.close(full = true) }, enabled = !page.closing) {
             Text(frame.t("完整对话", "Full chat"), maxLines = 1)
         }
