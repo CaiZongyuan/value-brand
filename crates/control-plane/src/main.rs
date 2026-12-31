@@ -1,4 +1,4 @@
-// The only transport is a private pipe from the Hono comparison process.
+// Both modes use private pipes from Hono.
 use std::{
     collections::HashMap,
     env,
@@ -14,7 +14,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tower::ServiceExt;
-use value_brand_control::{VerifiedIdentity, router};
+use value_brand_control::{VerifiedIdentity, router, run_space_writer};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,9 +47,14 @@ impl Replay {
 async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let (path, community) = match args.as_slice() {
+        [flag, path] if flag == "--space-writer" => return run_space_writer(Path::new(path)),
         [path] => (path, false),
         [path, flag] if flag == "--community" => (path, true),
-        _ => return Err("usage: value-brand-control SNAPSHOT [--community]".into()),
+        _ => {
+            return Err(
+                "usage: value-brand-control SNAPSHOT [--community] | --space-writer APP_DB".into(),
+            );
+        }
     };
     let app = router(Path::new(path), community)?;
     let mut output = io::stdout().lock();

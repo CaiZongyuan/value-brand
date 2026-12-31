@@ -1,7 +1,10 @@
 mod receipt;
+mod spaces;
 mod sync;
 #[cfg(test)]
 mod tests;
+
+pub use spaces::run_space_writer;
 
 use std::{
     path::Path,
