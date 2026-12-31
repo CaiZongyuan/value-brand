@@ -49,6 +49,34 @@ test('the host registers FiolyChat and exposes the native conversation contract'
   expect(plugin).toContain('guard let owner = SessionStore.current?.generation')
 })
 
+test('non-chat navigation shares the accessible native tabs and measures only the reserved content area', () => {
+  const root = readFileSync(join(app, 'App.swift'), 'utf8')
+  const host = readFileSync(join(app, 'HostPlugin.swift'), 'utf8')
+  const plugin = readFileSync(join(app, 'FiolyNavigation.swift'), 'utf8')
+  const views = readFileSync(join(app, 'ChatViews.swift'), 'utf8')
+  expect(root).toContain('registerPluginInstance(FiolyNavigation())')
+  expect(root).toContain('if next != nil { navigation?.invalidate() }')
+  expect(root).toContain('!keyboardVisible, chat == nil')
+  expect(root).toContain('UIScene.willDeactivateNotification')
+  expect(root).toContain('UIScene.didDisconnectNotification')
+  expect(host).toContain('as? FiolyNavigation)?.closeForSessionChange()')
+  expect(plugin).toContain('let jsName = "FiolyNavigation"')
+  for (const method of ['show', 'dismiss']) {
+    expect(plugin).toContain('CAPPluginMethod(name: "' + method + '", returnType: CAPPluginReturnPromise)')
+    expect(plugin).toContain('@objc func ' + method + '(_ call: CAPPluginCall)')
+  }
+  expect(plugin).toContain('ChatTabBar(style: ChatStyle(frame), tabs: frame.tabs)')
+  expect(views).toContain('.accessibilityLabel(tab.label)')
+  expect(views).toContain('.accessibilityAddTraits(tab.selected ? .isSelected : [])')
+  expect(plugin).toContain('controller.safeAreaRegions = []')
+  expect(plugin).toContain('controller.sizeThatFits(in:')
+  expect(plugin).toContain('root.view.safeAreaLayoutGuide.layoutFrame')
+  expect(plugin).toContain('call.resolve(["height": Double(layout.height)])')
+  expect(plugin).toContain('notifyListeners("navigate", data: event)')
+  expect(plugin).toContain('child is WKWebView && !child.isHidden')
+  expect(plugin).not.toMatch(/URLSession|UserDefaults|endEditing|FirstResponder|evaluateJavaScript|additionalSafeAreaInsets/)
+})
+
 test('the native garden uses accessible actions, the shared dock and only bundled scenery', () => {
   const controller = readFileSync(join(app, 'ChatController.swift'), 'utf8')
   const home = readFileSync(join(app, 'GardenHome.swift'), 'utf8')
@@ -170,6 +198,10 @@ test.runIf(process.platform === 'darwin')('Swift replays shared chat frames and 
 
 test.runIf(process.platform === 'darwin')('Swift checks instance identity, request isolation and SQLite revisions', () => {
   runSwift(['SessionVerification.swift', 'DraftDatabase.swift'], 'SessionTests')
+}, 60000)
+
+test.runIf(process.platform === 'darwin')('Swift checks navigation owner, revision, events and measured insets', () => {
+  runSwift(['NativeChat.swift', 'NativeGarden.swift', 'NativeVoice.swift', 'NativeNavigation.swift'], 'NavigationTests')
 }, 60000)
 
 test.runIf(process.platform === 'darwin')('Swift checks optional push, token rotation and notification ownership', () => {

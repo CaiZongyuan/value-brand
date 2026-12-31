@@ -45,6 +45,7 @@ private final class AppController: CAPBridgeViewController {
         bridge?.registerPluginInstance(FiolySession())
         bridge?.registerPluginInstance(FiolyPush.shared)
         bridge?.registerPluginInstance(FiolyChat())
+        bridge?.registerPluginInstance(FiolyNavigation())
         bridge?.registerPluginInstance(FiolyProjectFrame())
     }
 
@@ -58,6 +59,16 @@ final class RootController: UIViewController {
     private lazy var webKeyboard = app.view.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
     private lazy var webFullHeight = app.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
     private var keyboardVisible = false
+    private var navigation: FiolyNavigation? { app.bridge?.plugin(withName: "FiolyNavigation") as? FiolyNavigation }
+
+    func ownsNavigationHost(_ host: UIView) -> Bool {
+        chat == nil && host === app.viewIfLoaded && host.superview === viewIfLoaded
+    }
+
+    var canUseNavigation: Bool {
+        guard !keyboardVisible, chat == nil, let window = viewIfLoaded?.window, window.isKeyWindow else { return false }
+        return window.windowScene?.activationState == .foregroundActive && presentedViewController == nil
+    }
 
     override var childForStatusBarStyle: UIViewController? { chat ?? app }
 
@@ -75,9 +86,33 @@ final class RootController: UIViewController {
             webKeyboard
         ])
         app.didMove(toParent: self)
+        for name in [UIScene.willDeactivateNotification, UIScene.didActivateNotification, UIScene.didDisconnectNotification,
+                     UIWindow.didResignKeyNotification, UIWindow.didBecomeKeyNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(navigationActivity(_:)), name: name, object: nil)
+        }
+    }
+
+    @objc private func navigationActivity(_ notification: Notification) {
+        guard let window = viewIfLoaded?.window else {
+            navigation?.invalidate()
+            return
+        }
+        if let scene = notification.object as? UIScene, scene !== window.windowScene { return }
+        if let changed = notification.object as? UIWindow, changed !== window { return }
+        switch notification.name {
+        case UIScene.didDisconnectNotification: navigation?.invalidate()
+        case UIScene.willDeactivateNotification, UIWindow.didResignKeyNotification: navigation?.suspend()
+        default: navigation?.layoutBar()
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        navigation?.layoutBar()
     }
 
     func showChat(_ next: ChatController?) {
+        if next != nil { navigation?.invalidate() }
         if let chat {
             chat.willMove(toParent: nil)
             chat.view.removeFromSuperview()
@@ -106,8 +141,10 @@ final class RootController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let visible = app.view.frame.maxY < view.bounds.maxY - view.safeAreaInsets.bottom
-        guard visible != keyboardVisible else { return }
-        keyboardVisible = visible
-        app.bridge?.eval(js: "document.documentElement?.toggleAttribute('data-keyboard', \(visible))")
+        if visible != keyboardVisible {
+            keyboardVisible = visible
+            app.bridge?.eval(js: "document.documentElement?.toggleAttribute('data-keyboard', \(visible))")
+        }
+        navigation?.layoutBar()
     }
 }
