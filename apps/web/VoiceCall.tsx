@@ -70,8 +70,13 @@ function SpeechAura({ watchLevel, reduced }: { watchLevel?: WatchLevel; reduced:
   return <span ref={aura} aria-hidden="true" className="vb-call-aura" />
 }
 
-function SpokenReply({ reply, playing, audible, paused, stopped, failed }: {
+export function VoiceText({ text }: { text: string }) {
+  return <Markdown remarkPlugins={[gfm]} skipHtml disallowedElements={['a', 'img', 'input']} unwrapDisallowed>{text}</Markdown>
+}
+
+function SpokenReply({ reply, playing, audible, paused, stopped, failed, body }: {
   reply: Message
+  body: RefObject<HTMLDivElement | null>
   playing: (active: boolean) => void
   audible: (active: boolean, watchLevel?: WatchLevel) => void
   paused: boolean
@@ -80,7 +85,6 @@ function SpokenReply({ reply, playing, audible, paused, stopped, failed }: {
 }) {
   const service = useContext(SpeechService)
   const speaker = useRef(useVoicePreferences()?.speaker)
-  const body = useRef<HTMLDivElement>(null)
   const reader = useRef<ReturnType<typeof createReader>>(null)
   const onFailure = useEffectEvent(failed)
   useLayoutEffect(() => {
@@ -97,12 +101,12 @@ function SpokenReply({ reply, playing, audible, paused, stopped, failed }: {
     reader.current?.update(body.current?.textContent?.trim() ?? '', reply.status === 'sent')
   }, [reply.text, reply.status, paused])
   return <div className="vb-call-answer" ref={body} dir="auto">
-    <Markdown remarkPlugins={[gfm]} disallowedElements={['a', 'img', 'input']} unwrapDisallowed>{reply.text}</Markdown>
+    <VoiceText text={reply.text} />
   </div>
 }
 
-export function VoiceCall({ assistant, reduced, energy, preview, sent, reply, muted, preparing, sending, toggleMute, close, failed }: Props) {
-  const [captions, setCaptions] = useState(true)
+export function useVoicePlayback({ preview, sent, reply, muted, preparing, sending, failed }:
+  Pick<Props, 'preview' | 'sent' | 'reply' | 'muted' | 'preparing' | 'sending' | 'failed'>) {
   const [playing, setPlaying] = useState(false)
   const [audible, setAudible] = useState<{ watchLevel?: WatchLevel }>()
   const onAudible = useCallback((active: boolean, watchLevel?: WatchLevel) => {
@@ -110,16 +114,12 @@ export function VoiceCall({ assistant, reduced, energy, preview, sent, reply, mu
   }, [])
   const [finished, setFinished] = useState(false)
   const [stopped, setStopped] = useState<string>()
-  const transcript = useRef<HTMLDivElement>(null)
+  const body = useRef<HTMLDivElement>(null)
   const previous = useRef(false)
   const interrupted = !!reply && reply.id === stopped
   const speaking = !!audible && !preview && !interrupted
   const waiting = !!sent && (!reply || reply.status === 'streaming')
   const working = reply?.status === 'streaming' && reply.toolSteps?.some(step => step.status === 'running')
-  useLayoutEffect(() => {
-    const area = transcript.current
-    if (area) area.scrollTop = area.scrollHeight
-  }, [preview, sent, reply?.text, captions])
   useEffect(() => {
     const done = previous.current && !playing && !interrupted && reply?.status === 'sent'
     previous.current = playing
@@ -141,6 +141,25 @@ export function VoiceCall({ assistant, reduced, energy, preview, sent, reply, mu
     return ['listening', t('正在听', 'Listening')]
   }
   const [activity, status] = presence()
+  const answer = reply && !isQueued(reply) && (reply.status === 'streaming' || reply.status === 'sent') && (
+    <SpokenReply key={reply.id} body={body} reply={reply} playing={setPlaying} audible={onAudible}
+      paused={!!preview} stopped={interrupted} failed={failed} />
+  )
+  function stop() {
+    if (reply && playing) setStopped(reply.id)
+  }
+  return { activity, status, playing, speaking, watchLevel: audible?.watchLevel, answer, body, stop }
+}
+
+export function VoiceCall(props: Props) {
+  const { assistant, reduced, energy, preview, sent, reply, muted, toggleMute, close } = props
+  const { activity, status, playing, speaking, watchLevel, answer, stop } = useVoicePlayback(props)
+  const [captions, setCaptions] = useState(true)
+  const transcript = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const area = transcript.current
+    if (area) area.scrollTop = area.scrollHeight
+  }, [preview, sent, reply?.text, captions])
   return createPortal(<Dialog open presentation="dialog" onOpenChange={open => { if (!open) close() }}>
     <DialogBackdrop />
     <DialogContent className="vb-voice-call" initialFocus="content" data-reduced={reduced || undefined}>
@@ -152,7 +171,7 @@ export function VoiceCall({ assistant, reduced, energy, preview, sent, reply, mu
       </header>
       <div className="vb-call-stage" data-activity={activity}>
         <div className="vb-call-pet">
-          {speaking && <SpeechAura watchLevel={audible.watchLevel} reduced={reduced} />}
+          {speaking && <SpeechAura watchLevel={watchLevel} reduced={reduced} />}
           <Companion size="call" state={activity} reduced={reduced} fallback={<Bloom />} />
         </div>
         <div className="vb-call-state" role="status">{status}</div>
@@ -160,10 +179,7 @@ export function VoiceCall({ assistant, reduced, energy, preview, sent, reply, mu
       </div>
       <div className="vb-call-captions" ref={transcript} data-agent-hidden hidden={!captions}>
         {sent && <p dir="auto">{sent}</p>}
-        {reply && !isQueued(reply) && (reply.status === 'streaming' || reply.status === 'sent') && (
-          <SpokenReply key={reply.id} reply={reply} playing={setPlaying} audible={onAudible}
-            paused={!!preview} stopped={interrupted} failed={failed} />
-        )}
+        {answer}
         {preview && <p dir="auto">{preview}</p>}
       </div>
       <footer>
@@ -171,7 +187,7 @@ export function VoiceCall({ assistant, reduced, energy, preview, sent, reply, mu
           data-muted={muted || undefined} data-agent-confirm={muted ? t('恢复收音和自动发送', 'Resume microphone and automatic sending') : undefined}
           onClick={toggleMute}>{muted ? <MicOff size={24} /> : <Mic size={24} />}</IconButton>
         {playing && reply && <IconButton aria-label={t('停止播报', 'Stop speaking')} data-ui-round=""
-          onClick={() => setStopped(reply.id)}><Square size={20} /></IconButton>}
+          onClick={stop}><Square size={20} /></IconButton>}
         <IconButton variant="danger" data-ui-round="" aria-label={t('结束对话', 'End conversation')} onClick={close}>
           <PhoneOff size={24} />
         </IconButton>

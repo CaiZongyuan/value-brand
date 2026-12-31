@@ -2,6 +2,7 @@ import { expect, test, vi } from 'vitest'
 import type { NativeChatFrame, NativeChatPlugin, NativeGarden } from '../../packages/contracts/native-chat'
 import frames from '../../tests/native-chat-frames.json'
 import home from '../../tests/native-garden.json'
+import voices from '../../tests/native-voice.json'
 import { chatFrames, openNativeChat, type ChatView } from './native-chat'
 
 const [first, second] = frames as NativeChatFrame[]
@@ -54,6 +55,47 @@ test('a host without a garden capability detaches the listener before any presen
   await vi.waitFor(() => expect(fallback).toHaveBeenCalledOnce())
   expect(plugin.present).not.toHaveBeenCalled()
   expect(remove).toHaveBeenCalledOnce()
+})
+
+test('voice controls and narration change independently from the message version', () => {
+  const frame = chatFrames(first.pageId)
+  const row = { ...second.rows[0], narration: 'idle' as const }
+  const initial = { ...view(first), rows: [first.rows[0], row], automatic: true }
+  frame(initial)
+  for (const voice of voices as NonNullable<NativeChatFrame['voice']>[]) {
+    expect(frame({ ...initial, voice })).toMatchObject({ rows: [], voice })
+  }
+  const playing = { ...row, narration: 'playing' as const }
+  expect(frame({ ...initial, rows: [first.rows[0], playing], automatic: false })).toMatchObject({ rows: [playing], automatic: false })
+  expect(frame(initial)).toMatchObject({ rows: [row], automatic: true })
+})
+
+test('voice negotiation tolerates legacy plugins and rejects malformed commands before advancing the serial', async () => {
+  const plugin = {
+    capabilities: vi.fn<NonNullable<NativeChatPlugin['capabilities']>>().mockRejectedValue(new Error('old plugin')),
+    addListener: vi.fn<NativeChatPlugin['addListener']>().mockResolvedValue({ remove: async () => {} }),
+    present: vi.fn<NativeChatPlugin['present']>().mockResolvedValue(undefined),
+    update: vi.fn<NativeChatPlugin['update']>().mockResolvedValue({ resync: false }),
+    dismiss: vi.fn<NativeChatPlugin['dismiss']>().mockResolvedValue(undefined),
+  }
+  const ready = vi.fn()
+  const receive = vi.fn()
+  const page = openNativeChat(receive, vi.fn(), plugin, ready)
+  page.update(view(first))
+  await vi.waitFor(() => expect(ready).toHaveBeenCalledExactlyOnceWith(false))
+  const fire = plugin.addListener.mock.calls[0][1]
+  const command = { pageId: plugin.present.mock.calls[0][0].pageId, serial: 1, id: 'capture' }
+  fire({ ...command, kind: 'dictate', op: 'start', start: 3, end: 2 })
+  fire({ ...command, kind: 'dictate', op: 'start', start: -1, end: 0 })
+  fire({ ...command, kind: 'dictate', op: 'start', start: 0, end: 0.1 })
+  fire({ ...command, kind: 'dictate', op: 'send', id: '' })
+  fire({ ...command, kind: 'call', op: 'start' as 'mute' })
+  fire({ ...command, kind: 'narrate', op: 'send' as 'start' })
+  fire({ ...command, kind: 'automatic', enabled: 1 as unknown as boolean })
+  expect(receive).not.toHaveBeenCalled()
+  fire({ ...command, kind: 'compose', tool: 'call' })
+  expect(receive).toHaveBeenCalledOnce()
+  page.close()
 })
 
 test('shared frames include only changed rows, preserve newer versions and remove missing IDs', () => {

@@ -20,6 +20,7 @@ export type VoiceOptions = {
   approval: boolean
   assistant: string
   reduced: boolean
+  modeChanged?(mode?: Mode): void
   begin(): void
   send(readReply?: boolean): Promise<Message | undefined>
   stop(message: Message): Promise<void>
@@ -27,7 +28,7 @@ export type VoiceOptions = {
 
 type Mode = 'dictate' | 'live'
 type Draft = ReturnType<typeof useChatDraft>
-type Selection = { before: string; after: string; original: string }
+type Selection = { before: string; after: string; draft: Draft['state'] }
 const empty = { stable: '', provisional: '', afterPause: false }
 
 export function canDictate(state: Draft['state']) {
@@ -39,8 +40,8 @@ export function emptyDraft(state: Draft['state']) {
     canDictate(state)
 }
 
-export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, input: RefObject<HTMLTextAreaElement | null>,
-  toast: (text: string) => void, initialVoiceMode = false) {
+export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, toast: (text: string) => void,
+  input?: RefObject<HTMLTextAreaElement | null>, onClose?: () => void) {
   const lang = useLocale() === 'en' ? 'en-US' : 'zh-CN'
   const service = useContext(SpeechService)
   const speaker = useVoicePreferences()?.speaker
@@ -58,8 +59,13 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
   const energy = useRef(0)
   const finishOnReady = useRef(false)
   const sendOnFinish = useRef(false)
-  const compact = usePhoneLayout()
+  const ended = useRef<string>(null)
   const enabled = !!voice
+  const modeChanged = voice?.modeChanged
+  useLayoutEffect(() => {
+    modeChanged?.(mode)
+    return () => modeChanged?.(undefined)
+  }, [mode, modeChanged])
   const live = mode === 'live'
   const muted = phase === 'muted'
   const reply = source ? voice?.messages.find(row => row.replyTo === source && row.sender.kind === 'agent' && row.runId) : undefined
@@ -73,6 +79,7 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
     energy.current = 0
     finishOnReady.current = false
     sendOnFinish.current = false
+    ended.current = null
     setResult(empty)
     setSubmitted('')
   }, [])
@@ -82,32 +89,38 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
     setMode(undefined)
     setSource(undefined)
     setSending(false)
-  }, [release])
+    onClose?.()
+  }, [release, onClose])
+  useLayoutEffect(() => () => {
+    session.current++
+    capture.current?.abort()
+  }, [])
   useLayoutEffect(() => {
-    if (!mode) return
-    if (!enabled) return close()
+    if (!mode && (input || !enabled)) return
+    if (!enabled || voice?.approval) return close()
     function escape(event: KeyboardEvent) {
       if (event.key === 'Escape' && !event.defaultPrevented) close()
     }
-    document.addEventListener('keydown', escape)
+    if (mode) document.addEventListener('keydown', escape)
     document.addEventListener('visibilitychange', close)
     window.addEventListener('pagehide', close)
     window.addEventListener('offline', close)
+    if (!input) window.addEventListener('blur', close)
     return () => {
-      capture.current?.abort()
       document.removeEventListener('keydown', escape)
       document.removeEventListener('visibilitychange', close)
       window.removeEventListener('pagehide', close)
       window.removeEventListener('offline', close)
+      window.removeEventListener('blur', close)
     }
-  }, [mode, enabled, close])
+  }, [mode, enabled, voice?.approval, close, input])
   useLayoutEffect(() => { close() }, [lang, close])
   useLayoutEffect(() => {
     const caret = caretAfterInsert.current
     if (mode || caret === null) return
     caretAfterInsert.current = null
-    input.current?.focus()
-    input.current?.setSelectionRange(caret, caret)
+    input?.current?.focus()
+    input?.current?.setSelectionRange(caret, caret)
   }, [mode, input])
 
   function fail(message: string) {
@@ -119,7 +132,7 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
     : t('请安装本机朗读语音或启用 NeuTTS。', 'Install a local voice or enable NeuTTS.')
   function insert(text: string) {
     const range = selection.current
-    if (!range || draft.snapshot().text !== range.original) return fail(t('草稿已变更，请重新听写。', 'Draft changed. Dictate again.'))
+    if (!range || draft.snapshot() !== range.draft) return fail(t('草稿已变更，请重新听写。', 'Draft changed. Dictate again.'))
     const prefix = range.before + text.trim()
     const send = sendOnFinish.current && emptyDraft(draft.snapshot())
     if (!send) caretAfterInsert.current = prefix.length
@@ -127,21 +140,22 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
     close()
     if (send) void voice?.send(true)
   }
-  async function start(choice: Mode) {
+  async function start(choice: Mode, range?: { start: number; end: number }) {
     if (capture.current || !voice || document.hidden || voice.approval) return
     if (choice === 'live') {
-      if (!service && !voiceForLanguage(lang)) return toast(voiceError)
+      if (!service && !voiceForLanguage(lang)) return fail(voiceError)
       if (!mode && !emptyDraft(draft.snapshot())) return
     } else {
-      const original = draft.snapshot().text
-      const box = input.current
-      const start = box?.selectionStart ?? original.length
-      const end = box?.selectionEnd ?? start
+      const current = draft.snapshot()
+      const original = current.text
+      const box = input?.current
+      const start = range?.start ?? box?.selectionStart ?? original.length
+      const end = range?.end ?? box?.selectionEnd ?? start
       let before = original.slice(0, start)
       let after = original.slice(end)
       if (lang === 'en-US' && /[\p{L}\p{N}]$/u.test(before)) before += ' '
       if (lang === 'en-US' && /^[\p{L}\p{N}]/u.test(after)) after = ' ' + after
-      selection.current = { before, after, original }
+      selection.current = { before, after, draft: current }
     }
     if (!mode) {
       voice.begin()
@@ -170,7 +184,8 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
           if (signal.aborted) return
           if (choice === 'live') return fail(t('麦克风已断开，请重新开始。', 'Microphone disconnected. Start again.'))
           if (!text.trim()) return fail(t('没有听清，请再试一次。', 'No speech detected. Try again.'))
-          if (requested) return insert(text)
+          if (requested || finishOnReady.current) return insert(text)
+          ended.current = text
           setResult({ ...empty, stable: text })
           setPhase('ended')
         },
@@ -192,13 +207,12 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
   function writeDraft(send = false) {
     if (!capture.current) return
     sendOnFinish.current = send
-    if (phase === 'preparing') {
+    if (ended.current) return insert(ended.current)
+    if (!flush.current) {
       finishOnReady.current = true
       setPhase('finishing')
       return
     }
-    if (phase === 'ended') return insert(result.stable)
-    if (!flush.current || phase !== 'listening') return
     setPhase('finishing')
     try {
       flush.current()
@@ -236,6 +250,28 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
     : phase === 'ended' ? t('听写已结束', 'Dictation ended') : t('正在听', 'Listening')
   const range = selection.current
   const text = mode === 'dictate' && range && preview ? range.before + preview + range.after : draft.state.text
+  const callProps = {
+    energy, preview, reply, muted, preparing: phase === 'preparing', sending,
+    sent: source ? voice?.messages.find(row => row.id === source)?.text : undefined,
+    failed: () => fail(voiceError),
+    toggleMute() {
+      if (muted) void start('live')
+      else {
+        release()
+        setPhase('muted')
+      }
+    },
+  }
+  return { mode, phase, status, text, start, writeDraft, close, callProps }
+}
+
+export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, input: RefObject<HTMLTextAreaElement | null>,
+  toast: (text: string) => void, initialVoiceMode = false) {
+  const { mode, phase, status, text, start, writeDraft, close, callProps } = useVoiceSession(voice, draft, toast, input)
+  const { energy, preview } = callProps
+  const compact = usePhoneLayout()
+  const enabled = !!voice
+  const live = mode === 'live'
   const disabled = !canDictate(draft.state)
   const gesture = useDictationGesture(input, !compact && enabled && !live && !disabled, mode === 'dictate',
     () => void start('dictate'), () => writeDraft(), close)
@@ -245,16 +281,8 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
   })
   useLayoutEffect(() => { if (!mode) phone.reset() }, [mode, phone.reset])
   const recording = compact && phone.action && mode === 'dictate'
-  const controls = live && voice ? <VoiceCall assistant={voice.assistant} reduced={voice.reduced} energy={energy}
-    preview={preview} sent={source ? voice.messages.find(row => row.id === source)?.text : undefined}
-    reply={reply} muted={muted} preparing={phase === 'preparing'} sending={sending} close={close}
-    failed={() => fail(voiceError)} toggleMute={() => {
-      if (muted) void start('live')
-      else {
-        release()
-        setPhase('muted')
-      }
-    }} /> : mode === 'dictate' && !recording && <div className="vb-voice-row" data-reduced={voice?.reduced || undefined}>
+  const controls = live && voice ? <VoiceCall {...callProps} assistant={voice.assistant} reduced={voice.reduced} close={close} />
+    : mode === 'dictate' && !recording && <div className="vb-voice-row" data-reduced={voice?.reduced || undefined}>
       <IconButton data-ui-round="" aria-label={t('取消听写', 'Cancel dictation')} onClick={close}><X /></IconButton>
       <span role="status" className={phase === 'listening' ? 'vb-chat-sr' : undefined}>{status}</span>
       {phase === 'listening' && <>

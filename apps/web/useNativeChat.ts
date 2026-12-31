@@ -2,6 +2,7 @@ import { useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import type { MobileTab, NativeChatAction } from '../../packages/contracts/native-chat'
 import type { Api } from '../../packages/contracts'
 import { openNativeChat, type ChatView } from '../mobile/native-chat'
+import { useNativeVoice, type VoiceHost } from './NativeVoice'
 
 export type NativeRoute = {
   roomKind: NonNullable<ChatView['roomKind']>
@@ -33,11 +34,12 @@ export type NativePageProps = {
   api: Api
   route: NativeRoute
   view: Omit<ChatView, 'ack' | 'dark'>
+  speech: VoiceHost
   handle(action: NativeChatAction, showFull: () => void, close: () => void): void
 }
 
 export function useNativeChat(api: Api, route: NativeRoute | undefined, supported: boolean,
-  view: NativePageProps['view'] | undefined, handle: NativePageProps['handle']) {
+  view: NativePageProps['view'] | undefined, speech: VoiceHost, handle: NativePageProps['handle']) {
   const [covered, setCovered] = useState(false)
   const eligible = !!route && !route.blocked && supported
   const active = eligible && !route.full && !covered && (!route.landing || !!view)
@@ -54,24 +56,32 @@ export function useNativeChat(api: Api, route: NativeRoute | undefined, supporte
   }, [eligible])
   return {
     active,
-    page: active && view ? { api, route, view, handle } : undefined,
+    page: active && view ? { api, route, view, speech, handle } : undefined,
     canReopen: eligible && !route.landing && route.full && !covered && !!view,
   }
 }
 
 // Mount at the page that owns the visible content so each transition starts a fresh action sequence.
-export function NativePage({ api, route, view, handle }: NativePageProps) {
+export function NativePage({ api, route, view, speech, handle }: NativePageProps) {
   const [ack, setAck] = useState(0)
+  const personal = route.roomKind === 'main' || route.roomKind === 'topic'
+  const [enhanced, setEnhanced] = useState<boolean>()
+  const voice = useNativeVoice(speech, view.rows, personal && enhanced === true)
   const page = useRef<ReturnType<typeof openNativeChat>>(null)
-  const close = () => page.current?.close()
+  function close() {
+    voice.cancel()
+    page.current?.close()
+  }
   const fallback = useEffectEvent(() => {
     close()
     route.showFull()
   })
   const receive = useEffectEvent((action: NativeChatAction) => {
     setAck(action.serial)
-    if (action.kind === 'back') return view.home ? route.showFull() : route.back()
-    if (action.kind === 'full') return route.showFull()
+    if (action.kind === 'back' || action.kind === 'full') {
+      close()
+      return action.kind === 'full' || view.home ? route.showFull() : route.back()
+    }
     if (action.kind === 'navigate') {
       if (view.home && action.tab === 'chat') return
       if (route.tabs.some(tab => tab.id === action.tab)) {
@@ -80,13 +90,15 @@ export function NativePage({ api, route, view, handle }: NativePageProps) {
       }
       return
     }
-    handle(action, fallback, close)
+    if (!voice.handle(action)) handle(action, fallback, close)
   })
   const render = useEffectEvent(() => {
-    page.current?.update({ ...view, ack, dark: document.documentElement.dataset.theme === 'dark' })
+    if (personal && enhanced === undefined) return
+    page.current?.update({ ...view, ...voice.frame(), ack, error: voice.error || view.error,
+      dark: document.documentElement.dataset.theme === 'dark' })
   })
   useLayoutEffect(() => {
-    const session = openNativeChat(receive, fallback)
+    const session = openNativeChat(receive, fallback, undefined, personal ? setEnhanced : undefined)
     page.current = session
     const theme = new MutationObserver(render)
     theme.observe(document.documentElement, { attributeFilter: ['data-theme'] })
@@ -95,8 +107,9 @@ export function NativePage({ api, route, view, handle }: NativePageProps) {
       session.close()
       theme.disconnect()
       setAck(0)
+      setEnhanced(undefined)
     }
-  }, [api])
+  }, [api, personal])
   useLayoutEffect(() => { render() })
-  return null
+  return voice.content
 }

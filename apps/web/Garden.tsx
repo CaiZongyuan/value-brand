@@ -13,6 +13,7 @@ import { syncBars, usePreset } from './Preferences'
 import { GardenPicker, Scenery } from './GardenPicker'
 import { readScene, sceneForDay, selectedViews, type Scene } from './gardenScenes'
 import { NativePage, type NativePageProps } from './useNativeChat'
+import { petNames } from './NativeVoice'
 import { createReader, isReading, localVoice } from './localSpeech'
 import { useVoicePreferences } from './VoiceSettings'
 import './garden.css'
@@ -25,7 +26,6 @@ const lights = {
 }
 type Light = keyof typeof lights
 const phases = Object.keys(lights) as Light[]
-const petNames = { flower: 'bonbon', droplet: 'dew', spark: 'iris', octopus: 'coral' } as const
 type GardenChoice = Light | 'auto' | 'cycle'
 export type GardenControls = NonNullable<ReturnType<typeof useGardenScene>> & {
   storageKey?: string
