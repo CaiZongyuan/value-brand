@@ -13,6 +13,7 @@ export { createNotify, mountRealtime } from './sync.ts'
 declare module 'hono' {
   interface ContextVariableMap {
     authSession: { id: string; expiresAt: Date }
+    realtimeEvents: ReturnType<typeof createDispatcher>['subscribe']
   }
 }
 
@@ -36,7 +37,7 @@ function copyCookies(c: Context<AppEnv>, headers: Headers) {
 export async function createAuth(app: App, base: Base) {
   const { auth, context, users } = await openAccounts(base.db)
   initMembership(base.db)
-  const dispatcher = createDispatcher(base.db)
+  const { start, close, subscribe, disconnect } = createDispatcher(base.db)
 
   app.post('/api/login', async c => {
     const body = credentials.safeParse(await c.req.json().catch(() => null))
@@ -74,6 +75,7 @@ export async function createAuth(app: App, base: Base) {
     if (current && base.db.prepare('SELECT 1 FROM auth_session WHERE id = ?').get(current.session.id)) {
       throw new UserError('会话撤销失败，请重试', 503)
     }
+    if (current) disconnect(current.session.id)
     const cookie = getSessionCookie(c.req.raw)
     if (!cookie || !headers.has('authorization') || cookie.split('.')[0] === current?.session.token) {
       copyCookies(c, response.headers)
@@ -95,9 +97,10 @@ export async function createAuth(app: App, base: Base) {
     const { user, session } = result.response
     c.set('user', publicUser(user))
     c.set('authSession', { id: session.id, expiresAt: session.expiresAt })
+    c.set('realtimeEvents', subscribe)
     await next()
   }
 
   mountMemberInvitations(app, base.db, context, authenticate)
-  return { users, authenticate, ...dispatcher }
+  return { users, authenticate, start, close }
 }

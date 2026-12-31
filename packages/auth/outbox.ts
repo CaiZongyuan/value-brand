@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { createEventStreams } from './events.ts'
 
 export const tokenLifetime = 60
 
@@ -71,12 +72,18 @@ export function createDispatcher(db: DatabaseSync) {
   const key = process.env.CENTRIFUGO_API_KEY
   const url = process.env.CENTRIFUGO_API_URL || 'http://127.0.0.1:8000'
   const controller = new AbortController()
+  const events = createEventStreams(db)
   const send = centrifugo(url, key ?? '', controller.signal)
-  const pending = db.prepare('SELECT * FROM auth_outbox WHERE retry_at <= ? ORDER BY retry_at LIMIT 16')
+  const pending = db.prepare('SELECT * FROM auth_outbox WHERE retry_at <= ? ORDER BY retry_at LIMIT ?')
+  const acknowledgeLocal = db.prepare(`
+    DELETE FROM auth_outbox WHERE (user_id, session_id, seq) IN (
+      SELECT value ->> 'user_id', value ->> 'session_id', value ->> 'seq' FROM json_each(?)
+    )
+  `)
   const exists = db.prepare('SELECT 1 FROM auth_user WHERE id = ?')
   const done = db.prepare('DELETE FROM auth_outbox WHERE user_id = ? AND session_id = ? AND seq = ?')
   const retry = db.prepare(`
-    UPDATE auth_outbox SET attempts = attempts + 1, retry_at = ? WHERE user_id = ? AND session_id = ?
+    UPDATE auth_outbox SET attempts = attempts + 1, retry_at = ? WHERE user_id = ? AND session_id = ? AND seq = ?
   `)
 
   async function deliver(item: Pending) {
@@ -88,7 +95,7 @@ export function createDispatcher(db: DatabaseSync) {
       } catch {
         if (controller.signal.aborted) return
         const delay = Math.min(30_000, 500 * 2 ** attempts)
-        retry.run(Date.now() + delay, user_id, session_id)
+        retry.run(Date.now() + delay, user_id, session_id, seq)
         return
       }
     }
@@ -97,9 +104,25 @@ export function createDispatcher(db: DatabaseSync) {
   }
 
   let timer: NodeJS.Timeout | undefined
-  async function pump() {
+  let publishing = false
+  function pump() {
     try {
-      if (!db.isTransaction) await Promise.all((pending.all(Date.now()) as Pending[]).map(deliver))
+      if (db.isTransaction) return
+      const now = Date.now()
+      // Select before flushing so a concurrent commit can never be acknowledged ahead of SSE.
+      const batch = publishing ? [] : pending.all(key ? now : Number.MAX_SAFE_INTEGER, key ? 16 : 256) as Pending[]
+      events.flush(now)
+      if (!batch.length) return
+      if (!key) {
+        acknowledgeLocal.run(JSON.stringify(batch))
+        return
+      }
+      // At most one legacy batch in flight. Local fan-out continues during timeouts and backoff.
+      publishing = true
+      void Promise.allSettled(batch.map(deliver)).then(results => {
+        publishing = false
+        if (results.some(result => result.status === 'rejected')) console.error('实时通知队列更新失败，将自动重试')
+      })
     } catch {
       console.error('实时通知队列读取或更新失败，将自动重试')
     } finally {
@@ -108,11 +131,14 @@ export function createDispatcher(db: DatabaseSync) {
   }
 
   return {
+    subscribe: events.subscribe,
+    disconnect: events.disconnect,
     start() {
-      if (key && !timer && !controller.signal.aborted) timer = setTimeout(pump, 0).unref()
+      if (!timer && !controller.signal.aborted) timer = setTimeout(pump, 0).unref()
     },
     close() {
       clearTimeout(timer)
+      events.close()
       controller.abort()
     },
   }
