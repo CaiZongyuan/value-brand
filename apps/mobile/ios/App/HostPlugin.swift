@@ -50,6 +50,7 @@ final class HostPlugin: CAPPlugin, CAPBridgedPlugin, UNUserNotificationCenterDel
                 self.inbox = NotificationInbox()
                 FiolyPush.shared.reset()
                 (self.bridge?.plugin(withName: "FiolyChat") as? FiolyChat)?.closeForSessionChange()
+                (self.bridge?.plugin(withName: "FiolyNavigation") as? FiolyNavigation)?.closeForSessionChange()
                 (self.bridge?.plugin(withName: "ValueBrandDocuments") as? DocumentsPlugin)?.cancelExport()
                 call.resolve()
             }

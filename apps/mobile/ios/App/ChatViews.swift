@@ -14,6 +14,13 @@ struct ChatStyle: Equatable {
         garden = frame.garden || frame.home != nil
     }
 
+    init(_ navigation: MobileNavigation) {
+        language = navigation.locale
+        room = .main
+        dark = navigation.dark
+        garden = navigation.garden
+    }
+
     func t(_ zh: String, _ en: String) -> String { language == .chinese ? zh : en }
 
     var backLabel: String {

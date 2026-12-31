@@ -196,6 +196,7 @@ private final class ProjectPreview: NSObject, WKNavigationDelegate, WKUIDelegate
         view.isHidden = rect.isEmpty
         // Keep a real viewport attached for offline DOM checks even when the preview is hidden.
         view.frame = rect.isEmpty ? host.bounds : rect.applying(CGAffineTransform(scaleX: scale, y: scale))
+        host.superview?.setNeedsLayout()
     }
 
     func send(_ json: String, call: CAPPluginCall) {
@@ -233,6 +234,7 @@ private final class ProjectPreview: NSObject, WKNavigationDelegate, WKUIDelegate
         view?.uiDelegate = nil
         view?.stopLoading()
         view?.removeFromSuperview()
+        plugin?.webView?.superview?.setNeedsLayout()
         view = nil
         opening?.reject(reason)
         opening = nil
