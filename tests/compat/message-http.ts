@@ -272,7 +272,10 @@ async function exercise(dir: string) {
     }
     const download = () => rollback.app.request('/api/files/' + file.id, { headers: { authorization: bob.authorization } })
     assert.equal(await (await download()).text(), 'gallery')
-    await owner(path + '/remove', { participantId: bob.user.id })
+    await owner(path + '/remove', { participantId: bob.user.id }, 409)
+    const currentGroup = data.inbox.find(room => room.kind === 'group' && rooms + '/' + room.id === path)
+    assert.ok(currentGroup?.audienceVersion)
+    await owner(path + '/remove', { participantId: bob.user.id, audienceVersion: currentGroup.audienceVersion })
     assert.equal((await download()).status, 404)
   } finally {
     await rollback.close()

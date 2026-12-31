@@ -52,6 +52,7 @@ export function createRooms(store: Store, audienceChanged: (roomId: string) => v
     }
     return {
       id, kind: room.kind, title, ownerId: room.ownerId, members: roster, updatedAt: room.updatedAt,
+      audienceVersion: room.kind === 'group' ? room.audienceVersion : undefined,
       unread: Number(unread?.count), preview: (last?.text || last?.attachments?.[0]?.name || '').slice(0, 120),
     }
   }
@@ -284,13 +285,28 @@ export function createRooms(store: Store, audienceChanged: (roomId: string) => v
     if (invitation?.recipientId) services.notify(String(invitation.recipientId), 'invitation', String(invitation.id))
   }
 
-  function remove(roomId: string, userId: string, participantId: string) {
-    const room = store.room(roomId)
-    if (room.kind !== 'group') throw new UserError('只能退出群聊')
+  function removeMember(roomId: string, userId: string, participantId: string, audienceVersion?: number) {
+    return remove(roomId, userId, participantId, { audienceVersion })
+  }
+
+  function remove(roomId: string, userId: string, participantId: string, memberRequest?: { audienceVersion?: number }) {
     const ownAssistant = participantId === 'agent:' + userId
-    if (!ownAssistant) store.access(roomId, userId)
+    // Only a verified invitation can withdraw an assistant outside the group. Legacy member requests still need a seat.
+    const room = ownAssistant && !memberRequest ? store.room(roomId) : store.access(roomId, userId).room
+    if (room.kind !== 'group') throw new UserError('只能退出群聊')
     if (!ownAssistant && userId !== room.ownerId && participantId !== userId) throw new UserError('无权移除成员', 403)
     if (participantId === room.ownerId) throw new UserError('群主请使用关闭群聊', 409)
+    const audienceVersion = memberRequest?.audienceVersion
+    if (audienceVersion !== undefined && audienceVersion !== room.audienceVersion) {
+      throw new UserError('群成员已变化，请刷新成员列表后重新确认', 409)
+    }
+    if (memberRequest && audienceVersion === undefined && db.prepare(
+      'SELECT 1 FROM chat_members WHERE roomId=? AND participantId IN (?,?) AND endSeq IS NOT NULL LIMIT 1',
+    ).get(roomId, userId, participantId)) {
+      throw new UserError(ownAssistant
+        ? '成员已重新加入，请在新版客户端刷新成员列表后重试，或从邀请记录撤回助手'
+        : '成员已重新加入，请在新版客户端刷新成员列表后重试', 409)
+    }
     const result = db.prepare('UPDATE chat_members SET endSeq=? WHERE roomId=? AND participantId=? AND endSeq IS NULL')
       .run(room.lastSeq, roomId, participantId)
     if (!result.changes) throw new UserError('成员已不在群中', 409)
@@ -319,7 +335,7 @@ export function createRooms(store: Store, audienceChanged: (roomId: string) => v
   }
 
   return {
-    participants, view, list, create, invite, invitations, decide, withdrawAssistant, remove, closeGroup,
+    participants, view, list, create, invite, invitations, decide, withdrawAssistant, remove: removeMember, closeGroup,
     myGroups, groupMembers, pendingInvitations,
   }
 }

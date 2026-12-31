@@ -232,6 +232,8 @@ export function Members(props: DirectoryProps & { room: Conversation }) {
   const owner = user.id === room.ownerId
   const exit = owner ? t('关闭群聊', 'Close group') : t('退出群聊', 'Leave group')
   const members = room.members.filter(person => matches(identity(person, props), query))
+  const { audienceVersion } = room
+  const confirmationKey = audienceVersion ?? JSON.stringify(room.members.map(person => person.id))
 
   if (inviting && group) return <GroupForm {...props} onClose={() => { setInviting(false); setReturning(true) }} />
   return (
@@ -259,9 +261,9 @@ export function Members(props: DirectoryProps & { room: Conversation }) {
             {me && <span className="dir-note">{t('我', 'You')}</span>}
             {group && person.id === room.ownerId && <span className="dir-note">{t('群主', 'Owner')}</span>}
             {group && !me && (owner || ownAgent) && (
-              <Confirm label={verb} title={verb + t('', ' ') + target} disabled={busy}
+              <Confirm key={confirmationKey} label={verb} title={verb + t('', ' ') + target} disabled={busy}
                 detail={t(target + '将离开「' + room.title + '」，并停止接收群消息。', target + ' will leave “' + room.title + '” and stop receiving messages.')}
-                onConfirm={() => post(roomPath(room, 'remove'), { participantId: person.id }, () => {
+                onConfirm={() => post(roomPath(room, 'remove'), { participantId: person.id, audienceVersion }, () => {
                   props.toast(t('已' + verb + target, target + ' left the group.'))
                 })} />
             )}
@@ -272,10 +274,10 @@ export function Members(props: DirectoryProps & { room: Conversation }) {
       <ActionError error={error} />
       {group && (
         <div className="dir-actions dir-footer">
-          <Confirm label={exit} title={exit} disabled={busy}
+          <Confirm key={confirmationKey} label={exit} title={exit} disabled={busy}
             detail={owner ? t('「' + room.title + '」将对所有成员关闭。', '“' + room.title + '” will close for everyone.')
               : t('你将离开「' + room.title + '」，并停止接收群消息。', 'You’ll leave “' + room.title + '” and stop receiving messages.')}
-            onConfirm={() => post(roomPath(room, owner ? 'close' : 'leave'), {}, () => {
+            onConfirm={() => post(roomPath(room, owner ? 'close' : 'leave'), owner ? {} : { audienceVersion }, () => {
               props.toast(owner ? t('群聊已关闭', 'Group closed') : t('已退出群聊', 'You left the group'))
               props.onClose()
             })} />

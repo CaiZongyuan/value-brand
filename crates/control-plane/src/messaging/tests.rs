@@ -37,8 +37,8 @@ async fn local_app_uses_the_core_once_and_rechecks_access_on_replay_and_receipt(
          INSERT INTO auth_user VALUES('alice','Alice','user');
          CREATE TABLE auth_session(id TEXT,userId TEXT,expiresAt TEXT);
          INSERT INTO auth_session VALUES('phone','alice','2099-01-01');
-         CREATE TABLE chat_rooms(id TEXT,kind TEXT,ownerId TEXT,title TEXT,updatedAt INTEGER,lastSeq INTEGER,closed INTEGER);
-         INSERT INTO chat_rooms VALUES('travel','topic','alice','',1,0,0);
+         CREATE TABLE chat_rooms(id TEXT,kind TEXT,ownerId TEXT,title TEXT,updatedAt INTEGER,lastSeq INTEGER,closed INTEGER,audienceVersion INTEGER);
+         INSERT INTO chat_rooms VALUES('travel','topic','alice','',1,0,0,1);
          CREATE TABLE chat_members(roomId TEXT,participantId TEXT,kind TEXT,startSeq INTEGER,endSeq INTEGER,readSeq INTEGER);
          INSERT INTO chat_members VALUES('travel','alice','human',1,NULL,0),('travel','agent:alice','agent',1,NULL,0);
          CREATE TABLE chat_messages(id TEXT,conversationId TEXT,seq INTEGER,senderId TEXT,sender TEXT,createdAt INTEGER,
@@ -133,8 +133,8 @@ async fn rechecks_identity_and_role_after_extraction_before_committing_a_read() 
          INSERT INTO auth_user VALUES('alice','Alice','admin');
          CREATE TABLE auth_session(id TEXT,userId TEXT,expiresAt TEXT);
          INSERT INTO auth_session VALUES('phone','alice','2099-01-01');
-         CREATE TABLE chat_rooms(id TEXT,kind TEXT,ownerId TEXT,title TEXT,updatedAt INTEGER,lastSeq INTEGER,closed INTEGER);
-         INSERT INTO chat_rooms VALUES('ops','ops','alice','private',1,10,0);
+         CREATE TABLE chat_rooms(id TEXT,kind TEXT,ownerId TEXT,title TEXT,updatedAt INTEGER,lastSeq INTEGER,closed INTEGER,audienceVersion INTEGER);
+         INSERT INTO chat_rooms VALUES('ops','ops','alice','private',1,10,0,1);
          CREATE TABLE chat_members(roomId TEXT,participantId TEXT,kind TEXT,startSeq INTEGER,endSeq INTEGER,readSeq INTEGER);
          INSERT INTO chat_members VALUES('ops','alice','human',1,NULL,0);",
     ).unwrap();

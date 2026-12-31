@@ -19,6 +19,8 @@ const contextChange: z.ZodType<ContextChange> = z.strictObject({
   memoryEnabled: z.boolean(), boundary: z.enum(['keep', 'restart', 'restore']),
 })
 const invite = command.extend({ memberIds, delegateId: id.optional() })
+const leave = z.object({ audienceVersion: z.int().positive().optional() })
+const remove = leave.extend({ participantId: id })
 const collaboration = z.strictObject({
   clientRequestId: id,
   agentIds: z.tuple([id, id]),
@@ -235,11 +237,13 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
     const data = await body(c.req.raw, invite)
     return c.json(writeAs(c, userId => rooms.invite(c.req.param('id'), userId, data)))
   })
-  app.post('/api/conversations/:id/leave', c =>
-    c.json(store.write(() => rooms.remove(c.req.param('id'), c.get('user').id, c.get('user').id))))
+  app.post('/api/conversations/:id/leave', async c => {
+    const { audienceVersion } = await body(c.req.raw, leave)
+    return c.json(writeAs(c, userId => rooms.remove(c.req.param('id'), userId, userId, audienceVersion)))
+  })
   app.post('/api/conversations/:id/remove', async c => {
-    const { participantId } = await body(c.req.raw, z.object({ participantId: id }))
-    return c.json(writeAs(c, userId => rooms.remove(c.req.param('id'), userId, participantId)))
+    const { participantId, audienceVersion } = await body(c.req.raw, remove)
+    return c.json(writeAs(c, userId => rooms.remove(c.req.param('id'), userId, participantId, audienceVersion)))
   })
   app.post('/api/conversations/:id/close', c =>
     c.json(store.write(() => rooms.closeGroup(c.req.param('id'), c.get('user').id))))

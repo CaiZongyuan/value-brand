@@ -14,9 +14,10 @@ pub(super) struct Room {
     title: String,
     updated: i64,
     read: i64,
+    audience_version: i64,
 }
 
-const ROOM: &str = "SELECT r.id,r.kind,r.ownerId,r.title,r.updatedAt,r.lastSeq,m.startSeq,m.readSeq
+const ROOM: &str = "SELECT r.id,r.kind,r.ownerId,r.title,r.updatedAt,r.lastSeq,m.startSeq,m.readSeq,r.audienceVersion
     FROM chat_rooms r LEFT JOIN chat_members m ON m.roomId=r.id AND m.kind='human'
        AND m.participantId=?1 AND m.endSeq IS NULL WHERE r.closed=0";
 
@@ -34,6 +35,7 @@ impl Room {
             last: row.get(5)?,
             start,
             read: row.get(7)?,
+            audience_version: row.get(8)?,
         }))
     }
 }
@@ -153,10 +155,12 @@ impl Chat<'_> {
             "topic" if room.title.is_empty() => self.preview(&room, true)?,
             _ => room.title,
         };
-        Ok(
-            json!({ "id":room.id, "kind":room.kind, "title":title, "ownerId":room.owner,
-            "updatedAt":room.updated, "members":members, "unread":unread, "preview":preview }),
-        )
+        let mut view = json!({ "id":room.id, "kind":room.kind, "title":title, "ownerId":room.owner,
+            "updatedAt":room.updated, "members":members, "unread":unread, "preview":preview });
+        if room.kind == "group" {
+            view["audienceVersion"] = room.audience_version.into();
+        }
+        Ok(view)
     }
 
     pub(super) fn list(&self) -> Result<Value, ApiError> {

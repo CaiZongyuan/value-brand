@@ -346,6 +346,41 @@ test('普通成员只能撤回自己的助手或退出群聊，私聊仅查看�
   expect(screen.queryByRole('button')).toBeNull()
 })
 
+test('助手重新加入后撤回确认失效，重新确认只提交最新成员版本', async () => {
+  const { props, posts, user } = setup()
+  const first = { ...room, ownerId: friend.id, audienceVersion: 3 }
+  const title = '撤回Vivian · 我的助手'
+  const view = render(<Directory {...props} mode="members" room={first} />)
+  await user.click(await screen.findByRole('button', { name: title }))
+  const dialog = await screen.findByRole('alertdialog')
+  const confirm = within(dialog).getByRole('button', { name: '确认撤回' })
+  expect((await agent.act({ steps: [{ ref: '确认撤回', action: 'press' }] })).ok).toBe(false)
+  view.rerender(<Directory {...props} mode="members" room={{ ...first, unread: 0 }} />)
+  expect(screen.getByRole('alertdialog')).toBe(dialog)
+  const rejoined = { ...first, audienceVersion: 5 }
+  view.rerender(<Directory {...props} mode="members" room={rejoined} />)
+  expect(screen.queryByRole('alertdialog')).toBeNull()
+  fireEvent.click(confirm)
+  expect(posts).not.toHaveBeenCalled()
+  checkNames(title, '退出群聊')
+  await confirmAction(user, title, '确认撤回')
+  expect(posts).toHaveBeenCalledExactlyOnceWith('/api/conversations/exhibit/remove', {
+    participantId: mine.id, audienceVersion: 5,
+  })
+  await confirmAction(user, '退出群聊', '确认退出群聊')
+  expect(posts).toHaveBeenCalledWith('/api/conversations/exhibit/leave', { audienceVersion: 5 })
+})
+
+test('旧版群列表成员变化时也关闭移除确认', async () => {
+  const { props, posts, user } = setup()
+  const view = render(<Directory {...props} mode="members" room={room} />)
+  await user.click(await screen.findByRole('button', { name: '移除小夏' }))
+  await screen.findByRole('alertdialog')
+  view.rerender(<Directory {...props} mode="members" room={{ ...room, members: [me, friend] }} />)
+  expect(screen.queryByRole('alertdialog')).toBeNull()
+  expect(posts).not.toHaveBeenCalled()
+})
+
 test('未读筛选与近期内容搜索可以叠加，刷新清空未读后可回到全部会话', async () => {
   const { props, data, user } = setup()
   const page = render(<Directory {...props} mode="messages" />)
