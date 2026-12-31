@@ -34,6 +34,11 @@ struct ChatStyle: Equatable {
         return dark ? Color(rgb: 0x2e2d2a) : .white
     }
 
+    var checklistEdge: Color {
+        guard garden else { return accent.opacity(0.18) }
+        return Color(rgb: dark ? 0x8a99dc : 0xa4c9e8).opacity(0.48)
+    }
+
     var secondary: Color {
         if garden { return dark ? Color(rgb: 0xc4c6db) : Color(rgb: 0x435b60) }
         return dark ? Color(rgb: 0xbeb9b0) : Color(rgb: 0x69665e)
@@ -170,6 +175,9 @@ struct ChatBubble: View {
     let controlling: Bool
     let jump: (String) -> Void
     let perform: (ChatAction) -> Void
+    let checklist: NativeChecklist?
+    let checklistAction: (NativeChecklistAction) -> Bool
+    let focusChecklist: (ChecklistEditor) -> Void
 
     var body: some View {
         VStack(alignment: row.mine ? .trailing : .leading, spacing: 0) {
@@ -195,22 +203,20 @@ struct ChatBubble: View {
                             .font(.footnote).multilineTextAlignment(.leading).frame(minHeight: 44)
                     }.accessibilityHint(style.t("在完整对话中查看", "View in full conversation"))
                 }
-                ForEach(ChatMarkdown.blocks(row.text)) { block in
-                    if block.code {
-                        VStack(alignment: .trailing, spacing: 0) {
-                            icon("doc.on.doc", style.t("复制代码", "Copy code")) {
-                                UIPasteboard.general.string = block.text
-                            }
-                            Text(verbatim: block.text).font(.system(.callout, design: .monospaced))
-                                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding([.horizontal, .bottom], 12)
-                        }
-                        .background(style.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                    } else {
-                        Text(ChatMarkdown.inline(block.text)).font(.body).textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                switch checklist {
+                case .loading:
+                    ProgressView(style.t("正在加载清单…", "Loading checklist…"))
+                case .available:
+                    original
+                    Button { _ = checklistAction(.use) } label: {
+                        Label(style.t("在本机使用清单", "Use checklist on this device"), systemImage: "checklist")
+                            .frame(minHeight: 44)
+                    }.accessibilityIdentifier("chat.checklist.use")
+                case .ready(let list):
+                    ChatChecklist(list: list, style: style, original: original, perform: checklistAction, focus: focusChecklist)
+                        .id(row.version)
+                case nil:
+                    original
                 }
             }
             .padding(row.mine ? 12 : 0)
@@ -244,6 +250,26 @@ struct ChatBubble: View {
         .padding(.leading, row.mine ? 36 : 0)
         .frame(maxWidth: .infinity, alignment: row.mine ? .trailing : .leading)
         .padding(.horizontal, 20).padding(.vertical, 4)
+    }
+
+    private var original: some View {
+        ForEach(ChatMarkdown.blocks(row.text)) { block in
+            if block.code {
+                VStack(alignment: .trailing, spacing: 0) {
+                    icon("doc.on.doc", style.t("复制代码", "Copy code")) {
+                        UIPasteboard.general.string = block.text
+                    }
+                    Text(verbatim: block.text).font(.system(.callout, design: .monospaced))
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding([.horizontal, .bottom], 12)
+                }
+                .background(style.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+            } else {
+                Text(ChatMarkdown.inline(block.text)).font(.body).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     private var status: String? {

@@ -29,6 +29,7 @@
 		A11000000000000000000025 /* PushState.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000025; };
 		A11000000000000000000026 /* FiolyPush.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000026; };
 		A11000000000000000000028 /* FiolyProjectFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000028; };
+		A11000000000000000000029 /* ChatChecklist.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000029; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -59,6 +60,7 @@
 		A21000000000000000000026 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FiolyPush.swift; sourceTree = "<group>"; };
 		A21000000000000000000027 = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = VivianPush.entitlements; sourceTree = "<group>"; };
 		A21000000000000000000028 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FiolyProjectFrame.swift; sourceTree = "<group>"; };
+		A21000000000000000000029 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatChecklist.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXVariantGroup section */
@@ -93,6 +95,7 @@
 				A11000000000000000000025 /* PushState.swift */,
 				A11000000000000000000026 /* FiolyPush.swift */,
 				A11000000000000000000028 /* FiolyProjectFrame.swift */,
+				A11000000000000000000029 /* ChatChecklist.swift */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -133,7 +136,7 @@
 				A21000000000000000000019, A21000000000000000000020,
 				A21000000000000000000021, A21000000000000000000022, A21000000000000000000023,
 				A21000000000000000000024, A21000000000000000000025, A21000000000000000000026,
-				A21000000000000000000027, A21000000000000000000028,
+				A21000000000000000000027, A21000000000000000000028, A21000000000000000000029,
 			);
 			path = App;
 			sourceTree = "<group>";

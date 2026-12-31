@@ -7,6 +7,7 @@ final class FiolyChat: CAPPlugin, CAPBridgedPlugin {
     let identifier = "FiolyChat"
     let jsName = "FiolyChat"
     let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "capabilities", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "present", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "update", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "dismiss", returnType: CAPPluginReturnPromise)
@@ -16,6 +17,10 @@ final class FiolyChat: CAPPlugin, CAPBridgedPlugin {
     @MainActor private var generation: UUID?
     @MainActor private var retired = Set<String>()
     @MainActor private var navigation: NSKeyValueObservation?
+
+    @objc func capabilities(_ call: CAPPluginCall) {
+        call.resolve(["checklist": 1])
+    }
 
     @objc func present(_ call: CAPPluginCall) {
         guard let owner = SessionStore.current?.generation else { return call.reject("Inactive chat session") }

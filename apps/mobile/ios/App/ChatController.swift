@@ -1,6 +1,38 @@
 import SwiftUI
 import UIKit
 
+// Replacing the hosting configuration on each acknowledgement tears down the active IME.
+private final class ChatCell: UITableViewCell {
+    private final class Model: ObservableObject {
+        @Published var bubble: ChatBubble
+
+        init(_ bubble: ChatBubble) { self.bubble = bubble }
+    }
+
+    private struct Content: View {
+        @ObservedObject var model: Model
+
+        var body: some View { model.bubble.id(model.bubble.row.id) }
+    }
+
+    private var model: Model?
+
+    func render(_ bubble: ChatBubble?) {
+        guard let bubble, bubble.checklist != nil else {
+            model = nil
+            contentConfiguration = bubble.map { message in UIHostingConfiguration { message }.margins(.all, 0) }
+            return
+        }
+        if let model, model.bubble.row.id == bubble.row.id {
+            model.bubble = bubble
+            return
+        }
+        let message = Model(bubble)
+        model = message
+        contentConfiguration = UIHostingConfiguration { Content(model: message) }.margins(.all, 0)
+    }
+}
+
 final class ChatController: UIViewController, UITableViewDelegate {
     private var page: ChatPage
     var pageId: String { page.frame.pageId }
@@ -10,6 +42,7 @@ final class ChatController: UIViewController, UITableViewDelegate {
     private lazy var header = UIHostingController(rootView: topBar)
     private lazy var navigation = UIHostingController(rootView: tabBar)
     private let composer = ChatComposer(frame: .zero)
+    private weak var checklistEditor: ChecklistEditor?
     private let table = UITableView(frame: .zero, style: .plain)
     private let earlier = UIButton(type: .system)
     private let latest = UIButton(type: .system)
@@ -20,10 +53,10 @@ final class ChatController: UIViewController, UITableViewDelegate {
 
     private lazy var source = UITableViewDiffableDataSource<Int, String>(tableView: table) {
         [weak self] table, index, id in
-        let cell = table.dequeueReusableCell(withIdentifier: "message", for: index)
+        let cell = table.dequeueReusableCell(withIdentifier: "message", for: index) as! ChatCell
         cell.backgroundColor = .clear
         cell.selectionStyle = .none
-        cell.contentConfiguration = self?.configuration(for: id)
+        cell.render(self?.bubble(for: id))
         return cell
     }
 
@@ -61,7 +94,7 @@ final class ChatController: UIViewController, UITableViewDelegate {
         table.rowHeight = UITableView.automaticDimension
         table.estimatedRowHeight = 112
         table.delegate = self
-        table.register(UITableViewCell.self, forCellReuseIdentifier: "message")
+        table.register(ChatCell.self, forCellReuseIdentifier: "message")
         earlier.addTarget(self, action: #selector(loadEarlier), for: .touchUpInside)
         latest.addTarget(self, action: #selector(jumpToLatest), for: .touchUpInside)
         latest.isHidden = true
@@ -109,7 +142,11 @@ final class ChatController: UIViewController, UITableViewDelegate {
         updateTabVisibility()
         guard table.bounds.size != viewport else { return }
         viewport = table.bounds.size
-        if following { scrollToEnd() }
+        if let editor = checklistEditor, editor.active {
+            reveal(editor)
+        } else if following {
+            scrollToEnd()
+        }
         scheduleRead()
     }
 
@@ -123,7 +160,13 @@ final class ChatController: UIViewController, UITableViewDelegate {
         return true
     }
 
-    @objc private func submit() { composer.send() }
+    @objc private func submit() {
+        if let editor = checklistEditor, editor.active {
+            editor.submit()
+        } else {
+            composer.send()
+        }
+    }
     @objc private func goBack() { perform(.back) }
     @objc private func swipedBack(_ swipe: UIScreenEdgePanGestureRecognizer) {
         if swipe.state == .ended && swipe.translation(in: view).x > 60 { goBack() }
@@ -146,17 +189,48 @@ final class ChatController: UIViewController, UITableViewDelegate {
         if navigation.view.isHidden != hidden { navigation.view.isHidden = hidden }
     }
 
-    private func configuration(for id: String) -> UIContentConfiguration? {
+    private func reveal(_ editor: ChecklistEditor) {
+        guard editor.isDescendant(of: table) else { return }
+        var rect = editor.convert(editor.bounds, to: table).insetBy(dx: 0, dy: -8)
+        if !latest.isHidden { rect.size.height += latest.bounds.height + 8 }
+        table.scrollRectToVisible(rect, animated: false)
+    }
+
+    private func bubble(for id: String) -> ChatBubble? {
         guard let row = page.rows[id] else { return nil }
-        let quote = row.replyTo.flatMap { page.rows[$0] }
-        let bubble = ChatBubble(row: row, quote: quote, style: style, sending: page.sending,
-                                controlling: page.controlling, jump: { [weak self] in self?.jump(to: $0) },
-                                perform: { [weak self] in self?.perform($0, id: id) })
-        return UIHostingConfiguration { bubble }.margins(.all, 0)
+        let quote = row.replyTo.flatMap { page.rows[$0]?.message }
+        return ChatBubble(row: row.message, quote: quote, style: style, sending: page.sending,
+                          controlling: page.controlling, jump: { [weak self] in self?.jump(to: $0) },
+                          perform: { [weak self] in self?.perform($0, id: id) },
+                          checklist: page.checklist(for: id),
+                          checklistAction: { [weak self, version = row.version] operation in
+                              guard let self, self.page.rows[id]?.version == version else { return false }
+                              return self.performChecklist(operation, id: id)
+                          }, focusChecklist: { [weak self] editor in
+                              self?.checklistEditor = editor
+                              self?.reveal(editor)
+                          })
+    }
+
+    private func performChecklist(_ operation: NativeChecklistAction, id: String) -> Bool {
+        if case .save = operation, let editor = checklistEditor, editor.active, !editor.commit() { return false }
+        guard let payload = page.action(.checklist, id: id, operation: operation) else { return false }
+        emit?(payload)
+        switch operation {
+        case .draft, .add: refreshChecklist(id)
+        default: break
+        }
+        return true
+    }
+
+    private func refreshChecklist(_ id: String) {
+        guard let index = source.indexPath(for: id), let cell = table.cellForRow(at: index) as? ChatCell else { return }
+        cell.render(bubble(for: id))
     }
 
     private func perform(_ action: ChatAction, id: String? = nil, tab: ChatTab.ID? = nil, tool: ComposeTool? = nil) {
         if action == .back || action == .full || action == .navigate || action == .compose {
+            if let editor = checklistEditor, editor.active, !editor.commit() { return }
             guard composer.commit() else { return }
         }
         let kind: ChatAction = action == .send && page.retrying ? .retry : action
@@ -182,7 +256,12 @@ final class ChatController: UIViewController, UITableViewDelegate {
         let oldTabs = page.frame.tabs
         let sending = page.sending
         let controlling = page.controlling
-        let last = page.ids.last.flatMap { page.rows[$0] }
+        let last = page.ids.last.flatMap { page.rows[$0]?.message }
+        let personal = page.frame.personal
+        let acknowledged = page.acknowledgedChecklists(through: frame.ack)
+        let checklistOnly = frame.base != nil && frame.removed.isEmpty && frame.rows.allSatisfy {
+            $0.message == page.rows[$0.id]?.message
+        }
         let result = page.update(frame)
         guard result == .applied else { return result }
         view.isUserInteractionEnabled = !page.closing
@@ -194,11 +273,12 @@ final class ChatController: UIViewController, UITableViewDelegate {
             background.rootView = ChatBackdrop(style: style)
             parent?.setNeedsStatusBarAppearanceUpdate()
         }
-        if !following, last != page.ids.last.flatMap({ page.rows[$0] }) { hasNewMessages = true }
-        let refresh = oldStyle != style || sending != page.sending || controlling != page.controlling
-        if frame.base == nil || !frame.rows.isEmpty || !frame.removed.isEmpty || refresh ||
-            frame.earlier != (table.tableHeaderView != nil) {
-            let changes = Set(frame.rows.map(\.id) + frame.removed)
+        if !following, last != page.ids.last.flatMap({ page.rows[$0]?.message }) { hasNewMessages = true }
+        let refresh = oldStyle != style || personal != frame.personal || sending != page.sending || controlling != page.controlling
+        let changes = Set(frame.rows.map(\.id) + frame.removed + acknowledged)
+        if checklistOnly && !refresh && frame.earlier == (table.tableHeaderView != nil) {
+            for id in changes { refreshChecklist(id) }
+        } else {
             renderMessages(changed: refresh || frame.base == nil ? nil : changes)
         }
         renderControls()
@@ -252,7 +332,9 @@ final class ChatController: UIViewController, UITableViewDelegate {
         snapshot.reconfigureItems(retained)
         source.apply(snapshot, animatingDifferences: false)
         table.layoutIfNeeded()
-        if following {
+        if let editor = checklistEditor, editor.active {
+            reveal(editor)
+        } else if following {
             scrollToEnd()
         } else if let anchorID, let index = source.indexPath(for: anchorID) {
             if table.cellForRow(at: index) == nil {

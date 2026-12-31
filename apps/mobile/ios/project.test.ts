@@ -39,13 +39,30 @@ test('the host registers FiolyChat and exposes the native conversation contract'
   const plugin = readFileSync(join(app, 'FiolyChat.swift'), 'utf8')
   expect(controller).toContain('registerPluginInstance(FiolyChat())')
   expect(plugin).toContain('let jsName = "FiolyChat"')
-  for (const method of ['present', 'update', 'dismiss']) {
+  for (const method of ['capabilities', 'present', 'update', 'dismiss']) {
     expect(plugin).toContain('CAPPluginMethod(name: "' + method + '", returnType: CAPPluginReturnPromise)')
     expect(plugin).toContain('@objc func ' + method + '(_ call: CAPPluginCall)')
   }
+  expect(plugin).toContain('call.resolve(["checklist": 1])')
   expect(plugin).toContain('notifyListeners("action", data:')
   expect(plugin).toContain('call.resolve(["resync":')
   expect(plugin).toContain('guard let owner = SessionStore.current?.generation')
+})
+
+test('the native checklist is wired to the chat page and exposes accessible item actions', () => {
+  const controller = readFileSync(join(app, 'ChatController.swift'), 'utf8')
+  const bubble = readFileSync(join(app, 'ChatViews.swift'), 'utf8')
+  const checklist = readFileSync(join(app, 'ChatChecklist.swift'), 'utf8')
+  expect(controller).toContain('page.checklist(for: id)')
+  expect(controller).toContain('page.action(.checklist, id: id, operation: operation)')
+  expect(bubble).toContain('checklistAction(.use)')
+  expect(bubble).toContain('ChatChecklist(list: list')
+  for (const control of ['check', 'remove', 'draft', 'add', 'save', 'retry', 'reload']) {
+    expect(checklist).toContain('"chat.checklist.' + control)
+  }
+  expect(checklist).toContain('accessibilityValue(item.checked')
+  expect(checklist).toContain('field.markedTextRange')
+  expect(checklist).not.toMatch(/URLSession|UserDefaults|FileManager|UIPasteboard/)
 })
 
 test('the host registers FiolySession with the verification, draft and sync APIs', () => {
