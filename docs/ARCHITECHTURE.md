@@ -85,7 +85,9 @@ flowchart TB
 
 **运行隔离。** 第二批采用受限 HTML 和隔离的 JavaScript 运行时。客户端按需加载 Worker，使用 parse5 提取页面和单个内联脚本。每次交互在新的 QuickJS WASM 上下文里执行同步 update(state,event) 和可选的 render(state)。宿主按允许的标签、字段、样式和控件将结果渲染为 React 与 UI SDK 组件。脚本只接触 JSON 状态和事件。原生桥、网络与登录态留在宿主。[协议](../packages/light-apps/widgets/protocol.ts) · [执行器](../packages/light-apps/widgets/engine.worker.ts) · [界面](../packages/light-apps/widgets/Surface.tsx)
 
-单份源码 128 KiB、状态 64 KiB、脚本堆 8 MiB、栈 256 KiB。脚本限时 200 ms，Worker 任务含载入和解析限时 5 秒，空闲 30 秒释放。测试用独立状态执行启动、最多六个输入控件、首个操作按钮和再次启动。发布前另用当前数据检查兼容性。[检查流程](../packages/light-apps/widgets/development.ts) · [版本存储](../packages/light-apps/widgets/store.ts)
+单份源码 128 KiB、状态 64 KiB、脚本堆 8 MiB、栈 256 KiB。脚本限时 200 ms，Worker 任务含载入和解析限时 5 秒，空闲 30 秒释放。测试用独立状态执行启动、最多六个输入控件、最多四种本机操作和再次启动。发布前另用当前数据检查兼容性。[检查流程](../packages/light-apps/widgets/development.ts) · [版本存储](../packages/light-apps/widgets/store.ts)
+
+开发话题按本机身份和应用标识写入 localStorage，发布时沿用草稿标识。界面切换期间保留正在执行的请求，离开该账号时中止。新客户端通过 NDJSON 获取字符计数和最终结果，兼容原 JSON 返回。编辑优先请求精确文本替换，逐条核对唯一匹配，完整结果通过启动与交互检查后才替换预览。宿主绘制卡片、指标和最多八张图表，每张限 32 个数据点。[话题](../packages/light-apps/widgets/topics.ts) · [增量编辑](../packages/light-apps/widgets/patch.ts) · [图表](../packages/light-apps/widgets/WidgetChart.tsx)
 
 **服务接口。** 支持第二批功能的实例分别声明 widgetModel、lightSpaces、widgetPlugins 和 lightWatches。开发请求与普通聊天分离，模型调用复用账号权限、并发和用量账本，实例跳过正文、工具日志和模型轮次存档。协作按账号和成员角色授权，按空间版本和操作编号写入，使用 lightSpace 事件通知客户端补拉。共享状态与分享链接共用容量计数。网页和 MCP 插件的授权票据绑定会话、应用和参数，30 秒内仅可消费一次。查价使用独立的持久记录和一个最近唤醒点。[模型](../packages/agent/widget-model.ts) · [协作](../packages/light-apps/spaces.ts) · [插件](../packages/light-apps/widgets/plugin-routes.ts) · [查价](../packages/light-apps/watches/worker.ts)
 
