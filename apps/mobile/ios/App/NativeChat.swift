@@ -173,6 +173,7 @@ struct ChatFrame: Decodable {
     let locale: Language
     let dark: Bool
     let garden: Bool
+    let home: NativeGarden?
     let connection: String
     let target: String
     let earlier: Bool
@@ -185,13 +186,14 @@ struct ChatFrame: Decodable {
     var supported: Bool {
         let tabs = tabs ?? []
         return self.protocol == 1 && !pageId.isEmpty && revision >= 0 && ack >= 0 &&
+            (home == nil || roomKind == .main) &&
             Set(tabs.map(\.id)).count == tabs.count && tabs.allSatisfy { !$0.label.isEmpty }
     }
 }
 
 enum ChatAction: String {
     case edit, send, retry, reply, clearReply, stop, regenerate, read, earlier, refresh, back, full
-    case navigate, compose, checklist
+    case navigate, compose, checklist, garden
 }
 
 enum ComposeTool: String, CaseIterable { case add, voice, call, destination }
@@ -209,6 +211,7 @@ struct ChatPage {
     private var sendSerial = 0
     private var controlSerial = 0
     private var historySerial = 0
+    private var promptSerial = 0
     private var readThrough = 0
     private var checklistDrafts: [String: (version: Int, serial: Int, text: String)] = [:]
     private var checklistRequests: [String: Int] = [:]
@@ -218,7 +221,10 @@ struct ChatPage {
     var canSubmit: Bool {
         !closing && !sending && (retrying || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
-    var canLoadEarlier: Bool { frame.earlier && historySerial <= frame.ack }
+    var canLoadEarlier: Bool { frame.home == nil && frame.earlier && historySerial <= frame.ack }
+    var canPrompt: Bool {
+        frame.home != nil && !closing && !sending && !retrying && text.isEmpty && promptSerial <= frame.ack
+    }
     var controlling: Bool { controlSerial > frame.ack }
 
     func checklist(for id: String) -> NativeChecklist? {
@@ -269,6 +275,11 @@ struct ChatPage {
     }
 
     private mutating func merge(_ next: ChatFrame) {
+        if next.home != nil {
+            rows.removeAll()
+            ids.removeAll()
+            return
+        }
         if next.base == nil { rows.removeAll(keepingCapacity: true) }
         if next.base != nil && next.rows.isEmpty && next.removed.isEmpty { return }
         var reorder = next.base == nil || !next.removed.isEmpty
@@ -292,11 +303,19 @@ struct ChatPage {
 
     mutating func action(_ kind: ChatAction, id: String? = nil, seq: Int? = nil,
                          tab: ChatTab.ID? = nil, tool: ComposeTool? = nil,
-                         operation: NativeChecklistAction? = nil) -> [String: Any]? {
+                         operation: NativeChecklistAction? = nil, garden: GardenAction? = nil) -> [String: Any]? {
         guard !closing else { return nil }
         let number = serial + 1
         var payload: [String: Any] = ["pageId": frame.pageId, "serial": number, "kind": kind.rawValue]
         switch kind {
+        case .garden:
+            guard let home = frame.home, let garden, let fields = garden.fields(for: home) else { return nil }
+            if case .prompt = garden {
+                guard canPrompt else { return nil }
+                promptSerial = number
+            }
+            closing = garden.opensPage
+            payload.merge(fields) { _, value in value }
         case .checklist:
             guard let id, let operation, let list = checklist(for: id), let row = rows[id],
                   let fields = operation.fields(for: list) else { return nil }
@@ -327,7 +346,7 @@ struct ChatPage {
             }
             payload["id"] = id
         case .read:
-            guard let seq, seq > readThrough else { return nil }
+            guard frame.home == nil, let seq, seq > readThrough else { return nil }
             readThrough = seq
             payload["seq"] = seq
         case .earlier:

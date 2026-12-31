@@ -10,8 +10,8 @@ struct ChatStyle: Equatable {
     init(_ frame: ChatFrame) {
         language = frame.locale
         room = frame.roomKind ?? .main
-        dark = frame.dark
-        garden = frame.garden
+        dark = frame.home.map { $0.phase == .night } ?? frame.dark
+        garden = frame.garden || frame.home != nil
     }
 
     func t(_ zh: String, _ en: String) -> String { language == .chinese ? zh : en }
@@ -45,7 +45,7 @@ struct ChatStyle: Equatable {
     }
 }
 
-private extension Color {
+extension Color {
     init(rgb: Int) {
         self.init(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255,
                   blue: Double(rgb & 255) / 255)
@@ -54,9 +54,13 @@ private extension Color {
 
 struct ChatBackdrop: View {
     let style: ChatStyle
+    let home: NativeGarden?
+    let motion: GardenMotion
 
     var body: some View {
-        if style.garden {
+        if let home {
+            GardenLandscape(home: home, motion: motion)
+        } else if style.garden {
             GeometryReader { bounds in
                 let radius = max(bounds.size.width, bounds.size.height) * 0.62
                 ZStack {

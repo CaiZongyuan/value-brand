@@ -15,6 +15,7 @@ enum ChatPageTests {
         let patch = frame(1)
         precondition(snapshot.rows.allSatisfy { $0.checklist == nil })
         try testChecklists(samples, frame: frame)
+        try testGarden(frame: frame)
         precondition(ChatPage(patch) == nil)
         precondition(ChatPage(frame(0, ["protocol": 2])) == nil)
         var page = ChatPage(snapshot)!
@@ -159,6 +160,102 @@ enum ChatPageTests {
         }
         #endif
         print("ChatPage fixtures passed")
+    }
+
+    private static func testGarden(frame: (Int, [String: Any]) -> ChatFrame) throws {
+        let fixtures = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent()
+        let data = try Data(contentsOf: fixtures.appendingPathComponent("native-garden.json"))
+        let home = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        let draft: [String: Any] = ["text": "", "pending": false, "retry": false]
+        let start: [String: Any] = ["roomKind": "main", "home": home, "draft": draft, "earlier": true]
+        let first = frame(0, start)
+        for room in ["group", "topic", "direct", NSNull()] as [Any] {
+            precondition(ChatPage(frame(0, ["roomKind": room, "home": home])) == nil)
+        }
+        var page = ChatPage(first)!
+        let garden = first.home!
+        precondition(garden.phase == .morning && garden.mode == .auto && garden.weather == .mist)
+        precondition(garden.sky == .cirrus && garden.landscapes == [.alpine, .lake])
+        precondition(garden.left == .cosmos && garden.right == .hydrangea && garden.pet == .bonbon)
+        precondition(garden.petName == "绒糖" && garden.greeting == "早上好，安然" && garden.prompts.count == 3)
+        precondition(page.ids.isEmpty && page.rows.isEmpty && !page.canLoadEarlier)
+        precondition(page.action(.read, seq: 2) == nil && page.action(.earlier) == nil)
+        precondition(page.action(.reply, id: "q") == nil && page.action(.stop, id: "a") == nil)
+        precondition(page.action(.garden, garden: .prompt(-1)) == nil)
+        precondition(page.action(.garden, garden: .prompt(garden.prompts.count)) == nil)
+        let prompt = page.action(.garden, garden: .prompt(1))!
+        precondition(prompt["kind"] as? String == "garden" && prompt["op"] as? String == "prompt")
+        precondition(prompt["serial"] as? Int == 1 && prompt["pageId"] as? String == first.pageId)
+        precondition(prompt["index"] as? Int == 1 && prompt.count == 5 && page.text.isEmpty)
+        precondition(!page.canPrompt && page.action(.garden, garden: .prompt(0)) == nil)
+        var filled = draft
+        filled["text"] = garden.prompts[1].text
+        let ack = frame(1, ["roomKind": "main", "home": home, "draft": filled, "rows": []])
+        precondition(page.update(ack) == .applied && page.text == garden.prompts[1].text && !page.canPrompt)
+        var typing = ChatPage(first)!
+        precondition(typing.action(.garden, garden: .prompt(1)) != nil)
+        precondition(typing.edit("jing", composing: true) == nil)
+        precondition(typing.edit("京都", composing: false)?["serial"] as? Int == 2)
+        precondition(typing.update(ack) == .applied && typing.text == "京都")
+        precondition(page.edit("京都漫游，带上家人", composing: false)?["serial"] as? Int == 2)
+        precondition(page.action(.garden, garden: .prompt(2)) == nil)
+        let resume = page.action(.garden, garden: .resume)!
+        precondition(resume["op"] as? String == "continue" && resume["serial"] as? Int == 3 && page.closing)
+        precondition(page.action(.garden, garden: .wake) == nil)
+        precondition(page.update(frame(0, ["revision": 3, "base": 2, "roomKind": "main", "ack": 1])) == .applied)
+        precondition(page.text == "京都漫游，带上家人" && page.ids == ["q", "a"] && page.closing)
+        precondition(page.update(frame(0, ["revision": 4, "roomKind": "main", "ack": 3, "draft": filled])) == .applied)
+        precondition(!page.closing && page.action(.garden, garden: .pet) == nil)
+        precondition(page.action(.read, seq: 2)?["serial"] as? Int == 4)
+        precondition(page.update(first) == .ignored && page.frame.home == nil)
+        let back = frame(1, ["revision": 5, "base": 4, "ack": 4, "roomKind": "main", "home": home, "rows": []])
+        precondition(page.update(back) == .applied && page.ids.isEmpty && page.action(.read, seq: 3) == nil)
+        let newPage = frame(0, ["pageId": "new-main", "roomKind": "main"])
+        var replacement = ChatPage(newPage)!
+        precondition(replacement.update(back) == .ignored && replacement.frame.home == nil)
+        precondition(page.update(newPage) == .ignored && page.frame.home == garden)
+
+        let operations: [(GardenAction, String)] = [(.style, "style"), (.profile, "profile"), (.follow, "follow"),
+                                                  (.topics, "topics"), (.newTopic, "newTopic"), (.pet, "pet"), (.wake, "wake")]
+        for (action, op) in operations {
+            var current = ChatPage(first)!
+            let result = current.action(.garden, garden: action)!
+            precondition(result["op"] as? String == op && result.count == 4 && current.closing == action.opensPage)
+        }
+        for mode in NativeGarden.Mode.allCases {
+            let light = page.action(.garden, garden: .light(mode))!
+            precondition(light["op"] as? String == "light" && light["mode"] as? String == mode.rawValue && light.count == 5)
+        }
+        var still = home
+        still["moving"] = false
+        still["pet"] = nil
+        still["resume"] = nil
+        var idle = ChatPage(frame(0, ["roomKind": "main", "home": still]))!
+        precondition(idle.action(.garden, garden: .wake)?["op"] as? String == "wake")
+        precondition(idle.action(.garden, garden: .pet) == nil && idle.action(.garden, garden: .resume) == nil)
+        let originalDraft = idle.text
+        precondition(idle.action(.send)?["text"] as? String == originalDraft && idle.sending)
+        let sent = frame(0, ["roomKind": "main", "revision": 2, "base": 1, "ack": 2, "draft": draft])
+        precondition(idle.update(sent) == .applied && !idle.sending && idle.text.isEmpty && idle.ids == ["q", "a"])
+        still["reduced"] = true
+        var reduced = ChatPage(frame(0, ["roomKind": "main", "home": still]))!
+        precondition(reduced.action(.garden, garden: .light(.cycle)) == nil && reduced.action(.garden, garden: .wake) == nil)
+        precondition(reduced.action(.garden, garden: .light(.night))?["mode"] as? String == "night")
+
+        var clock = GardenClock()
+        clock.setRunning(true, at: 10)
+        precondition(clock.shouldWake(at: 29.9) && !clock.shouldWake(at: 29.95))
+        clock.setRunning(false, at: 30)
+        precondition(clock.elapsed(at: 90) == 20 && clock.shouldWake(at: 30.1))
+        clock.setRunning(true, at: 90)
+        precondition(clock.elapsed(at: 91) == 21)
+        let valid = "assets/flax--_abcdef123.webp"
+        precondition(NativeGarden.assetPath("flax", in: ["flax": valid]) == valid)
+        precondition(NativeGarden.assetPath(valid, in: ["flax": valid]) == nil)
+        for path in ["https://host/flower.webp", "/assets/f.webp", "assets/../f.webp", "assets/%2f.webp",
+                     "assets/f.webp\n", "assets/f.webp?x", "assets/dir\\f.webp", "assets/f.png", "assets/f.webp.js"] {
+            precondition(NativeGarden.assetPath("flax", in: ["flax": path]) == nil)
+        }
     }
 
     private static func testChecklists(_ samples: [[String: Any]], frame: (Int, [String: Any]) -> ChatFrame) throws {

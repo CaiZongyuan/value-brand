@@ -30,6 +30,9 @@
 		A11000000000000000000026 /* FiolyPush.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000026; };
 		A11000000000000000000028 /* FiolyProjectFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000028; };
 		A11000000000000000000029 /* ChatChecklist.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000029; };
+		A11000000000000000000030 /* NativeGarden.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000030; };
+		A11000000000000000000031 /* GardenHome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000031; };
+		A11000000000000000000032 /* GardenLandscape.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000032; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -61,6 +64,9 @@
 		A21000000000000000000027 = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = VivianPush.entitlements; sourceTree = "<group>"; };
 		A21000000000000000000028 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FiolyProjectFrame.swift; sourceTree = "<group>"; };
 		A21000000000000000000029 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatChecklist.swift; sourceTree = "<group>"; };
+		A21000000000000000000030 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeGarden.swift; sourceTree = "<group>"; };
+		A21000000000000000000031 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GardenHome.swift; sourceTree = "<group>"; };
+		A21000000000000000000032 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GardenLandscape.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXVariantGroup section */
@@ -96,6 +102,9 @@
 				A11000000000000000000026 /* FiolyPush.swift */,
 				A11000000000000000000028 /* FiolyProjectFrame.swift */,
 				A11000000000000000000029 /* ChatChecklist.swift */,
+				A11000000000000000000030 /* NativeGarden.swift */,
+				A11000000000000000000031 /* GardenHome.swift */,
+				A11000000000000000000032 /* GardenLandscape.swift */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -137,6 +146,7 @@
 				A21000000000000000000021, A21000000000000000000022, A21000000000000000000023,
 				A21000000000000000000024, A21000000000000000000025, A21000000000000000000026,
 				A21000000000000000000027, A21000000000000000000028, A21000000000000000000029,
+				A21000000000000000000030, A21000000000000000000031, A21000000000000000000032,
 			);
 			path = App;
 			sourceTree = "<group>";

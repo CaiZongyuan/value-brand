@@ -15,6 +15,9 @@ final class ChatComposer: UIStackView, UITextViewDelegate {
     private var composing = false
     private var locked = false
     private var showsCall = false
+    var availableHeight: CGFloat? {
+        didSet { if oldValue != availableHeight { setNeedsLayout() } }
+    }
     var onEdit: ((String, Bool) -> Void)?
     var onAction: ((ChatAction) -> Void)?
     var onCompose: ((ComposeTool) -> Void)?
@@ -26,6 +29,7 @@ final class ChatComposer: UIStackView, UITextViewDelegate {
         directionalLayoutMargins = .init(top: 8, leading: 8, bottom: 8, trailing: 8)
         layer.cornerCurve = .continuous
         target.contentHorizontalAlignment = .leading
+        target.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         target.accessibilityIdentifier = "chat.destination"
         target.addTarget(self, action: #selector(chooseDestination), for: .touchUpInside)
         let targetHeight = target.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
@@ -88,7 +92,11 @@ final class ChatComposer: UIStackView, UITextViewDelegate {
         super.layoutSubviews()
         guard editor.bounds.width > 0 else { return }
         let size = editor.sizeThatFits(.init(width: editor.bounds.width, height: .greatestFiniteMagnitude))
-        let limit = min(144, (window?.bounds.height ?? 600) * 0.24)
+        var limit = min(144, (window?.bounds.height ?? 600) * 0.24)
+        if let availableHeight {
+            let controls = bounds.height - editor.bounds.height
+            limit = min(limit, availableHeight - controls)
+        }
         let height = max(44, min(limit, ceil(size.height)))
         if editorHeight.constant != height { editorHeight.constant = height }
     }
@@ -96,7 +104,9 @@ final class ChatComposer: UIStackView, UITextViewDelegate {
     func render(_ page: ChatPage) {
         let style = ChatStyle(page.frame)
         let t = style.t
-        backgroundColor = UIColor(style.paper)
+        backgroundColor = UIColor(page.frame.home?.phase.glass ?? style.paper)
+        layer.borderWidth = page.frame.home == nil ? 0 : 1
+        layer.borderColor = UIColor.white.withAlphaComponent(style.dark ? 0.24 : 0.68).cgColor
         tintColor = UIColor(style.accent)
         layer.cornerRadius = style.garden ? 26 : 16
         var destination = UIButton.Configuration.plain()
@@ -112,6 +122,7 @@ final class ChatComposer: UIStackView, UITextViewDelegate {
             return attributes
         }
         target.configuration = destination
+        target.titleLabel?.numberOfLines = 1
         target.accessibilityLabel = t("执行位置", "Run on")
         target.accessibilityValue = page.frame.target
         target.isHidden = !page.frame.personal
