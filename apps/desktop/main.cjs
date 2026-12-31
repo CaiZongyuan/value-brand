@@ -7,6 +7,7 @@ const { installUpdates } = require('./update.cjs')
 const { desktopIcons } = require('./icons.cjs')
 
 const entry = 'app://localhost/index.html'
+const projectFrame = 'app://localhost/fioly-sandbox.html'
 const allowLoopback = !app.isPackaged || app.commandLine.hasSwitch('local-server')
 const web = app.isPackaged ? path.join(__dirname, 'web')
   : path.resolve(process.env.VALUE_BRAND_WEB_DIST || path.join(__dirname, '../web/dist'))
@@ -45,10 +46,10 @@ async function loadAsset(request) {
   const response = await net.fetch(pathToFileURL(path.join(web, ...parts)).href)
   const dev = allowLoopback ? ' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*' : ''
   const headers = new Headers(response.headers)
-  headers.set('Content-Security-Policy', [
+  headers.set('Content-Security-Policy', request.url === projectFrame ? "sandbox allow-scripts; frame-ancestors 'self'" : [
     "default-src 'self'", "script-src 'self' 'wasm-unsafe-eval'", hasSpeech ? "worker-src 'self' blob:" : "worker-src 'self'",
     "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob: https:", "media-src 'self' blob:",
-    "connect-src 'self' blob: https: wss:" + dev, "object-src 'none'", "frame-src 'none'", "base-uri 'none'", "form-action 'none'",
+    "connect-src 'self' blob: https: wss:" + dev, "object-src 'none'", 'frame-src ' + projectFrame, "base-uri 'none'", "form-action 'none'",
   ].join('; '))
   return new Response(response.body, { status: response.status, headers })
 }
@@ -76,7 +77,12 @@ function createWindow() {
     }
     return { action: 'deny' }
   })
-  contents.on('will-frame-navigate', event => event.preventDefault())
+  contents.on('will-frame-navigate', event => {
+    const parent = event.frame?.parent
+    if (!event.isMainFrame && parent === contents.mainFrame && event.url === projectFrame) return
+    if (!event.isMainFrame && parent?.url === projectFrame && event.url === 'about:srcdoc') return
+    event.preventDefault()
+  })
   contents.on('will-attach-webview', event => event.preventDefault())
   mainWindow.on('closed', () => {
     clearDeviceSession()
@@ -193,9 +199,9 @@ app.whenReady().then(() => {
     event.returnValue = enabled
   })
   const permitted = (contents, permission, details) => {
-    if (!contents || contents !== mainWindow?.webContents) return false
+    if (!contents || contents !== mainWindow?.webContents || !details.isMainFrame) return false
     if (permission !== 'media') return allowed.has(permission)
-    return Date.now() < recordingUntil && details.isMainFrame && details.requestingUrl?.split('#')[0] === entry
+    return Date.now() < recordingUntil && details.requestingUrl?.split('#')[0] === entry
   }
   session.defaultSession.setPermissionCheckHandler((contents, permission, origin, details) =>
     permitted(contents, permission, details) && (permission !== 'media' || details.mediaType === 'audio'))
