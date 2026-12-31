@@ -1,5 +1,13 @@
 mod content;
+mod http;
+mod input;
 mod members;
+mod read;
+#[cfg(test)]
+#[path = "../tests/space_http/routes.rs"]
+mod tests;
+
+pub(crate) use http::routes;
 
 use std::{
     error::Error,
@@ -20,7 +28,7 @@ const FORBIDDEN: ApiError = ApiError(StatusCode::FORBIDDEN, "没有这项操作�
 const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "空间不存在或已失去访问权限");
 const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "操作已失效或内容有变化，请刷新后再试");
 
-// Private protocol from packages/contracts/spaces.ts. Hono canonicalizes content and fingerprints.
+// Private protocol from packages/contracts/spaces.ts. Only the pipe accepts precomputed hashes.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SpaceWriteRequest {
@@ -93,34 +101,54 @@ fn dispatch(db: &mut Connection, line: &str) -> Value {
 }
 
 fn write(db: &mut Connection, request: SpaceWriteRequest) -> Result<String, ApiError> {
-    let actor = request.user_id.as_str();
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let tx = transaction(
+        db,
+        TransactionBehavior::Immediate,
+        &request.instance_id,
+        &request.user_id,
+        &request.session_id,
+    )?;
+    let id = apply(&tx, &request.user_id, request.command)?;
+    tx.commit()?;
+    Ok(id)
+}
+
+fn transaction<'a>(
+    db: &'a mut Connection,
+    behavior: TransactionBehavior,
+    instance: &str,
+    actor: &str,
+    session: &str,
+) -> Result<Transaction<'a>, ApiError> {
+    let tx = db.transaction_with_behavior(behavior)?;
     let authorized = tx
         .prepare_cached(
             "SELECT 1 FROM auth_session WHERE id=? AND userId=?
              AND julianday(expiresAt)>julianday('now') AND (SELECT id FROM instance)=?",
         )?
-        .exists([&request.session_id, actor, &request.instance_id])?;
+        .exists([session, actor, instance])?;
     if !authorized {
         return Err(UNAUTHORIZED);
     }
-    let id = match request.command {
-        SpaceMutation::Create(create) => content::create(&tx, actor, create),
-        SpaceMutation::Edit(edit) => content::edit(&tx, actor, edit),
-        SpaceMutation::Invite(invite) => members::invite(&tx, actor, invite),
-        SpaceMutation::Accept { invite_id } => members::decide(&tx, actor, &invite_id, "active"),
-        SpaceMutation::Decline { invite_id } => members::decide(&tx, actor, &invite_id, "declined"),
+    Ok(tx)
+}
+
+fn apply(tx: &Transaction<'_>, actor: &str, command: SpaceMutation) -> Result<String, ApiError> {
+    match command {
+        SpaceMutation::Create(create) => content::create(tx, actor, create),
+        SpaceMutation::Edit(edit) => content::edit(tx, actor, edit),
+        SpaceMutation::Invite(invite) => members::invite(tx, actor, invite),
+        SpaceMutation::Accept { invite_id } => members::decide(tx, actor, &invite_id, "active"),
+        SpaceMutation::Decline { invite_id } => members::decide(tx, actor, &invite_id, "declined"),
         SpaceMutation::Revoke {
             space_id,
             invite_id,
-        } => members::revoke(&tx, actor, space_id, &invite_id),
+        } => members::revoke(tx, actor, space_id, &invite_id),
         SpaceMutation::Remove { space_id, user_id } => {
-            members::remove(&tx, actor, space_id, &user_id)
+            members::remove(tx, actor, space_id, &user_id)
         }
-        SpaceMutation::Delete { space_id } => content::delete(&tx, actor, space_id),
-    }?;
-    tx.commit()?;
-    Ok(id)
+        SpaceMutation::Delete { space_id } => content::delete(tx, actor, space_id),
+    }
 }
 
 struct Access {
@@ -160,6 +188,14 @@ fn owner(tx: &Transaction<'_>, actor: &str, id: &str) -> Result<(), ApiError> {
         return Err(FORBIDDEN);
     }
     Ok(())
+}
+
+fn editable(tx: &Transaction<'_>, actor: &str, id: &str) -> Result<Access, ApiError> {
+    let space = access(tx, actor, id)?;
+    if !matches!(space.role.as_str(), "owner" | "editor") {
+        return Err(FORBIDDEN);
+    }
+    Ok(space)
 }
 
 // Existing light_space_* triggers account for changes to bytes, including tombstones.

@@ -1,21 +1,21 @@
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Deserializer};
 
-use super::{CONFLICT, FORBIDDEN, INVALID, access, notify, notify_members, owner, reserve};
+use super::{CONFLICT, INVALID, editable, notify, notify_members, owner, reserve};
 use crate::ApiError;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Create {
-    space_id: String,
-    request_id: String,
-    kind: String,
-    title: String,
-    html: Option<String>,
-    content: String,
-    hash: String,
-    bytes: i64,
-    now: i64,
+    pub(super) space_id: String,
+    pub(super) request_id: String,
+    pub(super) kind: String,
+    pub(super) title: String,
+    pub(super) html: Option<String>,
+    pub(super) content: String,
+    pub(super) hash: String,
+    pub(super) bytes: i64,
+    pub(super) now: i64,
 }
 
 pub(super) fn create(
@@ -62,14 +62,14 @@ pub(super) fn create(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Edit {
-    space_id: String,
-    request_id: String,
-    kind: String,
-    version: i64,
-    content: Option<String>,
-    hash: String,
+    pub(super) space_id: String,
+    pub(super) request_id: String,
+    pub(super) kind: String,
+    pub(super) version: i64,
+    pub(super) content: Option<String>,
+    pub(super) hash: String,
     #[serde(default, deserialize_with = "item_grant")]
-    item_grant: Option<String>,
+    pub(super) item_grant: Option<String>,
 }
 
 // Only omission denotes a whole-state edit. An explicit null must not bypass the grant check.
@@ -79,10 +79,7 @@ fn item_grant<'de, D: Deserializer<'de>>(value: D) -> Result<Option<String>, D::
 
 pub(super) fn edit(tx: &Transaction<'_>, actor: &str, edit: Edit) -> Result<String, ApiError> {
     let id = &edit.space_id;
-    let space = access(tx, actor, id)?;
-    if !matches!(space.role.as_str(), "owner" | "editor") {
-        return Err(FORBIDDEN);
-    }
+    let space = editable(tx, actor, id)?;
     if edit.kind != space.kind
         || edit
             .item_grant
