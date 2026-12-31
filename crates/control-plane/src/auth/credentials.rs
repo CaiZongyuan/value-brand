@@ -15,14 +15,7 @@ use unicode_normalization::UnicodeNormalization;
 use super::{ApiError, UNAVAILABLE};
 
 // @better-auth/utils 0.5.3 password.node.mjs passes the ASCII hex salt to scrypt.
-// Run the same KDF for unknown accounts, and never take cost parameters from the DB.
-pub(super) fn verify_password(stored: Option<&str>, password: &str) -> Result<bool, ApiError> {
-    let parsed = stored
-        .and_then(|hash| hash.split_once(':'))
-        .filter(|(salt, key)| {
-            salt.len() == 32 && salt.bytes().all(|b| b.is_ascii_hexdigit()) && key.len() == 128
-        });
-    let (salt, key) = parsed.unwrap_or(("00000000000000000000000000000000", ""));
+fn derive_key(salt: &str, password: &str) -> Result<String, ApiError> {
     let params = scrypt::Params::new(14, 16, 1).map_err(|_| UNAVAILABLE)?;
     let mut derived = [0; 64];
     let normalized: String = password.nfkc().collect();
@@ -33,9 +26,27 @@ pub(super) fn verify_password(stored: Option<&str>, password: &str) -> Result<bo
         &mut derived,
     )
     .map_err(|_| UNAVAILABLE)?;
-    Ok(bool::from(
-        hex::encode(derived).as_bytes().ct_eq(key.as_bytes()),
-    ))
+    Ok(hex::encode(derived))
+}
+
+pub(crate) fn hash_password(password: &str) -> Result<String, ApiError> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| UNAVAILABLE)?;
+    let salt = hex::encode(bytes);
+    let key = derive_key(&salt, password)?;
+    Ok(format!("{salt}:{key}"))
+}
+
+// Run the same KDF for unknown accounts, and never take cost parameters from the DB.
+pub(crate) fn verify_password(stored: Option<&str>, password: &str) -> Result<bool, ApiError> {
+    let parsed = stored
+        .and_then(|hash| hash.split_once(':'))
+        .filter(|(salt, key)| {
+            salt.len() == 32 && salt.bytes().all(|b| b.is_ascii_hexdigit()) && key.len() == 128
+        });
+    let (salt, key) = parsed.unwrap_or(("00000000000000000000000000000000", ""));
+    let derived = derive_key(salt, password)?;
+    Ok(bool::from(derived.as_bytes().ct_eq(key.as_bytes())))
 }
 
 pub(super) fn new_token() -> Result<String, ApiError> {
