@@ -52,7 +52,7 @@ export function seed(db: DatabaseSync, accounts: Sessions) {
   seat.run('past', alice.user.id, 1, null)
   seat.run('past', bob.user.id, 1, 1)
   room.run('closed', 'group', alice.user.id, 0, 1)
-  room.run('main', 'main', alice.user.id, 1, 0)
+  room.run('main', 'main', alice.user.id, 2, 0)
   seat.run('main', alice.user.id, 1, null)
   room.run('ops', 'ops', admin.user.id, 0, 0)
   seat.run('ops', admin.user.id, 1, null)
@@ -73,6 +73,8 @@ export function seed(db: DatabaseSync, accounts: Sessions) {
   message.run('c', 'trip', 4, alice.user.id, fromAlice, '带上这份', JSON.stringify([bob.user.id]),
     JSON.stringify(files), 'b', 'send:reply', 0)
   message.run('d', 'main', 1, alice.user.id, fromAlice, '五天要带什么', '[]', '[]', null, 'send:voice', 1)
+  message.run('app', 'main', 2, alice.user.id, fromAlice, '做一个记账本', '[]', '[]', null, 'send:local', 0)
+  db.prepare("UPDATE chat_messages SET localApp=1 WHERE id='app'").run()
   db.prepare('INSERT INTO chat_execution (sourceId, deviceId, allowHandoff) VALUES (?, ?, ?)').run('d', 'phone', 0)
   db.exec('COMMIT')
 }

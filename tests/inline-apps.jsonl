@@ -1,0 +1,15 @@
+{"path":"/api/server-info","expect":{"status":200,"body":{"capabilities":{"inlineApps":true,"widgetModel":true}}}}
+{"path":"/api/login","method":"POST","body":{"email":"user2@example.test","password":"123qwe"},"expect":{"status":200},"save":{"friend":".user.id"}}
+{"path":"/api/logout","method":"POST","headers":{"origin":"http://localhost:4310"},"body":{},"expect":{"status":200}}
+{"path":"/api/login","method":"POST","body":{"email":"user1@example.test","password":"123qwe"},"expect":{"status":200}}
+{"path":"/api/conversations","method":"POST","body":{"kind":"main"},"expect":{"status":200},"save":{"main":".id"}}
+{"path":"/api/conversations/{{main}}/messages?localApp=1","method":"POST","body":{"text":"做一个旅行记账本","clientMessageId":"trip"},"expect":{"status":200,"body":{"localApp":true,"status":"sent","seq":1}},"save":{"source":".id"}}
+{"path":"/api/conversations/{{main}}/messages?localApp=1","method":"POST","body":{"text":"做一个旅行记账本","clientMessageId":"trip"},"expect":{"status":200,"body":{"id":"{{source}}","localApp":true}}}
+{"path":"/api/conversations/{{main}}/messages","method":"POST","body":{"text":"做一个旅行记账本","clientMessageId":"trip"},"expect":{"status":409}}
+{"path":"/api/conversations/{{main}}/message-receipt","method":"POST","body":{"clientMessageId":"trip"},"expect":{"status":200,"body":{"id":"{{source}}","localApp":true}}}
+{"path":"/api/conversations/{{main}}/messages?localApp=1","method":"POST","body":{"text":"加上多人分账","clientMessageId":"share"},"expect":{"status":200,"body":{"localApp":true,"seq":2}}}
+{"path":"/api/conversations/{{main}}/messages?localApp=1","method":"POST","body":{"text":"改版","clientMessageId":"voice","voiceCall":true},"expect":{"status":400}}
+{"path":"/api/conversations","method":"POST","body":{"kind":"topic"},"expect":{"status":200},"save":{"topic":".id"}}
+{"path":"/api/conversations/{{topic}}/messages?localApp=1","method":"POST","body":{"text":"做一个旅行记账本","clientMessageId":"trip"},"expect":{"status":200,"body":{"localApp":true,"seq":1}}}
+{"path":"/api/conversations","method":"POST","body":{"kind":"direct","peerId":"{{friend}}"},"expect":{"status":200},"save":{"room":".id"}}
+{"path":"/api/conversations/{{room}}/messages?localApp=1","method":"POST","body":{"text":"做一个旅行记账本","clientMessageId":"trip"},"expect":{"status":403}}

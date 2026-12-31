@@ -99,7 +99,7 @@ export async function createApplication(dir: string, startWorkers = true) {
       protocolVersion: 1,
       capabilities: {
         polls: community, memberInvitations: true, membership: true, media: true, localOnly: true, listShares: true,
-        messageReceipt: true, realtimeSse: true,
+        messageReceipt: true, realtimeSse: true, inlineApps: true,
         ...(mobilePush.length && { mobilePush }),
         lightSpaces: true, widgetModel: true, widgetPlugins: true, lightWatches: true, appProjects: true, projectFunctions: true,
         ...(voices && { neuTts: true }),

@@ -42,7 +42,7 @@ fn client_message_id(body: &[u8]) -> Result<String, ApiError> {
 }
 
 // Only human submissions have a send: client ID. Preserve their original sender and text.
-fn message(row: &Row<'_>) -> rusqlite::Result<Value> {
+pub(super) fn message(row: &Row<'_>) -> rusqlite::Result<Value> {
     let mut result = json!({
         "id": row.get::<_, String>("id")?,
         "conversationId": row.get::<_, String>("conversationId")?,
@@ -69,6 +69,12 @@ fn message(row: &Row<'_>) -> rusqlite::Result<Value> {
     }
     if row.get::<_, bool>("voiceCall")? {
         result["voiceCall"] = Value::Bool(true);
+    }
+    // Frozen databases created before inline apps have no localApp column.
+    if let Ok(index) = row.as_ref().column_index("localApp")
+        && row.get::<_, bool>(index)?
+    {
+        result["localApp"] = Value::Bool(true);
     }
     if let Some(device) = row
         .get::<_, Option<String>>("deviceId")?
@@ -112,9 +118,7 @@ pub(super) async fn lookup(
     let start = start.ok_or(forbidden)?;
     let found = db
         .query_row(
-            "SELECT m.id, m.conversationId, m.seq, m.version, m.createdAt, m.text, m.status,
-                    m.sender, m.mentions, m.attachments, m.replyTo, m.voiceCall,
-                    e.deviceId, e.allowHandoff
+            "SELECT m.*, e.deviceId, e.allowHandoff
              FROM chat_messages m LEFT JOIN chat_execution e ON e.sourceId=m.id
              WHERE m.conversationId=? AND m.senderId=? AND m.clientId=? AND m.seq>=?",
             params![room, user.id, client_id, start],

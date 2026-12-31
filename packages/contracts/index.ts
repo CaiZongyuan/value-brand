@@ -24,6 +24,7 @@ export type Conversation = {
 export type Attachment = { id: string; name: string; mime: string; size: number }
 export type Message = {
   voiceCall?: true
+  localApp?: true
   execution?: import('./device.ts').ExecutionTarget
   id: string
   conversationId: string

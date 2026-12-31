@@ -59,6 +59,7 @@
   { "method": "POST", "path": "/api/conversations/trip/message-receipt", "bearer": "bob", "body": { "clientMessageId": "same" }, "expect": { "status": 200, "body": { "id": "b", "seq": 3, "sender": { "id": "{{bob}}" } } } },
   { "method": "POST", "path": "/api/conversations/trip/message-receipt", "bearer": "alice", "body": { "clientMessageId": "reply" }, "expect": { "status": 200, "body": { "replyTo": "b", "mentions": ["{{bob}}"], "attachments": [{ "id": "file", "name": "行程.txt" }] } } },
   { "method": "POST", "path": "/api/conversations/main/message-receipt", "bearer": "alice", "body": { "clientMessageId": "voice" }, "expect": { "status": 200, "body": { "voiceCall": true, "execution": { "deviceId": "phone", "allowHandoff": false } } } },
+  { "method": "POST", "path": "/api/conversations/main/message-receipt", "bearer": "alice", "body": { "clientMessageId": "local" }, "expect": { "status": 200, "body": { "id": "app", "localApp": true } } },
   { "method": "POST", "path": "/api/conversations/trip/message-receipt", "bearer": "bob", "body": { "clientMessageId": "reply" }, "expect": { "status": 204, "body": null } },
   { "method": "POST", "path": "/api/conversations/trip/message-receipt", "bearer": "bob", "body": { "clientMessageId": "old" }, "expect": { "status": 204, "body": null } },
   { "method": "POST", "path": "/api/conversations/trip/message-receipt", "bearer": "alice", "body": { "clientMessageId": " same " }, "expect": { "status": 204, "body": null } },

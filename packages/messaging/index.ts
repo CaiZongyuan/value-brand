@@ -75,12 +75,20 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
     return store.message(roomId, String(previous.id), from)
   }
 
-  function send(user: User, roomId: string, data: z.output<typeof draft>, sessionId?: string) {
+  function send(user: User, roomId: string, data: z.output<typeof draft>, sessionId?: string, localApp = false) {
     if (!data.text.trim() && !data.attachments.length) throw new UserError('请输入消息或添加附件')
     return store.write(() => {
       const { room, members, seat, sharedFrom, user: current } = store.access(roomId, user.id)
       if (data.voiceCall && room.kind !== 'main' && room.kind !== 'topic') throw new UserError('请在私人助手对话中发起通话')
-      const hash = fingerprint(data)
+      if (localApp) {
+        if ((room.kind !== 'main' && room.kind !== 'topic') || room.ownerId !== current.id) {
+          throw new UserError('请在本人的主对话或话题中制作应用', 403)
+        }
+        if (data.execution || data.voiceCall || data.replyTo || data.mentions.length || data.attachments.length) {
+          throw new UserError('本机应用指令仅支持文字')
+        }
+      }
+      const hash = fingerprint(localApp ? { ...data, localApp } : data)
       const clientId = 'send:' + data.clientMessageId
       const existing = replay(roomId, current.id, clientId, hash, seat.startSeq)
       if (existing) return existing
@@ -100,7 +108,8 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
         throw new UserError('提及对象不在当前会话中', 403)
       }
       if (data.attachments.length) data.attachments = services.files.verify(current, data.attachments)
-      const source = store.append(roomId, store.participant(current.id), data, { clientId, fingerprint: hash })
+      const source = store.append(roomId, store.participant(current.id), data, { clientId, fingerprint: hash, localApp })
+      if (localApp) return source
       for (const member of members) {
         if (member.kind !== 'agent') continue
         if (room.kind === 'group' && !targets.has(member.participantId)) continue
@@ -139,7 +148,9 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
   })
   app.post('/api/conversations/:id/messages', async c => {
     const data = await body(c.req.raw, draft)
-    return c.json(send(c.get('user'), c.req.param('id'), data, c.get('authSession')?.id))
+    const mode = c.req.query('localApp')
+    if (mode !== undefined && mode !== '1') throw new UserError('本机应用指令无效')
+    return c.json(send(c.get('user'), c.req.param('id'), data, c.get('authSession')?.id, mode === '1'))
   })
   app.post('/api/conversations/:id/message-receipt', async c => {
     const { clientMessageId } = await body(c.req.raw, z.strictObject({ clientMessageId: id }))
