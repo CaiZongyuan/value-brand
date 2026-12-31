@@ -25,6 +25,8 @@
     "build:runtime": "node apps/desktop/build-runtime.mjs",
     "package:desktop": "node apps/desktop/package.mjs",
     "ios": "node apps/mobile/ios.mjs",
+    "native:android": "node apps/mobile/native-preview.mjs android",
+    "native:ios": "node apps/mobile/native-preview.mjs ios",
     "android": "node apps/mobile/build.mjs debug"
   },
   "dependencies": {
