@@ -131,6 +131,7 @@ it('limits previews, search, reply targets, deduplication and attachment access 
   await request(alice, path + '/invite', { memberIds: ['bob'] })
   await decide(bob, 'bob')
   await request(bob, path + '/messages', original, 403)
+  await request(bob, path + '/messages', { ...original, text: '修改旧内容' }, 403)
   await request(bob, path + '/message-receipt', receipt, 204)
   expect(await messages(id, bob)).toEqual([])
   expect(grants()).toEqual(['alice'])

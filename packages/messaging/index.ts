@@ -79,6 +79,7 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
   function replay(roomId: string, senderId: string, clientId: string, hash: string, from: number) {
     const previous = receipt.get(roomId, senderId, clientId)
     if (!previous) return
+    if (Number(previous.seq) < from) throw new UserError('消息不存在或已超出可见范围', 403)
     if (previous.fingerprint !== hash) throw new UserError('消息 ID 已用于不同内容', 409)
     return store.message(roomId, String(previous.id), from)
   }
