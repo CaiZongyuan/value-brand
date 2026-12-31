@@ -48,12 +48,11 @@ export function useNativeVoice({ draft, options, automaticReply }: VoiceHost, ro
   const prefs = useVoicePreferences()
   const enabled = enhanced && !!options && !!prefs
   const pet = useCompanion()
-  const [error, setError] = useState<string>()
-  const [reading, setReading] = useState<Narration>()
+  const [{ reading, error }, setOutput] = useState<{ reading?: Narration; error?: string }>({})
   const capture = useRef<Capture>(null)
   const used = useRef(new Set<string>())
   const reset = useCallback(() => { capture.current = null }, [])
-  const session = useVoiceSession(enabled ? options : undefined, draft, setError, undefined, reset)
+  const session = useVoiceSession(enabled ? options : undefined, draft, error => setOutput({ error }), undefined, reset)
   const { mode, phase, callProps } = session
   const playback = useVoicePlayback(callProps)
   const level = useLevel(!!mode && (phase === 'listening' || playback.speaking), callProps.energy, playback.watchLevel)
@@ -75,15 +74,18 @@ export function useNativeVoice({ draft, options, automaticReply }: VoiceHost, ro
     }
     return messages
   }, [options?.messages, rows.length])
+  // A complete reply inherited from the full editor has already had its auto-read opportunity there.
+  const [inheritedReply] = useState(() => automaticReply && readable.has(automaticReply) ? automaticReply : undefined)
   const automatic = prefs?.automatic
   useEffect(() => {
     if (!automatic || !automaticReply || !readable.has(automaticReply) || document.hidden || capture.current) return
     options?.begin()
-    setReading({ id: automaticReply, automatic: true, paused: false })
-  }, [automatic, automaticReply, readable, options])
+    if (automaticReply === inheritedReply) return
+    setOutput({ reading: { id: automaticReply, automatic: true, paused: false } })
+  }, [automatic, automaticReply, inheritedReply, readable, options])
   const current = reading && readable.has(reading.id) && (!reading.automatic || automatic) ? reading : undefined
   useLayoutEffect(() => {
-    if (!current && reading) setReading(undefined)
+    if (!current && reading) setOutput({})
   }, [current, reading])
   const projected = useMemo(() => {
     if (!enabled || !readable.size) return rows
@@ -100,7 +102,7 @@ export function useNativeVoice({ draft, options, automaticReply }: VoiceHost, ro
     if (action.kind === 'edit') {
       if (active?.mode === 'live') return true
       if (active) session.close()
-      setError(undefined)
+      if (error) setOutput({})
       return false
     }
     if (action.kind === 'automatic') {
@@ -128,31 +130,34 @@ export function useNativeVoice({ draft, options, automaticReply }: VoiceHost, ro
     if (active) return true
     if (action.kind === 'narrate') {
       if (document.hidden || !readable.has(action.id)) return true
-      if (action.op === 'start') {
-        if (current?.id === action.id) return true
-        setError(undefined)
-        setReading({ id: action.id, automatic: false, paused: false })
-      } else if (current?.id === action.id) {
-        setReading(action.op === 'stop' ? undefined : { ...current, paused: action.op === 'pause' })
-      }
+      setOutput(previous => {
+        const target = previous.reading
+        if (action.op === 'start') {
+          if (target?.id === action.id) return previous
+          return { reading: { id: action.id, automatic: false, paused: false } }
+        }
+        if (target?.id !== action.id) return previous
+        if (action.op === 'stop') return {}
+        return { reading: { ...target, paused: action.op === 'pause' } }
+      })
       return true
     }
     if (action.kind === 'compose' && action.tool === 'voice') return true
     if (action.kind !== 'dictate' && !(action.kind === 'compose' && action.tool === 'call')) return false
     const state = draft.snapshot()
     if (document.hidden || options.approval || state.restoring || !canDictate(state)) return true
-    setError(undefined)
     if (action.kind === 'dictate' && action.op === 'start') {
       if (used.current.has(action.id) || !validOffset(state.text, action.start) || !validOffset(state.text, action.end)) return true
+      setOutput({})
       used.current.add(action.id)
       capture.current = { id: action.id, mode: 'dictate' }
       void session.start('dictate', action)
     } else {
       if (!emptyDraft(state) || options.messages.some(row => row.status === 'streaming')) return true
+      setOutput({})
       capture.current = { id: crypto.randomUUID(), mode: 'live' }
       void session.start('live')
     }
-    setReading(undefined)
     return true
   }
 
@@ -170,8 +175,7 @@ export function useNativeVoice({ draft, options, automaticReply }: VoiceHost, ro
 
   const content = current ? <NativeReading key={current.id} text={readable.get(current.id)!}
     paused={current.paused} automatic={current.automatic} done={reason => {
-      setReading(undefined)
-      if (reason) setError(reason)
+      setOutput(previous => previous.reading?.id === current.id ? { error: reason } : previous)
     }} /> : playback.answer && <div hidden data-agent-hidden="">{playback.answer}</div>
   function cancel() {
     if (capture.current) session.close()
