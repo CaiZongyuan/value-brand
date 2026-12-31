@@ -23,15 +23,15 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-function setup(revision = 0, value?: string, messageReceipt = true) {
+function setup(revision = 0, value?: string, messageReceipt = true, userId = 'alice') {
   const lifetime = new AbortController()
   const page = new AbortController()
   const request = vi.fn(async (_path: string, _init?: RequestInit): Promise<Message | null> => null)
   const api = request as Api
   const open = vi.fn<DraftStorage['open']>().mockResolvedValue({ revision, value, generation: 'login' })
   const save = vi.fn<DraftStorage['save']>().mockImplementation(async (_generation, base) => ({ revision: base + 1 }))
-  const connect = () => ({ signal: lifetime.signal, userId: 'alice', roomId: 'topic', messageReceipt, open, save })
-  const store = chatDraft(api, key, files, connect)
+  const connect = () => ({ signal: lifetime.signal, userId, roomId: 'topic', messageReceipt, open, save })
+  const store = chatDraft(api, draftKey('https://server', 'demo', userId, 'topic'), files, connect)
   const renew = () => store.renewDraft(page.signal)
   return { store, api, request, open, save, renew, page, lifetime, connect }
 }
@@ -85,6 +85,87 @@ test('a native tombstone wins over the rollback copy and cannot resurrect an old
   expect(localStorage.getItem(key)).toBeNull()
   expect(save).not.toHaveBeenCalled()
   expect(request).not.toHaveBeenCalled()
+})
+
+async function interruptAfterCommit(text = 'A') {
+  const first = setup(1)
+  await first.renew()
+  const committed = deferred<{ revision: number; value?: string }>()
+  const response = deferred<{ revision: number }>()
+  first.save.mockImplementationOnce((_generation, base, value) => {
+    committed.resolve({ revision: base + 1, value: value ?? undefined })
+    return response.promise
+  })
+  first.store.editText(text)
+  const native = await committed.promise
+  expect(native.revision).toBe(2)
+  expect(JSON.parse(native.value!).text).toBe(text)
+  first.store.editText('AB')
+  first.lifetime.abort()
+  return native
+}
+
+test('reopening keeps edits made after the native commit when its response was lost', async () => {
+  const native = await interruptAfterCommit()
+  const reopened = setup(native.revision, native.value)
+  await reopened.renew()
+  expect(reopened.store.snapshot().text).toBe('AB')
+  expect(reopened.save).toHaveBeenCalledExactlyOnceWith('login', 2,
+    JSON.stringify({ text: 'AB', mentions: [], attachments: [] }))
+  expect(reopened.request).not.toHaveBeenCalled()
+})
+
+test('an edit during recovery supersedes the queued edit of the interrupted writer', async () => {
+  const native = await interruptAfterCommit()
+  const reopened = setup(native.revision, native.value)
+  const ready = reopened.renew()
+  reopened.store.editText('ABC')
+  await ready
+  expect(reopened.store.snapshot()).toMatchObject({ text: 'ABC', restoring: false })
+  expect(reopened.save).toHaveBeenCalledExactlyOnceWith('login', 2,
+    JSON.stringify({ text: 'ABC', mentions: [], attachments: [] }))
+})
+
+test('recovery metadata is scoped to the owner and keeps no copy of the replaced text', async () => {
+  const native = await interruptAfterCommit('已被替换的正文')
+  expect(JSON.stringify(localStorage)).not.toContain('已被替换的正文')
+  const other = setup(native.revision, native.value, true, 'bob')
+  await other.renew()
+  expect(other.store.snapshot().text).toBe('已被替换的正文')
+  expect(other.save).not.toHaveBeenCalled()
+  other.lifetime.abort()
+
+  const reopened = setup(native.revision, native.value)
+  await reopened.renew()
+  expect(reopened.store.snapshot().text).toBe('AB')
+})
+
+test.each([
+  { kind: 'a tombstone', revision: 2, value: undefined },
+  { kind: 'a different reply with the same text', revision: 2, value: { text: 'A', mentions: [], replyTo: 'other', attachments: [] } },
+  { kind: 'a later revision with identical contents', revision: 3, value: { text: 'A', mentions: [], attachments: [] } },
+])('an interrupted write cannot override $kind', async ({ revision, value }) => {
+  await interruptAfterCommit()
+  const reopened = setup(revision, JSON.stringify(value))
+  await reopened.renew()
+  expect(reopened.store.snapshot()).toMatchObject(value ?? { text: '' })
+  expect(localStorage.getItem(key)).toBe(value ? JSON.stringify(value) : null)
+  expect(reopened.save).not.toHaveBeenCalled()
+  expect(reopened.request).not.toHaveBeenCalled()
+})
+
+test('a failed recovery write can still replay the latest edit on the next open', async () => {
+  const native = await interruptAfterCommit()
+  const failed = setup(native.revision, native.value)
+  failed.save.mockRejectedValueOnce(new Error('disk full'))
+  await failed.renew()
+  expect(failed.store.snapshot()).toMatchObject({ text: 'AB', sendError: expect.any(Error) })
+  failed.lifetime.abort()
+
+  const reopened = setup(native.revision, native.value)
+  await reopened.renew()
+  expect(reopened.store.snapshot().text).toBe('AB')
+  expect(reopened.save).toHaveBeenCalledExactlyOnceWith('login', 2, localStorage.getItem(key))
 })
 
 test('edits while opening and writing are coalesced without restoring old text over the editor', async () => {
