@@ -1,8 +1,9 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import { useEffectEvent, useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useCallback, useEffectEvent, useLayoutEffect, useRef, type ReactNode } from 'react'
 import type { MobileNavigation, NavigationPlugin, SelectTab } from '../../packages/contracts/native-navigation'
 import { t, useLocale } from '../../packages/ui/i18n'
 import { platform } from './bridge'
+import { appearanceAttributes, mobileAppearance } from './appearance'
 
 type Menu = Pick<MobileNavigation, 'tabs' | 'garden' | 'locale'>
 type Props = Omit<Menu, 'locale'> & {
@@ -17,6 +18,44 @@ let plugin: NavigationPlugin | undefined
 function available() {
   return import.meta.env?.VITE_NATIVE_CHAT === '1' && (platform === 'android' || platform === 'ios') &&
     Capacitor.isPluginAvailable('FiolyNavigation')
+}
+
+// A native page is presented asynchronously, after restoring the draft and negotiating capabilities.
+// Keep the outgoing WebView frame until then, without playing the browser's default crossfade.
+export function useChatTab(navigate: Props['navigate'], enabled: boolean) {
+  const pending = useRef<() => void>(null)
+  const finish = useCallback(() => pending.current?.(), [])
+  useLayoutEffect(() => {
+    if (!enabled) return
+    document.addEventListener('visibilitychange', finish)
+    return () => {
+      document.removeEventListener('visibilitychange', finish)
+      finish()
+    }
+  }, [enabled, finish])
+  function select(tab: SelectTab['tab']) {
+    finish()
+    if (!enabled || tab !== 'chat' || !document.startViewTransition) return navigate(tab)
+    let release!: () => void
+    const presented = new Promise<void>(resolve => { release = resolve })
+    let limit: number | undefined
+    const transition = document.startViewTransition(async () => {
+      if (pending.current !== end) return
+      limit = window.setTimeout(end, 600)
+      navigate(tab)
+      await presented
+    })
+    // A skipped transition rejects ready. A slow or unsupported page must still expose the web fallback.
+    void transition.ready.catch(() => {})
+    function end() {
+      pending.current = null
+      clearTimeout(limit)
+      transition.skipTransition()
+      release()
+    }
+    pending.current = end
+  }
+  return { select, finish }
 }
 
 export function MobileNavigationBar({ tabs, garden, navigate, enabled, children }: Props) {
@@ -52,7 +91,8 @@ export function MobileNavigationBar({ tabs, garden, navigate, enabled, children 
     function update() {
       if (!listener || ended) return
       if (!visible()) return hide()
-      const data = { ...current(), dark: document.documentElement.dataset.theme === 'dark' }
+      const menu = current()
+      const data = { ...menu, ...mobileAppearance(menu.garden) }
       const key = JSON.stringify(data)
       if (key === last) return
       last = key
@@ -79,7 +119,7 @@ export function MobileNavigationBar({ tabs, garden, navigate, enabled, children 
     resize.observe(bar)
     const changes = new MutationObserver(update)
     changes.observe(document.documentElement, {
-      subtree: true, childList: true, attributeFilter: ['data-theme', 'data-keyboard', 'role', 'aria-modal'],
+      subtree: true, childList: true, attributeFilter: [...appearanceAttributes, 'data-keyboard', 'role', 'aria-modal'],
     })
     document.addEventListener('visibilitychange', update)
     return () => {

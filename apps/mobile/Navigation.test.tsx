@@ -37,6 +37,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   document.documentElement.removeAttribute('data-keyboard')
+  delete document.documentElement.dataset.light
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -75,6 +76,20 @@ test('only the foreground bar accepts enabled destinations and the latest unread
     app.unmount()
     expect(remove).toHaveBeenCalledOnce()
   } finally { dialog.remove() }
+})
+
+test('the same mounted bar follows the garden light even away from the home screen', async () => {
+  const root = document.documentElement
+  root.dataset.light = 'night'
+  render(view())
+  await waitFor(() => expect(host.show).toHaveBeenCalledOnce())
+  const first = host.show.mock.calls[0][0]
+  expect(first).toMatchObject({ light: 'night', dark: true })
+  root.dataset.light = 'golden'
+  await waitFor(() => expect(host.show.mock.calls.at(-1)?.[0]).toMatchObject({
+    pageId: first.pageId, light: 'golden', dark: false,
+  }))
+  expect(host.dismiss).not.toHaveBeenCalled()
 })
 
 test('an unsupported native host leaves the UI SDK controls usable and ignores a late layout', async () => {

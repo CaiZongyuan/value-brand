@@ -100,7 +100,7 @@ function valid(action: NativeChatAction) {
 }
 
 export function openNativeChat(receive: (action: NativeChatAction) => void, fallback: () => void, plugin = chat,
-  voiceReady?: (enabled: boolean) => void) {
+  voiceReady?: (enabled: boolean) => void, presented?: () => void) {
   const pageId = crypto.randomUUID()
   const frame = chatFrames(pageId)
   let listener: Awaited<ReturnType<NativeChatPlugin['addListener']>> | undefined
@@ -113,11 +113,16 @@ export function openNativeChat(receive: (action: NativeChatAction) => void, fall
   let gap: ReturnType<typeof setTimeout> | undefined
   const queued = new Map<number, NativeChatAction>()
 
-  function close() {
+  function close(afterPaint = false) {
     if (!active) return
     active = false
     clearTimeout(gap)
-    if (presenting) void plugin.dismiss({ pageId }).catch(() => {})
+    if (presenting) {
+      const dismiss = () => void plugin.dismiss(afterPaint ? { pageId, afterPaint } : { pageId }).catch(() => {})
+      // Layout cleanup runs before all destination nodes have been inserted into the WebView.
+      if (afterPaint) queueMicrotask(dismiss)
+      else dismiss()
+    }
     void listener?.remove().catch(() => {})
     queued.clear()
   }
@@ -146,6 +151,7 @@ export function openNativeChat(receive: (action: NativeChatAction) => void, fall
         if (!presenting) {
           presenting = true
           await plugin.present(next)
+          if (active) presented?.()
         } else {
           const { resync } = await plugin.update(next)
           if (resync && snapshot) return failed()

@@ -1,4 +1,5 @@
-import { useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import { startTransition, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import { mobileAppearance, appearanceAttributes } from '../mobile/appearance'
 import type { MobileTab, NativeChatAction } from '../../packages/contracts/native-chat'
 import type { Api } from '../../packages/contracts'
 import { openNativeChat, type ChatView } from '../mobile/native-chat'
@@ -10,6 +11,7 @@ export type NativeRoute = {
   tabs: NonNullable<ChatView['tabs']>
   connection: string
   navigate(tab: MobileTab): void
+  presented(): void
   topics(): void
   newTopic(): void
   revoked(): void
@@ -44,8 +46,9 @@ export function useNativeChat(api: Api, route: NativeRoute | undefined, supporte
   const eligible = !!route && !route.blocked && supported
   const active = eligible && !route.full && !covered && (!route.landing || !!view)
   useLayoutEffect(() => {
+    if (route && (!eligible || covered || route.full)) route.presented()
     if (route && !route.landing && !route.full && !active) route.showFull()
-  }, [active, route?.landing, route?.full])
+  }, [active, eligible, covered, route?.landing, route?.full])
   useLayoutEffect(() => {
     if (!eligible) return
     const check = () => setCovered(!!document.querySelector(overlays))
@@ -68,6 +71,7 @@ export function NativePage({ api, route, view, speech, handle }: NativePageProps
   const [enhanced, setEnhanced] = useState<boolean>()
   const voice = useNativeVoice(speech, view.rows, personal && enhanced === true)
   const page = useRef<ReturnType<typeof openNativeChat>>(null)
+  const leaving = useRef(false)
   function close() {
     voice.cancel()
     page.current?.close()
@@ -77,6 +81,7 @@ export function NativePage({ api, route, view, speech, handle }: NativePageProps
     route.showFull()
   })
   const receive = useEffectEvent((action: NativeChatAction) => {
+    if (leaving.current) return
     setAck(action.serial)
     if (action.kind === 'back' || action.kind === 'full') {
       close()
@@ -85,26 +90,33 @@ export function NativePage({ api, route, view, speech, handle }: NativePageProps
     if (action.kind === 'navigate') {
       if (view.home && action.tab === 'chat') return
       if (route.tabs.some(tab => tab.id === action.tab)) {
-        close()
-        route.navigate(action.tab)
+        if (action.tab === 'chat') {
+          close()
+          return route.navigate(action.tab)
+        }
+        // Keep the outgoing surface while a lazy destination loads, but retire its input immediately.
+        leaving.current = true
+        voice.cancel()
+        startTransition(() => route.navigate(action.tab))
       }
       return
     }
     if (!voice.handle(action)) handle(action, fallback, close)
   })
   const render = useEffectEvent(() => {
-    if (personal && enhanced === undefined) return
+    if (leaving.current || personal && enhanced === undefined) return
     page.current?.update({ ...view, ...voice.frame(), ack, error: voice.error || view.error,
-      dark: document.documentElement.dataset.theme === 'dark' })
+      ...mobileAppearance(view.garden, view.home?.phase) })
   })
   useLayoutEffect(() => {
-    const session = openNativeChat(receive, fallback, undefined, personal ? setEnhanced : undefined)
+    const session = openNativeChat(receive, fallback, undefined, personal ? setEnhanced : undefined, route.presented)
     page.current = session
     const theme = new MutationObserver(render)
-    theme.observe(document.documentElement, { attributeFilter: ['data-theme'] })
+    theme.observe(document.documentElement, { attributeFilter: appearanceAttributes })
     return () => {
       page.current = null
-      session.close()
+      session.close(leaving.current)
+      leaving.current = false
       theme.disconnect()
       setAck(0)
       setEnhanced(undefined)

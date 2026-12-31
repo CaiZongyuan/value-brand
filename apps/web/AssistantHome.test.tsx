@@ -75,7 +75,7 @@ function setup(startInGarden = false) {
   const opened = vi.fn()
   function Scene({ room, jump }: { room: Conversation; jump: boolean }) {
     const [landing, showGarden] = useState(startInGarden)
-    const garden = useGardenScene()
+    const garden = useGardenScene(alice.id)
     return <CompanionProvider storageKey="profile-pet">
       <Chat view={view} server="local" instanceId="one" room={room} client={client} openGroup={vi.fn()}
         assistant={{ header, rooms: [main, direct], revision: view.revision, connection: 'online', connectionLabel: '已连接',
@@ -253,6 +253,10 @@ test('the garden cycles the light on the same flowers and pauses when the client
   fireEvent.focus(window)
   act(() => { vi.advanceTimersByTime(5400) })
   expect(phase()).toBe('night')
+  fireEvent.click(screen.getByRole('button', { name: '继续主对话' }))
+  act(() => { vi.advanceTimersByTime(5400) })
+  expect(document.documentElement.dataset.scene).toBeUndefined()
+  expect(document.documentElement.dataset.light).toBe('night')
 })
 
 test('inactivity freezes the selected scene until a user interaction and blur blocks pointer wake', async () => {

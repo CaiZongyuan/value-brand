@@ -32,7 +32,7 @@ const room: Conversation = {
 }
 
 function Home() {
-  const garden = useGardenScene()!
+  const garden = useGardenScene(view.user.id)!
   return <Garden controls={{ ...garden, continueChat: vi.fn() }} view={view} room={room} header={header}
     typing={false} reduced={false} covered={false} openProfile={vi.fn()} />
 }

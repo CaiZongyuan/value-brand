@@ -54,7 +54,7 @@ import { DeviceProvider } from '../../packages/device-client'
 import { draftKey, SessionDrafts } from './ChatDraft'
 import { writeCalendar, onNotification, platform, showNotification } from '../mobile/bridge'
 import { supportsNativeChat } from '../mobile/native-chat'
-import { MobileNavigationBar } from '../mobile/Navigation'
+import { MobileNavigationBar, useChatTab } from '../mobile/Navigation'
 import { mobileSession } from '../mobile/session'
 import { Preferences } from './Preferences'
 import { Bloom, errorMessage } from './ui'
@@ -179,7 +179,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   const sharing = info.capabilities?.listShares
   const [draft, setDraft] = useState('')
   const [openDrawer, drawer] = useState(false)
-  const garden = useGardenScene(openDrawer || panel !== null)
+  const garden = useGardenScene(clientKey, openDrawer || panel !== null)
   const [compact, toggleCompact] = useState(() => localStorage.getItem('vb-compact') === 'yes')
   const [panelError, setPanelError] = useState('')
   const [leaving, setLeaving] = useState(false)
@@ -269,6 +269,8 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
     setPanel(null)
     if (next === 'chat') setRoomId('')
   }, [])
+  const barEnabled = ready && !panel && !share && !openDrawer && !leaving
+  const chatTab = useChatTab(navigate, barEnabled && supportsNativeChat())
   function removeRooms(removed: Set<string>) {
     membershipRevision.current++
     for (const id of removed) {
@@ -843,6 +845,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                           connection: status === 'online' ? '' : statusText[status],
                           tabs,
                           navigate: navigateFromChat,
+                          presented: chatTab.finish,
                           topics: () => drawer(true),
                           newTopic: createTopic,
                           revoked: () => removeRooms(new Set([current.id])),
@@ -856,7 +859,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                           header: assistantHeader, rooms, revision: revision + personalRevision,
                           connection: status, connectionLabel: statusText[status],
                           garden: garden && current.kind === 'main' && !roomId ? {
-                            ...garden, storageKey: clientKey, continueChat: () => openRoom(current.id),
+                            ...garden, continueChat: () => openRoom(current.id),
                           } : undefined,
                         } : undefined}
                         source={source?.roomId === current.id ? source : undefined}
@@ -908,8 +911,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                 )}
               </main>
             </div>
-            <MobileNavigationBar key={clientKey} tabs={tabs} garden={!!garden} navigate={navigate}
-              enabled={ready && page !== 'chat' && !panel && !share && !openDrawer && !leaving}>
+            <MobileNavigationBar key={clientKey} tabs={tabs} garden={!!garden} navigate={chatTab.select} enabled={barEnabled}>
               {navigation(true)}
             </MobileNavigationBar>
             {share && sharing && <Suspense>

@@ -5,6 +5,7 @@ import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Draft } from '../../packages/contracts'
 import type { NativeChatAction, NativeChatFrame, NativeChatPlugin } from '../../packages/contracts/native-chat'
+import type { NavigationPlugin } from '../../packages/contracts/native-navigation'
 import * as lists from '../../packages/light-apps/store'
 import frames from '../../tests/native-chat-frames.json'
 import home from '../../tests/native-garden.json'
@@ -29,6 +30,12 @@ const plugin = vi.hoisted(() => ({
   update: vi.fn<NativeChatPlugin['update']>(),
   dismiss: vi.fn<NativeChatPlugin['dismiss']>(),
 }))
+const navigation = vi.hoisted(() => ({
+  enabled: false,
+  addListener: vi.fn<NavigationPlugin['addListener']>(),
+  show: vi.fn<NavigationPlugin['show']>(),
+  dismiss: vi.fn<NavigationPlugin['dismiss']>(),
+}))
 const sessionHost = vi.hoisted(() => ({
   enabled: false,
   openDraft: vi.fn<MobileSession['openDraft']>(),
@@ -39,9 +46,11 @@ vi.mock('@capacitor/core', async original => {
   return {
     ...core,
     Capacitor: { ...core.Capacitor, getPlatform: () => 'ios',
-      isPluginAvailable: (name: string) => name === 'FiolyChat' || name === 'FiolySession' && sessionHost.enabled },
+      isPluginAvailable: (name: string) => name === 'FiolyChat' || name === 'FiolySession' && sessionHost.enabled ||
+        name === 'FiolyNavigation' && navigation.enabled },
     registerPlugin: (name: string) => {
       if (name === 'FiolyChat') return plugin
+      if (name === 'FiolyNavigation') return navigation
       if (name === 'FiolySession') return sessionHost
       return core.registerPlugin(name)
     },
@@ -93,6 +102,7 @@ beforeEach(() => {
     matches: query.includes('coarse'), addEventListener() {}, removeEventListener() {},
   }))
   sessionHost.enabled = false
+  navigation.enabled = false
   sessionHost.openDraft.mockResolvedValue({ generation: 'login', revision: 0 })
   sessionHost.saveDraft.mockImplementation(async ({ revision }) => ({ revision: revision + 1 }))
   plugin.addListener.mockResolvedValue({ remove: async () => {} })
@@ -225,6 +235,62 @@ test('the shared garden frame keeps private history off the landing page and car
   expect(last()).toMatchObject({ home: { phase: 'morning' }, ack: 0, draft: { text: '周日中午' }, rows: [] })
   expect(requests.filter(url => url.includes('/messages'))).toHaveLength(1)
   expect(sent).toHaveLength(0)
+})
+
+test('the garden and inbox keep one native bar and hold the return frame until the garden is presented', async () => {
+  navigation.enabled = true
+  navigation.addListener.mockResolvedValue({ remove: async () => {} })
+  navigation.show.mockResolvedValue({ height: 80 })
+  navigation.dismiss.mockResolvedValue(undefined)
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 375, 70))
+  const skipTransition = vi.fn()
+  const start = vi.fn((update: () => Promise<void>) => {
+    void Promise.resolve().then(update)
+    return { skipTransition, ready: Promise.resolve() }
+  })
+  Object.defineProperty(document, 'startViewTransition', { configurable: true, value: start })
+  try {
+    nativeGarden()
+    await waitFor(() => expect(last().home).toBeDefined())
+    const garden = actions()
+    await act(async () => garden({ kind: 'garden', op: 'light', mode: 'dusk' }))
+    const first = navigation.show.mock.calls.at(-1)![0]
+    expect(first).toMatchObject({ light: 'dusk', dark: false })
+    await act(async () => garden({ kind: 'navigate', tab: 'messages' }))
+    await waitFor(() => expect(plugin.dismiss).toHaveBeenCalledOnce())
+    const inbox = navigation.show.mock.calls.at(-1)![0]
+    expect(inbox).toMatchObject({ pageId: first.pageId, light: 'dusk' })
+    expect(inbox.tabs.find(tab => tab.selected)?.id).toBe('messages')
+    expect(navigation.show.mock.invocationCallOrder.at(-1)).toBeLessThan(plugin.dismiss.mock.invocationCallOrder[0])
+    let mounted!: () => void
+    plugin.present.mockReturnValueOnce(new Promise(resolve => { mounted = resolve }))
+    await act(async () => navigation.addListener.mock.calls[0][1]({ ...inbox, tab: 'chat' }))
+    await waitFor(() => expect(plugin.present).toHaveBeenCalledTimes(2))
+    expect(start).toHaveBeenCalledOnce()
+    expect(skipTransition).not.toHaveBeenCalled()
+    await act(async () => mounted())
+    expect(skipTransition).toHaveBeenCalledOnce()
+    expect(last().home?.phase).toBe('dusk')
+    expect(navigation.dismiss).not.toHaveBeenCalled()
+    expect(navigation.addListener).toHaveBeenCalledOnce()
+  } finally { Reflect.deleteProperty(document, 'startViewTransition') }
+})
+
+test('a manual garden light follows the chat and the outgoing tab waits for the destination paint', async () => {
+  document.documentElement.dataset.theme = 'dark'
+  post('早安')
+  nativeGarden()
+  await waitFor(() => expect(last().home).toBeDefined())
+  const garden = actions()
+  await act(async () => garden({ kind: 'garden', op: 'light', mode: 'golden' }))
+  expect(last()).toMatchObject({ light: 'golden', dark: false })
+  await act(async () => garden({ kind: 'garden', op: 'continue' }))
+  await waitFor(() => expect(last().rows[0]?.text).toBe('早安'))
+  expect(last()).toMatchObject({ light: 'golden', dark: false })
+  const pageId = last().pageId
+  await act(async () => actions()({ kind: 'navigate', tab: 'messages' }))
+  await waitFor(() => expect(plugin.dismiss).toHaveBeenCalledWith({ pageId, afterPaint: true }))
+  expect(document.documentElement.dataset.light).toBe('golden')
 })
 
 test('sending from a new garden uses the existing message path once and then displays the main chat', async () => {

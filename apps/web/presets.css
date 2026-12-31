@@ -67,8 +67,8 @@
   --flowers: url('./garden/morning.webp');
   --ink-day: #245953;
   --ink-night: #a3d8d3;
-  --bg: #f7f9f8;
-  --panel: #ffffff;
+  --bg: #eff6f6;
+  --panel: #fbfefb;
   --fg: #192e30;
   --muted: #435b60;
   --edge: #738589;
@@ -81,7 +81,7 @@
   --shadow: 0 4px 14px #1435400a, 0 1px 3px #1435400a;
   --shadow-lg: 0 14px 44px #1734401c, 0 2px 6px #17344009;
   --mist: 58%;
-  --veil: 61%;
+  --veil: 36%;
   --glint: #ffffffb8;
   --r-md: 16px;
   --r-lg: 20px;
@@ -100,7 +100,12 @@
     radial-gradient(ellipse at 12% 0%, var(--sky-wash), transparent 53%),
     radial-gradient(ellipse at 4% 108%, var(--leaf-wash), transparent 56%), var(--bg);
 }
-:root[data-preset='garden']:is([data-light='golden']:not([data-scene]), [data-scene='golden']) {
+:root[data-preset='garden'][data-light='golden'] {
+  --bg: #fcf4df;
+  --panel: #fffdf2;
+  --fg: #302815;
+  --muted: #645336;
+  --edge: #918166;
   --sky: #edc888;
   --haze: #f3d8b6;
   --meadow: #b0b66f;
@@ -108,7 +113,12 @@
   --ink-day: #675021;
   --ink-night: #f7d390;
 }
-:root[data-preset='garden']:is([data-light='dusk']:not([data-scene]), [data-scene='dusk']) {
+:root[data-preset='garden'][data-light='dusk'] {
+  --bg: #f8eefa;
+  --panel: #fff8ff;
+  --fg: #2a1c31;
+  --muted: #614763;
+  --edge: #907791;
   --sky: #eeb4ac;
   --haze: #c3a4d9;
   --meadow: #a59abd;
@@ -116,15 +126,13 @@
   --ink-day: #704260;
   --ink-night: #f5bad8;
 }
-:root[data-preset='garden']:is([data-light='night']:not([data-scene]), [data-scene='night'], [data-theme='dark']:not([data-light], [data-scene])) {
+:root[data-preset='garden']:is([data-light='night'], [data-theme='dark']:not([data-light])) {
   --sky: #8a99dc;
   --haze: #a58acf;
   --meadow: #7574b7;
   --flowers: url('./garden/night.webp');
   --ink-day: #474981;
   --ink-night: #c7c8ff;
-}
-:root[data-preset='garden']:is([data-theme='dark']:not([data-scene]), [data-scene='night']) {
   color-scheme: dark;
   --bg: #111626;
   --panel: #202639;
@@ -140,7 +148,7 @@
   --shadow: 0 4px 16px #03091a21;
   --shadow-lg: 0 16px 48px #04081952;
   --mist: 22%;
-  --veil: 77%;
+  --veil: 48%;
   --glint: #ffffff1f;
 }
 

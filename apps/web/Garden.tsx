@@ -28,7 +28,6 @@ type Light = keyof typeof lights
 const phases = Object.keys(lights) as Light[]
 type GardenChoice = Light | 'auto' | 'cycle'
 export type GardenControls = NonNullable<ReturnType<typeof useGardenScene>> & {
-  storageKey?: string
   continueChat: () => void
   native?: NativePageProps & { prompts: NativeGarden['prompts']; choose(text: string): void }
 }
@@ -58,12 +57,23 @@ function environment() {
   }
 }
 
-export function useGardenScene(obscured = false) {
+export function useGardenScene(storageKey: string, obscured = false) {
   const preset = usePreset()
+  const key = 'vb-garden:' + storageKey
+  const [scene, setScene] = useState(() => readScene(key))
   const [choice, select] = useState<GardenChoice>('auto')
+  const [cycle, setCycle] = useState<Light>('morning')
   const [env, update] = useState(environment)
+  const layers = useMemo(() => sceneForDay(scene, env.now), [scene, env.now])
   const automatic = daylight(env.now.getHours(), env.dark)
-  const light = choice === 'auto' || choice === 'cycle' ? automatic : choice
+  const mode = choice === 'cycle' && env.still ? 'auto' : choice
+  const light = mode === 'cycle' ? cycle : mode === 'auto' ? automatic : mode
+  const phase = layers.sky === 'stars' && mode === 'auto' ? 'night' : light
+  function saveScene(next: Scene) {
+    if (next.sky === 'stars' && choice !== 'auto' && choice !== 'night') select('night')
+    setScene(next)
+    try { localStorage.setItem(key, JSON.stringify(next)) } catch { /* session only */ }
+  }
   useEffect(() => {
     if (preset === 'classic') return
     const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -92,11 +102,11 @@ export function useGardenScene(obscured = false) {
   useLayoutEffect(() => {
     if (preset === 'classic') return
     const root = document.documentElement
-    root.dataset.light = light
+    root.dataset.light = phase
     if (!root.dataset.scene) syncBars()
     return () => { delete root.dataset.light }
-  }, [preset, light])
-  return preset === 'garden' ? { ...env, choice, select, light, obscured } : undefined
+  }, [preset, phase])
+  return preset === 'garden' ? { ...env, mode, select, setCycle, light, phase, obscured, scene, layers, saveScene } : undefined
 }
 
 const idleAfter = 20_000
@@ -168,18 +178,16 @@ function useGardenMotion(enabled: boolean) {
 }
 
 function useGardenLight(controls: GardenControls, reduced: boolean, covered: boolean, picking: boolean) {
-  const [cycle, setCycle] = useState<Light>('morning')
+  const { mode, setCycle } = controls
   const still = controls.still || reduced
   const { moving: awake, visible, landscape, wake } = useGardenMotion(!still && !controls.hidden && !covered && !controls.obscured)
   const moving = awake && !picking
-  const mode = controls.choice === 'cycle' && still ? 'auto' : controls.choice
-  const phase = mode === 'cycle' ? cycle : controls.light
   useEffect(() => {
     if (mode !== 'cycle' || !moving) return
     const timer = setInterval(() => setCycle(current => phases[(phases.indexOf(current) + 1) % phases.length]), 5400)
     return () => clearInterval(timer)
-  }, [mode, moving])
-  return { phase, mode, moving, still, visible: visible && !picking, previewMotion: awake, now: controls.now, landscape, wake }
+  }, [mode, moving, setCycle])
+  return { moving, still, visible: visible && !picking, previewMotion: awake, landscape, wake }
 }
 
 function useGardenGreeting(active: boolean, speak: boolean) {
@@ -248,20 +256,14 @@ type Props = {
 }
 
 export function Garden({ controls, view, room, header, latest, typing, covered, reduced, notice, openProfile }: Props) {
-  const key = 'vb-garden:' + (controls.storageKey ?? view.user.id)
-  const { native } = controls
-  const [scene, setScene] = useState(() => readScene(key))
+  const { native, scene, layers, phase, mode, light, now } = controls
   const [picking, setPicking] = useState(false)
-  const { phase: light, mode, moving, still, visible, previewMotion, now, landscape, wake } = useGardenLight(controls, reduced, covered, picking)
-  const layers = useMemo(() => sceneForDay(scene, now), [scene, now])
-  const phase = layers.sky === 'stars' && mode === 'auto' ? 'night' : light
+  const { moving, still, visible, previewMotion, landscape, wake } = useGardenLight(controls, reduced, covered, picking)
   const pet = useCompanion()
   const { line: greetingLine, greet } = useGardenGreeting(!!pet && visible && !typing, scene.speak)
   function save(next: Scene) {
-    if (next.sky === 'stars' && controls.choice !== 'auto' && controls.choice !== 'night') controls.select('night')
-    setScene(next)
+    controls.saveScene(next)
     setPicking(false)
-    try { localStorage.setItem(key, JSON.stringify(next)) } catch { /* session only */ }
   }
   const { Icon, hour, top, bottom } = lights[phase]
   useLayoutEffect(() => {
