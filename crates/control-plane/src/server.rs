@@ -172,7 +172,7 @@ fn router(path: &Path, worker: Option<worker::Endpoint>) -> Result<Router, Box<d
     let standby = standby
         .route("/api/server-info", get(move || async move { Json(info) }))
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "请求的接口不存在") });
-    let fallback = worker::fallback(worker.clone(), standby);
+    let fallback = worker::fallback(worker.clone(), standby, state.clone());
     Ok(core
         .merge(crate::registration::public_routes().with_state(state))
         .route(

@@ -46,6 +46,9 @@ async function check(origin: string) {
   assert.ok(info.capabilities.realtimeSse && info.capabilities.inlineApps && info.capabilities.deviceTools)
   const alice = await login('user1@example.test')
   const bob = await login('user2@example.test')
+  assert.deepEqual(await request('/api/tools/status', alice.auth), {
+    execution: 'device', mcpTools: [], mcpStatus: 'disabled', searchProviders: [],
+  })
   const room = await request<{id:string}>(rooms, alice.auth, { kind: 'direct', peerId: bob.id })
   const direct = rooms + '/' + room.id + '/messages'
   const thread = await request<{id:string}>(rooms, alice.auth, { kind: 'topic' })
@@ -76,10 +79,13 @@ async function check(origin: string) {
   }
   const initial = await next()
   assert.ok(initial !== null)
+  await request(rooms, alice.auth, { kind: 'topic', title: '另一话题' })
+  const afterWorkerCommit = await next()
+  assert.ok(afterWorkerCommit && afterWorkerCommit > initial)
   const space = await request<{id:string;itemGrant:string}>(spaces, alice.auth, { kind: 'list', requestId: randomUUID(),
     title: '京都', state: { items: [{ id: 'rain', checked: false, text: '雨伞' }] } })
   const afterCreate = await next()
-  assert.ok(afterCreate && afterCreate > initial)
+  assert.ok(afterCreate && afterCreate > afterWorkerCommit)
   const change = { requestId: randomUUID(), version: 1, itemGrant: space.itemGrant,
     change: { op: 'check', itemId: 'rain', checked: true } }
   const edit = () => request<{version:number}>(spaces + '/' + space.id + '/items', alice.auth, change)
@@ -90,6 +96,9 @@ async function check(origin: string) {
   const message = await request<Message>(direct, bob.auth, { text: '准备出发', clientMessageId: randomUUID() })
   assert.ok((await next())! > afterEdit)
   assert.ok((await request<Message[]>(direct, alice.auth)).some(entry => entry.id === message.id))
+  await request(rooms + '/' + room.id + '/read', alice.auth, { seq: message.seq })
+  await request(rooms + '/' + room.id + '/messages?localApp=1', alice.auth,
+    { text: '个人应用', clientMessageId: randomUUID() }, 403)
   if (process.platform === 'linux') {
     // Only the private child of this disposable instance may be stopped.
     const children = readFileSync('/proc/' + child.pid + '/task/' + child.pid + '/children', 'utf8').trim().split(' ')

@@ -1,6 +1,6 @@
 use std::{error::Error, io, process::Stdio, time::Duration};
 
-use axum::{Router, extract::Request};
+use axum::{Router, extract::Request, http::Method};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::{Child, Command},
@@ -10,17 +10,57 @@ use tokio::{
 };
 use tower::ServiceExt;
 
-use crate::compat;
+use crate::{Snapshot, compat};
 
 pub(crate) type Endpoint = watch::Receiver<Option<Router>>;
 
+// Keep the complete assistant wake-up transaction on the worker. The selected handler
+// rechecks membership and the room audience inside its transaction.
+fn core_message(request: &Request, state: &Snapshot) -> bool {
+    let Some(path) = request.uri().path().strip_prefix("/api/conversations/") else {
+        return false;
+    };
+    let Some((room, action)) = path.split_once('/') else {
+        return false;
+    };
+    if action == "read" {
+        return true;
+    }
+    if action != "messages" {
+        return false;
+    }
+    if request.method() != Method::POST {
+        return true;
+    }
+    let query = request.uri().query().unwrap_or_default();
+    if form_urlencoded::parse(query.as_bytes()).any(|(key, _)| key == "localApp") {
+        return true;
+    }
+    let Ok(room) = percent_encoding::percent_decode_str(room).decode_utf8() else {
+        return true;
+    };
+    let Ok(db) = state.connection() else {
+        return true;
+    };
+    db.prepare_cached(
+        "SELECT 1 FROM chat_rooms r WHERE r.id=? AND r.kind IN ('direct','group')
+         AND NOT EXISTS (SELECT 1 FROM chat_members m WHERE m.roomId=r.id
+            AND m.kind='agent' AND m.endSeq IS NULL)",
+    )
+    .and_then(|mut statement| statement.exists([room.as_ref()]))
+    .unwrap_or(true)
+}
+
 // Choose a single owner before dispatch. An interrupted write is never replayed on the other router.
-pub(crate) fn fallback(endpoint: Option<Endpoint>, standby: Router) -> Router {
+pub(crate) fn fallback(endpoint: Option<Endpoint>, standby: Router, state: Snapshot) -> Router {
     let Some(endpoint) = endpoint else {
         return standby;
     };
     Router::new().fallback(move |request: Request| {
-        let target = endpoint.borrow().clone().unwrap_or_else(|| standby.clone());
+        let target = match endpoint.borrow().as_ref() {
+            Some(proxy) if !core_message(&request, &state) => proxy.clone(),
+            _ => standby.clone(),
+        };
         target.oneshot(request)
     })
 }
