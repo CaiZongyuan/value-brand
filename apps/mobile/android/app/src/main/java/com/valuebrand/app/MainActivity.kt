@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.view.View
+import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
@@ -12,10 +13,17 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.CapConfig
+import com.getcapacitor.WebViewListener
 import org.json.JSONObject
 
 class MainActivity : BridgeActivity() {
+    internal val chat = FiolyChatPlugin()
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        bridgeBuilder.addPluginInstance(chat)
+        bridgeBuilder.addWebViewListener(object : WebViewListener() {
+            override fun onPageStarted(webView: WebView) = chat.invalidate()
+        })
         registerPlugin(HostPlugin::class.java)
         registerPlugin(CalendarPlugin::class.java)
         registerPlugin(HealthPlugin::class.java)
@@ -54,8 +62,9 @@ class MainActivity : BridgeActivity() {
                     WindowCompat.getInsetsController(window, web).hide(WindowInsetsCompat.Type.ime())
                     return
                 }
+                if (chat.back()) return
                 web.evaluateJavascript("window.dispatchEvent(new Event('value-brand-back', {cancelable:true}))") { proceed ->
-                    if (proceed != "true" || isFinishing || isDestroyed) return@evaluateJavascript
+                    if (proceed != "true" || isFinishing || isDestroyed || chat.visible) return@evaluateJavascript
                     if (web.canGoBack()) web.goBack() else moveTaskToBack(true)
                 }
             }

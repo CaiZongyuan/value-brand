@@ -1,0 +1,123 @@
+package com.valuebrand.app
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+internal fun ChatRow.excerpt(): String = name + " · " + text.ifBlank {
+    attachments.joinToString { it.name }
+}.take(120).replace('\n', ' ')
+
+@Composable
+internal fun ChatComposer(page: ChatPage, reply: ChatRow?, input: FocusRequester, compact: Boolean) {
+    val frame = page.frame
+    val colors = MaterialTheme.colorScheme
+    var focused by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = if (compact) 4.dp else 12.dp)) {
+        val warning = when {
+            !frame.error.isNullOrBlank() -> frame.error
+            page.retryingDraft && !page.sending -> frame.t("尚未确认送达，可重试", "Delivery unconfirmed. Retry to check.")
+            else -> null
+        }
+        if (warning != null) {
+            Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(warning, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                    color = colors.error, fontSize = 14.sp, lineHeight = 18.sp,
+                    maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
+                if (!page.retryingDraft) {
+                    ChatButton(ChatIcon.Refresh, frame.t("重新加载对话", "Reload conversation"), !page.closing, page::refresh)
+                }
+            }
+        }
+        if (!compact && frame.target.isNotBlank()) {
+            Text(frame.target, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.onSurfaceVariant,
+                fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Surface(
+            shape = RoundedCornerShape(if (frame.garden) 28.dp else 20.dp),
+            color = colors.surface,
+            border = if (focused) BorderStroke(2.dp, colors.primary) else BorderStroke(1.dp, colors.outline),
+            shadowElevation = 4.dp,
+        ) {
+            Column(Modifier.padding(start = 16.dp, top = 4.dp, end = 4.dp, bottom = 4.dp)) {
+                if (frame.draft.replyTo != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(reply?.excerpt() ?: frame.t("原消息不可用，请取消引用", "Original unavailable. Remove this reply."),
+                            Modifier.weight(1f), color = colors.primary, fontSize = 14.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        ChatButton(ChatIcon.Close, frame.t("取消引用", "Cancel reply"), !page.sending && !page.closing) {
+                            page.reply(null)
+                            input.requestFocus()
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.Bottom) {
+                    BasicTextField(
+                        value = page.editor,
+                        onValueChange = page::edit,
+                        modifier = Modifier.weight(1f).focusRequester(input).onFocusChanged { focused = it.isFocused }
+                            .semantics { contentDescription = frame.t("输入消息", "Message") },
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+                        cursorBrush = SolidColor(colors.primary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                        readOnly = page.sending || page.closing,
+                        maxLines = if (compact) 2 else 5,
+                        decorationBox = { field ->
+                            Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 12.dp),
+                                contentAlignment = Alignment.CenterStart) {
+                                if (page.editor.text.isEmpty()) {
+                                    Text(frame.t("输入消息…", "Write a message…"), color = colors.onSurfaceVariant,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                field()
+                            }
+                        },
+                    )
+                    FilledIconButton(onClick = page::send, enabled = page.canSend) {
+                        when {
+                            page.sending -> CircularProgressIndicator(
+                                Modifier.size(20.dp).semantics { contentDescription = frame.t("正在发送", "Sending") },
+                                color = colors.primary, strokeWidth = 2.dp,
+                            )
+                            page.retryingDraft -> Icon(ChatIcon.Refresh, frame.t("重试发送", "Retry send"))
+                            else -> Icon(ChatIcon.Up, frame.t("发送", "Send"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

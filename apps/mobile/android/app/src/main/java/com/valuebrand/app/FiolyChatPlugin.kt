@@ -1,0 +1,142 @@
+package com.valuebrand.app
+
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import com.getcapacitor.JSObject
+import com.getcapacitor.Plugin
+import com.getcapacitor.PluginCall
+import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.CapacitorPlugin
+
+@CapacitorPlugin(name = "FiolyChat")
+class FiolyChatPlugin : Plugin() {
+    private val session by lazy { SessionStore(context) }
+    private var owner: String? = null
+    @Volatile private var document = 0L
+    private val pages = ChatPages { action ->
+        if (owner != null && owner == session.generation) {
+            notifyListeners("action", JSObject.fromJSONObject(action))
+        }
+    }
+    private var overlay: ComposeView? = null
+    private var resumed by mutableStateOf(false)
+    private var webAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+    private var webFocusable = View.FOCUSABLE_AUTO
+    private var webTouchFocus = false
+    internal val visible get() = overlay != null
+
+    @PluginMethod
+    fun present(call: PluginCall) = withFrame(call) { frame, generation ->
+        val current = pages.current
+        val page = pages.present(frame)
+        if (current !== page) {
+            unmount()
+            owner = generation
+            mount(page)
+        }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun update(call: PluginCall) = withFrame(call) { frame, generation ->
+        val resync = generation == owner && pages.current?.update(frame) == true
+        call.resolve(JSObject().put("resync", resync))
+    }
+
+    private fun withFrame(call: PluginCall, apply: (ChatFrame, String) -> Unit) {
+        val source = document
+        val generation = session.generation ?: return call.reject("No active session")
+        val frame = try {
+            ChatFrame.decode(call.data)
+        } catch (_: Exception) {
+            return call.reject("Unsupported chat frame")
+        }
+        activity.runOnUiThread {
+            if (activity.isDestroyed || activity.isFinishing || source != document || generation != session.generation) {
+                return@runOnUiThread call.reject("Chat session expired")
+            }
+            try {
+                apply(frame, generation)
+            } catch (_: Exception) {
+                dismissPage(frame.pageId)
+                call.reject("Chat page unavailable")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun dismiss(call: PluginCall) {
+        val pageId = call.data.opt("pageId") as? String ?: return call.reject("Missing pageId")
+        activity.runOnUiThread {
+            dismissPage(pageId)
+            call.resolve()
+        }
+    }
+
+    internal fun back(): Boolean {
+        val page = pages.current ?: return false
+        page.close()
+        return true
+    }
+
+    internal fun invalidate() {
+        document++
+        pages.current?.let { dismissPage(it.frame.pageId) }
+    }
+
+    override fun handleOnResume() {
+        resumed = true
+    }
+
+    override fun handleOnPause() {
+        resumed = false
+    }
+
+    override fun handleOnDestroy() = invalidate()
+
+    private fun dismissPage(pageId: String) {
+        pages.dismiss(pageId)
+        if (pages.current == null) unmount()
+    }
+
+    private fun mount(page: ChatPage) {
+        val content = activity.findViewById<ViewGroup>(android.R.id.content)
+        val web = bridge.webView
+        webAccessibility = web.importantForAccessibility
+        webFocusable = web.focusable
+        webTouchFocus = web.isFocusableInTouchMode
+        val view = ComposeView(activity).apply {
+            isClickable = true
+            isSaveEnabled = false
+            setContent { ChatScreen(page, resumed) }
+        }
+        overlay = view
+        web.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        web.isFocusable = false
+        content.addView(view, MATCH_PARENT, MATCH_PARENT)
+        view.requestFocus()
+    }
+
+    private fun unmount() {
+        val view = overlay ?: return
+        overlay = null
+        owner = null
+        if (view.hasFocus()) {
+            WindowCompat.getInsetsController(activity.window, view).hide(WindowInsetsCompat.Type.ime())
+        }
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.disposeComposition()
+        bridge.webView.apply {
+            importantForAccessibility = webAccessibility
+            focusable = webFocusable
+            isFocusableInTouchMode = webTouchFocus
+        }
+    }
+}
