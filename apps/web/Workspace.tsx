@@ -7,6 +7,7 @@ import {
   Globe,
   Headphones,
   LayoutDashboard,
+  ListChecks,
   LogOut,
   Menu,
   MessagesSquare,
@@ -54,9 +55,13 @@ import { writeCalendar, onNotification, platform, showNotification } from '../mo
 import { Preferences } from './Preferences'
 import { Bloom, errorMessage } from './ui'
 import { Chat } from './Chat'
+import { LocalApps } from './LocalLists'
+import { sharedListId } from '../../packages/light-apps/links'
+import type { ShareTarget } from './AppShares'
 import { useGardenScene } from './Garden'
 
 const Directory = lazy(() => import('../../packages/directory/view'))
+const AppShares = lazy(async () => ({ default: (await import('./AppShares')).AppShares }))
 const Collaborate = lazy(async () => ({
   default: (await import('../../packages/directory/Collaborate')).Collaborate,
 }))
@@ -67,7 +72,7 @@ const ModelAccounts = lazy(async () => ({
   default: (await import('../../modules/community/ModelAccounts')).ModelAccounts,
 }))
 
-type Page = 'chat' | 'messages' | 'services' | 'me' | 'admin' | 'membership' | 'tasks' | 'followups'
+type Page = 'chat' | 'messages' | 'apps' | 'services' | 'me' | 'admin' | 'membership' | 'tasks' | 'followups'
 type Panel = 'search' | 'members' | 'create' | 'leave' | null
 
 // Refresh lists and cards at most once per second while a reply streams.
@@ -93,6 +98,7 @@ function useBatchedRevision() {
 function pageNames() {
   return {
     messages: t('消息', 'Messages'),
+    apps: t('应用', 'Apps'),
     services: t('服务', 'Services'),
     me: t('我的', 'Profile'),
     admin: t('管理面板', 'Admin'),
@@ -137,6 +143,8 @@ export function Workspace({
     info.community && new URLSearchParams(location.search).get('event') ? 'services' : 'chat',
   )
   const [panel, setPanel] = useState<Panel>(null)
+  const [share, setShare] = useState<ShareTarget>()
+  const sharing = info.capabilities?.listShares
   const [draft, setDraft] = useState('')
   const [openDrawer, drawer] = useState(false)
   const garden = useGardenScene(openDrawer || panel !== null)
@@ -228,6 +236,21 @@ export function Workspace({
     setPanel(null)
     if (next === 'chat') setRoomId('')
   }, [])
+  useEffect(() => {
+    if (!sharing) return
+    function openLink() {
+      if (!location.hash.startsWith('#light=')) return
+      const id = sharedListId(location.href, { server: session.server, instance: info.id })
+      history.replaceState(history.state, '', location.pathname + location.search)
+      if (id) {
+        navigate('apps')
+        setShare({ link: id })
+      } else toast(t('请在分享链接所属实例登录。', 'Sign in to the server that shared this list.'))
+    }
+    openLink()
+    window.addEventListener('hashchange', openLink)
+    return () => window.removeEventListener('hashchange', openLink)
+  }, [sharing, session.server, info.id, navigate, toast])
   const openRoom = useCallback(
     (id: string, messageId?: string) => {
       setSource(messageId ? { roomId: id, messageId } : undefined)
@@ -329,8 +352,20 @@ export function Workspace({
   useEffect(() => {
     if (!isAdmin && page === 'admin') navigate('me')
   }, [isAdmin, page, navigate])
+  const closeShare = useEffectEvent((event: Event) => {
+    if (!share) return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    setShare(undefined)
+  })
+  useLayoutEffect(() => {
+    const back = (event: Event) => closeShare(event)
+    window.addEventListener('value-brand-back', back, true)
+    return () => window.removeEventListener('value-brand-back', back, true)
+  }, [])
   useEffect(() => {
     const back = (event: Event) => {
+      if (event.defaultPrevented) return
       if (panel) setPanel(null)
       else if (openDrawer) drawer(false)
       else if (active === 'messages' && page === 'chat') navigate('messages')
@@ -432,6 +467,7 @@ export function Workspace({
   const items: [Page, typeof UserRound][] = [
     ['chat', Headphones],
     ['messages', MessagesSquare],
+    ['apps', ListChecks],
   ]
   if (info.community) items.push(['services', Globe])
   items.push(['me', UserRound])
@@ -447,7 +483,7 @@ export function Workspace({
   }
   const navigation = (bottom: boolean) =>
     items.map(([key, Icon]) => (
-      <button
+      <Button variant="plain"
         key={key}
         type="button"
         className="vb-nav-btn"
@@ -461,7 +497,7 @@ export function Workspace({
         {key === 'chat' ? <Bloom /> : <Icon />}
         <span>{titles[key]}</span>
         {key === 'messages' && unread > 0 && <b>{unread > 99 ? '99+' : unread}</b>}
-      </button>
+      </Button>
     ))
   const sidebar = (
     <>
@@ -641,6 +677,9 @@ export function Workspace({
                   </>
                 )}
                 {privateChat && <AutoReadButton />}
+                {page === 'apps' && sharing && <Button variant="ghost" onClick={() => setShare({ manage: true })}>
+                  {t('清单链接', 'List links')}
+                </Button>}
                 {privateChat && (
                   <IconButton
                     title={label.new}
@@ -682,7 +721,9 @@ export function Workspace({
                 </div>
               )}
               <main className="vb-view" id="main" tabIndex={-1}>
-                {!ready || (!current && !error) ? (
+                {page === 'apps' ? (
+                  <LocalApps scope={clientKey} onShare={sharing ? list => setShare({ list }) : undefined} />
+                ) : !ready || (!current && !error) ? (
                   <div className="vb-loading" aria-busy="true" aria-label={t('正在加载', 'Loading')}>
                     <Bloom />
                   </div>
@@ -761,6 +802,10 @@ export function Workspace({
             <nav className="vb-bottom" aria-label={t('底部导航', 'Bottom navigation')}>
               {navigation(true)}
             </nav>
+            {share && sharing && <Suspense>
+              <AppShares key={'link' in share ? share.link : clientKey} scope={clientKey} server={session.server}
+                instance={info.id} api={api} target={share} close={() => setShare(undefined)} />
+            </Suspense>}
             {panel && (
               <Modal
                 title={label[panel]}

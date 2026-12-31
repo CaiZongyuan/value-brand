@@ -17,6 +17,7 @@ import { createRunContent } from '../../packages/agent/run-content.ts'
 import { openNewApi } from '../../packages/new-api/index.ts'
 import { mountNewApi } from '../../packages/new-api/panel.ts'
 import { mountMembership } from '../../packages/membership/routes.ts'
+import { mountListShares } from '../../packages/light-apps/shares.ts'
 import { createDeviceBroker } from '../../packages/devices/index.ts'
 import { mountConversationInsights } from './insight-routes.ts'
 import { loadVoices, mountSpeech } from './speech.ts'
@@ -87,7 +88,7 @@ export async function createApplication(dir: string, startWorkers = true) {
       version: 1,
       serverVersion: webIdentity.version,
       protocolVersion: 1,
-      capabilities: { polls: community, memberInvitations: true, membership: true, media: true, localOnly: true, ...(voices && { neuTts: true }) },
+      capabilities: { polls: community, memberInvitations: true, membership: true, media: true, localOnly: true, listShares: true, ...(voices && { neuTts: true }) },
       community,
       development: process.env.NODE_ENV === 'development',
       realtime: process.env.REALTIME_URL || null,
@@ -103,6 +104,7 @@ export async function createApplication(dir: string, startWorkers = true) {
     await next()
   })
   mountRealtime(app, base)
+  mountListShares(app, db)
   if (voices) mountSpeech(app, voices, db)
   const services = { ...base } as Services
   const personal = createPersonal(app, services)

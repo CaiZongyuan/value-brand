@@ -6,6 +6,7 @@ import { Button, IconButton, Textarea } from '../../packages/ui/controls'
 import { ArrowDown, ArrowUp, RefreshCw, Square } from '../../packages/ui/icons'
 import { t } from '../../packages/ui/i18n'
 import { Bloom } from './ui'
+import { ChecklistReply } from './LocalLists'
 
 function issueText(issue: PersonalIssue) {
   const descriptions = {
@@ -21,7 +22,7 @@ function issueText(issue: PersonalIssue) {
   return descriptions[issue]
 }
 
-export function PersonalChat({ config, secret, historyKey, turns: initial }: PersonalSession) {
+export function PersonalChat({ config, secret, historyKey, turns: initial, scope }: PersonalSession & { scope: string }) {
   const [turns, setTurns] = useState(initial)
   const [draft, setDraft] = useState('')
   const [partial, setPartial] = useState('')
@@ -113,8 +114,11 @@ export function PersonalChat({ config, secret, historyKey, turns: initial }: Per
               </article>
               <article className="vb-message">
                 <div className="vb-byline"><Bloom /><strong>{config.model}</strong></div>
-                {turn.answer ? <p className="vb-bubble vb-plain" dir="auto">{turn.answer}</p>
-                  : turn === last && busy ? (
+                {turn.answer ? (
+                  <ChecklistReply scope={scope} source={turn.id} text={turn.answer}>
+                    <p className="vb-bubble vb-plain" dir="auto">{turn.answer}</p>
+                  </ChecklistReply>
+                ) : turn === last && busy ? (
                     <>
                       <p className="vb-bubble vb-plain" dir="auto">{partial}</p>
                       <span className="vb-working" role="status">{t('正在回复…', 'Replying…')}</span>

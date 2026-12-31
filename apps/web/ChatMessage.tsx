@@ -13,6 +13,7 @@ import { saveAttachment } from '../mobile/bridge'
 import { readAttachment } from './attachmentCache'
 import { MessageAttachment } from './MessageAttachment'
 import { ReadAloud } from './ReadAloud'
+import { ChecklistReply } from './LocalLists'
 import { Bloom } from './ui'
 
 const Activity = lazy(() => import('../../packages/agent-ui/activity'))
@@ -23,6 +24,8 @@ type Props = {
   quote?: Message
   userId: string
   group: boolean
+  personal?: boolean
+  localRequest?: string
   names: Map<string, string>
   client: ReturnType<typeof createClient>
   attachmentScope: string
@@ -128,7 +131,7 @@ function Timestamp({ at }: { at: number }) {
   return <time dateTime={date.toISOString()}>{time}</time>
 }
 
-export function ChatMessage({ message, autoRead, quote, userId, names, group, client, attachmentScope, toast, onReply, control, controlling, inspect, display, activity, openContext }: Props) {
+export function ChatMessage({ message, autoRead, quote, userId, names, group, personal, localRequest, client, attachmentScope, toast, onReply, control, controlling, inspect, display, activity, openContext }: Props) {
   const [copied, setCopied] = useState(false)
   const mine = message.sender.id === userId
   const agent = message.sender.kind === 'agent'
@@ -166,6 +169,10 @@ export function ChatMessage({ message, autoRead, quote, userId, names, group, cl
       toast(t('请选择文字后复制', 'Select the text and copy it manually.'))
     }
   }
+  const body = agent && !queued && (
+    <Answer ref={answer} text={message.status === 'failed' ? localizeError(message.text) : message.text}
+      streaming={streaming && display?.motion !== false} download={download} downloadLabel={t('下载', 'Download')} />
+  )
   return (
     <article className={'vb-message' + (mine ? ' vb-owner' : '')} id={'vb-message-' + message.id} tabIndex={-1}
       aria-label={mine ? t('我的消息', 'My message') : who}>
@@ -203,8 +210,10 @@ export function ChatMessage({ message, autoRead, quote, userId, names, group, cl
               api={!group && quote?.sender.id === userId ? client.api : undefined} />
           </Suspense>
         ) : display?.tools !== 'hidden' && !!message.toolSteps?.length && <ToolProgress steps={message.toolSteps} />}
-        {agent && !queued && <Answer ref={answer} text={message.status === 'failed' ? localizeError(message.text) : message.text}
-          streaming={streaming && display?.motion !== false} download={download} downloadLabel={t('下载', 'Download')} />}
+        {body && personal && message.status === 'sent' && !message.voiceCall && !quote?.voiceCall ? (
+          <ChecklistReply scope={attachmentScope} source={JSON.stringify([message.conversationId, message.id])}
+            existingOnly={!!message.replyTo && message.replyTo !== localRequest} text={message.text}>{body}</ChecklistReply>
+        ) : body}
         {!agent && <span className="vb-plain">{message.text}</span>}
       </div>
       <div className="vb-message-actions">

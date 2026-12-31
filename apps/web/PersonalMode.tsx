@@ -12,11 +12,12 @@ import {
   type PersonalConfig, type PersonalSession,
 } from '../../packages/client-runtime/personal'
 import { Button, IconButton, Input } from '../../packages/ui/controls'
-import { ArrowLeft, RefreshCw, Settings2 } from '../../packages/ui/icons'
+import { ArrowLeft, ListChecks, RefreshCw, Settings2 } from '../../packages/ui/icons'
 import { t } from '../../packages/ui/i18n'
 import { defaultServerUrl, platform } from '../mobile/bridge'
 import { Preferences } from './Preferences'
 import { PersonalChat } from './PersonalChat'
+import { LocalApps } from './LocalLists'
 import './personal.css'
 
 type Props = { scope: string; instance: string; onExit: () => void }
@@ -148,8 +149,10 @@ function Setup({ scope, instance, onExit, onStart }: Props & { onStart: (value: 
                 <AlertDialogClose data-ui-button="ghost">{t('取消', 'Cancel')}</AlertDialogClose>
                 <AlertDialogClose value="confirm" data-ui-button="danger"
                   data-agent-confirm={t('删除本机个人配置与记录', 'Erase local personal settings and chats')}
-                  onClick={() => {
+                  onClick={async () => {
                     try {
+                      const { discardTemporaryLists } = await import('../../packages/light-apps/store')
+                      await discardTemporaryLists(scope)
                       deletePersonalData(scope)
                       onExit()
                     } catch {
@@ -173,12 +176,15 @@ function Setup({ scope, instance, onExit, onStart }: Props & { onStart: (value: 
 export function PersonalMode(props: Props) {
   const { instance, onExit, scope } = props
   const [active, setActive] = useState<PersonalSession>()
+  const [apps, showApps] = useState(false)
+  const close = apps ? () => showApps(false) : onExit
   const [probe, setProbe] = useState<'checking' | 'online' | 'offline'>()
   useEffect(() => {
     function back(event: Event) {
       if (event.defaultPrevented || document.querySelector('[role="alertdialog"], [role="dialog"]')) return
       event.preventDefault()
-      onExit()
+      if (apps) showApps(false)
+      else onExit()
     }
     function escape(event: KeyboardEvent) {
       if (!event.isComposing && event.key === 'Escape') back(event)
@@ -194,7 +200,7 @@ export function PersonalMode(props: Props) {
       window.removeEventListener('value-brand-back', back)
       window.removeEventListener('keydown', escape)
     }
-  }, [onExit, scope])
+  }, [apps, onExit, scope])
 
   async function reconnect() {
     setProbe('checking')
@@ -215,20 +221,28 @@ export function PersonalMode(props: Props) {
   return (
     <main className="vb-direct">
       <header className="vb-topbar">
-        <Button variant="ghost" onClick={onExit}><ArrowLeft />{t('返回实例', 'Back to server')}</Button>
-        {instance && (
+        <Button variant="ghost" onClick={close}><ArrowLeft />
+          {apps ? t('个人模式', 'Personal mode') : t('返回实例', 'Back to server')}
+        </Button>
+        {!apps && instance && (
           <IconButton aria-label={t('重试实例连接', 'Retry server connection')} disabled={probe === 'checking'} onClick={reconnect}>
             <RefreshCw />
           </IconButton>
         )}
         <span className="vb-flex" />
-        {active && (
+        {!apps && <Button variant="ghost" className="vb-direct-apps" onClick={() => showApps(true)}>
+          <ListChecks />{t('应用', 'Apps')}
+        </Button>}
+        {!apps && active && (
           <IconButton aria-label={t('模型设置', 'Model settings')} onClick={() => setActive(undefined)}><Settings2 /></IconButton>
         )}
         <Preferences />
       </header>
-      {probe && <p role="status" className="vb-warning">{notice[probe]}</p>}
-      {active ? <PersonalChat {...active} /> : <Setup {...props} onStart={setActive} />}
+      <div className="vb-direct-body" hidden={apps}>
+        {probe && <p role="status" className="vb-warning">{notice[probe]}</p>}
+        {active ? <PersonalChat {...active} scope={scope} /> : <Setup {...props} onStart={setActive} />}
+      </div>
+      {apps && <LocalApps scope={scope} />}
     </main>
   )
 }

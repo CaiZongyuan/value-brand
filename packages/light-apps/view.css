@@ -1,0 +1,116 @@
+.local-apps, .local-inline, .local-confirm {
+  min-width: 0;
+  color: var(--fg);
+  font: var(--text-base)/1.5 var(--sans);
+  overflow-wrap: anywhere;
+}
+.local-apps {
+  height: 100%;
+  width: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  container-type: inline-size;
+  background: var(--bg);
+}
+[data-preset='garden'] .local-apps {
+  background: color-mix(in srgb, var(--panel) 62%, transparent);
+}
+.local-page {
+  width: min(100%, 760px);
+  margin-inline: auto;
+  padding: var(--s8) var(--gutter) calc(var(--s10) + env(safe-area-inset-bottom));
+}
+.local-actions, .local-title, .local-summary, .local-form, .local-items li, .local-items label {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+.local-actions, .local-summary { flex-wrap: wrap }
+.local-heading { justify-content: space-between; gap: var(--s4); margin-block-end: var(--s6) }
+.local-heading h1, .local-editor .local-title h1 {
+  font: 500 var(--s8)/1.25 var(--serif);
+  margin: 0;
+}
+[data-preset='garden'] :is(.local-heading h1, .local-editor .local-title h1) {
+  font-family: var(--sans);
+  font-weight: 650;
+  letter-spacing: -.035em;
+}
+.local-page > h2, .local-row small, .local-summary, .local-inline footer [role='status'] {
+  color: var(--muted);
+  font: 400 var(--text-sm)/1.5 var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+.local-page > h2 { margin-block: var(--s6) var(--s2); font-weight: 500 }
+.local-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s3);
+  width: 100%;
+  padding-block: var(--s4);
+  text-align: start;
+  border-block-end: 1px solid var(--line);
+}
+.local-row svg:first-child, .local-title > svg, .local-empty svg { color: var(--accent); flex: none }
+.local-row svg:last-child { color: var(--muted) }
+.local-row strong { font-weight: 600 }
+.local-row small { display: block; margin-block-start: var(--s1) }
+.local-empty { display: grid; justify-items: center; gap: var(--s3); padding-block: var(--s16) }
+.local-empty p { margin: 0 }
+.local-empty small { color: var(--muted); text-align: center; max-width: 32em; font-size: var(--text-sm) }
+.local-inline {
+  width: min(100%, 520px);
+  container-type: inline-size;
+  padding: var(--s4);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow);
+}
+.local-inline .local-title h2, .local-confirm [data-slot='alert-dialog-title'] {
+  font-size: var(--text-lg);
+  line-height: 1.4;
+  font-weight: 600;
+  margin: 0;
+}
+.local-inline :is([data-ui-button], [data-slot='input']) {
+  border-radius: max(var(--r-xs), calc(var(--r-xl) - var(--s4)));
+}
+.local-confirm [data-slot='alert-dialog-description'] { margin-block: var(--s3) 0 }
+.local-export { width: 100%; min-width: 0; color: var(--fg) }
+.local-summary {
+  justify-content: space-between;
+  margin-block: var(--s1) var(--s3);
+}
+.local-items { list-style: none; padding: 0; margin: 0 0 var(--s3) }
+.local-items li { border-block-end: 1px solid var(--line) }
+.local-items label {
+  flex: 1;
+  gap: var(--s3);
+  min-height: var(--s12);
+  padding-block: var(--s2);
+  cursor: pointer;
+}
+.local-items [data-slot='checkbox'] { border-radius: var(--r-sm); border-color: var(--muted) }
+.local-items [data-checked] { border-color: var(--accent) }
+.local-items label:has([data-checked]) > span { color: var(--muted); text-decoration: line-through }
+.local-form [data-slot='input'] { flex: 1; font-size: var(--text-base) }
+.local-form [data-ui-button='primary'] { color: var(--on-accent); height: var(--control); width: var(--control) }
+.local-inline footer, .local-editor footer { justify-content: flex-end; margin-top: var(--s4) }
+.local-inline footer [role='status'] { display: flex; align-items: center; gap: var(--s1); color: var(--success) }
+.local-apps .vb-error, .local-inline .vb-error { margin-block: var(--s3); color: var(--danger) }
+.local-actions.vb-error [data-ui-button] { color: var(--fg) }
+@media (hover: hover) {
+  .local-row:hover strong, .local-items label:hover { color: var(--accent) }
+}
+@container (max-width: 480px) {
+  .local-page { padding-block-start: var(--s4) }
+  .local-heading { gap: var(--s2) }
+  .local-heading h1 { width: 100%; margin-bottom: var(--s2) }
+  .local-heading :is([data-ui-button], [data-slot='file-input-trigger']) { padding-inline: var(--s3) }
+  .local-editor .local-title h1 { font-size: var(--s6) }
+  .local-summary { font-size: var(--text-xs) }
+}

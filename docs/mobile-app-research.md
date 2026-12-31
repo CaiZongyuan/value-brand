@@ -1,0 +1,88 @@
+# 手机轻应用的运行与离线边界
+
+## 静态证据
+
+**受信主页内的沙箱 iframe 无法保证 Android 原生桥隔离。** 本项目使用 Capacitor 9.2.1。其插件桥按来源注册监听器，只处理主帧消息。启用旧桥、缺少监听能力或注册失败时改用 `addJavascriptInterface`。Android 向所有帧注入对象，宿主无法辨别调用帧来源。[版本](../package.json#L31) · [插件桥](https://github.com/ionic-team/capacitor/blob/d38050b68fda01ee418dbb4d31435307d3d3d98e/android/capacitor/src/main/java/com/getcapacitor/MessageHandler.java#L25-L55) · [Android 原生桥](https://developer.android.com/privacy-and-security/risks/insecure-webview-native-bridges)
+
+主页已注册日历、健康等插件。默认开启的屏幕布局适配功能安装成功后，通过独立接口向各帧提供只读布局信息。[宿主](../apps/mobile/android/app/src/main/java/com/valuebrand/app/MainActivity.kt#L17-L24) · [默认配置](https://github.com/ionic-team/capacitor/blob/d38050b68fda01ee418dbb4d31435307d3d3d98e/android/capacitor/src/main/java/com/getcapacitor/CapConfig.java#L473-L480) · [安装条件](https://github.com/ionic-team/capacitor/blob/d38050b68fda01ee418dbb4d31435307d3d3d98e/android/capacitor/src/main/java/com/getcapacitor/Bridge.java#L1021-L1032) · [只读接口](https://github.com/ionic-team/capacitor/blob/d38050b68fda01ee418dbb4d31435307d3d3d98e/android/capacitor/src/main/java/com/getcapacitor/DisplayFeatures.java#L30-L43)
+
+Pi Roam 为 HTML Widget 保留整页版本，沙箱为页面分配不透明来源。父页确认消息来自当前子帧后再解析。其安全策略允许加载 HTTPS 脚本和发起网络请求，跨版本共享的 JSON 状态保存在服务端。[版本与状态](https://github.com/earendil-works/pi/blob/295ba95efc37a1096fe9aea1f6ee518447968008/apps/roam/plugins/html-widgets/README.md#L10-L17) · [消息校验](https://github.com/earendil-works/pi/blob/295ba95efc37a1096fe9aea1f6ee518447968008/apps/roam/plugins/html-widgets/widget-frame.tsx#L242-L249) · [安全策略](https://github.com/earendil-works/pi/blob/295ba95efc37a1096fe9aea1f6ee518447968008/apps/roam/plugins/html-widgets/frame.ts#L153-L173)
+
+## 建议的运行方式
+
+Android 另建无 Capacitor 桥的 WebView，按身份和轻应用隔离 Cookie 与网站存储。仅向指定来源的受信主帧开放状态读写，主帧核对发送窗口、操作和参数。缺少分区或监听能力时关闭通道。[数据分区](https://developer.android.com/reference/androidx/webkit/Profile) · [消息监听](https://developer.android.com/develop/ui/views/layout/webapps/native-api-access-jsbridge#add-web-message-listener) · [参数校验](https://developer.android.com/develop/ui/views/layout/webapps/native-api-access-jsbridge#security-recommendations)
+
+Electron 可用独立内存会话，启用沙箱和上下文隔离，关闭 Node 集成，省去宿主预加载脚本。[窗口配置](https://github.com/electron/electron/blob/v45.7.0/docs/api/structures/web-preferences.md#L4-L39) · [隔离建议](https://github.com/electron/electron/blob/v45.7.0/docs/tutorial/security.md#L219-L235)
+
+WKWebView 的消息处理器对指定脚本环境中的所有帧可见，Capacitor 另行核对主帧和来源。建议使用独立消息控制器和内存数据存储。[WebKit](https://github.com/WebKit/WebKit/blob/c31a1d0a8671eff3023cf2610b3599b59117e286/Source/WebKit/UIProcess/API/Cocoa/WKUserContentController.h#L60-L78) · [主帧校验](https://github.com/ionic-team/capacitor/blob/d38050b68fda01ee418dbb4d31435307d3d3d98e/ios/Sources/Capacitor/WebViewDelegationHandler.swift#L194-L200) · [网站数据](https://developer.apple.com/documentation/webkit/wkwebsitedatastore/nonpersistent%28%29)
+
+## 离线边界
+
+优先保存自包含的单页 HTML。选用 TSX 时，手机可用预置的 esbuild WASM 转译，复杂依赖交给服务端打包。产物沿用同一沙箱。[TSX](https://esbuild.github.io/content-types/#typescript) · [浏览器编译](https://esbuild.github.io/api/#browser) · [打包](https://esbuild.github.io/api/#bundle)
+
+Android 加载本地资源失败时可能回退到网络。建议只放行包内资源，缺失即报错。[资源回退](https://developer.android.com/develop/ui/views/layout/webapps/load-local-content#mix-content)
+
+本机应用按身份将程序包与状态分开写入手机私有持久目录，断网可重开并编辑数据。模型凭据留在宿主。远程模型、服务端构建和同步依赖网络，实例受保护数据须在线复核权限。[持久目录](https://developer.android.com/training/data-storage/app-specific#internal) · [数据归属](ARCHITECHTURE.md#a2-模块分工) · [同步](ARCHITECHTURE.md#a4-客户端通信)
+
+现有实例启动会先请求服务信息与当前账号，个人模式的聊天记录键包含模型配置。设备执行会把模型轮次和工具结果写入实例日志。实现本机默认需要独立的离线入口与持久化分区，并在模型内容进入实例日志前分流。[启动恢复](../apps/web/main.tsx#L55) · [个人历史](../packages/client-runtime/personal.ts#L45) · [设备执行记录](../packages/agent/device-journal.ts#L43)
+
+## Android 本机实验
+
+2026-12-31，以 `1c01332` 为项目基线。独立 Android Instrumentation 测试包使用系统 WebView，未声明联网权限。页面和编译器从 APK 载入，测试没有接入 Vivian、Capacitor、模型或外部服务。环境为 Android 16 x86_64 模拟器、WebView 133.0.6943.137、React 19.3.1 和 esbuild-wasm 0.28.2。OnePlus PHK110 停在系统安装确认，已撤回安装。iOS 实测需要 macOS 与 Xcode。
+
+四组测试各启动两次独立进程。宿主页将 392 B 的计数器 HTML 和初始值写入 IndexedDB，在仅允许脚本的沙箱 iframe 里执行。第一次收到 1，重启后从 1 继续到 2，四组均通过。子帧不能直接读取父页的本地存储。故意引入的脚本错误和错误 TSX 均可捕获。
+
+| 阶段 | 中位耗时 | 八次范围 |
+| --- | ---: | ---: |
+| 创建 WebView 至首次收到计数器消息，含本地存取 | 259 ms | 212–415 ms |
+| 在已打开的宿主中再次载入计数器 | 6.1 ms | 5.5–19.0 ms |
+| 加载编译器并初始化 Worker，加首次转译 527 B TSX | 507.7 ms | 454.6–771.1 ms |
+| 热转译 527 B TSX，8 条记录 | 10.9 ms | 5.3–14.6 ms |
+| 热转译 21,805 B TSX，400 条记录 | 36.3 ms | 28.0–51.1 ms |
+
+每进程重复载入或热转译九次，先取进程内中位数，再对八个结果汇总。首次转译包含编译器初始化和首次调用的耗时之和。两个样本都核对了 React 生成的条目数及末项金额。计时止于消息回传或转译返回，屏幕绘制、类型检查和依赖安装另计。WASM 文件为 13,978,850 B，gzip 级别 9 后为 3,754,952 B。只打开已构建应用时可以省去编译器。[浏览器接口](https://esbuild.github.io/api/#browser) · [转译接口](https://esbuild.github.io/api/#transform)
+
+## 服务端构建参考
+
+Windows x64、i7-12700H、Node 24.18.0 上，用 esbuild 和 esbuild-wasm 0.28.2 对同一旅行收藏夹执行 `build()`。React 外置，目标为 ES2022，启用压缩。每组启动七个独立 Node 进程，首次计入模块加载和一次构建，随后每进程连续构建 11 次。数字为各组中位数。这里使用完整打包接口，和 Android 的单文件转译分开解读。
+
+| TSX 样本 | 原生首次 | 原生热构建 | WASM 首次 | WASM 热构建 |
+| --- | ---: | ---: | ---: | ---: |
+| 955 B，地点筛选与收藏 | 19.4 ms | 1.3 ms | 258.4 ms | 9.0 ms |
+| 93,706 B，追加 256 个路线组件 | 29.6 ms | 8.6 ms | 329.3 ms | 54.1 ms |
+
+两种编译器对同一输入生成的 JavaScript 逐字节一致。校验覆盖渲染、地点筛选、空结果、增删收藏和语法错误定位。该实验只覆盖本机编译，尚待测量部署环境中的排队、上传和产物分发。[打包接口](https://esbuild.github.io/api/#build)
+
+## 手机驱动服务端工具
+
+在基线独立工作树和主工作区（HEAD 为 `3ab4c50`）各复验一次。Hono 设备流程 20 步、四个 Vitest 文件的 87 项用例、16 个临时探针场景全部符合预期。探针使用真实 Hono、鉴权、Pi 循环、SQLite、设备租约和消息补拉，模拟模型回复、手机可见性事件和构建工具。设备循环使用内存存储。执行过本机时间查询和服务端文档生成，构建队列与 Android 后台冻结仍需联调。[设备流程](../tests/device-smoke.jsonl) · [执行循环](../packages/device-runtime/core.ts#L93) · [服务端工具](../packages/agent/device.ts#L134)
+
+- 提交中退到后台，开启接续时服务端完成，关闭接续后及时返回时手机重新领取。两种情况都只提交一次，旧租约回传返回 409。未确认的本机备注不会随交接发出。[设备调度](../packages/devices/dispatch.ts#L89)
+- 关闭接续并一直停留在后台时，服务端已保存提交回执，约 25 秒后聊天执行仍会超时。两次复验分别为 25.198 秒和 25.162 秒。构建结果需要能按独立编号查询。[等待窗口](../packages/devices/dispatch.ts#L7) · [接续默认值](../packages/device-client/index.tsx#L202)
+- 工具参数序列化后 32,768 B 成功，多一字节返回 422。输出 24,000 B 成功，多一字节记录工具失败。现有文档工具拒绝 HTML 和 TSX，附件接口返回 415。应按版本传递源码引用和局部修改，单独定义预览入口，过滤运行明细中的源码和临时凭据。[工具限额](../packages/agent/tools.ts#L12) · [现有文档工具](../packages/files/index.ts#L121) · [运行明细](../packages/agent/round-content.ts#L10)
+
+## 轻量托管实验
+
+2026-12-31，项目基线 3ab4c50，Windows x64、i7-12700H、Node 24.18.0、SQLite 3.53.1。用独立进程做五组空库和千份清单的配对测试，交替启动顺序。测试库使用 WAL、FULL 同步、1 MiB 页缓存和项目现有的通知记录逻辑。每份清单包含独立压缩的微型 HTML、20 条记录、3 个成员和 1 条未来计划。全部压缩 HTML 合计 282,858 B。启动仅按到期索引取最早一条，设置一个唤醒点。[实例数据库](../apps/server/application.ts#L27) · [变更与通知](../packages/auth/sync.ts#L8)
+
+| 指标 | 五组结果的中位数 |
+| --- | ---: |
+| 千份清单相对空库的持久文件增量 | 1.39 MiB |
+| 千份清单所在主库，写入前 / 写入后 | 1.43 / 1.69 MiB |
+| 连续写入时主库、WAL 和共享内存文件合计采样峰值 | 5.71 MiB |
+| 空库 / 千份清单的空闲进程 RSS | 74.25 / 74.18 MiB |
+| 每组配对 RSS 差值的中位数 | 约 +0.26 MiB |
+| 单次勾选平均进程 CPU 时间 | 0.188 ms |
+| 单次勾选事务耗时 P50 / P95 | 0.50 / 0.75 ms |
+
+每组执行 1,000 笔串行事务，检查成员与版本、去重、更新一项、写回执并通知三名成员。重发 10 次后仍只有 1,000 份操作回执和 3,000 条变更。每 10 笔采一次文件大小，最后做 WAL 检查点。空闲 RSS 配对差值在 −0.59 至 +3.35 MiB 间波动，一秒空闲窗口内测到的 CPU 增量均低于计时分辨率。此精度只适合初筛。验收仍需在完整实例测五分钟。
+
+另用项目同版 Pi Code Mode 1.12.0，每组连续执行 12 次四个数求和，等待每个 Worker 退出后再开始下一次。QuickJS 堆限额设为 16 MiB，每 2 ms 采样一次进程 RSS，进程峰值相对开始时增加的中位数为 28.29 MiB，首次执行中位耗时 104.45 ms。该增量包含 Worker 和运行时开销。普通清单操作优先使用内置事务。[沙箱配置](../packages/agent/tools.ts#L69) · [资源预算](ARCHITECHTURE.md#服务器资源预算)
+
+同参数再跑五组，主库和临时文件大小一致。第二轮配对 RSS 差值中位数约 +0.03 MiB，每次勾选平均进程 CPU 时间的中位数为 0.188 ms，事务耗时 P95 中位数为 0.65 ms。脚本探针峰值增量中位数为 30.49 MiB。
+
+这些数字只覆盖合成表、SQLite 本机操作和单独的脚本探针。线上账号会话、HTTP、Centrifugo 投递、附件、备份、模型和构建成本需要另测。作为参考，早期 Linux 部署的 App 与 Centrifugo 容器合计空闲平均工作集约 118 MiB，和这里的 Windows 进程 RSS 口径不同。[历史部署记录](m4-m6-plan.md#后续复验)
+
+## 后续真机验证
+
+接入正式宿主后，在 Android 真机复核子帧与原生桥隔离、外连限制、账号切换、进程终止后的离线重开、锁屏接续和跨端补拉。测量从用户点击到首屏可操作的时间、编译峰值内存和耗电，再确定本机 TSX 编译器的分发方式。[验收场景](PRODUCT.md#p9-验收时还要试什么)

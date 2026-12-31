@@ -18,11 +18,13 @@ export function Login({
   preset,
   onLogin,
   onPersonal,
+  offline,
 }: {
   initial: string
   preset?: string
   onLogin: (session: Session, server: ServerInfo) => Promise<void>
   onPersonal: (address: string) => void
+  offline?: { server: string; instance: string; open: () => void }
 }) {
   const [view, setView] = useState<'login' | 'register' | 'invite'>(() => location.hash.startsWith('#join=') ? 'invite' : 'login')
   const [server, setServer] = useState(view === 'invite' ? location.origin : initial)
@@ -272,6 +274,9 @@ export function Login({
               {t('个人模式', 'Personal mode')}
             </Button>
           </div>
+          {offline && offline.server === target?.origin && (!info || info.id === offline.instance) && (
+            <Button disabled={busy} onClick={offline.open}>{t('离线打开本机应用', 'Open on-device apps offline')}</Button>
+          )}
           {info?.development && (
             <div className="vb-fill">
               <small>{t('开发账号', 'Test accounts')}</small>

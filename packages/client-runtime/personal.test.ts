@@ -1,6 +1,7 @@
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { expect, test } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { checklistInstruction } from '../light-apps/seed.ts'
 import { personalEndpoint, personalReply, type PersonalConfig, type PersonalTurn } from './personal'
 
 const config: PersonalConfig = { provider: 'openai', model: 'local-model', baseUrl: 'https://provider.test/v1/' }
@@ -21,6 +22,29 @@ test('only separate, credential-free provider endpoints can be selected', () => 
   expect(endpoint(emulator)).toBeUndefined()
   expect(personalEndpoint({ ...config, baseUrl: emulator }, [], true)).toBe(emulator + '/chat/completions')
   expect(personalEndpoint({ ...config, provider: 'anthropic' }, [])).toBe('https://provider.test/v1/messages')
+})
+
+test.each(['openai', 'anthropic'] as const)('requests a checklist in the %s system field only for the current request', async provider => {
+  const answer = '## Packing list\n- [ ] Passport\n- [ ] Charger'
+  const reply = provider === 'openai' ? { choices: [{ message: { content: answer } }] } : { content: [{ type: 'text', text: answer }] }
+  const request = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(reply))
+  onTestFinished(() => { request.mockRestore() })
+  const send = (turns: PersonalTurn[]) => personalReply({ ...config, provider }, 'mock-key', turns, new AbortController().signal, vi.fn())
+  const question = { id: '1', prompt: 'A packing list for Kyoto, please' }
+  const user = { role: 'user', content: question.prompt }
+  expect(await send([question])).toEqual({ answer })
+  const body = JSON.parse(String(request.mock.calls[0][1]?.body))
+  if (provider === 'anthropic') {
+    expect(body.system).toBe(checklistInstruction)
+    expect(body.messages).toEqual([user])
+  } else {
+    expect(body.system).toBeUndefined()
+    expect(body.messages).toEqual([{ role: 'system', content: checklistInstruction }, user])
+  }
+  await send([{ ...question, answer }, { id: '2', prompt: 'What time is it?' }])
+  const next = JSON.parse(String(request.mock.calls[1][1]?.body))
+  expect(next.system).toBeUndefined()
+  expect(next.messages).toEqual([user, { role: 'assistant', content: answer }, { role: 'user', content: 'What time is it?' }])
 })
 
 test('local provider receives only completed personal turns and the current question, streams both APIs and never follows redirects', async () => {

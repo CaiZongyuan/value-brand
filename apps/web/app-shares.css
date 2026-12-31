@@ -1,0 +1,15 @@
+.vb-share-body, .vb-share-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+  overflow-wrap: anywhere;
+}
+.vb-share-body small, .vb-share-row small { color: var(--muted); font-size: var(--text-sm) }
+.vb-share-body form { display: flex; gap: var(--s2) }
+.vb-share-body form button, .vb-share-body li small { flex: none }
+.vb-share-body li { padding-block: var(--s2); border-bottom: 1px solid var(--line) }
+.vb-share-body li label { display: flex; align-items: center; gap: var(--s3); min-height: var(--hit); cursor: pointer }
+.vb-share-body li label > span { flex: 1 }
+.vb-share-row { gap: var(--s1) }
+.vb-share-row + .vb-share-row { padding-top: var(--s3); border-top: 1px solid var(--line) }
+.vb-share-row .vb-actions { margin-top: var(--s1) }

@@ -1,3 +1,5 @@
+import { checklistInstructionFor } from '../light-apps/seed.ts'
+
 export type PersonalConfig = {
   provider: 'openai' | 'anthropic'
   baseUrl: string
@@ -113,6 +115,8 @@ export async function personalReply(
     return index === turns.length - 1 ? [user] : []
   })
   const anthropic = config.provider === 'anthropic'
+  const instruction = checklistInstructionFor(turns.at(-1)?.prompt ?? '')
+  if (instruction && !anthropic) messages.unshift({ role: 'system', content: instruction })
   const headers = new Headers({ 'Content-Type': 'application/json' })
   if (anthropic) {
     headers.set('x-api-key', secret)
@@ -130,7 +134,10 @@ export async function personalReply(
       cache: 'no-store',
       redirect: 'error',
       signal: AbortSignal.any([timeout, signal]),
-      body: JSON.stringify({ model: config.model, messages, stream: true, max_tokens: anthropic ? 4096 : undefined }),
+      body: JSON.stringify({
+        model: config.model, messages, stream: true,
+        system: anthropic ? instruction : undefined, max_tokens: anthropic ? 4096 : undefined,
+      }),
     })
     if (!response.ok) {
       if ([401, 403].includes(response.status)) return { issue: 'auth' }

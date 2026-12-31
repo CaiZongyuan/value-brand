@@ -9,6 +9,7 @@ import * as runtime from '../../packages/client-runtime'
 import { PersonalMode } from './PersonalMode'
 import { usePreferences } from './Preferences'
 import { Workspace } from './Workspace'
+import { listApps } from '../../packages/light-apps/store'
 
 Object.assign(globalThis, { __UI_SDK_STRICT__: true })
 HTMLElement.prototype.showPopover = () => {}
@@ -224,6 +225,40 @@ test('only the same profile, credential and destination restore history, and exi
   expect(fetchMock.mock.calls[1][1]?.signal?.aborted).toBe(true)
   await act(async () => pending.resolve(answer('discard this')))
   expect(JSON.stringify(localStorage)).not.toContain('discard this')
+})
+
+test('个人模式清单随身份保存，切换模型和离线重开仍能用，勾选和自行添加的内容不发给模型', async () => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const page = render(<Page scope="alice" />)
+  fetchMock.mockResolvedValueOnce(answer('## 出行清单\n- [ ] 护照\n- [ ] 转接头'))
+  await start()
+  fill('输入个人消息', '去京都要带什么')
+  fireEvent.click(screen.getByLabelText('发送消息'))
+  const box = await screen.findByRole('checkbox', { name: /护照/ })
+  await user.click(box)
+  fill('添加一项', '仅在本机的私人条目')
+  await user.click(screen.getByLabelText('添加到清单'))
+  expect(await listApps('alice')).toHaveLength(0)
+  await user.click(screen.getByRole('button', { name: '保存到应用' }))
+  await screen.findByText('已保存到应用')
+  expect(await listApps('alice')).toMatchObject([{ title: '出行清单', items: [
+    { checked: true }, { checked: false }, { text: '仅在本机的私人条目' },
+  ] }])
+  fetchMock.mockResolvedValueOnce(answer('收到'))
+  fill('输入个人消息', '下一条')
+  fireEvent.click(screen.getByLabelText('发送消息'))
+  await screen.findByText('收到')
+  expect(JSON.stringify(fetchMock.mock.calls)).not.toContain('仅在本机的私人条目')
+  page.rerender(<Page scope="bob" />)
+  await user.click(screen.getByText('应用'))
+  await screen.findByText('这台设备上还没有应用')
+  page.rerender(<Page scope="alice" />)
+  await user.click(screen.getByText('应用'))
+  await user.click(await screen.findByRole('button', { name: /打开「出行清单」/ }))
+  const restored = await screen.findByRole('checkbox', { name: /护照/ })
+  expect(restored.getAttribute('aria-checked')).toBe('true')
+  screen.getByText('仅在本机的私人条目')
+  expect(fetchMock).toHaveBeenCalledTimes(2)
 })
 
 test('an invalid destination clears the key and a provider outage can be retried without persistent storage', async () => {

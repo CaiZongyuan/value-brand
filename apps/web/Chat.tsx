@@ -208,6 +208,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   const { entries, error, received, retry } = useMessages(view, path)
   const { feed, onScroll, latest, locate, holdPosition, paused, changed } = useFeed(entries, room, view)
   const draft = useChatDraft(api, draftKey)
+  const [localRequest, setLocalRequest] = useState<string>()
   const voicePreferences = useVoicePreferences()
   const automatic = !!voicePreferences?.automatic && personal
   const speech = voicePreferences?.service
@@ -318,7 +319,10 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     latest()
     garden?.continueChat()
     const sent = await draft.send(path, personal ? target : undefined)
-    if (sent && personal) wake?.()
+    if (sent && personal) {
+      setLocalRequest(sent.id)
+      wake?.()
+    }
     if (sent) {
       received(sent)
       if (read && readGeneration.current === generation && !document.hidden) {
@@ -340,6 +344,8 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
         names={names}
         userId={user.id}
         group={room.kind === 'group'}
+        personal={personal}
+        localRequest={localRequest}
         client={client}
         attachmentScope={attachmentScope}
         toast={toast}
@@ -353,7 +359,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
         inspect={insights?.runs.has(message.id) ? () => inspect(message.runId) : undefined}
       />
     </Fragment>
-  )), [garden, entries, messages, names, user.id, room.kind, client, attachmentScope, toast, draft.state.pending, reply, control, controlling, locale,
+  )), [garden, entries, messages, names, user.id, room.kind, personal, localRequest, client, attachmentScope, toast, draft.state.pending, reply, control, controlling, locale,
     insights, display, byRun, firstLoaded, loadMore, readReply])
 
   return (

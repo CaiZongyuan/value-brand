@@ -12,6 +12,8 @@
 }
 .vb-connection button { min-height: var(--hit); padding: var(--s1) var(--s2); text-decoration: underline }
 .vb-direct { height: 100%; display: flex; flex-direction: column; min-width: 0 }
+.vb-direct-body:not([hidden]) { flex: 1; min-height: 0; display: flex; flex-direction: column }
+.vb-direct-apps { padding-inline: var(--s2) }
 .vb-direct .vb-topbar { border-bottom: 1px solid var(--line) }
 .vb-direct .vb-topbar > button:first-child { padding-inline: var(--s2) }
 .vb-direct-setup { flex: 1; min-height: 0; overflow: auto }
@@ -34,4 +36,6 @@
 .vb-direct .vb-dock .vb-error { margin-bottom: var(--s2) }
 @media (max-width: 480px) {
   .vb-direct .vb-topbar { gap: 0 }
+  .vb-direct .vb-topbar > button { padding-inline: var(--s1) }
+  .vb-direct-apps svg { display: none }
 }

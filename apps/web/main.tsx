@@ -1,10 +1,11 @@
 import { createRoot } from 'react-dom/client'
 import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { defaultServerUrl, platform, readSession, saveSession } from '../mobile/bridge'
-import { createClient, serverUrl, type ServerInfo, type Session } from '../../packages/client-runtime'
+import { createClient, HttpError, serverUrl, type ServerInfo, type Session } from '../../packages/client-runtime'
 import type { User } from '../../packages/contracts'
 import { Login } from './Login'
 import { PersonalMode } from './PersonalMode'
+import { OfflineApps } from './LocalLists'
 import { Bloom } from './ui'
 import { usePreferences } from './Preferences'
 import { t } from '../../packages/ui/i18n'
@@ -40,27 +41,41 @@ function App() {
   usePreferences()
   const [restoring, setRestoring] = useState(true)
   const [personal, setPersonal] = useState(false)
+  const [offline, setOffline] = useState<{ server: string; instance: string; owner: string }>()
+  const [showLocal, setShowLocal] = useState(false)
   const [data, setData] = useState<{ session: Session; info: ServerInfo }>()
   const [origin, setOrigin] = useState(initialServer)
   useEffect(() => {
     async function restore() {
+      let saved: Session | undefined
       try {
         const raw = platform === 'web' ? sessionStorage.getItem('vb-session') : await readSession()
         if (!raw) return
         const s: Session = JSON.parse(raw)
         const target = serverUrl(s.server)
         if (isLegacyDevelopmentServer(target)) return
+        if (platform !== 'web' && s.user?.id && s.serverId && s.token) saved = s
         void loadWorkspace().catch(() => {})
         const signal = AbortSignal.timeout(6500)
         const info = await createClient(target).api<ServerInfo>('/api/server-info', { signal })
         if (info.id !== s.serverId || info.version !== 1) {
+          saved = undefined
           await persist(null)
           return
         }
         const user = await createClient(target, s.token).api<User>('/api/me', { signal })
         if (user.id === s.user.id) setData({ session: { ...s, server: target, user }, info })
-      } catch {
-        /* The login view can reconnect when the server returns. */
+        else {
+          saved = undefined
+          await persist(null)
+        }
+      } catch (error) {
+        if (error instanceof HttpError && (error.status === 401 || error.status === 403)) {
+          await persist(null).catch(() => {})
+        } else if (saved && ((error instanceof HttpError && (!error.status || error.status >= 500)) ||
+          (error instanceof Error && error.name === 'TimeoutError'))) {
+          setOffline({ server: saved.server, instance: saved.serverId, owner: JSON.stringify([saved.server, saved.serverId, saved.user.id]) })
+        }
       } finally {
         setRestoring(false)
       }
@@ -73,6 +88,7 @@ function App() {
         <Bloom />
       </main>
     )
+  if (showLocal && offline) return <OfflineApps owner={offline.owner} onExit={() => setShowLocal(false)} />
   if (personal) {
     const owner = data ? [data.session.server, data.info.id, data.session.user.id] : ['guest']
     const scope = 'vb.personal:' + JSON.stringify(owner)
@@ -108,12 +124,14 @@ function App() {
     <Login
       initial={origin}
       preset={preset}
+      offline={offline && { server: offline.server, instance: offline.instance, open: () => setShowLocal(true) }}
       onPersonal={(address) => {
         setOrigin(address)
         setPersonal(true)
       }}
       onLogin={async (session, info) => {
         await persist(session)
+        setOffline(undefined)
         localStorage.setItem('vb-server', session.server)
         if (platform !== 'web') localStorage.setItem('vb-server-preset', defaultServerUrl)
         setOrigin(session.server)

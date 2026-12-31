@@ -12,6 +12,7 @@ import { fixture } from '../../packages/messaging/tests/fixture'
 import type { Conversation, Draft, ViewProps } from '../../packages/contracts'
 import type { AgentPreferences, AgentSettings, ConversationRun, RunInsights } from '../../packages/contracts/agent'
 import { setLocale } from '../../packages/ui/i18n'
+import { listApps, openList } from '../../packages/light-apps/store'
 import { Chat } from './Chat'
 import { AutoReadButton, VoicePreferences } from './VoiceSettings'
 
@@ -167,7 +168,7 @@ test('侧栏、空列表和顶部新建话题直接进入输入框，首条消�
   for (const item of created) expect(item).toEqual({ kind: 'topic', clientRequestId: expect.any(String) })
 })
 
-async function syncWorkspace(id: string) {
+async function syncWorkspace(id: string, listShares = false) {
   const runtime = await import('../../packages/client-runtime')
   const follow = vi.spyOn(runtime, 'follow').mockReturnValue(() => {})
   const { Workspace } = await import('./Workspace')
@@ -183,10 +184,65 @@ async function syncWorkspace(id: string) {
     return f.app.request(pathname + search, init)
   })
   render(<Workspace session={{ server: 'http://localhost', serverId: 'demo', user: f.alice, token: 'test' }}
-    info={{ id: 'demo', version: 1, name: 'Test', community: false, development: true, realtime: null, model: null }}
+    info={{ id: 'demo', version: 1, name: 'Test', community: false, development: true, realtime: null, model: null,
+      capabilities: { listShares } }}
     signOut={vi.fn()} onPersonal={vi.fn()} />)
   return { requests, messages, follow }
 }
+
+test('主对话可以直接勾选并存到应用，修改只留在本机，群聊中的清单仍是普通消息', async () => {
+  const room = await f.create({ kind: 'main' })
+  const sender = { kind: 'agent' as const, id: 'agent:alice', name: 'Vivian' }
+  const text = '## 行前清单\n- [ ] 护照\n- [ ] 车票'
+  f.chat.post(room.id, sender, text, 'first-checklist')
+  const { requests } = await syncWorkspace(room.id, true)
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  await user.click(await screen.findByRole('checkbox', { name: /勾选「护照」/ }))
+  await user.type(screen.getByLabelText('添加一项'), '个人备注')
+  await user.click(screen.getByText('保存到应用'))
+  await screen.findByText('已保存到应用')
+  await user.click(screen.getAllByRole('button', { name: '应用' })[0])
+  await user.click(await screen.findByRole('button', { name: /打开「行前清单」/ }))
+  await screen.findByDisplayValue('个人备注')
+  expect((await screen.findByRole('checkbox', { name: /勾选「护照」/ })).getAttribute('aria-checked')).toBe('true')
+  await user.click(button('分享清单'))
+  const preview = await screen.findByRole('dialog', { name: '分享清单' })
+  expect(preview.textContent).not.toContain('个人备注')
+  act(() => { window.dispatchEvent(new Event('value-brand-back', { cancelable: true })) })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(screen.getByDisplayValue('个人备注')).toBeTruthy()
+  expect(await listApps(JSON.stringify(['http://localhost', 'demo', f.bob.id]))).toEqual([])
+  expect(requests.some(path => path.startsWith('/api/light-apps'))).toBe(false)
+  expect((await f.messages(room.id))[0].text).toEqual(text)
+  cleanup()
+  const family = await group()
+  f.chat.post(family.id, sender, text, 'family-checklist')
+  open(family)
+  await screen.findByText('行前清单')
+  expect(screen.queryByText('保存到应用')).toBeNull()
+})
+
+test('其他设备收到清单回复时只展示建议，主动试用后才创建本机状态', async () => {
+  const room = await f.create({ kind: 'main' })
+  f.services.respond = async () => '## 出行准备\n- [ ] 护照\n- [ ] 手机'
+  f.chat.send(f.alice, room.id, { text: '去京都带什么', clientMessageId: 'other-device' })
+  const reply = await vi.waitFor(async () => {
+    const row = (await f.messages(room.id)).find(message => message.sender.kind === 'agent')
+    expect(row?.status).toBe('sent')
+    return row!
+  })
+  const scope = JSON.stringify(['local', 'instance', f.alice.id])
+  const id = JSON.stringify([room.id, reply.id])
+  const page = open(room)
+  const copy = await screen.findByText('在本机使用清单')
+  expect(await openList(scope, id)).toBeUndefined()
+  await page.user.click(copy)
+  await page.user.click(await screen.findByRole('checkbox', { name: /勾选「护照」/ }))
+  await waitFor(async () => expect((await openList(scope, id))?.items[0].checked).toBe(true))
+  page.unmount()
+  open(room)
+  expect((await screen.findByRole('checkbox', { name: /勾选「护照」/ })).getAttribute('aria-checked')).toBe('true')
+})
 
 test('打开未读对话后仅刷新会话列表，已读回执不会重拉个人资料和消息', async () => {
   const id = f.chat.main(f.alice)

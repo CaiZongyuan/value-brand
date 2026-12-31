@@ -10,7 +10,9 @@ import type { ModelGateway, OpenGateway } from '../contracts/gateway.ts'
 import type { Message, User } from '../contracts/index.ts'
 import { type AppEnv, type Run, type Services, type ToolSpec, UserError } from '../contracts/server.ts'
 import { createNotify, mountRealtime } from '../auth/sync.ts'
+import { checklistInstruction, extractChecklist } from '../light-apps/seed.ts'
 import { fixture as messaging } from '../messaging/tests/fixture.ts'
+import { contextFor } from './context.ts'
 import { createAgent } from './index.ts'
 import { publicRun } from './insights.ts'
 
@@ -99,6 +101,41 @@ function stored(id: string) {
   const row = fixture.services.db.prepare('SELECT progress,startedAt FROM agent_runs WHERE runId=?').get(id)!
   return { json: String(row.progress), startedAt: Number(row.startedAt) }
 }
+
+it('offers Markdown tasks on personal packing requests while preserving the new topic title protocol', async () => {
+  const input = { ...run, source: { ...source, text: '去京都五天要带什么？' } }
+  expect(contextFor(fixture.services, input).instructions).toContain(checklistInstruction)
+  const answer = '<topic-title>京都行李</topic-title>\n## 五日清单\n- [ ] 护照\n- [ ] 充电器'
+  request.mockResolvedValueOnce(response(answer))
+  expect(await fixture.agent.respond({ ...input, nameTopic: true }, fixture.onText, signal)).toBe(answer)
+  const { messages } = payload()
+  expect(messages[0].content).toContain('<topic-title>')
+  expect(messages[0].content).toContain(checklistInstruction)
+  expect(messages.at(-1).content.split('\n').at(-1)).toBe(input.source.text)
+})
+
+it('keeps the checklist instruction out of calls, groups, operations, scheduled work and unrelated chats', () => {
+  const input = { ...run, source: { ...source, text: '列一份采购清单' } }
+  const instructions = (job: Run) => contextFor(fixture.services, job).instructions
+  expect(instructions(input)).toContain(checklistInstruction)
+  const call = instructions({ ...input, source: { ...input.source, voiceCall: true } })
+  expect(call).toContain('实时语音通话')
+  expect(call).not.toContain(checklistInstruction)
+  expect(instructions({ ...input, scope: 'group' })).not.toContain(checklistInstruction)
+  expect(instructions({ ...input, scope: 'ops', agent: { ...run.agent, id: 'agent:ops' } })).not.toContain(checklistInstruction)
+  expect(instructions({ ...input, agent: { ...run.agent, id: 'agent:events' } })).not.toContain(checklistInstruction)
+  expect(instructions({ ...input, id: 'plan:1' })).not.toContain(checklistInstruction)
+  expect(instructions(run)).not.toContain(checklistInstruction)
+})
+
+it('can exercise the checklist from a development echo of ordinary Markdown', async () => {
+  vi.stubEnv('MODEL_ID', '')
+  vi.stubEnv('MODEL_PROVIDER', 'development')
+  const text = '演示清单\n## 京都五日行李\n- [ ] 护照\n- [ ] 充电器'
+  const answer = await (await restart()).respond({ ...run, source: { ...source, text } }, fixture.onText, signal)
+  expect(extractChecklist(answer)).toEqual({ title: '京都五日行李', items: ['护照', '充电器'] })
+  expect(request).not.toHaveBeenCalled()
+})
 
 it('checks a claimed calendar proposal before displaying it and repairs it once', async () => {
   const {agent, personal, onText} = fixture
