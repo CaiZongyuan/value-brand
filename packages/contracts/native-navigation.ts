@@ -1,4 +1,4 @@
-import type { MobileTab, NativeChatFrame } from './native-chat.ts'
+import type { GardenLight, MobileTab, NativeChatFrame } from './native-chat.ts'
 
 export type MobileNavigation = {
   pageId: string
@@ -6,6 +6,7 @@ export type MobileNavigation = {
   tabs: NonNullable<NativeChatFrame['tabs']>
   locale: 'zh-CN' | 'en'
   garden: boolean
+  light?: GardenLight
   dark: boolean
 }
 

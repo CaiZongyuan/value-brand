@@ -103,6 +103,7 @@ export type NativeChatFrame = {
   locale: 'zh-CN' | 'en'
   dark: boolean
   garden: boolean
+  light?: GardenLight
   home?: NativeGarden
   voice?: NativeVoice
   automatic?: boolean
@@ -132,6 +133,6 @@ export interface NativeChatPlugin {
   capabilities?(): Promise<{ checklist?: number; garden?: number; voice?: number }>
   present(frame: NativeChatFrame): Promise<void>
   update(frame: NativeChatFrame): Promise<{ resync: boolean }>
-  dismiss(options: { pageId: string }): Promise<void>
+  dismiss(options: { pageId: string; afterPaint?: boolean }): Promise<void>
   addListener(event: 'action', receive: (action: NativeChatAction) => void): Promise<{ remove(): Promise<void> }>
 }
