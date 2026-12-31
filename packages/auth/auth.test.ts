@@ -84,6 +84,42 @@ test('三端来源可登录，Cookie 与 Bearer 共用会话，退出只撤销�
   expect((await app.request('/api/me', { headers: debug.headers })).status).toBe(200)
 })
 
+test.each(['/api/logout', '/api/auth/sign-out'])('%s 按预期账号退出，旧页面不能撤销新账号', async path => {
+  const { app, login } = await server()
+  const old = await login()
+  const current = await login('user2@example.test')
+  const cookie = current.cookie.split(';')[0]
+  const mixed = { cookie, ...old.headers }
+  const logout = (headers: Record<string, string>) => app.request(path, {
+    method: 'POST', headers: { origin: 'http://localhost:4310', ...headers },
+  })
+
+  for (const headers of [
+    { cookie, 'X-Expected-User': old.user.id },
+    { ...mixed, 'X-Expected-User': current.user.id },
+  ]) {
+    const denied = await logout(headers)
+    expect({
+      status: denied.status,
+      clearsCookie: denied.headers.has('set-cookie'),
+      web: (await app.request('/api/me', { headers: { cookie } })).status,
+      native: (await app.request('/api/me', { headers: old.headers })).status,
+    }).toEqual({ status: 401, clearsCookie: false, web: 200, native: 200 })
+    expect(await denied.json()).toEqual({ error: '当前账号已变更，请重新登录' })
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await logout({ ...mixed, 'X-Expected-User': old.user.id })
+    expect(response.status).toBe(200)
+    expect(response.headers.has('set-cookie')).toBe(false)
+  }
+  expect((await app.request('/api/me', { headers: old.headers })).status).toBe(401)
+  expect(await (await app.request('/api/me', { headers: { cookie } })).json()).toEqual(current.user)
+  const signedOut = await logout({ cookie, 'X-Expected-User': current.user.id })
+  expect(signedOut.status).toBe(200)
+  expect(signedOut.headers.get('set-cookie')).toMatch(/Max-Age=0/i)
+  expect((await app.request('/api/me', { headers: current.headers })).status).toBe(401)
+})
+
 test('撤销未落库时提示重试，混用 Bearer 和 Cookie 的退出保留其他会话', async () => {
   vi.stubEnv('CENTRIFUGO_TOKEN_SECRET', undefined)
   const { app, login, db } = await server()

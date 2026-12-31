@@ -67,6 +67,8 @@ export async function createAuth(app: App, base: Base) {
     headers.delete('content-length')
     headers.delete('content-type')
     const current = await auth.api.getSession({ headers, query: { disableRefresh: true } })
+    const expected = c.req.header('X-Expected-User')
+    if (current && expected && expected !== current.user.id) throw new UserError('当前账号已变更，请重新登录', 401)
     const response = await auth.handler(new Request(new URL('/api/auth/sign-out', c.req.url), {
       method: 'POST', headers,
     }))
