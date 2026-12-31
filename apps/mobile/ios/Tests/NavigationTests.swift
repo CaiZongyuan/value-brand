@@ -20,6 +20,17 @@ enum NavigationTests {
         let other = UUID()
         let first = try frame()
         precondition(first.supported && first.tabs[1].badge == "99+" && first.tabs[0].badge == nil)
+        precondition(first.gardenPhase == .morning)
+        let legacyDark = try frame(["dark": true])
+        precondition(legacyDark.gardenPhase == .night)
+        var themed = NavigationState()
+        for (index, phase) in [NativeGarden.Phase.morning, .golden, .dusk, .night].enumerated() {
+            let change = try frame(["revision": index + 1, "light": phase.rawValue, "dark": phase == .night])
+            precondition(themed.show(change, owner: owner, current: owner))
+            precondition(themed.frame?.gardenPhase == phase)
+            precondition(themed.frame?.tabs == first.tabs)
+        }
+        precondition((try? frame(["light": "invalid"])) == nil)
         precondition(!state.show(first, owner: owner, current: nil))
         precondition(!state.show(first, owner: owner, current: other))
         precondition(state.show(first, owner: owner, current: owner))
@@ -41,6 +52,7 @@ enum NavigationTests {
                      ["id": "messages", "label": "Messages", "selected": true, "unread": 3]]
         ])
         precondition(state.show(refreshed, owner: owner, current: owner))
+        precondition(refreshed.gardenPhase == nil)
         precondition(!state.show(first, owner: owner, current: owner) && state.frame == refreshed)
         precondition(state.frame?.locale == .english && state.frame?.tabs[1].badge == "3")
         precondition(state.navigate(from: first, to: .chat, owner: owner, now: 2) == nil)

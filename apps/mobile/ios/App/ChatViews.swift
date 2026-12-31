@@ -5,20 +5,21 @@ struct ChatStyle: Equatable {
     let language: ChatFrame.Language
     let room: ChatFrame.RoomKind
     let dark: Bool
-    let garden: Bool
+    let phase: NativeGarden.Phase?
+    var garden: Bool { phase != nil }
 
     init(_ frame: ChatFrame) {
         language = frame.locale
         room = frame.roomKind ?? .main
-        dark = frame.home.map { $0.phase == .night } ?? frame.dark
-        garden = frame.garden || frame.home != nil
+        phase = frame.gardenPhase
+        dark = phase.map { $0 == .night } ?? frame.dark
     }
 
     init(_ navigation: MobileNavigation) {
         language = navigation.locale
         room = .main
-        dark = navigation.dark
-        garden = navigation.garden
+        phase = navigation.gardenPhase
+        dark = phase.map { $0 == .night } ?? navigation.dark
     }
 
     func t(_ zh: String, _ en: String) -> String { language == .chinese ? zh : en }
@@ -31,23 +32,25 @@ struct ChatStyle: Equatable {
         }
     }
 
+    var ink: Color { phase?.ink ?? .primary }
+
     var accent: Color {
-        if garden { return dark ? Color(rgb: 0xc7c8ff) : Color(rgb: 0x245953) }
+        if let phase { return Color(rgb: phase.palette.accent) }
         return dark ? Color(rgb: 0xf1a487) : Color(rgb: 0xa14428)
     }
 
     var paper: Color {
-        if garden { return dark ? Color(rgb: 0x202639) : .white }
+        if let phase { return Color(rgb: phase.palette.paper) }
         return dark ? Color(rgb: 0x2e2d2a) : .white
     }
 
     var checklistEdge: Color {
-        guard garden else { return accent.opacity(0.18) }
-        return Color(rgb: dark ? 0x8a99dc : 0xa4c9e8).opacity(0.48)
+        guard let phase else { return accent.opacity(0.18) }
+        return Color(rgb: phase.palette.sky).opacity(0.48)
     }
 
     var secondary: Color {
-        if garden { return dark ? Color(rgb: 0xc4c6db) : Color(rgb: 0x435b60) }
+        if let phase { return Color(rgb: phase.palette.secondary) }
         return dark ? Color(rgb: 0xbeb9b0) : Color(rgb: 0x69665e)
     }
 }
@@ -67,14 +70,14 @@ struct ChatBackdrop: View {
     var body: some View {
         if let home {
             GardenLandscape(home: home, motion: motion)
-        } else if style.garden {
+        } else if let palette = style.phase?.palette {
             GeometryReader { bounds in
                 let radius = max(bounds.size.width, bounds.size.height) * 0.62
                 ZStack {
-                    style.dark ? Color(rgb: 0x111626) : Color(rgb: 0xf7f9f8)
-                    wash(0xa4c9e8, 0x8a99dc, .topLeading, radius)
-                    wash(0xc7b9df, 0xa58acf, .topTrailing, radius * 0.8)
-                    wash(0xafc699, 0x7574b7, .bottomLeading, radius)
+                    Color(rgb: palette.background)
+                    wash(palette.meadow, .bottomLeading, radius)
+                    wash(palette.sky, .topLeading, radius)
+                    wash(palette.haze, .topTrailing, radius * 0.8)
                 }
             }.ignoresSafeArea()
         } else {
@@ -82,8 +85,8 @@ struct ChatBackdrop: View {
         }
     }
 
-    private func wash(_ day: Int, _ night: Int, _ center: UnitPoint, _ radius: CGFloat) -> RadialGradient {
-        let color = Color(rgb: style.dark ? night : day).opacity(style.dark ? 0.22 : 0.48)
+    private func wash(_ rgb: Int, _ center: UnitPoint, _ radius: CGFloat) -> RadialGradient {
+        let color = Color(rgb: rgb).opacity(style.dark ? 0.22 : 0.58)
         return RadialGradient(colors: [color, .clear], center: center, startRadius: 0, endRadius: radius)
     }
 }
@@ -105,6 +108,7 @@ struct ChatHeader: View {
                 }.accessibilityLabel(style.backLabel)
                 VStack(spacing: 2) {
                     Text(title).font(.system(.headline, design: style.garden ? .default : .serif))
+                        .foregroundStyle(style.ink)
                         .lineLimit(1).accessibilityAddTraits(.isHeader)
                     if !connection.isEmpty {
                         Text(connection).font(.caption).foregroundStyle(style.secondary).lineLimit(2)
@@ -119,7 +123,7 @@ struct ChatHeader: View {
             }
             if let error, !error.isEmpty {
                 HStack(spacing: 8) {
-                    Text(error).font(.footnote).lineLimit(3)
+                    Text(error).font(.footnote).foregroundStyle(style.ink).lineLimit(3)
                     Button(style.t("重试加载", "Reload")) { perform(.refresh) }
                         .frame(minWidth: 44, minHeight: 44).fixedSize()
                 }.padding(.horizontal, 12)
@@ -174,7 +178,7 @@ struct ChatTabBar: View {
             }
         }
         .buttonStyle(.plain).padding(4)
-        .background(style.paper.opacity(0.94), in: Capsule())
+        .background(style.paper.opacity(style.garden ? 1 : 0.94), in: Capsule())
         .overlay(Capsule().stroke(.white.opacity(style.dark ? 0.12 : 0.72), lineWidth: 1))
         .shadow(color: .black.opacity(style.dark ? 0.16 : 0.06), radius: 8, y: 3)
         .padding(.horizontal, 4)
@@ -281,6 +285,7 @@ struct ChatBubble: View {
                         UIPasteboard.general.string = block.text
                     }
                     Text(verbatim: block.text).font(.system(.callout, design: .monospaced))
+                        .foregroundStyle(style.ink)
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding([.horizontal, .bottom], 12)
@@ -288,6 +293,7 @@ struct ChatBubble: View {
                 .background(style.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
             } else {
                 Text(ChatMarkdown.inline(block.text)).font(.body).textSelection(.enabled)
+                    .foregroundStyle(style.ink)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

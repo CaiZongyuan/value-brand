@@ -6,7 +6,12 @@ struct MobileNavigation: Decodable, Equatable {
     let tabs: [ChatTab]
     let locale: ChatFrame.Language
     let garden: Bool
+    let light: NativeGarden.Phase?
     let dark: Bool
+
+    var gardenPhase: NativeGarden.Phase? {
+        NativeGarden.Phase.resolve(garden: garden, light: light, dark: dark)
+    }
 
     var supported: Bool {
         !pageId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && revision > 0 &&

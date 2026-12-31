@@ -17,6 +17,7 @@ final class FiolyChat: CAPPlugin, CAPBridgedPlugin {
     @MainActor private var generation: UUID?
     @MainActor private var retired = Set<String>()
     @MainActor private var navigation: NSKeyValueObservation?
+    @MainActor private var pendingDismissals: [CAPPluginCall] = []
 
     @objc func capabilities(_ call: CAPPluginCall) {
         call.resolve(["checklist": 1, "garden": 1, "voice": 1])
@@ -28,6 +29,7 @@ final class FiolyChat: CAPPlugin, CAPBridgedPlugin {
             return call.reject("Unsupported chat snapshot")
         }
         DispatchQueue.main.async {
+            self.closeForSessionChange()
             guard let root = self.bridge?.viewController?.parent as? RootController,
                   owner == SessionStore.current?.generation, !self.retired.contains(frame.pageId) else {
                 return call.reject("Inactive chat page")
@@ -59,18 +61,49 @@ final class FiolyChat: CAPPlugin, CAPBridgedPlugin {
         }
         DispatchQueue.main.async {
             self.closeForSessionChange()
-            let resync = self.active?.update(frame) == .resync
+            let resync = self.pendingDismissals.isEmpty && self.active?.update(frame) == .resync
             call.resolve(["resync": resync])
         }
     }
 
     @objc func dismiss(_ call: CAPPluginCall) {
         guard let id = call.getString("pageId"), !id.isEmpty else { return call.reject("Missing pageId") }
+        let owner = SessionStore.current?.generation
+        let afterPaint = call.getBool("afterPaint") == true
         DispatchQueue.main.async {
+            self.closeForSessionChange()
+            guard let owner, owner == SessionStore.current?.generation else { return call.resolve() }
             self.retired.insert(id)
-            if self.active?.pageId == id { self.close() }
-            call.resolve()
+            guard let controller = self.active, controller.pageId == id, self.generation == owner else {
+                return call.resolve()
+            }
+            self.pendingDismissals.append(call)
+            guard afterPaint else { return self.close() }
+            guard self.pendingDismissals.count == 1 else { return }
+            self.closeAfterPaint(controller, owner: owner)
         }
+    }
+
+    @MainActor private func closeAfterPaint(_ controller: ChatController, owner: UUID) {
+        guard let webView, !webView.isLoading, webView.window != nil, webView === bridge?.webView,
+              webView.url?.scheme == "app", webView.url?.host == "localhost",
+              let root = controller.parent as? RootController, root.ownsNavigationHost(webView) else { return close() }
+        controller.beginHandoff()
+        let id = controller.pageId
+        let finish = { @MainActor [weak self, weak controller] in
+            guard let self, let controller, self.active === controller, controller.pageId == id,
+                  self.generation == owner else { return }
+            guard SessionStore.current?.generation == owner else { return self.closeForSessionChange() }
+            self.close()
+        }
+        // Wait for WebKit's presentation update without copying the full page.
+        let configuration = WKSnapshotConfiguration()
+        configuration.afterScreenUpdates = true
+        configuration.rect = CGRect(origin: webView.bounds.origin, size: CGSize(width: 1, height: 1))
+        webView.takeSnapshot(with: configuration) { image, _ in
+            if image != nil { finish() }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { finish() }
     }
 
     @MainActor func closeForSessionChange() {
@@ -81,9 +114,12 @@ final class FiolyChat: CAPPlugin, CAPBridgedPlugin {
         guard let controller = active else { return }
         if generation == SessionStore.current?.generation { controller.interruptVoice() }
         active = nil
+        generation = nil
         navigation = nil
         retired.insert(controller.pageId)
         controller.emit = nil
         (controller.parent as? RootController)?.showChat(nil)
+        for call in pendingDismissals { call.resolve() }
+        pendingDismissals.removeAll()
     }
 }

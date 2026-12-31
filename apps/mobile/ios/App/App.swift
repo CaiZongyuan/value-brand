@@ -62,11 +62,13 @@ final class RootController: UIViewController {
     private var navigation: FiolyNavigation? { app.bridge?.plugin(withName: "FiolyNavigation") as? FiolyNavigation }
 
     func ownsNavigationHost(_ host: UIView) -> Bool {
-        chat == nil && host === app.viewIfLoaded && host.superview === viewIfLoaded
+        host === app.viewIfLoaded && host.superview === viewIfLoaded
     }
 
-    var canUseNavigation: Bool {
-        guard !keyboardVisible, chat == nil, let window = viewIfLoaded?.window, window.isKeyWindow else { return false }
+    var chatCoversNavigation: Bool { chat != nil }
+
+    var canDisplayNavigation: Bool {
+        guard !keyboardVisible, let window = viewIfLoaded?.window, window.isKeyWindow else { return false }
         return window.windowScene?.activationState == .foregroundActive && presentedViewController == nil
     }
 
@@ -112,7 +114,6 @@ final class RootController: UIViewController {
     }
 
     func showChat(_ next: ChatController?) {
-        if next != nil { navigation?.invalidate() }
         if let chat {
             chat.willMove(toParent: nil)
             chat.view.removeFromSuperview()
@@ -134,6 +135,7 @@ final class RootController: UIViewController {
             webFullHeight.isActive = false
             webKeyboard.isActive = true
         }
+        navigation?.layoutBar()
         setNeedsStatusBarAppearanceUpdate()
         UIAccessibility.post(notification: .screenChanged, argument: nil)
     }

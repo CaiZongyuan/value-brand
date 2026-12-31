@@ -12,6 +12,7 @@ struct ChatChecklist<Original: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: list.title).font(.title3.weight(.semibold))
+                .foregroundStyle(style.ink)
                 .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
             summary
             Divider()
@@ -60,7 +61,7 @@ struct ChatChecklist<Original: View>: View {
                     Image(systemName: item.checked ? "checkmark.circle.fill" : "circle")
                         .font(.title3).foregroundStyle(style.accent)
                     Text(verbatim: item.text).strikethrough(item.checked)
-                        .foregroundStyle(item.checked ? style.secondary : Color.primary)
+                        .foregroundStyle(item.checked ? style.secondary : style.ink)
                         .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
@@ -182,6 +183,7 @@ final class ChecklistEditor: UIStackView, UITextFieldDelegate {
         if self.style != style {
             self.style = style
             tintColor = UIColor(style.accent)
+            field.textColor = UIColor(style.ink)
             let label = style.t("添加一项", "Add an item")
             field.accessibilityLabel = label
             field.attributedPlaceholder = NSAttributedString(string: label, attributes: [.foregroundColor: UIColor(style.secondary)])
