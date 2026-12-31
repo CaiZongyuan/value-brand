@@ -1,0 +1,350 @@
+[
+  {
+    "version": "v070",
+    "footprint": {
+      "initialGzipBytes": 233505,
+      "allGzipBytes": 785780,
+      "chunks": 60
+    },
+    "server": {
+      "node": "v24.18.0",
+      "platform": "win32",
+      "provider": "mock",
+      "bootMs": 1157.86,
+      "initialRssMiB": 182.68,
+      "finalRssMiB": 217.11,
+      "conversationsMs": {
+        "n": 10,
+        "p50": 1.43,
+        "p95": 2.08
+      },
+      "contactsToolMs": {
+        "n": 10,
+        "p50": 0.45,
+        "p95": 0.88
+      },
+      "firstVisibleTextMs": {
+        "n": 10,
+        "p50": 113.91,
+        "p95": 147.41
+      },
+      "completedMs": {
+        "n": 10,
+        "p50": 119.88,
+        "p95": 155.04
+      }
+    }
+  },
+  {
+    "version": "pre",
+    "footprint": {
+      "initialGzipBytes": 277444,
+      "allGzipBytes": 1318105,
+      "chunks": 108
+    },
+    "server": {
+      "node": "v24.18.0",
+      "platform": "win32",
+      "provider": "mock",
+      "bootMs": 1521.52,
+      "initialRssMiB": 202.3,
+      "finalRssMiB": 241.63,
+      "conversationsMs": {
+        "n": 10,
+        "p50": 1.56,
+        "p95": 2.38
+      },
+      "contactsToolMs": {
+        "n": 10,
+        "p50": 0.43,
+        "p95": 0.95
+      },
+      "firstVisibleTextMs": {
+        "n": 10,
+        "p50": 114.93,
+        "p95": 153.57
+      },
+      "completedMs": {
+        "n": 10,
+        "p50": 122.74,
+        "p95": 161.85
+      }
+    },
+    "client": {
+      "launchToEmailMs": 754.84,
+      "rendererFcpMs": 884
+    }
+  },
+  {
+    "version": "post",
+    "footprint": {
+      "initialGzipBytes": 365327,
+      "allGzipBytes": 1328210,
+      "chunks": 103
+    },
+    "server": {
+      "node": "v24.18.0",
+      "platform": "win32",
+      "provider": "mock",
+      "bootMs": 1524.39,
+      "initialRssMiB": 210.48,
+      "finalRssMiB": 244.24,
+      "conversationsMs": {
+        "n": 10,
+        "p50": 1.52,
+        "p95": 2.63
+      },
+      "contactsToolMs": {
+        "n": 10,
+        "p50": 0.43,
+        "p95": 0.92
+      },
+      "firstVisibleTextMs": {
+        "n": 10,
+        "p50": 117.88,
+        "p95": 143.03
+      },
+      "completedMs": {
+        "n": 10,
+        "p50": 123.13,
+        "p95": 152.73
+      }
+    },
+    "client": {
+      "launchToEmailMs": 720.72,
+      "rendererFcpMs": 868
+    }
+  },
+  {
+    "version": "pre",
+    "footprint": {
+      "initialGzipBytes": 277444,
+      "allGzipBytes": 1318105,
+      "chunks": 108
+    },
+    "server": {
+      "node": "v24.18.0",
+      "platform": "win32",
+      "provider": "mock",
+      "bootMs": 1848.16,
+      "initialRssMiB": 176.83,
+      "finalRssMiB": 208.44,
+      "conversationsMs": {
+        "n": 10,
+        "p50": 1.65,
+        "p95": 2.5
+      },
+      "contactsToolMs": {
+        "n": 10,
+        "p50": 0.41,
+        "p95": 0.93
+      },
+      "firstVisibleTextMs": {
+        "n": 10,
+        "p50": 107.93,
+        "p95": 155.76
+      },
+      "completedMs": {
+        "n": 10,
+        "p50": 112.77,
+        "p95": 163.17
+      }
+    },
+    "client": {
+      "launchToEmailMs": 448.22,
+      "rendererFcpMs": 624
+    }
+  },
+  {
+    "version": "post",
+    "footprint": {
+      "initialGzipBytes": 365327,
+      "allGzipBytes": 1328210,
+      "chunks": 103
+    },
+    "server": {
+      "node": "v24.18.0",
+      "platform": "win32",
+      "provider": "mock",
+      "bootMs": 1259.78,
+      "initialRssMiB": 184.69,
+      "finalRssMiB": 218.51,
+      "conversationsMs": {
+        "n": 10,
+        "p50": 1.57,
+        "p95": 2.39
+      },
+      "contactsToolMs": {
+        "n": 10,
+        "p50": 0.43,
+        "p95": 1.02
+      },
+      "firstVisibleTextMs": {
+        "n": 10,
+        "p50": 118.66,
+        "p95": 143.51
+      },
+      "completedMs": {
+        "n": 10,
+        "p50": 123.5,
+        "p95": 151.33
+      }
+    },
+    "client": {
+      "launchToEmailMs": 490.95,
+      "rendererFcpMs": 668
+    }
+  },
+  {
+    "version": "v070",
+    "footprint": {
+      "initialGzipBytes": 233505,
+      "allGzipBytes": 785780,
+      "chunks": 60
+    },
+    "server": {
+      "node": "v24.18.0",
+      "platform": "win32",
+      "provider": "mock",
+      "bootMs": 1155.52,
+      "initialRssMiB": 183.24,
+      "finalRssMiB": 214.96,
+      "conversationsMs": {
+        "n": 10,
+        "p50": 1.45,
+        "p95": 2.44
+      },
+      "contactsToolMs": {
+        "n": 10,
+        "p50": 0.44,
+        "p95": 0.78
+      },
+      "firstVisibleTextMs": {
+        "n": 10,
+        "p50": 111.21,
+        "p95": 140.48
+      },
+      "completedMs": {
+        "n": 10,
+        "p50": 116.62,
+        "p95": 149.02
+      }
+    }
+  },
+  {
+    "version": "post",
+    "footprint": {
+      "initialGzipBytes": 365327,
+      "allGzipBytes": 1328210,
+      "chunks": 103
+    },
+    "server": {
+      "node": "v24.18.0",
+      "platform": "win32",
+      "provider": "mock",
+      "bootMs": 1261.81,
+      "initialRssMiB": 185.91,
+      "finalRssMiB": 216.23,
+      "conversationsMs": {
+        "n": 10,
+        "p50": 1.53,
+        "p95": 2.38
+      },
+      "contactsToolMs": {
+        "n": 10,
+        "p50": 0.38,
+        "p95": 0.96
+      },
+      "firstVisibleTextMs": {
+        "n": 10,
+        "p50": 115.5,
+        "p95": 152.99
+      },
+      "completedMs": {
+        "n": 10,
+        "p50": 122.83,
+        "p95": 160.11
+      }
+    },
+    "client": {
+      "launchToEmailMs": 482.29,
+      "rendererFcpMs": 640
+    }
+  },
+  {
+    "version": "v070",
+    "footprint": {
+      "initialGzipBytes": 233505,
+      "allGzipBytes": 785780,
+      "chunks": 60
+    },
+    "server": {
+      "node": "v24.18.0",
+      "platform": "win32",
+      "provider": "mock",
+      "bootMs": 1202.78,
+      "initialRssMiB": 182.97,
+      "finalRssMiB": 216.56,
+      "conversationsMs": {
+        "n": 10,
+        "p50": 1.8,
+        "p95": 2.79
+      },
+      "contactsToolMs": {
+        "n": 10,
+        "p50": 0.5,
+        "p95": 0.92
+      },
+      "firstVisibleTextMs": {
+        "n": 10,
+        "p50": 112.88,
+        "p95": 157.14
+      },
+      "completedMs": {
+        "n": 10,
+        "p50": 118.22,
+        "p95": 165.14
+      }
+    }
+  },
+  {
+    "version": "pre",
+    "footprint": {
+      "initialGzipBytes": 277444,
+      "allGzipBytes": 1318105,
+      "chunks": 108
+    },
+    "server": {
+      "node": "v24.18.0",
+      "platform": "win32",
+      "provider": "mock",
+      "bootMs": 1396.31,
+      "initialRssMiB": 184.66,
+      "finalRssMiB": 217.49,
+      "conversationsMs": {
+        "n": 10,
+        "p50": 1.76,
+        "p95": 2.59
+      },
+      "contactsToolMs": {
+        "n": 10,
+        "p50": 0.52,
+        "p95": 1.18
+      },
+      "firstVisibleTextMs": {
+        "n": 10,
+        "p50": 117.89,
+        "p95": 147.09
+      },
+      "completedMs": {
+        "n": 10,
+        "p50": 123.16,
+        "p95": 154.96
+      }
+    },
+    "client": {
+      "launchToEmailMs": 491.68,
+      "rendererFcpMs": 648
+    }
+  }
+]

@@ -1,0 +1,149 @@
+method,path,community,blank,instance,worker_offline,hono,source
+ALL,/api/*,true,true,fallback,404,404,server.rs
+DELETE,/api/light-apps/functions/:projectId,true,true,Hono,unavailable,Hono,worker.rs
+DELETE,/api/light-apps/shares/:id,true,true,Hono,unavailable,Hono,worker.rs
+DELETE,/api/light-apps/spaces/:id,true,true,Axum,Axum,Hono or configured --space-writer,spaces/http.rs
+DELETE,/api/light-apps/spaces/:id/invites/:inviteId,true,true,Axum,Axum,Hono or configured --space-writer,spaces/http.rs
+DELETE,/api/light-apps/spaces/:id/members/:userId,true,true,Axum,Axum,Hono or configured --space-writer,spaces/http.rs
+GET,/api/admin/member-invitations,true,true,Axum,Axum,Hono,server.rs
+GET,/api/admin/membership,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/admin/model-accounts,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/agent/runs/:runId,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/agent/settings,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/auth/*,true,true,Axum sign-in and get-session; other paths denied,same,Better Auth allowlist,auth.rs
+GET,/api/community,true,false,Hono,unavailable,Hono,worker.rs
+GET,/api/community/admin,true,false,Hono,unavailable,Hono,worker.rs
+GET,/api/community/admin/appointments,true,false,Hono,unavailable,Hono,worker.rs
+GET,/api/community/admin/assistants,true,false,Hono,unavailable,Hono,worker.rs
+GET,/api/community/admin/devices,true,false,Hono,unavailable,Hono,worker.rs
+GET,/api/community/admin/events,true,false,Hono,unavailable,Hono,worker.rs
+GET,/api/community/admin/events/:id,true,false,Hono,unavailable,Hono,worker.rs
+GET,/api/community/admin/events/:id/report,true,false,Hono,unavailable,Hono,worker.rs
+GET,/api/community/admin/poll-drafts,true,false,Hono,unavailable,Hono,worker.rs
+GET,/api/community/admin/requests/summary,true,false,Hono,unavailable,Hono,worker.rs
+GET,/api/community/admin/usage,true,false,Hono,unavailable,Hono,worker.rs
+GET,/api/community/admin/usage/trends,true,false,Hono,unavailable,Hono,worker.rs
+GET,/api/community/appointments,true,false,Hono,unavailable,Hono,worker.rs
+GET,/api/community/events/:id,true,false,Hono,unavailable,Hono,worker.rs
+GET,/api/community/polls,true,false,Hono,unavailable,Hono,worker.rs
+GET,/api/conversations,true,true,Hono,Axum subset,Hono,worker.rs
+GET,/api/conversations/:id/collaborations,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/conversations/:id/context,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/conversations/:id/group-proposal,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/conversations/:id/insights,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/conversations/:id/messages,true,true,Axum,Axum,Hono,worker.rs
+GET,/api/devices,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/files/:id,true,true,local Axum; S3 Hono,local Axum only,Hono,files.rs
+GET,/api/health,true,true,Axum,Axum,Hono,server.rs
+GET,/api/invitations,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/light-apps/functions/:projectId,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/light-apps/plugins/mcp,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/light-apps/project-sync,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/light-apps/project-sync/:id/:part,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/light-apps/shares,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/light-apps/shares/:id,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/light-apps/spaces,true,true,Axum,Axum,Hono or configured --space-writer,spaces/http.rs
+GET,/api/light-apps/spaces/:id,true,true,Axum,Axum,Hono or configured --space-writer,spaces/http.rs
+GET,/api/light-apps/spaces/:id/invites,true,true,Axum,Axum,Hono or configured --space-writer,spaces/http.rs
+GET,/api/light-apps/spaces/contacts,true,true,Axum,Axum,Hono or configured --space-writer,spaces/http.rs
+GET,/api/light-apps/spaces/invites,true,true,Axum,Axum,Hono or configured --space-writer,spaces/http.rs
+GET,/api/light-apps/watches,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/light-apps/watches/device,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/me,true,true,Axum,Axum,Hono,server.rs
+GET,/api/membership,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/participants,true,true,Hono,Axum subset,Hono,worker.rs
+GET,/api/personal,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/personal/attention,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/personal/pending,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/profile,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/ready,true,true,Axum,Axum,Hono,server.rs
+GET,/api/realtime/events,true,true,Axum,Axum,Hono,server.rs
+GET,/api/realtime/token,true,true,Hono,unavailable,Hono,worker.rs
+GET,/api/registration,true,true,Axum,Axum,Hono,server.rs
+GET,/api/server-info,true,true,Hono,Axum subset,Hono,worker.rs
+GET,/api/sync,true,true,Axum,Axum,Hono,server.rs
+GET,/api/tools/status,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/admin/member-invitations,true,true,Axum,Axum,Hono,server.rs
+POST,/api/admin/member-invitations/:id/revoke,true,true,Axum,Axum,Hono,server.rs
+POST,/api/admin/membership/members/:id,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/admin/membership/policy,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/admin/model-accounts/:id,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/admin/model-receipts,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/admin/registration,true,true,Axum,Axum,Hono,server.rs
+POST,/api/agent/settings,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/auth/*,true,true,Axum sign-in and get-session; other paths denied,same,Better Auth allowlist,auth.rs
+POST,/api/auth/sign-out,true,true,Axum,Axum,Hono,server.rs
+POST,/api/community-device/claim,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community-device/pair,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community-device/ping,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community-device/receipt,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community/admin/appointments,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community/admin/assistants,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community/admin/devices,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community/admin/devices/:id,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community/admin/entries,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community/admin/events,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community/admin/events/:id/attendance,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community/admin/events/:id/checkin,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community/admin/events/:id/followup,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community/admin/members/:id,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community/admin/poll-drafts/:id/discard,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community/admin/polls,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community/admin/polls/:id/close,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community/admin/requests/:id/reply,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community/admin/requests/:id/status,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community/appointments,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community/appointments/prepare,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community/events/:id/book,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community/polls/:id/votes,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/community/requests,true,false,Hono,unavailable,Hono,worker.rs
+POST,/api/conversations,true,true,Hono,Axum subset,Hono,worker.rs
+POST,/api/conversations/:id/close,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/conversations/:id/collaborations,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/conversations/:id/context,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/conversations/:id/group-proposal,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/conversations/:id/invite,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/conversations/:id/leave,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/conversations/:id/message-receipt,true,true,Axum,Axum,Hono,server.rs
+POST,/api/conversations/:id/messages,true,true,Axum human-only or localApp; otherwise Hono,Axum subset; no assistant dispatch,Hono,worker.rs
+POST,/api/conversations/:id/read,true,true,Axum,Axum,Hono,server.rs
+POST,/api/conversations/:id/remove,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/device-runs/:runId/ping,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/device-runs/:runId/release,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/device-runs/:runId/step,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/devices/:deviceId/claim,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/devices/:deviceId/offline,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/devices/register,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/files,true,true,local Axum; S3 Hono,local Axum only,Hono,files.rs
+POST,/api/invitations/:id,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/invitations/:id/cancel,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/invitations/:id/withdraw,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/light-apps/functions/run,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/light-apps/model,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/light-apps/plugins/approve,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/light-apps/plugins/run,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/light-apps/project-sync/:id/:part,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/light-apps/shares,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/light-apps/spaces,true,true,Axum,Axum,Hono or configured --space-writer,spaces/http.rs
+POST,/api/light-apps/spaces/:id/invites,true,true,Axum,Axum,Hono or configured --space-writer,spaces/http.rs
+POST,/api/light-apps/spaces/:id/items,true,true,Axum,Axum,Hono or configured --space-writer,spaces/http.rs
+POST,/api/light-apps/spaces/invites/:id/accept,true,true,Axum,Axum,Hono or configured --space-writer,spaces/http.rs
+POST,/api/light-apps/spaces/invites/:id/decline,true,true,Axum,Axum,Hono or configured --space-writer,spaces/http.rs
+POST,/api/light-apps/watches,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/light-apps/watches/:id,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/light-apps/watches/device/begin,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/light-apps/watches/device/claim,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/light-apps/watches/device/disable,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/light-apps/watches/device/result,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/login,true,true,Axum,Axum,Hono,server.rs
+POST,/api/logout,true,true,Axum,Axum,Hono,server.rs
+POST,/api/member-invitations/claim,true,true,Axum,Axum,Hono,server.rs
+POST,/api/member-invitations/verify,true,true,Axum,Axum,Hono,server.rs
+POST,/api/membership/cancel,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/membership/request,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/personal,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/profile,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/register,true,true,Axum,Axum,Hono,server.rs
+POST,/api/runs/:id/retry,true,true,Hono,unavailable,Hono,worker.rs
+POST,/api/runs/:id/stop,true,true,Hono,unavailable,Hono,worker.rs
+PUT,/api/light-apps/spaces/:id,true,true,Axum,Axum,Hono or configured --space-writer,spaces/http.rs
