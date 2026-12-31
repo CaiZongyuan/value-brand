@@ -16,6 +16,7 @@ import './community.css'
 export { Handoff } from './handoff.tsx'
 
 const Admin = lazy(async () => ({ default: (await import('./admin.tsx')).Admin }))
+const Appointments = lazy(() => import('./Appointments.tsx'))
 
 function EventDetails({ event, fullDate = false }: { event: Activity; fullDate?: boolean }) {
   const date = new Date(event.start)
@@ -110,7 +111,7 @@ function Services({ view }: { view: ViewProps }) {
 }
 
 function ServiceList({ view, visit }: { view: ViewProps; visit: (id: string) => void }) {
-  const { data, error, retry } = usePage<ServicesPage>(view, '/api/community')
+  const { data, error, retry } = usePage<ServicesPage & { appointments?: boolean }>(view, '/api/community')
   const [booking, setBooking] = useState<Activity>()
   const [summary, setSummary] = useState<string>()
   if (!data) return <Loading error={error} retry={retry} />
@@ -129,6 +130,7 @@ function ServiceList({ view, visit }: { view: ViewProps; visit: (id: string) => 
         <TabsTab value="events">{t('活动预约', 'Events')}</TabsTab>
         <TabsTab value="benefits">{t('会员权益', 'Benefits')}</TabsTab>
         <TabsTab value="requests">{t('我的服务', 'My requests')}</TabsTab>
+        {data.appointments && <TabsTab value="appointments">{t('教练预约', 'Coaching')}</TabsTab>}
       </TabsList>
       <TabsPanel value="events">
         {events.length === 0 && <p className="cm-meta">{t('近期暂无开放预约的活动。', 'No upcoming events are open for booking.')}</p>}
@@ -174,6 +176,9 @@ function ServiceList({ view, visit }: { view: ViewProps; visit: (id: string) => 
           </div>
         </article>)}
       </TabsPanel>
+      {data.appointments && <TabsPanel value="appointments">
+        <Suspense fallback={<Loading retry={retry} />}><Appointments view={view} /></Suspense>
+      </TabsPanel>}
     </Tabs>
     {booking && <Booking view={view} event={booking} close={() => setBooking(undefined)} />}
     {summary !== undefined && <Transfer view={view} advisor={advisor} tickets={tickets} initial={summary} close={() => setSummary(undefined)} />}
