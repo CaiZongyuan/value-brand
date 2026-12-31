@@ -4,8 +4,6 @@ import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempDisposableSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { Hono } from 'hono'
-import type { AppEnv } from '../../packages/contracts/server.ts'
 import { seed, sessions, type Sessions } from './fixture.ts'
 
 type Sample = {
@@ -18,7 +16,6 @@ type Sample = {
   rawBody?: string
   expect: { status: number; body?: unknown }
 }
-type Capture = { identity?: { instanceId: string; userId: string } }
 
 // Configure the disposable instance before importing any application modules.
 Object.assign(process.env, {
@@ -47,16 +44,6 @@ try {
     const before = readFileSync(snapshot)
     const instanceId = String(db.prepare('SELECT id FROM instance').get()!.id)
 
-    // Observe the existing middleware after its single session check, even for access errors.
-    // Only Hono sees the credentials. A sample cannot supply the private extension.
-    const reference = new Hono<AppEnv & { Bindings: Capture }>()
-    reference.use('*', async (c, next) => {
-      await next()
-      const user = c.get('user')
-      if (user) c.env.identity = { instanceId, userId: user.id }
-    })
-    reference.route('/', app)
-
     const samples: Sample[] = JSON.parse(readFileSync(join(import.meta.dirname, 'read.json'), 'utf8'),
       (_, value) => {
         if (typeof value !== 'string') return value
@@ -71,14 +58,22 @@ try {
       if (body !== undefined) headers.set('content-type', 'application/json')
       if (bearer) headers.set('authorization', accounts[bearer].authorization)
       if (cookie) headers.set('cookie', accounts[cookie].cookie)
-      const capture: Capture = {}
-      const res = await reference.request(path, { method, headers, body }, capture)
+      // The offline router receives a verified identity even if the page belongs to another user.
+      // Authenticate the credentials alone, then replay the original account guard on both routers.
+      const credentials = new Headers()
+      for (const name of ['authorization', 'cookie']) {
+        if (headers.has(name)) credentials.set(name, headers.get(name)!)
+      }
+      const session = await app.request('/api/me', { headers: credentials })
+      assert.ok(session.ok || session.status === 401)
+      const identity = session.ok ? { instanceId, userId: (await session.json()).id } : undefined
+      const res = await app.request(path, { method, headers, body })
       const text = await res.text()
       const output = { status: res.status, body: text ? JSON.parse(text) : null }
       assert.partialDeepStrictEqual(output, sample.expect, 'Hono sample ' + (requests.length + 1) + ' ' + path)
       headers.delete('authorization')
       headers.delete('cookie')
-      requests.push(JSON.stringify({ method, path, body, headers: Object.fromEntries(headers), identity: capture.identity }))
+      requests.push(JSON.stringify({ method, path, body, headers: Object.fromEntries(headers), identity }))
       responses.push(output)
     }
 
