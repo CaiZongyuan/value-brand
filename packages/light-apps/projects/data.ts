@@ -59,9 +59,18 @@ export function parseData(input: unknown): ProjectData {
   return parsed
 }
 
-export function storedData(raw: unknown) {
+function storedEnvelope(raw: unknown) {
   if (raw === undefined) throw new ProjectConflict()
-  const { generation, value, localFunctions } = storedSchema.parse(raw)
+  return storedSchema.parse(raw)
+}
+
+// Approval checks need the installation identity without re-encoding all private data.
+export function storedGeneration(raw: unknown) {
+  return storedEnvelope(raw).generation
+}
+
+export function storedData(raw: unknown) {
+  const { generation, value, localFunctions } = storedEnvelope(raw)
   return { generation, value: parseData(value), localFunctions }
 }
 
