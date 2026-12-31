@@ -17,6 +17,7 @@ export type Conversation = {
   title: string
   updatedAt: number
   members: Participant[]
+  audienceVersion?: number
   unread: number
   preview: string
   ownerId: string

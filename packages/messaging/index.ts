@@ -1,7 +1,8 @@
+import type { Context } from 'hono'
 import { z } from 'zod'
 import type { ContextChange } from '../contracts/agent.ts'
 import type { Participant, User } from '../contracts/index.ts'
-import { UserError, type App, type Chat, type Services } from '../contracts/server.ts'
+import { UserError, type App, type AppEnv, type Chat, type Services } from '../contracts/server.ts'
 import { requireOnlineDevice } from '../devices/registry.ts'
 import { mountCommunityDeviceAdmin } from '../devices/community.ts'
 import { createProposals } from './proposals.ts'
@@ -18,6 +19,8 @@ const contextChange: z.ZodType<ContextChange> = z.strictObject({
   memoryEnabled: z.boolean(), boundary: z.enum(['keep', 'restart', 'restore']),
 })
 const invite = command.extend({ memberIds, delegateId: id.optional() })
+const leave = z.object({ audienceVersion: z.int().positive().optional() })
+const remove = leave.extend({ participantId: id })
 const collaboration = z.strictObject({
   clientRequestId: id,
   agentIds: z.tuple([id, id]),
@@ -74,6 +77,15 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
   function checkSession(userId: string, sessionId: string | undefined) {
     if (sessionId !== undefined && !db.prepare('SELECT 1 FROM auth_session WHERE id=? AND userId=? AND expiresAt>?')
       .get(sessionId, userId, new Date().toISOString())) throw new UserError('请重新登录', 401)
+  }
+
+  function writeAs<T>(c: Context<AppEnv>, action: (userId: string, sessionId?: string) => T) {
+    return store.write(() => {
+      const userId = c.get('user').id
+      const sessionId = c.get('authSession')?.id
+      checkSession(userId, sessionId)
+      return action(userId, sessionId)
+    })
   }
 
   function replay(roomId: string, senderId: string, clientId: string, hash: string, from: number) {
@@ -224,11 +236,13 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
     const data = await body(c.req.raw, invite)
     return c.json(store.write(() => rooms.invite(c.req.param('id'), c.get('user').id, data)))
   })
-  app.post('/api/conversations/:id/leave', c =>
-    c.json(store.write(() => rooms.remove(c.req.param('id'), c.get('user').id, c.get('user').id))))
+  app.post('/api/conversations/:id/leave', async c => {
+    const { audienceVersion } = await body(c.req.raw, leave)
+    return c.json(writeAs(c, userId => rooms.remove(c.req.param('id'), userId, userId, audienceVersion)))
+  })
   app.post('/api/conversations/:id/remove', async c => {
-    const { participantId } = await body(c.req.raw, z.object({ participantId: id }))
-    return c.json(store.write(() => rooms.remove(c.req.param('id'), c.get('user').id, participantId)))
+    const { participantId, audienceVersion } = await body(c.req.raw, remove)
+    return c.json(writeAs(c, userId => rooms.remove(c.req.param('id'), userId, participantId, audienceVersion)))
   })
   app.post('/api/conversations/:id/close', c =>
     c.json(store.write(() => rooms.closeGroup(c.req.param('id'), c.get('user').id))))

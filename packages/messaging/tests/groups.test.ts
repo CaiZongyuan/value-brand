@@ -58,6 +58,54 @@ it('requires the authenticated owner for delegated creation, adds the assistant 
   expect((await rooms(bob)).some(r => r.id === group.id)).toBe(false)
 })
 
+it('rejects stale removal even when the same assistant rejoins without any messages', async () => {
+  const { alice, bob, create, decide, request, rooms } = f
+  const participantId = 'agent:bob'
+  const { id } = await create({ kind: 'group', memberIds: [bob.id, participantId] })
+  const path = 'conversations/' + id
+  const group = async () => (await rooms(bob)).find(room => room.id === id)!
+  await decide(bob, bob.id)
+  await decide(bob, participantId)
+  const first = await group()
+  await request(bob, path + '/remove', { participantId })
+  await request(alice, path + '/invite', { memberIds: [participantId] })
+  await decide(bob, participantId)
+  const rejoined = await group()
+  expect(rejoined.members).toEqual(first.members)
+  const stale = { participantId, audienceVersion: first.audienceVersion }
+  await request(bob, path + '/remove', stale, 409)
+  await request(alice, path + '/remove', stale, 409)
+  const conflict = await request<{ error: string }>(bob, path + '/remove', { participantId }, 409)
+  expect(conflict.error).toContain('邀请记录')
+  expect(rejoined.audienceVersion).toBeGreaterThan(first.audienceVersion!)
+  expect(await group()).toEqual(rejoined)
+  await request(bob, path + '/remove', { participantId, audienceVersion: rejoined.audienceVersion })
+  expect((await group()).members.map(person => person.id)).toEqual([alice.id, bob.id])
+})
+
+it('invalidates old member actions when the owner of an assistant leaves and rejoins', async () => {
+  const { alice, bob, create, decide, request, rooms } = f
+  const participantId = 'agent:bob'
+  const { id } = await create({ kind: 'group', memberIds: [bob.id, participantId] })
+  const path = 'conversations/' + id
+  const group = async () => (await rooms()).find(room => room.id === id)!
+  await decide(bob, bob.id)
+  await decide(bob, participantId)
+  const { audienceVersion } = await group()
+  await request(bob, path + '/leave', { audienceVersion })
+  await request(bob, path + '/remove', { participantId, audienceVersion }, 403)
+  await request(bob, path + '/remove', { participantId }, 403)
+  await request(alice, path + '/invite', { memberIds: [bob.id] })
+  await decide(bob, bob.id)
+  await request(bob, path + '/remove', { participantId, audienceVersion }, 409)
+  await request(bob, path + '/remove', { participantId }, 409)
+  await request(bob, path + '/leave', { audienceVersion }, 409)
+  await request(bob, path + '/leave', {}, 409)
+  await request(alice, path + '/remove', { participantId: bob.id }, 409)
+  expect((await group()).members.map(person => person.id)).toEqual([alice.id, participantId, bob.id])
+  await request(bob, path + '/leave', { audienceVersion: (await group()).audienceVersion })
+})
+
 it('records cancellation and expiry without granting room access', async () => {
   const { create, alice, bob, invites, request, db } = f
   const { id } = await create({ kind: 'group', memberIds: ['bob'] })
@@ -105,7 +153,7 @@ it('wakes only human-selected IDs, merges mention and reply and ignores posts by
 })
 
 it('limits previews, search, reply targets, deduplication and attachment access to the current interval', async () => {
-  const { alice, bob, chat, db, create, request, decide, messages, calls } = f
+  const { alice, bob, chat, db, create, request, decide, messages, calls, rooms } = f
   const { id } = await create({ kind: 'group', memberIds: ['bob', 'agent:events'] })
   const path = 'conversations/' + id
   const file = { id: 'owned', name: '伪造', mime: 'text/plain', size: 16 }
@@ -140,7 +188,8 @@ it('limits previews, search, reply targets, deduplication and attachment access 
   expect(calls[0].history.map(m => m.text)).toEqual(['第二段'])
   expect((await messages(id, alice, '?before=5&limit=2')).map(m => m.text)).toEqual(['展览', '离开期间'])
   expect((await messages(id, alice, '?after=1&limit=2')).map(m => m.text)).toEqual(['群内第一段', '展览'])
-  await request(alice, path + '/remove', { participantId: 'bob' })
+  const group = (await rooms()).find(room => room.id === id)!
+  await request(alice, path + '/remove', { participantId: 'bob', audienceVersion: group.audienceVersion })
   await request(bob, path + '/messages', undefined, 403)
   expect((await messages(id, alice))[0]).toEqual(early)
 })
