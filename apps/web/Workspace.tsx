@@ -24,7 +24,8 @@ import {
 } from '../../packages/ui/icons'
 import { Drawer, DrawerBackdrop, DrawerClose, DrawerContent, DrawerTitle } from '@ui-sdk/react/drawer'
 import { Input, Button, IconButton, Modal } from '../../packages/ui/controls'
-import { t } from '../../packages/ui/i18n'
+import { t, useLocale } from '../../packages/ui/i18n'
+import type { MobileTab } from '../../packages/contracts/native-chat'
 import { localizeError } from '../../packages/ui/errors'
 import {
   jsonPost,
@@ -39,7 +40,7 @@ import {
   type ServerInfo,
   type Session,
 } from '../../packages/client-runtime'
-import { forgetHistory, type ChatSyncView } from '../../packages/client-runtime/messages'
+import { accessLost, forgetHistory, type ChatSyncView } from '../../packages/client-runtime/messages'
 import PersonalView from '../../packages/personal/view'
 import { useRequestId } from '../../packages/directory/shared'
 import { CompanionProvider } from '../../packages/companion'
@@ -75,7 +76,7 @@ const ModelAccounts = lazy(async () => ({
   default: (await import('../../modules/community/ModelAccounts')).ModelAccounts,
 }))
 
-type Page = 'chat' | 'messages' | 'apps' | 'services' | 'me' | 'admin' | 'membership' | 'tasks' | 'followups'
+type Page = MobileTab | 'admin' | 'membership' | 'tasks' | 'followups'
 type Panel = 'search' | 'members' | 'create' | 'leave' | null
 
 // Refresh lists and cards at most once per second while a reply streams.
@@ -126,6 +127,7 @@ export function Workspace(props: WorkspaceProps) {
 }
 
 function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps) {
+  useLocale()
   const titles = pageNames()
   const statusText = {
     online: t('已连接', 'Connected'),
@@ -185,7 +187,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   )
   const { api } = client
   const main = rooms.find((r) => r.kind === 'main')
-  const current = rooms.find((r) => r.id === roomId) ?? main
+  const current = page === 'chat' && roomId ? rooms.find((r) => r.id === roomId) : main
   const topics = rooms.filter((r) => r.kind === 'topic')
   const active = page === 'chat' && ['direct', 'group'].includes(current?.kind ?? '') ? 'messages' : page
   const unread = rooms
@@ -193,6 +195,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
     .reduce((n, r) => n + r.unread, invites)
   const [roomRevision, refreshRooms] = useBatchedRevision()
   const previousUnread = useRef(new Map<string, number>())
+  const membershipRevision = useRef(0)
   const [cardRevision, refreshCards] = useBatchedRevision()
   const [viewRevision, refreshView] = useState(0)
   const [messageRevision, bumpMessages] = useState(0)
@@ -208,13 +211,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   const deferred = useRef(false)
   const syncChanges = useEffectEvent((kinds: Set<string>, keys?: Map<string, Set<string>>) => {
     const removed = keys?.get('removed')
-    if (removed) {
-      for (const id of removed) {
-        forgetHistory(api, id)
-        previousUnread.current.delete(id)
-      }
-      setRooms(rows => rows.filter(room => !removed.has(room.id)))
-    }
+    if (removed) removeRooms(removed)
     if (document.hidden) {
       // Native notifications depend on unread counts. Defer the other views until foreground.
       if (kinds.has('conversation') || kinds.has('read') || removed) refreshRooms()
@@ -252,6 +249,15 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
     setPanel(null)
     if (next === 'chat') setRoomId('')
   }, [])
+  function removeRooms(removed: Set<string>) {
+    membershipRevision.current++
+    for (const id of removed) {
+      forgetHistory(api, id)
+      previousUnread.current.delete(id)
+    }
+    setRooms(rows => rows.filter(room => !removed.has(room.id)))
+    if (page === 'chat' && removed.has(roomId)) navigate('messages')
+  }
   useEffect(() => {
     if (!sharing) return
     function openLink() {
@@ -328,13 +334,23 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   useEffect(() => onNotification(id => openRoom(id, undefined, true), {
     server: session.server, serverId: info.id, userId: user.id, api, platforms: info.capabilities?.mobilePush,
   }, enabled => { pushRegistered.current = enabled }), [openRoom, session.server, info.id, user.id, api, info.capabilities?.mobilePush])
+  const reconcileRooms = useEffectEvent((rows: Conversation[], requested: string) => {
+    const visible = new Set(rows.map(room => room.id))
+    for (const id of previousUnread.current.keys()) {
+      if (!visible.has(id)) forgetHistory(api, id)
+    }
+    if (page === 'chat' && roomId && (roomId === requested || current) && !visible.has(roomId)) navigate('messages')
+    setRooms(rows)
+  })
   useEffect(() => {
     let active = true
+    const membership = membershipRevision.current
     api<Conversation[]>('/api/conversations')
-      .then((rows) => {
-        if (!active) return
+      .then((result) => {
+        if (!active || membership !== membershipRevision.current) return
+        const rows = result.filter(room => room.members.some(member => member.kind === 'human' && member.id === user.id))
         setRoomError('')
-        setRooms(rows)
+        reconcileRooms(rows, roomId)
         for (const r of rows) {
           const previous = previousUnread.current.get(r.id)
           if (document.hidden && !pushRegistered.current && previous !== undefined && r.unread > previous) {
@@ -344,7 +360,9 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
         previousUnread.current = new Map(rows.map(r => [r.id, r.unread]))
       })
       .catch((reason) => {
-        if (active) setRoomError(errorMessage(reason))
+        if (!active || membership !== membershipRevision.current) return
+        if (accessLost(reason)) reconcileRooms([], roomId)
+        setRoomError(errorMessage(reason))
       })
     return () => {
       active = false
@@ -485,7 +503,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
       setPanel(null)
     }
   }
-  const items: [Page, typeof UserRound][] = [
+  const items: [MobileTab, typeof UserRound][] = [
     ['chat', Headphones],
     ['messages', MessagesSquare],
     ['apps', ListChecks],
@@ -494,6 +512,14 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   items.push(['me', UserRound])
   const backToMessages = active === 'messages' && page === 'chat'
   const privateChat = ready && page === 'chat' && (current?.kind === 'main' || current?.kind === 'topic')
+  const nativeRoom = current && current.kind !== 'ops' && (current.kind !== 'direct' ||
+    current.members.length === 2 && current.members.every(member => member.kind === 'human')) ? current.kind : undefined
+  function navigateFromChat(tab: MobileTab) {
+    navigate(tab)
+    if (tab !== 'chat') return
+    if (garden) setReturning(true)
+    else if (current?.kind === 'main') setFullChat(true)
+  }
   const currentTitle = page === 'chat' && current ? roomTitle(current) : page === 'membership' ? membershipTitle : titles[page]
   const label = {
     new: t('新建话题', 'New topic'),
@@ -670,7 +696,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                     <Menu />
                   </IconButton>
                 )}
-                {privateChat ? <div className="vb-assistant-slot" ref={setAssistantHeader} /> : <div className="vb-title">
+                {privateChat ? <div className="vb-assistant-slot" ref={setAssistantHeader} /> : <div className="vb-title" ref={backToMessages ? setAssistantHeader : undefined}>
                   <span title={currentTitle}>{currentTitle || clientProduct.name}</span>
                   <i
                     title={statusText[status]}
@@ -769,16 +795,17 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                         appGeneration={!!appInfo.capabilities?.widgetModel}
                         server={session.server}
                         instanceId={info.id}
-                        native={privateChat && supportsNativeChat() ? {
+                        native={nativeRoom && supportsNativeChat() ? {
+                          roomKind: nativeRoom, header: assistantHeader,
+                          connection: status === 'online' ? '' : statusText[status],
+                          tabs: items.map(([id]) => ({ id, label: titles[id], selected: id === active, unread: id === 'messages' ? unread : 0 })),
+                          navigate: navigateFromChat,
+                          revoked: () => removeRooms(new Set([current.id])),
                           garden: !!garden, landing: !!garden && !roomId, returning, full: fullChat,
                           blocked: !!(share || panel || openDrawer || source || note || roomId && roomId !== current.id),
                           showFull: () => setFullChat(true),
                           reopen: () => openRoom(current.id),
-                          back: () => {
-                            navigate('chat')
-                            if (garden) setReturning(true)
-                            else if (current.kind === 'main') setFullChat(true)
-                          },
+                          back: () => navigateFromChat(backToMessages ? 'messages' : 'chat'),
                         } : undefined}
                         assistant={privateChat && assistantHeader ? {
                           header: assistantHeader, rooms, revision: revision + personalRevision,

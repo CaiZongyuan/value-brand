@@ -195,6 +195,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   const [context, setContext] = useState<{ runId?: string }>()
   const enabled = !!display && (display.context || display.thinking !== 'hidden' || display.tools !== 'hidden' || !!context)
   const input = useRef<HTMLTextAreaElement>(null)
+  const mentionCaret = useRef<number | null>(null)
   const chat = useRef<HTMLDivElement>(null)
   const locale = useLocale()
   const names = useMemo(() => memberLabels(room, view), [room.members, room.kind, user.id, view.profile.assistant, locale])
@@ -216,30 +217,45 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   const mobile = !!native
   const unsupported = useMemo(() => mobile && entries?.some(row =>
     row.conversationId !== room.id ||
-    row.sender.kind === 'agent' && (row.text.includes('/api/files/') || row.status === 'sent' && extractChecklist(row.text))),
-  [mobile, entries, room.id])
+    row.sender.kind === 'agent' && (row.text.includes('/api/files/') || personal && row.status === 'sent' && extractChecklist(row.text))),
+  [mobile, entries, room.id, personal])
   const unavailable = !entries && (!!error || navigator.onLine === false)
-  const supported = personal && room.ownerId === user.id && !source && !homeOpen && !handoff && !advanced && !approval &&
+  const group = room.kind === 'group'
+  const member = room.members.some(person => person.kind === 'human' && person.id === user.id)
+  const permitted = personal ? room.ownerId === user.id : member && (group || room.kind === 'direct')
+  const supported = permitted && !source && !homeOpen && !handoff && !advanced && !approval &&
+    !(group && state.text.includes('@')) && (personal || (!state.execution && !state.voiceCall)) &&
     !unsupported && !state.attachments.length && !state.mentions.length && !state.uploading && !state.uploadError &&
     !unavailable && !accessLost(error) && !accessLost(state.sendError) &&
     !(state.replyTo && entries && !messages.has(state.replyTo))
   const rows = useMemo(() => mobile && supported && entries?.map(message => {
-    const { id, seq, version, status, text, replyTo, sender } = message
-    const allowed = !!message.runId && sender.kind === 'agent' && !controlling
+    const { id, seq, version, status, sender } = message
+    const original = message.replyTo ? messages.get(message.replyTo) : undefined
+    const allowed = !!message.runId && sender.kind === 'agent' && !controlling &&
+      (personal || (group && original?.sender.id === user.id && names.has(sender.id)))
+    const mentions = message.mentions?.map(id => '@' + (names.get(id) ?? t('成员', 'Member')))
+    const text = mentions?.length ? mentions.join(' ') + '\n' + message.text : message.text
     return {
-      id, seq, version, status, text, replyTo, mine: sender.id === user.id, name: names.get(sender.id) ?? sender.name,
+      id, seq, version, status, text, replyTo: original?.id,
+      mine: sender.id === user.id, name: names.get(sender.id) ?? sender.name,
       attachments: message.attachments, toolSteps: message.toolSteps,
       canStop: allowed && status === 'streaming', canRegenerate: allowed && status !== 'streaming',
     }
-  }), [mobile, entries, supported, names, user.id, controlling])
+  }), [mobile, entries, supported, names, user.id, controlling, messages, group, personal, locale])
   const { active: nativeOpen, canReopen } = useNativeChat(api, native, supported, native && rows && !state.restoring ? {
-    rows, title: room.kind === 'topic' ? room.title : view.profile.assistant, locale, garden: native.garden,
-    connection: assistant && assistant.connection !== 'online' ? assistant.connectionLabel : '',
-    target: label, earlier: hasEarlier,
+    rows, title: room.kind === 'main' ? view.profile.assistant : room.title, locale, garden: native.garden,
+    roomKind: native.roomKind, tabs: native.tabs, connection: native.connection,
+    target: personal ? label : '', earlier: hasEarlier,
     draft: { text: state.nextText ?? state.text, replyTo: state.replyTo, pending: !!state.pending, retry: !!state.clientMessageId && !state.pending },
     error: state.sendError || error ? chatError(state.sendError || error) : undefined,
-  } : undefined, action => {
+  } : undefined, (action, showFull) => {
     const current = draft.snapshot()
+    if (group && (action.kind === 'edit' || action.kind === 'send') && action.text.includes('@')) {
+      mentionCaret.current = action.text.lastIndexOf('@') + 1
+      draft.editText(action.text)
+      showFull()
+      return
+    }
     switch (action.kind) {
       case 'edit':
         if (action.text !== (current.nextText ?? current.text)) draft.editText(action.text)
@@ -269,12 +285,30 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
         break
       case 'stop': case 'regenerate': {
         const message = messages.get(action.id)
-        if (message?.sender.kind === 'agent' && (message.status === 'streaming') === (action.kind === 'stop')) {
+        const row = rows && rows.find(row => row.id === action.id)
+        if (message && row && (action.kind === 'stop' ? row.canStop : row.canRegenerate)) {
           void control(message, action.kind === 'stop' ? 'stop' : 'retry')
         }
       }
     }
   })
+  const previousFailure = useRef(state.sendError)
+  useLayoutEffect(() => {
+    const rejected = previousFailure.current !== state.sendError && accessLost(state.sendError)
+    previousFailure.current = state.sendError
+    if (!personal && native && (accessLost(error) || (!native.full && rejected))) native.revoked()
+  }, [error, state.sendError, personal, mobile, native?.full])
+  useLayoutEffect(() => {
+    const field = input.current
+    const caret = mentionCaret.current
+    if (nativeOpen || !field || !caret) return
+    mentionCaret.current = null
+    if (field.value[caret - 1] !== '@' || field.readOnly) return
+    field.focus()
+    field.setSelectionRange(caret, caret)
+    // Replay the committed trigger through the existing composer so it owns member IDs and keyboard selection.
+    field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: '@' }))
+  }, [nativeOpen])
   const { feed, onScroll, latest, locate, holdPosition, paused, changed } = useFeed(entries, room, read,
     !nativeOpen && !native?.landing && !garden)
   useEffect(() => {
@@ -411,8 +445,8 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
   return (
     <div className={'vb-chat' + (welcome ? ' vb-empty' : '')} ref={chat} data-garden={!!garden || undefined} data-reduced={display?.motion === false || undefined}
       inert={nativeOpen} data-agent-hidden={nativeOpen ? '' : undefined}>
-      {canReopen && assistant && native && createPortal(
-        <IconButton aria-label={t('打开原生对话', 'Open native chat')} onClick={native.reopen}><Smartphone /></IconButton>, assistant.header)}
+      {canReopen && native?.header && createPortal(
+        <IconButton aria-label={t('打开原生对话', 'Open native chat')} onClick={native.reopen}><Smartphone /></IconButton>, native.header)}
       {personal && assistant && <AssistantHome slot={assistant} view={view} room={room} welcome={welcome} garden={garden}
         working={working} latest={entries?.at(-1)} typing={!!draft.state.text.trim() || !!draft.state.attachments.length}
         open={homeOpen} onOpenChange={setHomeOpen} controlling={!!controlling}

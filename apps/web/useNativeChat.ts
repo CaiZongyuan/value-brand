@@ -1,9 +1,15 @@
 import { useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
-import type { NativeChatAction } from '../../packages/contracts/native-chat'
+import type { MobileTab, NativeChatAction } from '../../packages/contracts/native-chat'
 import type { Api } from '../../packages/contracts'
 import { openNativeChat, type ChatView } from '../mobile/native-chat'
 
 export type NativeRoute = {
+  roomKind: NonNullable<ChatView['roomKind']>
+  header: HTMLElement | null
+  tabs: NonNullable<ChatView['tabs']>
+  connection: string
+  navigate(tab: MobileTab): void
+  revoked(): void
   garden: boolean
   landing: boolean
   returning: boolean
@@ -16,25 +22,35 @@ export type NativeRoute = {
 
 // These views load independently of message history, including approvals rendered in portals.
 const overlays = [
-  '.personal-pending', '.dir-proposal', '.vb-toast', '.vb-update-notice', '[role="alertdialog"]',
+  '.personal-pending', '.dir-proposal', '.cm-poll button', '.vb-toast', '.vb-update-notice', '[role="alertdialog"]',
   '[role="dialog"]:not([data-ending-style])', '.vb-voice-row', '.vb-phone-feedback', '.vb-review-files',
 ].join(', ')
 
 export function useNativeChat(api: Api, route: NativeRoute | undefined, supported: boolean, view: Omit<ChatView, 'ack' | 'dark'> | undefined,
-  handle: (action: NativeChatAction) => void) {
+  handle: (action: NativeChatAction, showFull: () => void) => void) {
   const [ack, setAck] = useState(0)
   const [covered, setCovered] = useState(false)
   const page = useRef<ReturnType<typeof openNativeChat>>(null)
   const eligible = !!route && !route.landing && !route.blocked && supported
   const active = eligible && !route.full && !covered
   const ready = active && !!view
-  const fallback = useEffectEvent(() => route?.showFull())
+  const fallback = useEffectEvent(() => {
+    page.current?.close()
+    route?.showFull()
+  })
   const receive = useEffectEvent((action: NativeChatAction) => {
     if (!ready) return
     setAck(action.serial)
     if (action.kind === 'back') return route.back()
     if (action.kind === 'full') return route.showFull()
-    handle(action)
+    if (action.kind === 'navigate') {
+      if (route.tabs.some(tab => tab.id === action.tab)) {
+        page.current?.close()
+        route.navigate(action.tab)
+      }
+      return
+    }
+    handle(action, fallback)
   })
   const render = useEffectEvent(() => {
     if (view) page.current?.update({ ...view, ack, dark: document.documentElement.dataset.theme === 'dark' })
@@ -47,10 +63,7 @@ export function useNativeChat(api: Api, route: NativeRoute | undefined, supporte
     const check = () => {
       const blocked = !!document.querySelector(overlays)
       setCovered(blocked)
-      if (blocked && page.current) {
-        page.current.close()
-        fallback()
-      }
+      if (blocked && page.current) fallback()
     }
     const observer = new MutationObserver(check)
     observer.observe(document.body, { childList: true, subtree: true })
