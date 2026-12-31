@@ -1,25 +1,29 @@
 # 在 Linux 上部署 Fioly
 
-在一台 Linux amd64 主机上准备 Docker Engine、Compose 插件 2.30+、Bash 4.3+、Git、OpenSSL、flock 和 GNU coreutils。部署账号需能运行 Docker。安装使用 [GHCR 镜像](https://github.com/CaiZongyuan/value-brand/pkgs/container/value-brand)和仓库里的脚本。默认只启动 App，提供 Web、API、内置 SSE 通知、Pi Durable、SQLite 和本地附件。已有实例升级时沿用原来的通知通道。[旧版兼容与切换](#旧版兼容与切换)
+在 Linux amd64 主机上准备 Docker Engine、Compose 插件 2.30+、Bash 4.3+、Git、OpenSSL、flock、cmp 和 GNU coreutils。用部署账号执行 `docker info` 和 `docker compose version` 检查权限和版本。安装使用 [GHCR 镜像](https://github.com/CaiZongyuan/value-brand/pkgs/container/value-brand)和仓库里的脚本。新装会检测镜像能力，支持内置 SSE 时只需 App，v0.7.0 等旧镜像自动加装 Centrifugo。升级沿用原通知通道。[旧版兼容与切换](#旧版兼容与切换)
 
 ## 首次安装
 
-从下方的仓库获取当前部署脚本。配置示例使用社群模板（`MODULES=community`）。空白模板填 `MODULES=empty`。两种模板都默认使用内置 SSE 和本地文件存储。私有 RustFS 和 Cloudflare R2 配置见[附件存储](../packages/files/README.md#附件存储)。
-
-将域名指向主机，给 HTTPS 反向代理开放 80、443。选一个已在 GHCR 发布的版本，用运行服务的同一账号执行以下命令。示例使用稳定通道。
+将域名指向主机，给 HTTPS 反向代理开放 80、443。App 使用回环端口 4310，Centrifugo 另需回环端口 8000。默认社群模板（`MODULES=community`）使用 SQLite 和本地附件，登录和真人通信可以先于模型配置。用运行服务的同一账号执行以下命令。
 
 ~~~bash
 git clone https://github.com/CaiZongyuan/value-brand.git
 cd value-brand
-install -m 600 deploy/app.env.example "$HOME/vivian.env"
-vi "$HOME/vivian.env"
-VIVIAN_CONFIG="$HOME/vivian.env" bash deploy/vivian.sh install
+bash deploy/vivian.sh install
 bash deploy/vivian.sh status
 ~~~
 
-安装时依次输入站点地址（如 `https://vivian.example.com`）、管理员邮箱和 12 至 128 字符的密码。脚本生成独立的登录和网关密钥，通过标准输入把管理员凭据交给一次性容器。密码只写入容器内的临时文件。正式服务在生产模式启动，脚本检查 Web、`/api/health` 和 `/api/server-info` 声明的 SSE 能力。自动部署可提前设置 `VIVIAN_URL`、`VIVIAN_ADMIN_EMAIL`、`VIVIAN_ADMIN_PASSWORD_FILE`，密码文件由部署者保管，用完删除。[账号初始化约定](../packages/auth/README.md)
+选择空白模板时，将上面的 `install` 一行换成以下命令。需要其他设置时，先在这份独立配置中修改。私有 RustFS 和 Cloudflare R2 配置见[附件存储](../packages/files/README.md#附件存储)。
 
-默认安装最新稳定版。请先确认目标版本已发布并支持 SSE。安装早于内置通知的镜像时，使用兼容模式，例如 `VIVIAN_REALTIME=centrifugo bash deploy/vivian.sh install v0.6.0`。旧版 beta 实例使用新版部署脚本执行 `bash deploy/vivian.sh update` 即可转到稳定通道。升级前保留实例定制的 Compose 映射。
+~~~bash
+install -m 600 deploy/app.env.example "$HOME/vivian.env"
+sed -i 's/^MODULES=.*/MODULES=empty/' "$HOME/vivian.env"
+VIVIAN_CONFIG="$HOME/vivian.env" bash deploy/vivian.sh install
+~~~
+
+安装时依次输入站点地址（如 `https://vivian.example.com`）、管理员邮箱和 12 至 128 字符的密码。脚本生成独立的登录和网关密钥，通过标准输入把管理员凭据交给一次性容器。密码只写入容器内的临时文件。自动部署可提前设置 `VIVIAN_URL`、`VIVIAN_ADMIN_EMAIL`、`VIVIAN_ADMIN_PASSWORD_FILE`，密码文件由部署者保管，用完删除。[账号初始化约定](../packages/auth/README.md)
+
+默认安装最新稳定版。也可执行 `bash deploy/vivian.sh install v0.7.0` 指定已发布的版本。脚本核对 Web、`/api/health` 和 `/api/server-info`，成功后打印 `Ready` 和 `REALTIME`。按显示的通道配置下方反代。旧版 beta 实例执行 `bash deploy/vivian.sh update` 可转到稳定通道。升级前保留实例定制的 Compose 映射。
 
 默认实例目录是 `$HOME/.local/share/vivian`。自定义位置时，在首次安装和以后的每次操作前导出同一个 `VIVIAN_HOME`。每个实例独立生成 Compose 项目名。多实例同机时，安装前为每个实例设置独立的 `VIVIAN_APP_PORT`，同步修改反向代理的目标端口。
 
@@ -27,23 +31,44 @@ bash deploy/vivian.sh status
 
 在宿主机的 Caddy 配置中加入[站点配置](../deploy/Caddyfile)，将示例域名改为安装时的域名，验证配置后重新加载 Caddy。Web、API 与 `/api/realtime/events` 共用同一个 HTTPS 入口，全部转发到 `127.0.0.1:4310`。代理应实时转发 `text/event-stream`，关闭响应缓存和缓冲，读取超时留足至少两个 15 秒心跳。
 
-在 `/api/server-info` 中检查 `capabilities.realtimeSse` 为 `true`。支持协商的客户端用原会话接收账号变更序号，再按游标补拉。打开站点登录首位管理员，检查管理面板，在另一台设备登录同账号，确认能收到实时更新，并验证断开重连后可以补齐消息。[连接与认证](connection-and-auth.md)
+`REALTIME=sse` 时，确认 `/api/server-info` 的 `capabilities.realtimeSse` 为 `true`。`REALTIME=centrifugo` 时，按下节启用 WebSocket 路由。使用管理员账号进入「我的 → 管理面板 → 邀请会员」，创建邀请。第二人在另一台设备打开邀请链接、注册并登录。两人互发私聊，再让一端断线，另一端发送一条新消息，确认重连后可以补齐。[邀请与登录](../packages/auth/README.md#邀请会员入驻) · [连接与认证](connection-and-auth.md)
 
 ### 旧版兼容与切换
 
 需要为旧客户端提供 WebSocket 时，首次安装或在已有实例上运行 `VIVIAN_REALTIME=centrifugo bash deploy/vivian.sh install`。此模式在 App 旁启动 [Centrifugo](../deploy/compose.centrifugo.yaml)，支持 SSE 的客户端仍使用 App。首次启用时生成独立的连接签名和发布密钥。多实例同机可在这一步指定 `VIVIAN_WS_PORT`（默认 8000）。在 Caddy 示例中启用 `/connection/websocket` 的精确匹配，将这个路径转发到对应的回环端口。发布接口仅供 App 在 Compose 内网访问。
 
-`status` 显示 `REALTIME=sse` 或 `REALTIME=centrifugo`。旧版部署记录缺少这个字段时，脚本按原来的单文件 Compose 启动 Centrifugo。重复安装与升级默认沿用当前选择、端口和密钥。首次指定或切换通道时，在命令前传入 `VIVIAN_REALTIME`，脚本将选择写入当前版本的 `release.env`。
+`install` 和 `update` 优先使用显式的 `VIVIAN_REALTIME`，其次沿用已安装通道、端口和密钥。只有首次安装且未指定通道时才按镜像自动选择。旧部署记录缺少 `REALTIME` 时沿用原来的单文件 Compose 和 Centrifugo。显式选择 SSE 而镜像缺少该能力时，脚本在启动或停机前退出。可换用支持 SSE 的镜像，或以 `VIVIAN_REALTIME=centrifugo` 重试原命令。
 
 确认服务端和所有在用客户端都支持 SSE，排空旧通道的待发通知，再运行 `VIVIAN_REALTIME=sse bash deploy/vivian.sh install`。检查两端重连和补拉后撤下 WebSocket 反代。若旧客户端仍需要后台提示，可重新启用兼容模式并恢复反代。[通知迁移条件](agent-platform-plan.md#实时通知)
 
 切换通道可与 `update` 一起执行。即使镜像版本相同，切换也会短暂停机、自动备份并在新卷上验证。切换到 SSE 后，新版本目录只保留 App 和可选网关所需的配置。重新启用兼容模式会生成新的通知密钥。需要原密钥和原配置时，按[更新和恢复](#更新和恢复)回到对应备份。
 
+### 从源码运行 Compose
+
+自行构建时用仓库根目录的 [compose.yaml](../compose.yaml)。它使用根目录 `.env`、Compose 项目的 `data` 卷和回环端口 4310。这个项目的备份与更新由部署者管理。已有项目沿用原项目名、数据卷和密钥。
+
+首次部署到空卷，在权限为 600 的 `.env` 中设置 `NODE_ENV=production`、`BETTER_AUTH_URL=https://你的域名`、`MODULES=community` 或 `MODULES=empty`、`MODEL_GATEWAY=direct`、`FILE_STORAGE=local`。为 `BETTER_AUTH_SECRET` 填入一次 `openssl rand -hex 32` 的输出。用 Bash 构建镜像，在同一数据卷上初始化首位管理员，再启动正式服务。
+
+~~~bash
+(
+  set -e
+  docker compose build app
+  read -rp '管理员邮箱: ' email
+  read -rsp '密码（12 至 128 字符）: ' password
+  echo
+  printf '%s\n%s\n' "$email" "$password" | docker compose run --rm --no-deps -T app \
+    node --import tsx --input-type=module -e "$(<deploy/bootstrap.mjs)"
+  docker compose up -d --wait app
+)
+~~~
+
+后续更新先备份 `.env` 和停写后的完整 `data` 卷，再执行 `docker compose up --build -d --wait app`。本版源码镜像内置 SSE，按[HTTPS 与实时连接](#https-与实时连接)核对反代与消息补拉。
+
 ### 协作写入与回切
 
 从本仓库 [Dockerfile](../Dockerfile) 构建的镜像默认运行 `value-brand-control --instance`。Axum 监听 4310，处理认证、邀请、注册、协作空间、本地附件、同步、消息回执和 SSE。容器内的 Node 子进程使用随机回环端口，负责初始化、Web、助手、完整聊天和其他业务。它退出时，Rust 继续处理已登录用户与新登录用户的真人消息、同步和清单，同时自动重启进程。`/api/health` 的 `ok` 表示核心服务就绪，`assistant` 表示应用进程正在服务。模型接入状态由账号配置决定。
 
-源码启动默认使用 `hono`。本机开发在仓库根目录用 [huacnlee/cargo](https://huacnlee.github.io/cargo/) 执行 `cargo -Vv` 和 `cargo build --locked -p value-brand-control`，在启动环境中设置 `VALUE_BRAND_SPACE_WRITER=rust`，再运行 `pnpm dev`。开发模式默认查找 `target/debug`，生产模式查找 `target/release`。运行其他路径下的构建时，用 `VALUE_BRAND_SPACE_BINARY` 指向可执行文件。
+本机开发命令 `pnpm dev` 默认使用 `hono`。启用 Rust 时，在仓库根目录用 [huacnlee/cargo](https://huacnlee.github.io/cargo/) 执行 `cargo -Vv` 和 `cargo build --locked -p value-brand-control`，在启动环境中设置 `VALUE_BRAND_SPACE_WRITER=rust`，再运行 `pnpm dev`。开发模式默认查找 `target/debug`，生产模式查找 `target/release`。运行其他路径下的构建时，用 `VALUE_BRAND_SPACE_BINARY` 指向可执行文件。
 
 切换前暂停新提交并等待在途请求结束。使用本版镜像回切时，在 `$VIVIAN_HOME/current/app.env` 中设置 `VALUE_BRAND_SPACE_WRITER=hono`，运行 `bash deploy/vivian.sh install` 和 `bash deploy/vivian.sh status`。镜像将用 Hono 启动整个服务。两种模式共用 SQLite、账号、附件和回执。核对已有账号能读取最新清单、旧请求重试只生效一次、已移除的成员仍无法打开。恢复 Rust 时改回 `rust` 并重复以上步骤。[回切验证](../tests/compat/instance.ts)
 
@@ -115,7 +140,7 @@ openssl s_client -connect 203.0.113.8:8443 -noservername </dev/null | openssl x5
 
 ## 更新和恢复
 
-在仓库目录中执行一条命令更新到同通道的新版本。
+在仓库目录中执行以下命令更新到最新稳定版。先确认可用空间能容纳一份完整备份和一套新卷。可用 `df -h "${VIVIAN_HOME:-$HOME/.local/share/vivian}"` 和 `docker system df -v` 核对主机与 Docker 的存储。
 
 ~~~bash
 bash deploy/vivian.sh update
@@ -124,12 +149,14 @@ bash deploy/vivian.sh update
 | 命令 | 行为 |
 | --- | --- |
 | `bash deploy/vivian.sh status` | 查看项目、通道、实际版本、锁定的镜像摘要和容器状态 |
-| `bash deploy/vivian.sh update v0.6.0` | 指定本次目标版本。检查通道、版本、Linux amd64 和镜像摘要，拒绝降级和同版本改写 |
+| `bash deploy/vivian.sh update v0.7.0` | 指定已发布的目标版本。检查通道、版本、Linux amd64 和镜像摘要，拒绝降级和同版本改写 |
 | `bash deploy/vivian.sh backup` | 短暂停机，保存一致恢复点并启动原版本，打印备份目录 |
 | `bash deploy/vivian.sh rollback` | 使用本次换版前自动生成的恢复点，同时还原镜像、配置和数据 |
 | `bash deploy/vivian.sh rollback /path/to/backup` | 恢复指定的可信备份。可在空实例目录上执行 |
 
-每次拉取都将候选标签解析为 `ghcr.io/caizongyuan/value-brand@sha256:…`，并在 `current/release.env` 保存锁定信息。再次运行同版本会检查服务就绪状态。脚本按实例加独占锁，同时执行的第二个操作会退出。拉取失败发生在停机前。
+每次拉取都将候选标签解析为 `ghcr.io/caizongyuan/value-brand@sha256:…`，并在 `current/release.env` 保存锁定信息。脚本按实例加独占锁。停机前检查 Compose、镜像、端口和启动配置。预检在断网的一次性容器内创建临时数据库，关闭任务执行，用候选镜像自己的 `/api/server-info` 检查通道。外部模型、对象存储、DNS 和 TLS 需在对应环境另行验证。
+
+再次运行 `install` 沿用已锁定的镜像。当前脚本在成功安装后用 `current/.applied.env` 保存生效的应用配置。旧脚本创建的实例先在配置有效时运行一次 `bash deploy/vivian.sh install` 建立这份副本。以后编辑 `current/app.env` 再安装，脚本会短暂停写、备份原配置与数据，在新卷上应用修改。同版本、同通道沿用原 Compose 文件。预检退出时可继续修改 `app.env`，原服务继续运行。若已进入换版阶段，启动失败时脚本自动恢复原配置和原卷。
 
 换版会暂停服务。预留一份完整备份和一套新卷所需的额外磁盘空间。脚本停止写入，把实例标识所在的业务库、Pi 执行库、本地附件与 New API 卷一并存入 `backups/时间-随机值/data.tar`。同一目录保存密钥、模型配置、镜像锁、Compose 和 `SHA256SUMS`。限制访问并将完整目录加密复制到独立介质。保留相应的镜像摘要和部署脚本版本。
 
@@ -145,6 +172,26 @@ bash deploy/vivian.sh update
 
 在隔离主机复验备份时，使用全新的 `VIVIAN_HOME` 和独立 Docker 环境，限制外部模型、设备与存储访问，避免待执行任务重复触发。执行带目录参数的 `rollback`，核对原管理员、实例标识、历史消息、附件内容及待办。启用了网关的实例还需核对网关数据库和余额。
 
+### 失败后重试
+
+先用 `bash deploy/vivian.sh status` 查看项目、版本、通知通道、待应用的配置、容器健康和端口。排障时可分享这些字段，实例路径、域名、配置文件、凭据和完整日志留在本机。
+
+| 现象 | 下一步 |
+| --- | --- |
+| 首装提示 4310 或 8000 被占用 | 选择两个可用端口，如 `VIVIAN_APP_PORT=14310 VIVIAN_WS_PORT=18000 bash deploy/vivian.sh install`，按实际端口调整反代。已有实例按 `current/instance.env` 中的端口排查占用 |
+| 缺少 S3 参数或候选配置预检失败 | 按提示补齐对应文件中的字段，再执行原命令。若要放弃本次修改，可用下方命令恢复生效配置 |
+| 下载失败 | 用 `docker pull --platform linux/amd64 ghcr.io/caizongyuan/value-brand:stable` 检查网络、权限和可用空间。指定版本时换成对应标签，成功后再执行原命令 |
+| 换版中断或提示 `Interrupted operation` | 先排除磁盘或 Docker 故障，再用 `bash deploy/vivian.sh install` 恢复原服务。运行 `bash deploy/vivian.sh status` 并核对登录、消息与附件 |
+| 备份校验失败或实例密钥丢失 | 找到包含原密钥和校验清单的完整可信备份，按上面的 `rollback /path/to/backup` 恢复到独立实例目录，核对数据后再切换反代 |
+
+下面的命令会覆盖尚未应用的 `app.env` 修改。旧实例若缺少 `.applied.env`，先从该实例的有效配置副本恢复 `app.env`。
+
+~~~bash
+config_dir="${VIVIAN_HOME:-$HOME/.local/share/vivian}/current"
+cp -- "$config_dir/.applied.env" "$config_dir/app.env" && bash deploy/vivian.sh install
+bash deploy/vivian.sh status
+~~~
+
 ## 构建和发行
 
 服务端可以单独发版。给通过演练的提交创建与根版本对应的 `server-vX.Y.Z` 标签，推送到主仓库后只运行服务端工作流。镜像版本仍为 `vX.Y.Z`。以后同版本的客户端标签须指向同一份源码。若需要改动代码，使用递增版本号。
@@ -153,7 +200,7 @@ bash deploy/vivian.sh update
 
 新建与根版本一致的标签时，独立发布作业取得 `packages: write`，核对提交和已演练的镜像包，向 GHCR 写入 `vX.Y.Z` 与 `stable`。旧版本重跑会保护较新的通道。GitHub Releases 和 Latest 由[客户端发行流程](release.md)管理。维护者需给主仓库 Actions 授予对应 GHCR 包的写权限，并在首次发布后确认软件包可公开拉取。私有包需部署账号先用有读取权限的凭据登录 GHCR。
 
-也可在仓库根目录本机复验。演练使用随机项目、临时目录、回环动态端口和本地候选镜像模拟通道。空白、社群模板分别验证首启、同版本重入、并发锁、跨通道拒绝、带数据升级、迁移破坏数据后的自动恢复、手动回滚和空目录恢复。核对原登录会话、消息、附件、待办、通知序号及游标补拉。
+也可在仓库根目录本机复验。演练使用随机项目、临时目录、回环动态端口和本地候选镜像模拟通道。覆盖缺少配置、端口占用、S3 参数缺失、诊断脱敏和同版本配置失败恢复。空白、社群模板分别验证首启、同版本重入、并发锁、跨通道拒绝、带数据升级、迁移破坏数据后的自动恢复、手动回滚和空目录恢复。核对原登录会话、消息、附件、待办、通知序号及游标补拉。
 
 ~~~bash
 docker build --platform linux/amd64 -t vivian:candidate .
