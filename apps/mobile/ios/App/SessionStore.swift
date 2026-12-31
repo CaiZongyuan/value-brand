@@ -6,27 +6,26 @@ enum SessionStore {
         let generation: UUID
         let serverID: String
         let userID: String
+        var verifiedOwner: SessionOwner?
     }
 
     private struct Entry: Codable {
         let generation: UUID
         let value: String
 
-        func identity() throws -> Identity {
-            struct Login: Decodable {
-                struct User: Decodable { let id: String }
-                let server: URL
-                let serverId: String
-                let user: User
-                let token: String
-            }
-            let login = try JSONDecoder().decode(Login.self, from: Data(value.utf8))
-            let url = login.server
-            guard url.scheme == "https", let host = url.host, !host.isEmpty,
+        func login() throws -> StoredLogin {
+            let login = try JSONDecoder().decode(StoredLogin.self, from: Data(value.utf8))
+            guard let url = URL(string: login.server), url.scheme == "https", let host = url.host, !host.isEmpty,
                   url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
                   ["", "/"].contains(url.path), !login.serverId.isEmpty, !login.user.id.isEmpty,
                   !login.token.isEmpty else { throw Failure.invalid }
-            return Identity(generation: generation, serverID: login.serverId, userID: login.user.id)
+            return login
+        }
+
+        func identity(verified: Bool) throws -> Identity {
+            let login = try login()
+            return Identity(generation: generation, serverID: login.serverId, userID: login.user.id,
+                            verifiedOwner: verified ? login.owner : nil)
         }
     }
 
@@ -49,19 +48,54 @@ enum SessionStore {
         }
     }
 
+    private static func storedEntry() throws -> Entry? {
+        var search = query
+        search[kSecReturnData as String] = true
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(search as CFDictionary, &item)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = item as? Data else { throw Failure.unavailable }
+        return try JSONDecoder().decode(Entry.self, from: data)
+    }
+
+    static func credentials(for generation: UUID) throws -> StoredLogin? {
+        try queue.sync {
+            guard active?.generation == generation, let entry = try storedEntry(),
+                  entry.generation == generation else { return nil }
+            return try entry.login()
+        }
+    }
+
+    static func finishVerification(_ result: SessionVerification, owner: SessionOwner, generation: UUID,
+                                   respond: (SessionVerification) -> Void) {
+        queue.sync {
+            guard active?.generation == generation else { return respond(.changed) }
+            switch result {
+            case .verified: active?.verifiedOwner = owner
+            case .expired: active?.verifiedOwner = nil
+            default: break
+            }
+            respond(result)
+        }
+    }
+
+    static func withDraftOwner<T>(_ owner: SessionOwner, generation: String? = nil,
+                                  perform: (UUID) throws -> T) throws -> T {
+        try queue.sync {
+            guard let identity = active, identity.verifiedOwner == owner,
+                  generation == nil || generation == identity.generation.uuidString else { throw Failure.invalid }
+            return try perform(identity.generation)
+        }
+    }
+
     static func read() throws -> String? {
         try queue.sync {
-            var search = query
-            search[kSecReturnData as String] = true
-            var item: CFTypeRef?
-            let status = SecItemCopyMatching(search as CFDictionary, &item)
-            if status == errSecItemNotFound {
+            guard let entry = try storedEntry() else {
                 active = nil
                 return nil
             }
-            guard status == errSecSuccess, let data = item as? Data else { throw Failure.unavailable }
-            let entry = try JSONDecoder().decode(Entry.self, from: data)
-            active = try entry.identity()
+            let verified = active?.generation == entry.generation && active?.verifiedOwner != nil
+            active = try entry.identity(verified: verified)
             return entry.value
         }
     }
@@ -75,7 +109,8 @@ enum SessionStore {
                 return
             }
             let entry = Entry(generation: UUID(), value: value)
-            let identity = try entry.identity()
+            // A fresh login was authenticated before save. Restored entries wait for /api/me.
+            let identity = try entry.identity(verified: true)
             let attributes: [String: Any] = [
                 kSecValueData as String: try JSONEncoder().encode(entry),
                 kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly

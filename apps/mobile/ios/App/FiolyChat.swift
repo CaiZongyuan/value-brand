@@ -18,7 +18,7 @@ final class FiolyChat: CAPPlugin, CAPBridgedPlugin {
     @MainActor private var navigation: NSKeyValueObservation?
 
     @objc func present(_ call: CAPPluginCall) {
-        let owner = SessionStore.current?.generation
+        guard let owner = SessionStore.current?.generation else { return call.reject("Inactive chat session") }
         guard let frame = try? call.decode(ChatFrame.self), let page = ChatPage(frame) else {
             return call.reject("Unsupported chat snapshot")
         }

@@ -22,6 +22,9 @@
 		A11000000000000000000018 /* ChatController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000018; };
 		A11000000000000000000019 /* ChatComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000019; };
 		A11000000000000000000020 /* ChatViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000020; };
+		A11000000000000000000021 /* SessionVerification.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000021; };
+		A11000000000000000000022 /* DraftDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000022; };
+		A11000000000000000000023 /* FiolySession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000023; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -44,6 +47,9 @@
 		A21000000000000000000018 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatController.swift; sourceTree = "<group>"; };
 		A21000000000000000000019 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatComposer.swift; sourceTree = "<group>"; };
 		A21000000000000000000020 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatViews.swift; sourceTree = "<group>"; };
+		A21000000000000000000021 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionVerification.swift; sourceTree = "<group>"; };
+		A21000000000000000000022 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DraftDatabase.swift; sourceTree = "<group>"; };
+		A21000000000000000000023 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FiolySession.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXVariantGroup section */
@@ -71,6 +77,9 @@
 				A11000000000000000000018 /* ChatController.swift */,
 				A11000000000000000000019 /* ChatComposer.swift */,
 				A11000000000000000000020 /* ChatViews.swift */,
+				A11000000000000000000021 /* SessionVerification.swift */,
+				A11000000000000000000022 /* DraftDatabase.swift */,
+				A11000000000000000000023 /* FiolySession.swift */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -109,6 +118,7 @@
 				A21000000000000000000010, A21000000000000000000011, A21000000000000000000015,
 				A21000000000000000000016, A21000000000000000000017, A21000000000000000000018,
 				A21000000000000000000019, A21000000000000000000020,
+				A21000000000000000000021, A21000000000000000000022, A21000000000000000000023,
 			);
 			path = App;
 			sourceTree = "<group>";
