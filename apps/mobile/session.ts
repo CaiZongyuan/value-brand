@@ -1,11 +1,12 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { createClient, type ServerInfo, type Session } from '../../packages/client-runtime'
 import type { User } from '../../packages/contracts'
+import type { NativeSyncPlugin, SyncOwner } from '../../packages/contracts/native-sync'
 
 type Verified = { status: 'verified'; info: ServerInfo; user: User }
 type Result = Verified | { status: 'expired' | 'offline' | 'changed' | 'unavailable' }
-export type MobileOwner = { server: string; serverId: string; userId: string }
-export interface MobileSession {
+export type MobileOwner = SyncOwner
+export interface MobileSession extends NativeSyncPlugin {
   verify(options: MobileOwner): Promise<Result>
   openDraft(options: MobileOwner & { roomId: string }): Promise<{ generation: string; value?: string; revision: number }>
   saveDraft(options: MobileOwner & {

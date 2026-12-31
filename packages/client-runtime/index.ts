@@ -1,5 +1,6 @@
 import { Centrifuge } from 'centrifuge'
 import type { Api, SyncPage, User } from '../contracts/index.ts'
+import type { NativeSyncPlugin } from '../contracts/native-sync.ts'
 import { t } from '../ui/i18n.ts'
 import { localizeError } from '../ui/errors.ts'
 
@@ -115,10 +116,13 @@ export function follow(
   onChange: (kinds: Set<string>, keys?: Map<string, Set<string>>) => void,
   onStatus: (status: Connection) => void,
   backgroundNotifications = false,
+  native?: { host: NativeSyncPlugin; expire(): void },
 ) {
   const cursorKey = ['vb.sync', session.server, info.id, session.user.id].join(':')
   const lifetime = new AbortController()
-  const saved = Number(localStorage.getItem(cursorKey))
+  const owner = { server: session.server, serverId: info.id, userId: session.user.id }
+  let generation: string | undefined
+  const saved = native ? 0 : Number(localStorage.getItem(cursorKey))
   let cursor = Number.isSafeInteger(saved) && saved > 0 ? saved : 0
   let connected = false
   let offline = navigator.onLine === false
@@ -139,6 +143,25 @@ export function follow(
   function active() {
     return !lifetime.signal.aborted && !offline && (!document.hidden || backgroundNotifications)
   }
+  async function readPage(after: number) {
+    if (!native || !generation) return api<SyncPage>('/api/sync?after=' + after + '&compact=1', requestOptions())
+    const result = await native.host.syncPage({ ...owner, generation, after })
+    if (result.status === 200) return result.page
+    if (result.status === 401 && !lifetime.signal.aborted) native.expire()
+    throw new HttpError('无法同步', result.status)
+  }
+  async function checkpoint(next: number) {
+    if (native && generation) {
+      const result = await native.host.commitSync({ ...owner, generation, expected: cursor, cursor: next })
+      if (!result.committed) {
+        generation = undefined
+        return false
+      }
+    } else if (next === 0) localStorage.removeItem(cursorKey)
+    else localStorage.setItem(cursorKey, String(next))
+    cursor = next
+    return true
+  }
   function schedule(seq?: number) {
     if (!active()) return
     if (seq === undefined) required = true
@@ -158,12 +181,22 @@ export function follow(
     hinted = 0
     busy = true
     try {
+      if (native && !generation) {
+        const opened = await native.host.openSync(owner)
+        if (!active()) return
+        if (!opened.generation || !Number.isSafeInteger(opened.cursor) || opened.cursor < 0) throw new Error('Invalid sync state')
+        generation = opened.generation
+        cursor = opened.cursor
+      }
       const keys = new Map<string, Set<string>>()
       let more = true
       let next = cursor
       while (more) {
-        const page = await api<SyncPage>('/api/sync?after=' + next + '&compact=1', requestOptions())
+        const page = await readPage(next)
         if (!active()) return
+        if (!Number.isSafeInteger(page.cursor) || page.cursor < next || (page.more && page.cursor === next)) {
+          throw new Error('Invalid sync cursor')
+        }
         for (const change of page.changes) {
           let values = keys.get(change.kind)
           if (!values) {
@@ -172,23 +205,25 @@ export function follow(
           }
           values.add(change.key)
         }
-        more = page.more && page.cursor > next
+        more = page.more
         next = page.cursor
       }
       if (keys.size) onChange(new Set(keys.keys()), keys)
-      if (next !== cursor) localStorage.setItem(cursorKey, String(next))
-      cursor = next
+      if (next !== cursor && !(await checkpoint(next))) {
+        if (active()) onChange(new Set())
+        throw new Error('Sync checkpoint changed')
+      }
+      if (!active()) return
       failures = 0
       onStatus(connected ? 'online' : 'sync')
     } catch (error) {
       if (!active()) return
       failures++
       if (error instanceof HttpError && error.status === 409 && cursor > 0) {
-        cursor = 0
-        localStorage.removeItem(cursorKey)
         onChange(new Set())
-        required = true
+        required = await checkpoint(0).catch(() => false)
       }
+      if (!active()) return
       onStatus('offline')
     } finally {
       busy = false

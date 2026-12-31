@@ -2,6 +2,7 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Api, Change, SyncPage } from '../contracts/index.ts'
+import type { NativeSyncPlugin } from '../contracts/native-sync.ts'
 import { follow, HttpError } from './index.ts'
 
 const socket = new EventEmitter()
@@ -37,6 +38,18 @@ function start(native = false) {
   stop = follow(sync as Api, session, info, change, status, native)
   socket.emit('connected')
   socket.emit('subscribed')
+}
+
+function nativeSync(cursor: number) {
+  const host = {
+    openSync: vi.fn<NativeSyncPlugin['openSync']>().mockResolvedValue({ cursor, generation: 'current' }),
+    syncPage: vi.fn<NativeSyncPlugin['syncPage']>(),
+    commitSync: vi.fn<NativeSyncPlugin['commitSync']>().mockResolvedValue({ committed: true }),
+  }
+  const expire = vi.fn()
+  stop = follow(sync as Api, session, info, change, status, true, { host, expire })
+  socket.emit('connected')
+  return { host, expire }
 }
 function visible(value: boolean) {
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(!value)
@@ -137,6 +150,49 @@ test('native background publications still wake unread notifications without idl
   visible(true)
   await tick()
   expect(sync.mock.calls.at(-1)?.[0]).toBe('/api/sync?after=1&compact=1')
+})
+
+test('native sync uses one account checkpoint for the full batch and leaves the old Web cursor available for rollback', async () => {
+  localStorage.setItem(storageKey, '88')
+  const { host } = nativeSync(7)
+  const first = page({ seq: 8, kind: 'removed', key: 'a' })
+  const second = page({ seq: 9, kind: 'conversation', key: 'b' })
+  host.syncPage.mockResolvedValueOnce({ status: 200, page: { ...first, more: true } })
+    .mockResolvedValueOnce({ status: 200, page: second })
+  await tick()
+  const owner = { server: session.server, serverId: info.id, userId: session.user.id }
+  expect(host.openSync).toHaveBeenCalledExactlyOnceWith(owner)
+  expect(host.syncPage.mock.calls.map(([args]) => args.after)).toEqual([7, 8])
+  expect(change).toHaveBeenCalledExactlyOnceWith(new Set(['removed', 'conversation']), expect.any(Map))
+  expect(host.commitSync).toHaveBeenCalledExactlyOnceWith({ ...owner, generation: 'current', expected: 7, cursor: 9 })
+  expect(sync).not.toHaveBeenCalled()
+  expect(localStorage.getItem(storageKey)).toBe('88')
+})
+
+test('a rejected native checkpoint is reopened and a stale server cursor is reset before replay', async () => {
+  const { host } = nativeSync(9)
+  host.openSync.mockResolvedValueOnce({ generation: 'current', cursor: 9 })
+    .mockResolvedValueOnce({ generation: 'current', cursor: 14 })
+  host.syncPage.mockResolvedValueOnce({ status: 200, page: page({ seq: 12, kind: 'conversation', key: 'a' }) })
+    .mockResolvedValueOnce({ status: 409 }).mockResolvedValueOnce({ status: 200, page: { changes: [], cursor: 0, more: false } })
+  host.commitSync.mockResolvedValueOnce({ committed: false })
+  await tick(4600)
+  expect(host.syncPage.mock.calls.map(([args]) => args.after)).toEqual([9, 14, 0])
+  expect(host.commitSync.mock.calls.map(([args]) => [args.expected, args.cursor])).toEqual([[9, 12], [14, 0]])
+  expect(status).toHaveBeenLastCalledWith('online')
+})
+
+test('a late 401 from a retired native session cannot expire the next account', async () => {
+  const { host, expire } = nativeSync(0)
+  let finish!: () => void
+  host.syncPage.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ status: 401 }) }))
+  await tick()
+  stop()
+  finish()
+  await tick()
+  expect(expire).not.toHaveBeenCalled()
+  expect(host.commitSync).not.toHaveBeenCalled()
+  expect(change).not.toHaveBeenCalled()
 })
 
 test('outage retries back off despite publication bursts, then a successful pull restores delivery', async () => {

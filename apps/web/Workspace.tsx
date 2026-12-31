@@ -54,6 +54,7 @@ import { DeviceProvider } from '../../packages/device-client'
 import { draftKey, SessionDrafts } from './ChatDraft'
 import { writeCalendar, onNotification, platform, showNotification } from '../mobile/bridge'
 import { supportsNativeChat } from '../mobile/native-chat'
+import { mobileSession } from '../mobile/session'
 import { Preferences } from './Preferences'
 import { Bloom, errorMessage } from './ui'
 import { Chat } from './Chat'
@@ -291,8 +292,11 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
     const timeout = setTimeout(() => setNote(''), 3500)
     return () => clearTimeout(timeout)
   }, [note])
-  useEffect(() => follow(api, session, info, (kinds, keys) => syncChanges(kinds, keys), setStatus, platform !== 'web'),
-    [api, session, info, connectionAttempt])
+  useEffect(() => {
+    const host = session.token && (platform === 'android' || platform === 'ios') && mobileSession()
+    return follow(api, session, info, (kinds, keys) => syncChanges(kinds, keys), setStatus, platform !== 'web',
+      host ? { host, expire: () => expire.current?.() } : undefined)
+  }, [api, session, info, connectionAttempt])
   const revalidate = useEffectEvent(async (signal: AbortSignal) => {
     if (deferred.current || error || !ready) {
       deferred.current = false
