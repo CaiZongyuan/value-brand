@@ -193,10 +193,15 @@ export function follow(
       while (more) {
         const page = await readPage(next)
         if (!active()) return
-        if (!Number.isSafeInteger(page.cursor) || page.cursor < next || (page.more && page.cursor === next)) {
+        // Compaction may skip sequence numbers, but the cursor must identify the last delivered change.
+        if (typeof page.more !== 'boolean' || !Array.isArray(page.changes) ||
+          page.cursor !== (page.changes.at(-1)?.seq ?? next) || (page.more && page.cursor === next)) {
           throw new Error('Invalid sync cursor')
         }
         for (const change of page.changes) {
+          if (!Number.isSafeInteger(change.seq) || change.seq <= next ||
+            typeof change.kind !== 'string' || typeof change.key !== 'string') throw new Error('Invalid sync change')
+          next = change.seq
           let values = keys.get(change.kind)
           if (!values) {
             values = new Set()
@@ -205,7 +210,6 @@ export function follow(
           values.add(change.key)
         }
         more = page.more
-        next = page.cursor
       }
       if (keys.size) onChange(new Set(keys.keys()), keys)
       if (next !== cursor && !(await checkpoint(next))) {

@@ -106,6 +106,24 @@ test('one startup pull, infrequent connected checks, fast fallback, no hidden we
   expect(sync).toHaveBeenCalledTimes(5)
 })
 
+test.each([
+  { changes: [], cursor: 7, more: false },
+  { changes: [{ seq: 6, kind: 'removed', key: 'room' }], cursor: 7, more: false },
+  page({ seq: 7, kind: 'removed', key: 'room' }, { seq: 6, kind: 'conversation', key: 'room' }),
+  page({ seq: 6, kind: 'removed', key: 'room' }, { seq: 6, kind: 'conversation', key: 'room' }),
+])('keeps the last checkpoint on malformed compact pages %#', async invalid => {
+  const { host } = nativeSync(5)
+  const recovery = page({ seq: 9, kind: 'removed', key: 'room' })
+  host.syncPage.mockResolvedValueOnce({ status: 200, page: invalid })
+    .mockResolvedValueOnce({ status: 200, page: recovery })
+  await tick()
+  expect(change).not.toHaveBeenCalled()
+  expect(host.commitSync).not.toHaveBeenCalled()
+  await tick(4120)
+  expect(host.syncPage.mock.calls.map(([args]) => args.after)).toEqual([5, 5])
+  expect(host.commitSync).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ expected: 5, cursor: 9 }))
+})
+
 test('merge room keys across pages and skip replayed hints including those covered in flight', async () => {
   const first = { seq: 1, kind: 'conversation', key: 'one' }
   const second = { seq: 2, kind: 'conversation', key: 'two' }
