@@ -229,6 +229,8 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
   })
   app.post('/api/invitations/:id/cancel', c =>
     c.json(store.write(() => rooms.decide(c.req.param('id'), c.get('user').id, 'cancelled'))))
+  app.post('/api/invitations/:id/withdraw', c =>
+    c.json(writeAs(c, userId => rooms.withdrawAssistant(c.req.param('id'), userId))))
   app.post('/api/conversations/:id/invite', async c => {
     const data = await body(c.req.raw, invite)
     return c.json(writeAs(c, userId => rooms.invite(c.req.param('id'), userId, data)))

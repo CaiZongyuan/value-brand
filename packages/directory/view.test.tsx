@@ -145,6 +145,24 @@ test('邀请只允许本人和自己的助手响应，区分代邀、等待、�
   expect(props.openRoom).toHaveBeenCalledWith(invite.conversationId)
 })
 
+test('不在群内的主人可在邀请记录确认撤回自己的助手', async () => {
+  const { props, user, posts, data } = setup()
+  data['/api/invitations?all=1'] = [
+    { ...invite, status: 'accepted', participantId: mine.id, assistantActive: true },
+    { ...invite, id: 'old', status: 'accepted', participantId: mine.id, assistantActive: false },
+  ]
+  render(<Directory {...props} mode="messages" />)
+  await user.click(await screen.findByRole('tab', { name: /群邀请/ }))
+  const title = '从「周六茶会」撤回我的助手'
+  checkNames(title)
+  await confirmAction(user, title, '取消')
+  expect(posts).not.toHaveBeenCalled()
+  await confirmAction(user, title, '确认撤回助手')
+  expect(posts).toHaveBeenCalledExactlyOnceWith('/api/invitations/first/withdraw', {})
+  expect(props.openRoom).not.toHaveBeenCalled()
+  expect(screen.queryByRole('button', { name: title })).toBeNull()
+})
+
 test('代助手接受邀请不会把主人带入群聊', async () => {
   const { props, user, posts } = setup()
   render(<Directory {...props} mode="messages" />)

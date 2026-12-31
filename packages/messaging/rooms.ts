@@ -208,13 +208,37 @@ export function createRooms(store: Store, audienceChanged: (roomId: string) => v
     return view(roomId, userId)
   }
 
+  function activeAssistantInvites(userId: string) {
+    // An assistant may be the only invitee. Its owner need not have access to the room.
+    const rows = db.prepare(`SELECT i.id,i.conversationId FROM chat_invitations i
+      JOIN chat_members m ON m.roomId=i.conversationId AND m.participantId=i.participantId AND m.endSeq IS NULL
+      WHERE i.recipientId=? AND i.participantId=? AND i.status='accepted' ORDER BY i.rowid`)
+      .all(userId, 'agent:' + userId)
+    return new Map(rows.map(row => [String(row.conversationId), String(row.id)]))
+  }
+
+  function withdrawAssistant(inviteId: string, userId: string) {
+    const invite = db.prepare('SELECT * FROM chat_invitations WHERE id=?').get(inviteId) as Invitation | undefined
+    if (!invite || invite.recipientId !== userId || invite.participantId !== 'agent:' + userId) {
+      throw new UserError('无权处理该邀请', 403)
+    }
+    if (activeAssistantInvites(userId).get(invite.conversationId) !== inviteId) {
+      throw new UserError('助手已离群或重新加入，请刷新邀请记录', 409)
+    }
+    return remove(invite.conversationId, userId, invite.participantId)
+  }
+
   function invitations(userId: string, all: boolean) {
     expire()
-    return db.prepare(`SELECT i.id,i.conversationId,r.title,i.participantId,i.inviter,i.inviterId,i.status,
+    const rows = db.prepare(`SELECT i.id,i.conversationId,r.title,i.participantId,i.inviter,i.inviterId,i.status,
         i.expiresAt,CASE WHEN i.inviterId<>i.actorId THEN i.actorId END AS onBehalfOf
       FROM chat_invitations i JOIN chat_rooms r ON r.id=i.conversationId
       WHERE (${pendingInvite}) OR (?=1 AND (i.recipientId=? OR i.actorId=?))
       ORDER BY i.rowid DESC`).all(userId, Date.now(), Number(all), userId, userId)
+    if (!all) return rows
+    const active = activeAssistantInvites(userId)
+    return rows.map(row => row.participantId === 'agent:' + userId && row.status === 'accepted'
+      ? Object.assign(row, { assistantActive: active.get(String(row.conversationId)) === row.id }) : row)
   }
 
   function pendingInvitations(userId: string, offset = 0) {
@@ -252,6 +276,14 @@ export function createRooms(store: Store, audienceChanged: (roomId: string) => v
     return { status, conversationId: roomId }
   }
 
+  function notifyRemoval(roomId: string, participantId: string) {
+    if (!participantId.startsWith('agent:')) return services.notify(participantId, 'removed', roomId)
+    const invitation = db.prepare(`SELECT id,recipientId FROM chat_invitations
+      WHERE conversationId=? AND participantId=? AND status='accepted' ORDER BY rowid DESC LIMIT 1`)
+      .get(roomId, participantId)
+    if (invitation?.recipientId) services.notify(String(invitation.recipientId), 'invitation', String(invitation.id))
+  }
+
   function remove(roomId: string, userId: string, participantId: string) {
     const room = store.room(roomId)
     if (room.kind !== 'group') throw new UserError('只能退出群聊')
@@ -267,7 +299,7 @@ export function createRooms(store: Store, audienceChanged: (roomId: string) => v
       WHERE conversationId=? AND status='pending' AND (actorId=? OR inviterId=?) RETURNING *`)
       .all(roomId, participantId, participantId) as Invitation[]
     cancelled.forEach(alert)
-    if (!participantId.startsWith('agent:')) services.notify(participantId, 'removed', roomId)
+    notifyRemoval(roomId, participantId)
     audienceChanged(roomId)
     return { ok: true }
   }
@@ -281,15 +313,13 @@ export function createRooms(store: Store, audienceChanged: (roomId: string) => v
     const cancelled = db.prepare(`UPDATE chat_invitations SET status='cancelled'
       WHERE conversationId=? AND status='pending' RETURNING *`).all(roomId) as Invitation[]
     cancelled.forEach(alert)
-    for (const member of members) {
-      if (member.kind === 'human') services.notify(member.participantId, 'removed', roomId)
-    }
+    for (const member of members) notifyRemoval(roomId, member.participantId)
     audienceChanged(roomId)
     return { ok: true }
   }
 
   return {
-    participants, view, list, create, invite, invitations, decide, remove, closeGroup,
+    participants, view, list, create, invite, invitations, decide, withdrawAssistant, remove, closeGroup,
     myGroups, groupMembers, pendingInvitations,
   }
 }

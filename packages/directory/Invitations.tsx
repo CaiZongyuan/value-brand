@@ -14,6 +14,7 @@ export type Invitation = {
   onBehalfOf?: string | null
   participantId: string
   status?: string
+  assistantActive?: boolean
   expiresAt?: number
 }
 
@@ -25,6 +26,7 @@ function statusLabel(status: string) {
   switch (status) {
     case 'pending': return t('等待接受', 'Awaiting reply')
     case 'accepted': return t('已接受', 'Accepted')
+    case 'withdrawn': return t('助手已离群', 'Assistant left')
     case 'rejected':
     case 'declined': return t('已拒绝', 'Declined')
     case 'cancelled':
@@ -42,12 +44,14 @@ export function useInvitations(directory: DirectoryProps, invitations: Invitatio
     const target = people.find(person => person.id === invite.participantId)
     const personal = invite.participantId === user.id
     const owner = target && isMine(target, user.id)
-    const status = invite.status && invite.status !== 'pending' ? invite.status
+    let status = invite.status && invite.status !== 'pending' ? invite.status
       : decisions[invite.id] ?? (pending(invite) ? 'pending' : 'expired')
+    if (owner && (invite.assistantActive === false || decisions[invite.id] === 'withdrawn')) status = 'withdrawn'
     const recipient = target ? identity(target, directory) : invite.participantId
     return {
       ...invite, status, recipient: personal ? t('你', 'you') : recipient,
       canAnswer: status === 'pending' && (personal || owner),
+      canWithdraw: owner && status === 'accepted' && invite.assistantActive === true,
       canCancel: status === 'pending' && (invite.onBehalfOf ?? invite.inviterId) === user.id,
     }
   })
@@ -121,6 +125,19 @@ export function Invitations({ directory, incoming, history, record }: List & { d
         ) : (
           <div className="dir-actions">
             <span className="dir-note">{statusLabel(invite.status)}</span>
+            {invite.canWithdraw && (
+              <Confirm label={t('撤回助手', 'Withdraw assistant')}
+                title={t('从「' + title + '」撤回我的助手', 'Withdraw my assistant from “' + title + '”')}
+                detail={t('助手将停止接收这个群的消息。再次加入需要新邀请。',
+                  'Your assistant will stop receiving group messages. Rejoining requires a new invitation.')}
+                disabled={busy} onConfirm={() => {
+                  setTargetId(invite.id)
+                  return post('/api/invitations/' + encodeURIComponent(invite.id) + '/withdraw', {}, () => {
+                    record(invite.id, 'withdrawn')
+                    directory.toast(t('已撤回助手', 'Assistant withdrawn'))
+                  })
+                }} />
+            )}
             {invite.canCancel && (
               <Confirm label={t('撤销邀请', 'Revoke')} title={t('撤销', 'Revoke') + label}
                 detail={t(recipient + '将无法通过这份邀请加入「' + title + '」。', 'This invitation to “' + title + '” will no longer work for ' + recipient + '.')}

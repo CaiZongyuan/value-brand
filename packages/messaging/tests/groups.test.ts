@@ -81,6 +81,26 @@ it('records cancellation and expiry without granting room access', async () => {
   await request(bob, 'conversations/' + id + '/messages', undefined, 403)
 })
 
+it('lets a nonmember withdraw their assistant only through the current accepted invitation', async () => {
+  const { alice, bob, create, decide, request, messages } = f
+  const memberIds = ['agent:bob']
+  const { id } = await create({ kind: 'group', memberIds })
+  const first = await decide(bob, 'agent:bob')
+  const history = () => request<{ id: string; assistantActive?: boolean }[]>(bob, 'invitations?all=1')
+  const withdraw = (invite: string) => 'invitations/' + invite + '/withdraw'
+  expect(await history()).toMatchObject([{ id: first, assistantActive: true }])
+  await request(bob, 'conversations/' + id + '/messages', undefined, 403)
+  await request(alice, withdraw(first), {}, 403)
+  await request(bob, withdraw(first), {})
+  expect(await history()).toMatchObject([{ id: first, assistantActive: false }])
+  await request(alice, 'conversations/' + id + '/invite', { memberIds })
+  const next = await decide(bob, 'agent:bob')
+  await request(bob, withdraw(first), {}, 409)
+  expect(await history()).toMatchObject([{ id: next, assistantActive: true }, { id: first, assistantActive: false }])
+  await request(bob, withdraw(next), {})
+  expect(await messages(id)).toEqual([])
+})
+
 it('wakes only human-selected IDs, merges mention and reply and ignores posts by other assistants', async () => {
   const { create, alice, bob, messages, request, decide, calls, chat, db } = f
   const { id } = await create({ kind: 'group', delegateId: 'agent:alice', memberIds: ['bob', 'agent:bob'] })
