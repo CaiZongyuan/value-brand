@@ -102,8 +102,14 @@ async function generate({ models, model }: ReturnType<typeof createModel>, syste
 }
 
 function example(prompt: string) {
-  // The development contract itself mentions charts, independent of the user's request.
-  const request = prompt.replace(widgetProtocol, '')
+  let request = prompt.replace(widgetProtocol, '')
+  const lastLine = prompt.slice(prompt.lastIndexOf('\n') + 1).trim()
+  if (lastLine.startsWith('{')) {
+    try {
+      const payload = JSON.parse(lastLine)
+      if (typeof payload.request === 'string') request = payload.request
+    } catch { /* Direct clients can also supply a plain-language prompt. */ }
+  }
   if (/计算器|四则运算|加减乘除|calculator/i.test(request)) {
     return `<title>简易计算器</title>
 <h2>简易计算器 · 开发示例</h2>

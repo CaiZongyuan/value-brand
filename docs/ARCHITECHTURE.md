@@ -67,7 +67,7 @@ flowchart TB
 
 ### 应用与插件（设计目标）
 
-**首批清单实现。** 助手返回普通 Markdown 任务列表，原始建议按所在对话的规则保存。客户端提取标题和条目，用内置组件呈现。勾选、草稿、增删和保存操作只写本机 IndexedDB，首次使用时缺少 IndexedDB 则使用本机存储回退。应用按实例、账号和来源区分，个人模式单独分区。已保存清单可独立于原消息打开。自定义代码隔离和通用执行环境属于后续设计。[提取](../packages/light-apps/seed.ts) · [存储](../packages/light-apps/store.ts) · [清单界面](../packages/light-apps/view.tsx)
+**首批清单实现。** 助手返回普通 Markdown 任务列表，原始建议按所在对话的规则保存。客户端提取标题和条目，用内置组件呈现。勾选、草稿、增删和保存操作只写本机 IndexedDB，首次使用时缺少 IndexedDB 则使用本机存储回退。应用按实例、账号和来源区分，个人模式单独分区。已保存清单可独立于原消息打开。[提取](../packages/light-apps/seed.ts) · [存储](../packages/light-apps/store.ts) · [清单界面](../packages/light-apps/view.tsx)
 
 支持清单分享的实例声明 `capabilities.listShares`。认证后的 `/api/light-apps/shares` 支持创建、列举本人的有效链接、按随机标识读取和由创建者撤销。SQLite 按账号与请求编号去重，限制每个账号 100 份有效分享、2 MiB，实例合计 128 MiB。按访问回收过期数据，撤回与过期后仅保留计入额度的去重键。容量计数随同一事务更新。[服务端](../packages/light-apps/shares.ts) · [分享流程](../tests/light-app-shares.jsonl)
 
@@ -83,7 +83,11 @@ flowchart TB
 
 **依赖。** 运行环境提供 React、应用 SDK 和标准组件。平台缓存验证过的依赖，按需加载或打包。自定义 npm 包与 GitHub 项目在隔离环境中安装和构建。每个版本保存依赖来源、解析后的版本或提交以及锁定信息，供复测与恢复。
 
-**隔离。** 自定义代码在与客户端主界面隔离的环境中运行，通过应用 SDK 访问应用数据、调用 Agent、请求授权和使用设备能力。主界面持有登录会话和原生桥接权限。Android 优先验证独立的无 Capacitor 桥 WebView。宿主按当前应用、数据空间和版本核验消息来源和操作，切换时关闭旧通道。[平台差异与实验](mobile-app-research.md)
+**运行隔离。** 第二批采用受限 HTML 和隔离的 JavaScript 运行时。客户端按需加载 Worker，使用 parse5 提取页面和单个内联脚本。每次交互在新的 QuickJS WASM 上下文里执行同步 update(state,event) 和可选的 render(state)。宿主按允许的标签、字段、样式和控件将结果渲染为 React 与 UI SDK 组件。脚本只接触 JSON 状态和事件。原生桥、网络与登录态留在宿主。[协议](../packages/light-apps/widgets/protocol.ts) · [执行器](../packages/light-apps/widgets/engine.worker.ts) · [界面](../packages/light-apps/widgets/Surface.tsx)
+
+单份源码 128 KiB、状态 64 KiB、脚本堆 8 MiB、栈 256 KiB。脚本限时 200 ms，Worker 任务含载入和解析限时 5 秒，空闲 30 秒释放。测试用独立状态执行启动、最多六个输入控件、首个操作按钮和再次启动。发布前另用当前数据检查兼容性。[检查流程](../packages/light-apps/widgets/development.ts) · [版本存储](../packages/light-apps/widgets/store.ts)
+
+**服务接口。** 支持第二批功能的实例分别声明 widgetModel、lightSpaces、widgetPlugins 和 lightWatches。开发请求与普通聊天分离，模型调用复用账号权限、并发和用量账本，实例跳过正文、工具日志和模型轮次存档。协作按账号和成员角色授权，按空间版本和操作编号写入，使用 lightSpace 事件通知客户端补拉。共享状态与分享链接共用容量计数。网页和 MCP 插件的授权票据绑定会话、应用和参数，30 秒内仅可消费一次。查价使用独立的持久记录和一个最近唤醒点。[模型](../packages/agent/widget-model.ts) · [协作](../packages/light-apps/spaces.ts) · [插件](../packages/light-apps/widgets/plugin-routes.ts) · [查价](../packages/light-apps/watches/worker.ts)
 
 **执行。** 宿主检查本机权限，在设备上完成渲染、编辑、计算和本地提醒。个人插件通过受控的 HTTP API、MCP 连接和受限脚本提供操作。调用实例能力时，服务端复核调用身份、应用访问范围、已开放插件及当前授权。后台任务只登记必要条件、凭据引用、目标和回执，按 A7 调度。需要系统级权限的插件须经平台审核或在独立环境运行，新增原生能力随宿主发布。[应用与授权决策](adr/0013-apps-and-plugins.md)
 

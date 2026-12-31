@@ -11,7 +11,10 @@ export type ServerInfo = {
   development: boolean
   realtime: string | null
   model: string | null
-  capabilities?: { neuTts?: boolean; localOnly?: boolean; membership?: boolean; listShares?: boolean }
+  capabilities?: {
+    neuTts?: boolean; localOnly?: boolean; membership?: boolean; listShares?: boolean
+    lightSpaces?: boolean; widgetModel?: boolean; widgetPlugins?: boolean; lightWatches?: boolean
+  }
 }
 export type Session = { server: string; serverId: string; user: User; token: string }
 export type Connection = 'online' | 'connecting' | 'offline' | 'sync'

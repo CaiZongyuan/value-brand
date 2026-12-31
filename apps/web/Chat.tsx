@@ -19,6 +19,7 @@ import { useVoicePreferences } from './VoiceSettings'
 import { ChatMessage, chatError } from './ChatMessage'
 import { useDestination } from '../../packages/device-client'
 import { AssistantHome, type AssistantSlot } from './AssistantHome'
+import { appRequest } from '../../packages/light-apps/widgets/client'
 
 const Handoff = lazy(async () => ({ default: (await import('../../modules/community/view')).Handoff }))
 const GroupPolls = lazy(async () => ({ default: (await import('../../modules/community/Polls')).GroupPolls }))
@@ -32,6 +33,7 @@ type Props = {
   server: string
   instanceId: string
   openGroup: () => void
+  onBuild?: (prompt: string) => void
   assistant?: AssistantSlot
   source?: { roomId: string; messageId: string }
   onLocated?: () => void
@@ -199,7 +201,7 @@ export function Chat(props: Props) {
   </SpeechService>
 }
 
-function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey, assistant, source, onLocated }: Props & { draftKey: string }) {
+function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey, assistant, source, onLocated, onBuild }: Props & { draftKey: string }) {
   const { api, user, refresh, toast } = view
   const attachmentScope = JSON.stringify([server, instanceId, user.id])
   const personal = room.kind === 'main' || room.kind === 'topic'
@@ -436,11 +438,20 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
           replyTarget={messages.get(draft.state.replyTo ?? '')}
           loaded={!!entries}
           onLastRun={insights?.lastRun ? () => inspect(insights.lastRun) : undefined}
+          onBuild={personal && onBuild ? () => onBuild(draft.state.text.trim()) : undefined}
           openHandoff={() => setHandoff(true)}
           stop={() => working && control(working, 'stop')}
           controlling={!!controlling}
           send={async () => {
             const { text, attachments, replyTo, mentions } = draft.state
+            if (personal && onBuild && !attachments.length && !mentions.length && !replyTo && !draft.state.clientMessageId) {
+              const goal = appRequest(text)
+              if (goal !== undefined) {
+                onBuild(goal)
+                draft.edit({ text: '' })
+                return
+              }
+            }
             if (display && text.trim() === '/context' && !attachments.length && !mentions.length && !replyTo) {
               draft.edit({ text: '' })
               setContext({})

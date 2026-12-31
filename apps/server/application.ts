@@ -18,6 +18,9 @@ import { openNewApi } from '../../packages/new-api/index.ts'
 import { mountNewApi } from '../../packages/new-api/panel.ts'
 import { mountMembership } from '../../packages/membership/routes.ts'
 import { mountListShares } from '../../packages/light-apps/shares.ts'
+import { mountSpaces } from '../../packages/light-apps/spaces.ts'
+import { mountWidgetPlugins } from '../../packages/light-apps/widgets/plugin-routes.ts'
+import { mountWatches } from '../../packages/light-apps/watches/index.ts'
 import { createDeviceBroker } from '../../packages/devices/index.ts'
 import { mountConversationInsights } from './insight-routes.ts'
 import { loadVoices, mountSpeech } from './speech.ts'
@@ -88,7 +91,10 @@ export async function createApplication(dir: string, startWorkers = true) {
       version: 1,
       serverVersion: webIdentity.version,
       protocolVersion: 1,
-      capabilities: { polls: community, memberInvitations: true, membership: true, media: true, localOnly: true, listShares: true, ...(voices && { neuTts: true }) },
+      capabilities: {
+        polls: community, memberInvitations: true, membership: true, media: true, localOnly: true, listShares: true,
+        lightSpaces: true, widgetModel: true, widgetPlugins: true, lightWatches: true, ...(voices && { neuTts: true }),
+      },
       community,
       development: process.env.NODE_ENV === 'development',
       realtime: process.env.REALTIME_URL || null,
@@ -105,6 +111,7 @@ export async function createApplication(dir: string, startWorkers = true) {
   })
   mountRealtime(app, base)
   mountListShares(app, db)
+  mountSpaces(app, base)
   if (voices) mountSpeech(app, voices, db)
   const services = { ...base } as Services
   const personal = createPersonal(app, services)
@@ -123,6 +130,8 @@ export async function createApplication(dir: string, startWorkers = true) {
   const gateway = mountNewApi(app, services, agent.accounts)
   mountMembership(app, services, agent.accounts)
   services.respond = agent.respond
+  mountWidgetPlugins(app, services)
+  const watches = mountWatches(app, services)
   const valid = services.chat.valid.bind(services.chat)
   services.chat.valid = (run) => (run.id.startsWith('plan:') ? personal.valid(run) : valid(run))
   app.all('/api/*', (c) => c.json({ error: '请求的接口不存在' }, 404))
@@ -142,8 +151,10 @@ export async function createApplication(dir: string, startWorkers = true) {
     gateway?.start()
     services.chat.pump()
     services.personal.start()
+    watches.start()
   }
   async function close() {
+    await watches.close()
     await gateway?.close()
     services.personal.close()
     services.chat.close()

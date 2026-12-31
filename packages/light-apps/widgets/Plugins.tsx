@@ -9,7 +9,7 @@ import { type Api, jsonPost } from '../../contracts/index.ts'
 import { useDirectoryBack } from '../../directory/Confirm.tsx'
 import { Button, Modal } from '../../ui/controls.tsx'
 import { getLocale, t, useLocale } from '../../ui/i18n.ts'
-import { Clock3, Globe, RefreshCw, Sparkles, Workflow } from '../../ui/icons.tsx'
+import { CalendarDays, Clock3, Globe, RefreshCw, Sparkles, Workflow } from '../../ui/icons.tsx'
 import { mcpInput, pluginBase, webInput } from './plugin-input.ts'
 import { permission, setPermission, settingKey, usePermission } from './plugin-settings.ts'
 import { type PluginCall, type WidgetHost, widgetLimits } from './types.ts'
@@ -24,6 +24,7 @@ function plugins() {
   return [
     { name: 'agent', label: t('询问助手', 'Ask the assistant'), Icon: Sparkles, result: t('模型回复', 'Model reply') },
     { name: 'device', label: t('设备时间', 'Device clock'), Icon: Clock3, result: t('本机日期、时间和时区', 'Local date, time and time zone') },
+    { name: 'calendar', label: t('日历忙闲', 'Calendar availability'), Icon: CalendarDays, result: t('指定日期的忙碌时段', 'Busy intervals for this date') },
     { name: 'web', label: t('读取网页', 'Read a web page'), Icon: Globe, result: t('公开网页正文', 'Public page text') },
     { name: 'mcp', label: t('MCP 查询', 'MCP query'), Icon: Workflow, result: t('只读查询结果', 'Read-only result') },
   ]
@@ -34,6 +35,7 @@ function remote(host: WidgetHost) {
 }
 
 function unavailable(host: WidgetHost, name: string) {
+  if (name === 'calendar' && !host.calendar) return t('请在已登录的手机上使用。', 'Use a signed-in phone.')
   if (name === 'agent' && !host.model) return t('请先连接模型。', 'Connect a model first.')
   if ((name === 'web' || name === 'mcp') && !remote(host)) {
     return t('需要连接支持插件的实例。', 'Requires a connected instance with plugin support.')
@@ -65,6 +67,7 @@ function PluginSetting({ host, plugin, status }: {
   const descriptions: Record<string, string> = {
     agent: host.modelLabel || t('当前模型', 'Current model'),
     device: t('在本机读取日期、时间和时区', 'Read date, time and time zone on this device'),
+    calendar: t('读取所选日期的忙碌时段', 'Read busy intervals for the selected day'),
     web: t('仅通过实例读取公网 HTTPS 正文', 'Read public HTTPS text via the instance'),
     mcp: mcpDescription(status),
   }
@@ -111,7 +114,8 @@ function PluginSettings({ host, onClose }: Props) {
       <p>{t('每次调用都要由你确认。停用插件会撤销正在进行的请求。',
         'You approve each request. Turning a plugin off cancels pending requests.')}</p>
       <div className="widget-plugin-list">
-        {plugins().map(plugin => <PluginSetting key={plugin.name} plugin={plugin} host={host} status={status} />)}
+        {plugins().filter(plugin => plugin.name !== 'calendar' || host.calendar).map(plugin =>
+          <PluginSetting key={plugin.name} plugin={plugin} host={host} status={status} />)}
       </div>
       {api && <section className="widget-plugin-connection">
         <div>
@@ -173,8 +177,9 @@ function Review({ host, appId, appTitle, call, onClose, onResult }: ApprovalProp
   const params = query ? JSON.stringify(query, null, 2) : address ?? input
   const via = host.server ? host.server + ' → ' : ''
   const destinations: Record<string, string> = {
-    agent: via + (host.modelLabel || t('当前模型', 'Current model')),
+    agent: (host.modelLabel === host.server ? '' : via) + (host.modelLabel || t('当前模型', 'Current model')),
     device: t('本机时钟', 'This device’s clock'),
+    calendar: t('本机日历，仅返回忙碌时段', 'On-device calendar, busy times only'),
     web: via + (address ? new URL(address).origin : 'HTTPS'),
     mcp: via + [info?.origin || 'MCP', query?.tool].filter(Boolean).join(' · '),
   }
@@ -183,6 +188,7 @@ function Review({ host, appId, appTitle, call, onClose, onResult }: ApprovalProp
     if (!plugin || !host.scope || !appId || input.length > widgetLimits.request) return t('无效的插件请求。', 'Invalid plugin request.')
     if (!revision) return t('插件已停用。请在本机插件中开启后重新发起。', 'Plugin off. Enable it in plugin settings and request again.')
     if (name === 'agent' && !input.trim()) return t('请提供问题。', 'Enter a question.')
+    if (name === 'calendar' && !/^\d{4}-\d{2}-\d{2}$/.test(input)) return t('请选择查询日期。', 'Choose a date.')
     if (name === 'web' && !address) return t('请提供公开的 HTTPS 地址。', 'Enter a public HTTPS address.')
     if (name === 'mcp' && !query) return t('请提供 tool 和 arguments。', 'Provide tool and arguments as JSON.')
     if (name === 'mcp' && info !== undefined && (!info?.origin || !info.connection)) {
@@ -217,6 +223,8 @@ function Review({ host, appId, appTitle, call, onClose, onResult }: ApprovalProp
     try {
       if (name === 'device') {
         value = new Date().toLocaleString(getLocale()) + ' · ' + Intl.DateTimeFormat().resolvedOptions().timeZone
+      } else if (name === 'calendar' && host.calendar) {
+        value = await host.calendar(input, controller.signal)
       } else if (name === 'agent' && host.model) {
         value = await host.model(input, controller.signal)
       } else if (api && (address || query)) {
@@ -264,7 +272,7 @@ function Review({ host, appId, appTitle, call, onClose, onResult }: ApprovalProp
         <dl>
           <dt>{t('目标', 'Destination')}</dt>
           <dd dir="ltr">{target}</dd>
-          <dt>{name === 'device' ? t('本机参数', 'Local input') : t('发送内容', 'Sending')}</dt>
+          <dt>{name === 'device' || name === 'calendar' ? t('本机参数', 'Local input') : t('发送内容', 'Sending')}</dt>
           <dd><pre dir="ltr">{display(params) || t('无', 'None')}</pre></dd>
           <dt>{t('回传给', 'Return to')}</dt>
           <dd><bdi>{title}</bdi> · {plugin?.result ?? '—'}</dd>

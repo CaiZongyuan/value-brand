@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { type App, type AppEnv, type Base, UserError } from '../contracts/server.ts'
 import { listLimits } from './limits.ts'
 import { widgetLimits, type WidgetState } from './widgets/types.ts'
+import { encodeState as validateWidgetState } from './widgets/engine.ts'
 
 const path = '/api/light-apps/spaces'
 const requestId = z.uuid().toLowerCase()
@@ -47,6 +48,8 @@ function encodeState(kind: string, value: WidgetState) {
     throw new UserError('应用状态格式有误')
   }
   if (Buffer.byteLength(content) > widgetLimits.state) throw new UserError('应用状态超过 64 KiB', 413)
+  try { validateWidgetState(value) }
+  catch { throw new UserError('应用状态字段或层级有误') }
   return content
 }
 

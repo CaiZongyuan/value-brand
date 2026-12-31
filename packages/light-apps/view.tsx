@@ -6,7 +6,7 @@ import {
 } from '@ui-sdk/react/alert-dialog'
 import { Checkbox, CheckboxIndicator } from '@ui-sdk/react/checkbox'
 import { FileInput, FileInputTrigger } from '@ui-sdk/react/file-input'
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
 import { saveAttachment } from '../../apps/mobile/bridge.ts'
 import { useDirectoryBack } from '../directory/Confirm.tsx'
 import { Button, IconButton, Input, Textarea } from '../ui/controls.tsx'
@@ -19,7 +19,16 @@ import {
 import './view.css'
 
 type ListProps = { scope: string; id: string; seed: ListSeed }
-type LibraryProps = { scope: string; onShare?: (list: LocalList) => void }
+type LibraryProps = {
+  scope: string
+  onShare?: (list: LocalList) => void
+  onCollaborate?: (list: LocalList) => void
+  actions?: ReactNode
+  widgets?: ReactNode
+  hasWidgets?: boolean
+  onImportWidget?: (raw: string) => Promise<void>
+  modalOpen?: boolean
+}
 
 export function InlineList(props: ListProps) {
   return <Editor key={JSON.stringify([props.scope, props.id])} {...props} />
@@ -98,7 +107,7 @@ async function createBlank(scope: string) {
   }
 }
 
-function Library({ scope, onShare }: LibraryProps) {
+function Library({ scope, onShare, onCollaborate, actions, widgets, hasWidgets, onImportWidget, modalOpen }: LibraryProps) {
   const [active, setActive] = useState<string>()
   const [previous, setPrevious] = useState<string>()
   function back() {
@@ -107,13 +116,14 @@ function Library({ scope, onShare }: LibraryProps) {
   }
   return (
     <div className="local-apps" key={active}>
-      {active ? <Editor scope={scope} id={active} onBack={back} onShare={onShare} />
-        : <AppList scope={scope} previous={previous} open={setActive} />}
+      {active ? <Editor scope={scope} id={active} onBack={back} onShare={onShare} onCollaborate={onCollaborate} modalOpen={modalOpen} />
+        : <AppList scope={scope} previous={previous} open={setActive} actions={actions} widgets={widgets}
+            hasWidgets={hasWidgets} onImportWidget={onImportWidget} />}
     </div>
   )
 }
 
-function AppList({ scope, previous, open }: { scope: string; previous?: string; open: (id: string) => void }) {
+function AppList({ scope, previous, open, actions, widgets, hasWidgets, onImportWidget }: LibraryProps & { previous?: string; open: (id: string) => void }) {
   useLocale()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<'create' | 'import'>()
@@ -133,6 +143,10 @@ function AppList({ scope, previous, open }: { scope: string; previous?: string; 
       if (file) {
         const raw = await file.text()
         if (!mounted.current) return
+        if (onImportWidget && JSON.parse(raw)?.type === 'fioly-widget') {
+          await onImportWidget(raw)
+          return
+        }
         saved = await importList(scope, raw)
       } else {
         saved = await createBlank(scope)
@@ -150,20 +164,23 @@ function AppList({ scope, previous, open }: { scope: string; previous?: string; 
       <header className="local-actions local-heading">
         <h1>{t('本机应用', 'Local apps')}</h1>
         <div className="local-actions">
-          <Button variant="primary" disabled={busy} autoFocus={!!previous} onClick={() => create()}>
+          {actions}
+          <Button variant={actions ? 'outline' : 'primary'} disabled={busy} autoFocus={!!previous} onClick={() => create()}>
             <Plus aria-hidden="true" />{t('新建清单', 'New checklist')}
           </Button>
-          <FileInput aria-label={choose} value={[]} accept=".json,application/json" maxSize={1024 * 1024} disabled={busy}
+          <FileInput aria-label={choose} value={[]} accept=".json,application/json" maxSize={(onImportWidget ? 2 : 1) * 1024 * 1024} disabled={busy}
             onReject={() => setError('import')} onValueChange={files => { if (files[0]) void create(files[0]) }}>
             <FileInputTrigger data-ui-button="outline"><FileText size={18} aria-hidden="true" />{choose}</FileInputTrigger>
           </FileInput>
         </div>
       </header>
+      {widgets}
       {error && <p className="vb-error" role="alert">{error === 'import'
-        ? t('导入失败，请选择导出的清单 JSON 文件。', 'Import failed. Choose an exported checklist JSON file.')
+        ? onImportWidget ? t('请选择导出的清单或轻应用 JSON 文件。', 'Choose an exported checklist or app JSON file.')
+          : t('导入失败，请选择导出的清单 JSON 文件。', 'Import failed. Choose an exported checklist JSON file.')
         : t('无法新建清单，请重试。', 'Couldn’t create the checklist. Try again.')}</p>}
       {(apps.failed || !apps.data) && <ReadStatus {...apps} />}
-      {apps.data?.length === 0 && !apps.failed && (
+      {apps.data?.length === 0 && !apps.failed && !hasWidgets && (
         <div className="local-empty">
           <ListChecks size={36} aria-hidden="true" />
           <p>{t('这台设备上还没有应用', 'No apps on this device yet')}</p>
@@ -172,7 +189,7 @@ function AppList({ scope, previous, open }: { scope: string; previous?: string; 
         </div>
       )}
       {!!apps.data?.length && <>
-        <h2>{t('最近更新', 'Recently updated')}</h2>
+        <h2>{hasWidgets ? t('清单', 'Checklists') : t('最近更新', 'Recently updated')}</h2>
         {apps.data.map(list => {
           const updated = new Date(list.updatedAt).toLocaleString(getLocale(), { dateStyle: 'medium', timeStyle: 'short' })
           const details = [progress(list), sizeLabel(list), updated].join(' · ')
@@ -251,7 +268,7 @@ function useChecklist(scope: string, id: string, seed: ListSeed | undefined, pau
 
 type EditorProps = LibraryProps & { id: string; seed?: ListSeed; onBack?: () => void }
 
-function Editor({ scope, id, seed, onBack, onShare }: EditorProps) {
+function Editor({ scope, id, seed, onBack, onShare, onCollaborate, modalOpen }: EditorProps) {
   useLocale()
   const [name, setName] = useState<string>()
   const [confirm, setConfirm] = useState(false)
@@ -277,7 +294,7 @@ function Editor({ scope, id, seed, onBack, onShare }: EditorProps) {
     if (writing.current && !await writing.current) return
     onBack?.()
   }
-  useDirectoryBack(!!onBack, back)
+  useDirectoryBack(!!onBack && !modalOpen, back)
 
   async function remove() {
     if (!list) return
@@ -299,6 +316,8 @@ function Editor({ scope, id, seed, onBack, onShare }: EditorProps) {
         </Button>
         {list && <div className="local-actions">
           <ExportList list={list} disabled={deleting} />
+          {onCollaborate && <Button disabled={deleting || !!pending || name !== undefined}
+            onClick={() => onCollaborate(list)}>{t('创建协作空间', 'Create shared space')}</Button>}
           {onShare && <Button variant="primary" disabled={!list.items.length || deleting || !!pending || name !== undefined}
             onClick={() => onShare(list)}>{t('分享清单', 'Share list')}</Button>}
         </div>}

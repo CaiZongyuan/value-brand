@@ -147,7 +147,7 @@ function Editor({ api, userId, revision, back, renderWidget, path, detail, sourc
         void submit({ version: detail.version, state: { items: applyEdit(items, edit) }, edit })
       }} /> : renderWidget({
         id: detail.id, title: detail.title, html: detail.html!, state: detail.state,
-        readOnly: readOnly || !!pending || leave.busy, commit,
+        readOnly: readOnly || save.error !== undefined || leave.busy, commit,
       })}
     <footer className="space-line space-between">
       <Confirm label={owner ? t('删除空间', 'Delete space') : t('退出空间', 'Leave space')}

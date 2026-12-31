@@ -261,6 +261,19 @@ test('个人模式清单随身份保存，切换模型和离线重开仍能用�
   expect(fetchMock).toHaveBeenCalledTimes(2)
 })
 
+test('在个人模式用对话发起制作时先进入本机开发页，等待本人发起模型调用', async () => {
+  render(<Page scope="alice" />)
+  await start()
+  fill('输入个人消息', '帮我做一个分账计算器')
+  fireEvent.click(screen.getByLabelText('发送消息'))
+  await screen.findByLabelText('你想做什么？', {}, { timeout: 4000 })
+  expect(screen.getByDisplayValue('帮我做一个分账计算器')).toBeTruthy()
+  expect(fetchMock).not.toHaveBeenCalled()
+  expect(JSON.stringify(localStorage)).not.toContain(token)
+  fireEvent.click(screen.getByText('返回'))
+  await screen.findByText('本机应用')
+})
+
 test('an invalid destination clears the key and a provider outage can be retried without persistent storage', async () => {
   render(<Page scope="guest" />)
   fill('API 密钥', token)

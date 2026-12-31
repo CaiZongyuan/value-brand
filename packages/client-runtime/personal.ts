@@ -108,6 +108,7 @@ export async function personalReply(
   turns: PersonalTurn[],
   signal: AbortSignal,
   onText: (text: string) => void,
+  mode: 'chat' | 'widget' = 'chat',
 ): Promise<{ answer: string } | { issue: PersonalIssue }> {
   const messages = turns.flatMap(({ prompt, answer }, index) => {
     const user = { role: 'user', content: prompt }
@@ -115,7 +116,7 @@ export async function personalReply(
     return index === turns.length - 1 ? [user] : []
   })
   const anthropic = config.provider === 'anthropic'
-  const instruction = checklistInstructionFor(turns.at(-1)?.prompt ?? '')
+  const instruction = mode === 'chat' ? checklistInstructionFor(turns.at(-1)?.prompt ?? '') : undefined
   if (instruction && !anthropic) messages.unshift({ role: 'system', content: instruction })
   const headers = new Headers({ 'Content-Type': 'application/json' })
   if (anthropic) {

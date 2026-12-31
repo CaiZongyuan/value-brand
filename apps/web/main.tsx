@@ -92,7 +92,7 @@ function SessionView() {
         <Bloom />
       </main>
     )
-  if (showLocal && offline) return <OfflineApps owner={offline.owner} onExit={() => setShowLocal(false)} />
+  if (showLocal && offline) return <OfflineApps {...offline} onExit={() => setShowLocal(false)} />
   if (personal) {
     const owner = data ? [data.session.server, data.info.id, data.session.user.id] : ['guest']
     const scope = 'vb.personal:' + JSON.stringify(owner)

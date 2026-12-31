@@ -56,6 +56,7 @@ import { Preferences } from './Preferences'
 import { Bloom, errorMessage } from './ui'
 import { Chat } from './Chat'
 import { LocalApps } from './LocalLists'
+import { instanceHost } from '../../packages/light-apps/widgets/client'
 import { sharedListId } from '../../packages/light-apps/links'
 import type { ShareTarget } from './AppShares'
 import { useGardenScene } from './Garden'
@@ -144,6 +145,8 @@ export function Workspace({
   )
   const [panel, setPanel] = useState<Panel>(null)
   const [share, setShare] = useState<ShareTarget>()
+  const [appPrompt, setAppPrompt] = useState<string>()
+  const [appRevision, refreshApps] = useState(0)
   const sharing = info.capabilities?.listShares
   const [draft, setDraft] = useState('')
   const [openDrawer, drawer] = useState(false)
@@ -212,7 +215,8 @@ export function Workspace({
     if (!kinds.size || kinds.has('device')) wakeDevice(value => value + 1)
     if (!kinds.size || kinds.has('agent')) refreshAgent(value => value + 1)
     if (kinds.has('poll')) refreshPolls(value => value + 1)
-    const scoped = ['device', 'agent', 'poll', 'conversation', 'read', 'context', 'personal', 'community']
+    if (!kinds.size || kinds.has('lightSpace') || kinds.has('lightWatch')) refreshApps(value => value + 1)
+    const scoped = ['device', 'agent', 'poll', 'conversation', 'read', 'context', 'personal', 'community', 'lightSpace', 'lightWatch']
     if (!kinds.size || [...kinds].some(kind => !scoped.includes(kind)) ||
         keys?.get('personal')?.has(user.id) || keys?.get('community')?.has('assistants')) {
       refresh()
@@ -231,6 +235,7 @@ export function Workspace({
   const toast = useCallback((message: string) => setNote(localizeError(message)), [])
   const navigate = useCallback((next: Page) => {
     setSource(undefined)
+    setAppPrompt(undefined)
     setPage(next)
     drawer(false)
     setPanel(null)
@@ -722,7 +727,8 @@ export function Workspace({
               )}
               <main className="vb-view" id="main" tabIndex={-1}>
                 {page === 'apps' ? (
-                  <LocalApps scope={clientKey} onShare={sharing ? list => setShare({ list }) : undefined} />
+                  <LocalApps host={instanceHost(clientKey, session, info, api, platform === 'android' || platform === 'ios')} revision={appRevision}
+                    initialPrompt={appPrompt} onShare={sharing ? list => setShare({ list }) : undefined} />
                 ) : !ready || (!current && !error) ? (
                   <div className="vb-loading" aria-busy="true" aria-label={t('正在加载', 'Loading')}>
                     <Bloom />
@@ -741,6 +747,7 @@ export function Workspace({
                         view={view}
                         client={client}
                         room={current}
+                        onBuild={request => { navigate('apps'); setAppPrompt(request) }}
                         server={session.server}
                         instanceId={info.id}
                         assistant={privateChat && assistantHeader ? {

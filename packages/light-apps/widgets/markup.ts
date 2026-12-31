@@ -30,7 +30,7 @@ const attributes = new Set([
 const inputTypes = new Set([
   'text', 'number', 'range', 'checkbox', 'date', 'time', 'datetime-local', 'month', 'week', 'search', 'email', 'tel', 'url', 'color',
 ])
-const plugins = new Set(['agent', 'device', 'web', 'mcp'])
+const plugins = new Set(['agent', 'device', 'calendar', 'web', 'mcp'])
 
 function invalid(): never {
   throw new Error('Invalid widget markup')

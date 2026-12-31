@@ -7,6 +7,7 @@ import { ArrowDown, ArrowUp, RefreshCw, Square } from '../../packages/ui/icons'
 import { t } from '../../packages/ui/i18n'
 import { Bloom } from './ui'
 import { ChecklistReply } from './LocalLists'
+import { appRequest } from '../../packages/light-apps/widgets/client'
 
 function issueText(issue: PersonalIssue) {
   const descriptions = {
@@ -22,7 +23,9 @@ function issueText(issue: PersonalIssue) {
   return descriptions[issue]
 }
 
-export function PersonalChat({ config, secret, historyKey, turns: initial, scope }: PersonalSession & { scope: string }) {
+export function PersonalChat({ config, secret, historyKey, turns: initial, scope, onBuild }: PersonalSession & {
+  scope: string; onBuild: (prompt: string) => void
+}) {
   const [turns, setTurns] = useState(initial)
   const [draft, setDraft] = useState('')
   const [partial, setPartial] = useState('')
@@ -78,6 +81,12 @@ export function PersonalChat({ config, secret, historyKey, turns: initial, scope
     if (request.current || composing.current) return
     const turn = retry ? last : { id: crypto.getRandomValues(new Uint32Array(4)).join('-'), prompt: draft.trim() }
     if (!turn?.prompt || turn.prompt.includes(secret)) return
+    const goal = retry ? undefined : appRequest(turn.prompt)
+    if (goal !== undefined) {
+      onBuild(goal)
+      setDraft('')
+      return
+    }
     const controller = new AbortController()
     request.current = controller
     const pending = retry ? turns : [...turns, turn]

@@ -135,6 +135,24 @@ test('设备插件只回传本机日期和时区，焦点默认在拒绝，键�
   trigger.remove()
 })
 
+test('手机日历在用户核对日期并同意后才读取，拒绝或无设备时不执行', async () => {
+  const calendar = vi.fn().mockResolvedValue('[]')
+  const host = { ...instance, calendar }
+  const call = { name: 'calendar', input: '2027-01-02' }
+  const page = render(review(instance, call))
+  expect(button('仅允许本次').hasAttribute('disabled')).toBe(true)
+  page.unmount()
+  const rejected = render(review(host, call))
+  fireEvent.click(button('拒绝'))
+  expect(calendar).not.toHaveBeenCalled()
+  rejected.unmount()
+  render(review(host, call))
+  expect(screen.getByText('2027-01-02')).toBeTruthy()
+  fireEvent.click(button('仅允许本次'))
+  await waitFor(() => expect(props.onResult).toHaveBeenCalledWith('[]'))
+  expect(calendar).toHaveBeenCalledExactlyOnceWith('2027-01-02', expect.any(AbortSignal))
+})
+
 test('禁用、未连接或参数错误的请求不外发，旧请求不能用已开启的其他插件代替', async () => {
   const model = vi.fn()
   const host = { scope: 'personal' }

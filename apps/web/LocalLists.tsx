@@ -1,23 +1,25 @@
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { extractChecklist } from '../../packages/light-apps/seed'
-import type { LocalList } from '../../packages/light-apps/store'
+import type { HubProps } from '../../packages/light-apps/widgets/Hub'
 import { Button } from '../../packages/ui/controls'
 import { ArrowLeft } from '../../packages/ui/icons'
 import { t } from '../../packages/ui/i18n'
 import { Bloom } from './ui'
 
 const InlineList = lazy(async () => ({ default: (await import('../../packages/light-apps/view')).InlineList }))
-const Library = lazy(async () => ({ default: (await import('../../packages/light-apps/view')).LocalApps }))
+const Library = lazy(async () => ({ default: (await import('../../packages/light-apps/widgets/Hub')).Hub }))
 
-export function LocalApps({ scope, onShare }: { scope: string; onShare?: (list: LocalList) => void }) {
+export function LocalApps(props: HubProps) {
   return (
     <Suspense fallback={<div className="vb-loading" aria-busy="true"><Bloom /></div>}>
-      <Library key={scope} scope={scope} onShare={onShare} />
+      <Library key={props.host.scope} {...props} />
     </Suspense>
   )
 }
 
-export function OfflineApps({ owner, onExit }: { owner: string; onExit: () => void }) {
+export function OfflineApps({ owner, server, instance, onExit }: {
+  owner: string; server: string; instance: string; onExit: () => void
+}) {
   const [personal, selectPersonal] = useState(false)
   useEffect(() => {
     function back(event: Event) {
@@ -37,7 +39,7 @@ export function OfflineApps({ owner, onExit }: { owner: string; onExit: () => vo
           {personal ? t('账号应用', 'Account apps') : t('个人模式应用', 'Personal apps')}
         </Button>
       </header>
-      <LocalApps scope={personal ? 'vb.personal:' + owner : owner} />
+      <LocalApps host={personal ? { scope: 'vb.personal:' + owner } : { scope: owner, server, instance }} />
     </main>
   )
 }

@@ -46,7 +46,7 @@ async function loadAsset(request) {
   const dev = allowLoopback ? ' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*' : ''
   const headers = new Headers(response.headers)
   headers.set('Content-Security-Policy', [
-    "default-src 'self'", hasSpeech ? "script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:" : "script-src 'self'",
+    "default-src 'self'", "script-src 'self' 'wasm-unsafe-eval'", hasSpeech ? "worker-src 'self' blob:" : "worker-src 'self'",
     "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob: https:", "media-src 'self' blob:",
     "connect-src 'self' blob: https: wss:" + dev, "object-src 'none'", "frame-src 'none'", "base-uri 'none'", "form-action 'none'",
   ].join('; '))

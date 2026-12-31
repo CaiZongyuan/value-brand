@@ -153,7 +153,7 @@ async function execute(wasm: WebAssembly.Module, request: WidgetRequest, source:
   }
 }
 
-async function runEngine(request: WidgetRequest): Promise<WidgetOutput> {
+export async function runEngine(request: WidgetRequest): Promise<WidgetOutput> {
   const { content, source } = readBody(request.html, true)
   if (source === undefined) return { state: JSON.parse(request.stateText), html: content }
   const output = await execute(await load(), request, source)

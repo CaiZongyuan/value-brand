@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { prepareWidget, type WidgetReply, type WidgetRequest } from './engine.ts'
 import { widgetLimits, type WidgetEvent, type WidgetState } from './types.ts'
+import { checkWidget, developWidget, readSource } from './development.ts'
+import { widgetExamples } from './examples.ts'
 
 const init: WidgetEvent = { type: 'init', name: '', value: null }
 const wasm = readFileSync(new URL(import.meta.resolve('quickjs-wasi/quickjs.wasm')))
@@ -33,6 +35,47 @@ async function run(html: string, state: WidgetState = {}, event: WidgetEvent = i
 function script(code: string) {
   return '<script>' + code + '</script>'
 }
+
+test('local examples pass startup, interaction and reopen tests in QuickJS', async () => {
+  for (const source of widgetExamples()) {
+    expect(readSource(source.html)).toEqual(source)
+    await checkWidget(source, run, new AbortController().signal)
+  }
+  const [calculator, chart, notes, plugin] = widgetExamples()
+  const first = await run(calculator.html)
+  expect(first.state.amount).toBe('180.00')
+  const updated = await run(calculator.html, first.state, { type: 'input', name: 'people', value: '3' })
+  expect(updated.state.amount).toBe('120.00')
+  expect((await run(chart.html)).state.percent).toBe('43%')
+  const entry = await run(notes.html, { idea: 'Weekend' }, { type: 'action', name: 'save', value: '' })
+  expect((await run(notes.html, entry.state)).state.notes).toBe('Weekend')
+  expect((await run(plugin.html, {}, { type: 'plugin', name: 'agent', value: 'hello' })).state.response).toBe('hello')
+})
+
+test('failed app checks drive at most one repair', async () => {
+  const source = widgetExamples()[0]
+  const model = vi.fn().mockResolvedValueOnce('<title>Broken</title><script>function update(s){throw null}</script>')
+    .mockResolvedValueOnce(source.html)
+  const stages: string[] = []
+  const checked = await developWidget(model, 'Split expenses', '', run, new AbortController().signal, stage => stages.push(stage))
+  expect(checked.repaired).toBe(true)
+  expect(checked.source).toEqual(source)
+  expect(stages).toEqual(['generate', 'check', 'repair', 'check'])
+  expect(model.mock.calls[1][0]).toContain('diagnostic')
+  expect(model.mock.calls[1][0]).toContain('<title>Broken')
+  model.mockClear().mockResolvedValue('<script src="https://example.com"></script>')
+  await expect(developWidget(model, 'Invalid', '', run, new AbortController().signal, vi.fn())).rejects.toThrow()
+  expect(model).toHaveBeenCalledTimes(2)
+})
+
+test('cancelled generations cannot start a preview or repair', async () => {
+  const controller = new AbortController()
+  const model = vi.fn(async () => { controller.abort(); return widgetExamples()[0].html })
+  const runner = vi.fn(run)
+  await expect(developWidget(model, 'Cancel', '', runner, controller.signal, vi.fn())).rejects.toMatchObject({ name: 'AbortError' })
+  expect(runner).not.toHaveBeenCalled()
+  expect(model).toHaveBeenCalledOnce()
+})
 
 test('extracts a static form and updates named fields without loading the VM', async () => {
   const form = '<label>已付<input type="checkbox" name="paid"></label><textarea name="note"></textarea>'

@@ -244,6 +244,17 @@ test('其他设备收到清单回复时只展示建议，主动试用后才创�
   expect((await screen.findByRole('checkbox', { name: /勾选「护照」/ })).getAttribute('aria-checked')).toBe('true')
 })
 
+test('私聊中的 /app 命令只打开本机编辑器，需求不进入聊天和消息同步', async () => {
+  const room = await f.create({ kind: 'main' })
+  const { requests } = await syncWorkspace(room.id)
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  await screen.findByText('规划京都三日游')
+  await user.type(field(), '/app My private calculator{Enter}')
+  await screen.findByRole('heading', { name: '制作轻应用' }, { timeout: 4000 })
+  expect(requests.some(path => path.includes('light-apps/model'))).toBe(false)
+  expect(await f.messages(room.id)).toEqual([])
+})
+
 test('打开未读对话后仅刷新会话列表，已读回执不会重拉个人资料和消息', async () => {
   const id = f.chat.main(f.alice)
   f.chat.send(f.alice, id, { text: '未读测试', clientMessageId: 'source' })

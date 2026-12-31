@@ -104,7 +104,9 @@ test('runs all three development examples in QuickJS and meters the mock plugin 
   const { post, calls, privateStorage } = await server()
   const wasm = readFileSync(new URL(import.meta.resolve('quickjs-wasi/quickjs.wasm')))
   async function run(prompt: string, markup: string, input: string) {
-    const { text } = await post({ purpose: 'develop', prompt: widgetProtocol + '\n' + prompt })
+    const { text } = await post({ purpose: 'develop',
+      prompt: widgetProtocol + ' Different client revision. Example: calculator.\n' + JSON.stringify({ request: prompt }),
+    })
     expect(text).toMatch(/^<title>[^<]+<\/title>/)
     expect(text).toContain('开发示例')
     expect(text).toContain(markup)

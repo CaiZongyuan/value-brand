@@ -18,6 +18,7 @@ import { defaultServerUrl, platform } from '../mobile/bridge'
 import { Preferences } from './Preferences'
 import { PersonalChat } from './PersonalChat'
 import { LocalApps } from './LocalLists'
+import { personalHost } from '../../packages/light-apps/widgets/client'
 import './personal.css'
 
 type Props = { scope: string; instance: string; onExit: () => void }
@@ -177,6 +178,7 @@ export function PersonalMode(props: Props) {
   const { instance, onExit, scope } = props
   const [active, setActive] = useState<PersonalSession>()
   const [apps, showApps] = useState(false)
+  const [appPrompt, setAppPrompt] = useState<string>()
   const close = apps ? () => showApps(false) : onExit
   const [probe, setProbe] = useState<'checking' | 'online' | 'offline'>()
   useEffect(() => {
@@ -230,7 +232,7 @@ export function PersonalMode(props: Props) {
           </IconButton>
         )}
         <span className="vb-flex" />
-        {!apps && <Button variant="ghost" className="vb-direct-apps" onClick={() => showApps(true)}>
+        {!apps && <Button variant="ghost" className="vb-direct-apps" onClick={() => { setAppPrompt(undefined); showApps(true) }}>
           <ListChecks />{t('应用', 'Apps')}
         </Button>}
         {!apps && active && (
@@ -240,9 +242,10 @@ export function PersonalMode(props: Props) {
       </header>
       <div className="vb-direct-body" hidden={apps}>
         {probe && <p role="status" className="vb-warning">{notice[probe]}</p>}
-        {active ? <PersonalChat {...active} scope={scope} /> : <Setup {...props} onStart={setActive} />}
+        {active ? <PersonalChat {...active} scope={scope} onBuild={prompt => { setAppPrompt(prompt); showApps(true) }} />
+          : <Setup {...props} onStart={setActive} />}
       </div>
-      {apps && <LocalApps scope={scope} />}
+      {apps && <LocalApps host={personalHost(scope, active)} initialPrompt={appPrompt} />}
     </main>
   )
 }

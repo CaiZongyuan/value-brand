@@ -19,7 +19,11 @@ export type WidgetHost = {
   server?: string
   instance?: string
   model?: WidgetModel
+  develop?: WidgetModel
+  calendar?: WidgetModel
   modelLabel?: string
+  userId?: string
+  watches?: boolean
   collaborative?: boolean
   plugins?: boolean
 }

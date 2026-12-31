@@ -12,7 +12,7 @@ import { Destination, ExecutionNote } from '../../packages/device-client'
 import { Button, IconButton, Textarea } from '../../packages/ui/controls'
 import {
   ArrowUp, ArrowUpRight, AtSign, CalendarDays, Clock3, Compass, FileText, HandHeart, LoaderCircle,
-  MapPin, Paperclip, Plus, RefreshCcw, Reply, Square, UserRoundPlus, X,
+  MapPin, Paperclip, Plus, RefreshCcw, Reply, Sparkles, Square, UserRoundPlus, X,
 } from '../../packages/ui/icons'
 import { getLocale, t } from '../../packages/ui/i18n'
 import { Bloom } from './ui'
@@ -41,6 +41,7 @@ type Props = {
   loaded: boolean
   openGroup: () => void
   openHandoff: () => void
+  onBuild?: () => void
   onLastRun?: () => void
   conversationBar?: ReactNode
   voice?: VoiceOptions
@@ -74,13 +75,14 @@ function Prompts({ choose, hidden, compact }: { choose: (value: string) => void;
   )
 }
 
-function ComposerMenu({ attach, record, disabled, count, openGroup, openHandoff, onLastRun }: {
+function ComposerMenu({ attach, record, disabled, count, openGroup, openHandoff, onLastRun, onBuild }: {
   attach: () => void
   record: () => void
   disabled: boolean
   count: number
   openGroup: () => void
   openHandoff?: () => void
+  onBuild?: () => void
   onLastRun?: () => void
 }) {
   const label = t('添加到对话', 'Add to conversation')
@@ -99,6 +101,9 @@ function ComposerMenu({ attach, record, disabled, count, openGroup, openHandoff,
         <MenuItem value="group" onSelect={openGroup}>
           <UserRoundPlus />{t('发起群聊', 'Start group chat')}
         </MenuItem>
+        {onBuild && <MenuItem value="build" onSelect={onBuild} disabled={disabled}>
+          <Sparkles />{t('制作轻应用', 'Build an app')}
+        </MenuItem>}
         <MenuItem value="record" onSelect={record} disabled={disabled}
           data-agent-confirm={t('启用麦克风并开始录音', 'Use the microphone and start recording')}>
           <Mic size={20} />{t('录制语音附件', 'Record audio attachment')}
@@ -121,7 +126,7 @@ function ComposerMenu({ attach, record, disabled, count, openGroup, openHandoff,
 
 export function ChatComposer({
   draft, view, room, names, input, replyTarget, working, controlling, welcome, garden, hideCompanion, personal,
-  loaded, openGroup, openHandoff, onLastRun, conversationBar, voice, stop, send,
+  loaded, openGroup, openHandoff, onLastRun, onBuild, conversationBar, voice, stop, send,
 }: Props) {
   const { state, edit, upload, dismissUpload } = draft
   const { text, mentions, attachments, replyTo, pending, uploading, uploadError, clientMessageId, sendError } = state
@@ -338,7 +343,7 @@ export function ChatComposer({
                 <>
                   <VoiceRecorder disabled={busy || full} review={setReview} toast={view.toast}>
                     {record => <ComposerMenu attach={() => picker.open()} record={record} disabled={busy || full} count={attachments.length}
-                      openGroup={openGroup} openHandoff={view.community ? openHandoff : undefined} onLastRun={onLastRun} />}
+                      openGroup={openGroup} openHandoff={view.community ? openHandoff : undefined} onLastRun={onLastRun} onBuild={onBuild} />}
                   </VoiceRecorder>
                   {!phone && <Destination room={room.id} />}
                 </>
