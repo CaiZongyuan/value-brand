@@ -123,6 +123,14 @@ Each login keeps up to five recent histories in memory, with a limit of 1,000 ro
 
 Versioned static assets use the existing immutable HTTP cache. Identity, access tokens and service configuration stay online. Simultaneous preview and download of the same attachment used one GET and one independently authorized HEAD in the IndexedDB fixture. Cached files use the server ETag and size when available. [Attachment tests](../apps/web/AttachmentCache.test.tsx) · [Apple URLCache](https://developer.apple.com/documentation/foundation/urlcache)
 
+### Realtime and client integration after 0.6.2
+
+On 2026-12-31, the integrated source at `787055e` passed the production Web build, TypeScript, 764 Vitest cases with Centrifugo enabled and 138 Hono CLI steps. The optional RustFS case was skipped. The run used an isolated copy of the released source plus the 36 changed files, checked against the integrated commit.
+
+The authenticated sync fixture sent 593 notifications for one account, including a removal and repeated conversation changes for the same key. The compact response returned both invalidations in one request at cursor 593. Tests also cover more than 2,000 repeated events, over 100 distinct keys and account isolation. The unread-room fixture fetched the profile, invitations, user and message list once each. [Sync API](../packages/auth/auth.test.ts) · [Workspace requests](../apps/web/Chat.test.tsx)
+
+The integration covers layered garden selection, daily previews, playback-driven pet animation, account usage percentages and synchronized context views. Hardware audio timing, GPU load, battery use and iOS interaction still need device measurements. [Garden](../apps/web/Garden.test.tsx) · [Playback](../apps/web/pcmPlayback.test.ts) · [Context](../packages/agent-ui/context/context.test.tsx)
+
 ## Android streaming speech
 
 An Android 16 x86-64 emulator ran the ARM64 builds with a separate app ID and the Internet permission removed. Both runs used the same Chinese recording as the Web Audio microphone source, the shipped TinyASR worker, Katy and a scripted reply. The first clause arrived after 250 ms and the complete sentence after 1,450 ms. First playback is the player's start signal. Hardware output latency, provider response time and a human listener's assessment require separate measurements.

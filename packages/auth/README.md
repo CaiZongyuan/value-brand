@@ -26,4 +26,6 @@
 
 客户端用 `GET /api/realtime/token` 获取及续签 60 秒连接令牌。服务端自动订阅 `personal:#<userId>`，`publication.data` 只有 `{seq}`。订阅完成、重连或收到提示时，用本账号已保存的游标调用 `GET /api/sync?after=<cursor>`，首次从零开始。整页保存后才推进游标，`more=true` 时继续补拉。游标超前返回 `409`，刷新可见快照后从零补拉。未配置签名密钥时令牌接口返回 `503`，仍可用同步接口。
 
+按类型和对象刷新视图的客户端可请求 `GET /api/sync?after=<cursor>&compact=1`。每次最多扫描当前账号接下来的 2,000 条记录，按 `(kind, key)` 取最后一条，按序号升序返回至多 100 项。相同对象的撤权和内容更新会分别保留。客户端按返回的 `cursor` 和 `more` 补拉，处理完全部页后再持久化游标。需要逐条事件的调用者省略 `compact`。
+
 在有 Docker 的机器上设置 `CENTRIFUGO_TEST_DOCKER=1`，执行 `pnpm exec vitest run packages/auth infra/centrifugo` 可使用临时容器验证多设备隔离和暂停恢复。
