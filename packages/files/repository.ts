@@ -10,6 +10,7 @@ const draftLifetime = 30 * 86400000
 const retryDelay = 5 * 60000
 const unavailable = () => new UserError('附件不存在、已过期或无权读取，请重新选择附件。', 404)
 type FileRow = Attachment & ObjectInfo & { owner_id: string; due_at: number | null; backup: number }
+type PendingFile = ObjectInfo & { state: string; due_at: number }
 type Source = { id: string; checksum: string; signal: AbortSignal } | { generation: string; access: Access }
 
 function install(db: DatabaseSync) {
@@ -78,7 +79,8 @@ export function repository(db: DatabaseSync, dir: string, shutdown: AbortSignal)
       const grant = db.prepare('SELECT 1 FROM attachment_access WHERE attachment_id = ? AND user_id = ?')
       if (!grant.get(id, user.id)) throw unavailable()
     } else if (file.storage !== 'sqlite' && file.due_at !== null && file.due_at < Date.now() + draftLifetime - 3600000) {
-      db.prepare('UPDATE files_attachments SET due_at = ? WHERE id = ?').run(Date.now() + draftLifetime, id)
+      db.prepare("UPDATE files_attachments SET due_at = ? WHERE id = ? AND state = 'ready' AND due_at = ?")
+        .run(Date.now() + draftLifetime, id, file.due_at)
     }
     return file
   }
@@ -109,13 +111,37 @@ export function repository(db: DatabaseSync, dir: string, shutdown: AbortSignal)
     return range ? data.subarray(range.start, range.end + 1) : data
   }
 
-  async function discard(file: ObjectInfo) {
-    // Tombstone first so no concurrent send can acquire a reference while deletion is in flight.
-    db.prepare("UPDATE files_attachments SET state = 'deleting', generation = NULL, due_at = ? WHERE id = ?")
-      .run(Date.now() + retryDelay, file.id)
+  function reschedule(file: PendingFile, due: number | null) {
+    db.prepare(`UPDATE files_attachments SET due_at = ?
+      WHERE id = ? AND storage = ? AND state = ? AND due_at = ?`)
+      .run(due, file.id, file.storage, file.state, file.due_at)
+  }
+
+  async function discard(file: PendingFile) {
+    // Serialize the grant check and tombstone with message sends. Release the lock before storage I/O.
+    const retryAt = Date.now() + retryDelay
+    let claimed = false
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      if (file.state === 'ready' && hasGrants.get()
+        && db.prepare('SELECT 1 FROM attachment_access WHERE attachment_id = ?').get(file.id)) {
+        reschedule(file, null)
+      } else {
+        const result = db.prepare(`UPDATE files_attachments SET state = 'deleting', generation = NULL, due_at = ?
+          WHERE id = ? AND storage = ? AND state = ? AND due_at = ?`)
+          .run(retryAt, file.id, file.storage, file.state, file.due_at)
+        claimed = result.changes === 1
+      }
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    if (!claimed) return
     await objects.remove(file, AbortSignal.any([shutdown, AbortSignal.timeout(60000)]))
     shutdown.throwIfAborted()
-    db.prepare("DELETE FROM files_attachments WHERE id = ? AND state = 'deleting'").run(file.id)
+    db.prepare("DELETE FROM files_attachments WHERE id = ? AND storage = ? AND state = 'deleting' AND due_at = ?")
+      .run(file.id, file.storage, retryAt)
   }
 
   async function save(owner: string, name: string, mime: string, data: Buffer, source: Source) {
@@ -124,10 +150,13 @@ export function repository(db: DatabaseSync, dir: string, shutdown: AbortSignal)
     signal.throwIfAborted()
     const id = generated ? randomUUID() : source.id
     const size = data.length
-    const file = { id, size, storage: objects.storage, digest: generated ? digest(data) : source.checksum }
     const now = Date.now()
+    const file = {
+      id, size, storage: objects.storage, digest: generated ? digest(data) : source.checksum,
+      state: 'writing', due_at: now + retryDelay,
+    }
     const result = reserve.run(id, owner, name, mime, size, now, file.storage, file.digest,
-      now + retryDelay, owner, size, 256 * 1024 * 1024)
+      file.due_at, owner, size, 256 * 1024 * 1024)
     if (!result.changes) throw new UserError('附件存储空间已满，每个账号最多 256 MiB。', 413)
     try {
       await objects.put(file, data, signal, !generated)
@@ -144,7 +173,9 @@ export function repository(db: DatabaseSync, dir: string, shutdown: AbortSignal)
     }
   }
 
-  async function migrate(file: ObjectInfo) {
+  async function migrate(file: PendingFile) {
+    const pending = db.prepare("SELECT 1 FROM files_attachments WHERE id = ? AND storage = 'sqlite' AND due_at = ?")
+    if (!pending.get(file.id, file.due_at)) return
     const data = original(file)
     const target = { ...file, storage: objects.storage, digest: digest(data) }
     await objects.put(target, data, AbortSignal.any([shutdown, AbortSignal.timeout(60000)]))
@@ -154,21 +185,16 @@ export function repository(db: DatabaseSync, dir: string, shutdown: AbortSignal)
   }
 
   async function maintain() {
-    const batch = db.prepare(`SELECT id, size, storage, digest, state FROM files_attachments
-      WHERE due_at <= ? ORDER BY due_at LIMIT 16`).all(Date.now()) as (ObjectInfo & { state: string })[]
+    const batch = db.prepare(`SELECT id, size, storage, digest, state, due_at FROM files_attachments
+      WHERE due_at <= ? ORDER BY due_at LIMIT 16`).all(Date.now()) as PendingFile[]
     for (const file of batch) {
       shutdown.throwIfAborted()
-      // Re-check leases after every await. An owner may have renewed or sent a draft during this batch.
-      if (!db.prepare('SELECT 1 FROM files_attachments WHERE id = ? AND due_at <= ?').get(file.id, Date.now())) continue
       try {
         if (file.storage === 'sqlite') await migrate(file)
-        else if (file.state === 'ready' && hasGrants.get()
-          && db.prepare('SELECT 1 FROM attachment_access WHERE attachment_id = ?').get(file.id)) {
-          db.prepare('UPDATE files_attachments SET due_at = NULL WHERE id = ?').run(file.id)
-        } else await discard(file)
+        else await discard(file)
       } catch {
         if (shutdown.aborted) return
-        db.prepare('UPDATE files_attachments SET due_at = ? WHERE id = ?').run(Date.now() + retryDelay, file.id)
+        reschedule(file, Date.now() + retryDelay)
         console.warn('Attachment maintenance deferred', file.id)
       }
     }
