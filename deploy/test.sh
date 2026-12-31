@@ -26,14 +26,21 @@ export VIVIAN_ADMIN_PASSWORD_FILE=$tmp/password VIVIAN_CONFIG=$tmp/config
 export COMPOSE_PROGRESS=quiet
 openssl rand -hex 24 > "$tmp/password"
 repo=vivian-test-$(openssl rand -hex 8)
+blocker=''
+cleanup_project() {
+  local project=vivian-$(<"$1")
+  [[ $project =~ ^vivian-[a-f0-9]{20}$ ]] || exit 1
+  command docker ps -aq --filter "label=com.docker.compose.project=$project" | xargs -r "$cli" rm -f >/dev/null
+  command docker network ls -q --filter "label=com.docker.compose.project=$project" | xargs -r "$cli" network rm >/dev/null
+  command docker volume ls -q --filter "name=^$project-" | xargs -r "$cli" volume rm >/dev/null
+  rm "$1"
+}
 cleanup() {
-  local project file
+  local file
+  if [[ -n $blocker ]]; then command docker rm -f "$blocker" >/dev/null; fi
   for file in "$tmp"/*/project; do
     [[ -s $file ]] || continue
-    project=vivian-$(<"$file")
-    command docker ps -aq --filter "label=com.docker.compose.project=$project" | xargs -r "$cli" rm -f >/dev/null
-    command docker network ls -q --filter "label=com.docker.compose.project=$project" | xargs -r "$cli" network rm >/dev/null
-    command docker volume ls -q --filter "name=^$project-" | xargs -r "$cli" volume rm >/dev/null
+    cleanup_project "$file"
   done
   command docker image ls "$repo" --format '{{.Repository}}:{{.Tag}}' | xargs -r "$cli" image rm >/dev/null
   rm -rf -- "$tmp"
@@ -77,6 +84,12 @@ docker() {
     fi
     args+=("$arg")
   done
+  if [[ $1 == compose && " $* " == *' up '* && -f $fixture/fail-once ]]; then
+    # Simulate a failure after a valid same-version candidate has replaced the service.
+    command docker "${args[@]}" || return 1
+    rm "$fixture/fail-once"
+    return 1
+  fi
   if [[ $1 == compose && " $* " == *' up '* && $(<"$fixture/mock.env") == *:v0.1.0-beta.3 ]]; then
     if command docker "${args[@]}"; then return 0; fi
     # Prove that the destructive entrypoint ran before the automatic recovery.
@@ -116,12 +129,82 @@ check() {
   check_transport
 }
 
+check_preflight() {
+  local port
+  VIVIAN_CONFIG="$tmp/missing" reject install > "$tmp/error" 2>&1
+  grep -q 'VIVIAN_CONFIG' "$tmp/error"
+  VIVIAN_ADMIN_PASSWORD_FILE="$tmp/missing" reject install > "$tmp/error" 2>&1
+  grep -q 'VIVIAN_ADMIN_PASSWORD_FILE' "$tmp/error"
+  blocker=$(command docker run --rm --pull never -d -p 127.0.0.1::4310 "$base" sleep 300)
+  port=$(command docker port "$blocker" 4310/tcp)
+  VIVIAN_APP_PORT=${port##*:} reject install > "$tmp/error" 2>&1
+  grep -Fq "$port" "$tmp/error"
+  command docker rm -f "$blocker" >/dev/null
+  blocker=''
+  [[ ! -e $current && ! -e $VIVIAN_HOME/pending ]]
+  if compgen -G "$VIVIAN_HOME/releases/*" >/dev/null; then exit 1; fi
+  [[ -z $(command docker volume ls -q --filter "name=^vivian-$(<"$VIVIAN_HOME/project")-") ]]
+}
+
+check_retry() {
+  local id generation marker
+  id=$(command docker inspect -f '{{.Id}}' "$project-app-1")
+  generation=$(readlink "$current")
+  marker=$(openssl rand -hex 16)
+  cp "$current/app.env" "$tmp/good"
+  sed -i 's/^FILE_STORAGE=.*/FILE_STORAGE=s3/' "$current/app.env"
+  echo "S3_SECRET_ACCESS_KEY=$marker" >> "$current/app.env"
+  reject install > "$tmp/error" 2>&1
+  grep -q 'S3_ENDPOINT S3_BUCKET S3_REGION S3_ACCESS_KEY_ID' "$tmp/error"
+  reject update v0.1.0-beta.1 >> "$tmp/error" 2>&1
+  reject update v0.1.0-beta.2 >> "$tmp/error" 2>&1
+  sed "s/^TRUSTED_ORIGINS=.*/TRUSTED_ORIGINS=invalid-$marker/" "$tmp/good" > "$current/app.env"
+  reject install >> "$tmp/error" 2>&1
+  grep -q 'Image preflight failed' "$tmp/error"
+  run status >> "$tmp/error" 2>&1
+  if grep -Fq "$marker" "$tmp/error"; then exit 1; fi
+  cmp "$tmp/good" "$current/.applied.env"
+  cp "$tmp/good" "$current/app.env"
+  VIVIAN_CONFIG="$tmp/missing" VIVIAN_ADMIN_PASSWORD_FILE="$tmp/missing" run install
+  cmp "$tmp/good" "$current/app.env"
+  [[ $(readlink "$current") == "$generation" && ! -e $VIVIAN_HOME/pending ]]
+  [[ $(command docker inspect -f '{{.Id}}' "$project-app-1") == "$id" ]]
+  exercise verify
+  if [[ $modules == empty && $mode == sse ]]; then
+    echo 'APP_NAME=Candidate' >> "$current/app.env"
+    touch "$tmp/fail-once"
+    reject install
+    [[ ! -f $tmp/fail-once && ! -f $VIVIAN_HOME/pending && $(readlink "$current") == "$generation" ]]
+    cmp "$tmp/good" "$current/app.env"
+    exercise verify
+  fi
+}
+
 for modules in empty community; do
   echo "Testing $modules ($mode)"
   export VIVIAN_HOME=$tmp/$modules
   current=$VIVIAN_HOME/current
   sed "s/^MODULES=.*/MODULES=$modules/" "$deploy/app.env.example" > "$tmp/config"
+  if [[ $modules == empty ]]; then check_preflight; fi
   if [[ $mode == centrifugo ]]; then
+    if [[ $modules == empty ]]; then
+      export VIVIAN_HOME=$tmp/detected
+      run install
+      project=vivian-$(<"$VIVIAN_HOME/project")
+      if app node --input-type=module -e '
+        const info = await (await fetch("http://127.0.0.1:4310/api/server-info")).json()
+        process.exit(info.capabilities.realtimeSse ? 0 : 1)'; then
+        grep -qx REALTIME=sse "$VIVIAN_HOME/current/release.env"
+        mode=sse exercise seed
+      else
+        grep -qx REALTIME=centrifugo "$VIVIAN_HOME/current/release.env"
+        VIVIAN_REALTIME=sse reject install > "$tmp/error" 2>&1
+        grep -q 'VIVIAN_REALTIME=centrifugo' "$tmp/error"
+        exercise seed
+      fi
+      cleanup_project "$VIVIAN_HOME/project"
+      export VIVIAN_HOME=$tmp/$modules
+    fi
     VIVIAN_REALTIME=centrifugo bash "$previous/vivian.sh" install
   else
     run install
@@ -132,6 +215,7 @@ for modules in empty community; do
   cp "$current/instance.env" "$tmp/keys"
   VIVIAN_ADMIN_PASSWORD_FILE=/missing run install
   exercise verify
+  check_retry
   run status
   run update v0.1.0-beta.1
   check 1
@@ -180,10 +264,12 @@ for modules in empty community; do
   fi
 
   # Restore the first generation under another project, with no existing state.
+  cleanup_project "$VIVIAN_HOME/project"
   export VIVIAN_HOME=$tmp/restored-$modules
   current=$VIVIAN_HOME/current
   run rollback "$original"
   project=vivian-$(<"$VIVIAN_HOME/project")
   check 1
+  cleanup_project "$VIVIAN_HOME/project"
 done
 echo 'Both templates passed install, retry, locking, channel, recovery, rollback and clean restore.'

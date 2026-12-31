@@ -112,9 +112,9 @@ Android 正式版内置本机语音合成。其他客户端可由服务端提供
 
 ## 客户端与部署
 
-在 Linux amd64 主机上按[自托管指南](docs/self-hosting.md)准备 Docker 和 HTTPS，按安装提示创建首位管理员。在仓库根目录运行 `bash deploy/vivian.sh install` 安装最新稳定版，或运行 `bash deploy/vivian.sh install v0.7.0` 指定[服务端镜像](https://github.com/CaiZongyuan/value-brand/pkgs/container/value-brand) `ghcr.io/caizongyuan/value-brand:v0.7.0`。用 `bash deploy/vivian.sh status` 查看状态，`bash deploy/vivian.sh update` 升级。
+在 Linux amd64 主机上准备 Docker 和 HTTPS。在仓库根目录运行 `bash deploy/vivian.sh install` 安装最新稳定版，或运行 `bash deploy/vivian.sh install v0.7.0` 指定版本。按提示输入站点 HTTPS 地址、首位管理员邮箱和密码。新装优先使用镜像内置的 SSE，v0.7.0 等旧镜像自动启用 Centrifugo。若 `bash deploy/vivian.sh status` 显示 `REALTIME=centrifugo`，除 App 端口（默认 4310）外，还需将 `/connection/websocket` 转发到 WebSocket 端口（默认 8000）。运行 `bash deploy/vivian.sh update` 升级时沿用原通知通道。[自托管与恢复](docs/self-hosting.md) · [服务端镜像](https://github.com/CaiZongyuan/value-brand/pkgs/container/value-brand)
 
-从源码部署时，配置好 `.env` 并释放 4310 端口，再执行 `docker compose up --build -d --wait`。生产环境需使用持久化数据卷、`NODE_ENV=production`、容器可访问的模型端点、可信来源和首位管理员凭据。[账号与实时服务](packages/auth/README.md)
+从源码部署时，配置 `.env` 并预留回环端口 4310。构建镜像后先在持久化数据卷中初始化首位管理员，再启动服务。验证登录与真人通信后即可接入模型。[源码 Compose 步骤](docs/self-hosting.md#从源码运行-compose) · [账号与实时服务](packages/auth/README.md)
 
 先构建 Web 客户端。安装版首次打开时使用[预设服务地址](products/vivian.json)，可在登录页修改。
 
