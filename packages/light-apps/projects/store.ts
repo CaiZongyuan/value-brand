@@ -1,12 +1,31 @@
 import * as z from 'zod/mini'
 import { checkSize } from '../widgets/engine.ts'
 import { newId } from '../widgets/store.ts'
-import { projectLimits, type ProjectData, type ProjectRecord } from './contract.ts'
+import { projectLimits, type ProjectData, type ProjectRecord, type ProjectVersion } from './contract.ts'
 import { emptyData, parseData, storedData } from './data.ts'
 import { access, notify, ProjectConflict, readRecords } from './storage.ts'
 import { boundedArray, draftSchema, lockSchema, projectSchema } from './validate.ts'
 
 export { ProjectConflict, subscribeProjects } from './storage.ts'
+
+// Reinstall and sync restore advance the generation to a new record revision. Keep the
+// revision seen by the page out of the published program, its backups and sync copies.
+const versionRevisions = new WeakMap<ProjectVersion, number>()
+
+function rememberRevision(record: ProjectRecord) {
+  const current = record.versions.at(-1)
+  if (current) versionRevisions.set(current, record.revision)
+  return record
+}
+
+export function checkVersion(record: ProjectRecord | undefined, version: ProjectVersion, generation?: number) {
+  const current = record?.versions.at(-1)
+  const revision = versionRevisions.get(version)
+  if (!current || current.number !== version.number || current.createdAt !== version.createdAt ||
+      (generation !== undefined && revision !== undefined && generation > revision) ||
+      JSON.stringify(current.project) !== JSON.stringify(version.project) ||
+      JSON.stringify(current.lock) !== JSON.stringify(version.lock)) throw new ProjectConflict()
+}
 
 const maxBackupBytes = 8 * 1024 * 1024
 const positive = z.int().check(z.positive())
@@ -58,7 +77,7 @@ export function storedRecord(raw: unknown, id?: string): ProjectRecord | undefin
   if (raw === undefined || typeof raw === 'number') return undefined
   const record = recordSchema.parse(raw)
   if (record.revision === 0 || (id !== undefined && record.id !== id)) throw new Error('本机工程记录无效。')
-  return record
+  return rememberRevision(record)
 }
 
 export async function listProjects(scope: string): Promise<ProjectRecord[]> {
@@ -106,7 +125,7 @@ export function nextRecord(snapshot: ProjectRecord, previous: number, updatedAt:
   }
   // Reserve room for data that can grow after publication.
   checkSize(JSON.stringify(next), maxBackupBytes - projectLimits.dataBytes - 256, '工程版本和开发记录过大。')
-  return next
+  return rememberRevision(next)
 }
 
 async function save(scope: string, record: ProjectRecord, initialData?: ProjectData, expectedTrial?: number) {
