@@ -1,7 +1,7 @@
 import { createContext } from 'react'
 import { speechLanguage } from '../../packages/contracts'
 import type { VoiceService } from './speechService'
-import { PcmOutput, PcmPlayback } from './pcmPlayback'
+import { PcmOutput, PcmPlayback, wavLevels, type WatchLevel } from './pcmPlayback'
 import { speechSegment, spokenText } from './speechText'
 
 export const SpeechService = createContext<VoiceService | undefined>(undefined)
@@ -46,7 +46,7 @@ export function isReading() {
 type ReaderOptions = {
   service?: VoiceService
   speaker?: string
-  audible?: (active: boolean) => void
+  audible?: (active: boolean, watchLevel?: WatchLevel) => void
   preview?: boolean
 }
 
@@ -69,7 +69,7 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
   function releaseAudio() {
     if (!player) return
     if (!(player instanceof PcmPlayback)) {
-      player.onplaying = player.onended = player.onerror = null
+      player.onplaying = player.onwaiting = player.onended = player.onerror = null
       player.pause()
       URL.revokeObjectURL(player.src)
       player.removeAttribute('src')
@@ -157,7 +157,8 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
     if (type === 'ending') {
       player.ending = true
       next()
-    } else audible?.(type === 'playing' && !paused)
+    } else if (type === 'playing' && !paused) audible?.(true, output?.watchLevel)
+    else audible?.(false)
   }
   async function play(clip: Clip) {
     try {
@@ -177,11 +178,13 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
       const audio = new Audio()
       player = audio
       audio.src = URL.createObjectURL(clip.wav)
+      const watchLevel = audible && wavLevels(audio, clip.wav)
       audio.onplaying = () => {
         if (player !== audio || paused) return
-        audible?.(true)
+        audible?.(true, watchLevel)
         next()
       }
+      audio.onwaiting = () => { if (player === audio) audible?.(false) }
       audio.onended = () => { if (player === audio) ended() }
       audio.onerror = () => { if (player === audio) finish(true) }
       await audio.play()
