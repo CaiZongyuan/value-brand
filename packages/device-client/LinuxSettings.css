@@ -1,0 +1,8 @@
+.vb-linux {
+  background: var(--wash);
+  border-radius: var(--r-md);
+  padding: var(--s3);
+}
+.vb-linux p { margin: 0 }
+.vb-linux .vb-actions { margin-top: var(--s2) }
+.vb-linux .vb-actions:empty { display: none }

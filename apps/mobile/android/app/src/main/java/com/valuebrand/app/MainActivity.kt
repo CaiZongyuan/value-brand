@@ -19,15 +19,18 @@ import org.json.JSONObject
 class MainActivity : BridgeActivity() {
     internal val chat = FiolyChatPlugin()
     internal val navigation = FiolyNavigationPlugin()
+    private val linux = LinuxPlugin()
 
     internal fun invalidatePages() {
         navigation.invalidate()
         chat.invalidate()
+        linux.invalidate()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         bridgeBuilder.addPluginInstance(chat)
         bridgeBuilder.addPluginInstance(navigation)
+        bridgeBuilder.addPluginInstance(linux)
         val projectFrame = FiolyProjectFramePlugin()
         bridgeBuilder.addPluginInstance(projectFrame)
         bridgeBuilder.addWebViewListener(object : WebViewListener() {

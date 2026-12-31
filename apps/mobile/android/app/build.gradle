@@ -10,6 +10,7 @@ def product = appVersion.product
 def hasIconSet = product.iconSet != null
 def launcher = product.icon ? '@drawable/product_icon' : '@drawable/ic_launcher'
 def deviceSpeech = project.findProperty('deviceSpeech') == 'true'
+def mobileLinux = project.findProperty('mobileLinux') == 'true'
 def previewSuffix = project.findProperty('nativePreview') == 'true' ? '.nativepreview' : ''
 
 // FIOLY_ANDROID_GOOGLE_SERVICES points to the Android client's google-services.json.
@@ -43,6 +44,7 @@ android {
         // Compose ships extra ABIs. Speech builds require both JNI libraries in the selected ABI.
         if (deviceSpeech) ndk { abiFilters 'arm64-v8a' }
         buildConfigField 'boolean', 'DEVICE_SPEECH', deviceSpeech.toString()
+        buildConfigField 'boolean', 'MOBILE_LINUX', 'false'
         buildConfigField 'String', 'UPDATE_REPOSITORY', groovy.json.JsonOutput.toJson(product.repository)
         buildConfigField 'String', 'ASSET_PREFIX', groovy.json.JsonOutput.toJson(product.assetPrefix)
         buildConfigField 'int', 'NOTIFICATION_ICON', hasIconSet ? 'R.drawable.ic_flower' : 'R.drawable.ic_monogram'
@@ -55,6 +57,10 @@ android {
     buildTypes {
         debug {
             if (previewSuffix) applicationIdSuffix = previewSuffix
+            if (mobileLinux) {
+                ndk { abiFilters 'arm64-v8a' }
+                buildConfigField 'boolean', 'MOBILE_LINUX', 'true'
+            }
         }
         messaging.each { variant, values ->
             def buildType = getByName(variant)
@@ -66,6 +72,12 @@ android {
         targetCompatibility = JavaVersion.VERSION_21
     }
     sourceSets.main.assets.srcDir(layout.buildDirectory.dir('webAssets').get().asFile)
+    if (mobileLinux) {
+        sourceSets.debug.assets.srcDir(layout.buildDirectory.dir('mobileLinux/assets').get().asFile)
+        sourceSets.debug.jniLibs.srcDir(layout.buildDirectory.dir('mobileLinux/libs').get().asFile)
+        packaging.jniLibs.useLegacyPackaging = true
+        packaging.jniLibs.keepDebugSymbols += ['**/libproot*.so']
+    }
     if (deviceSpeech) {
         sourceSets.main.assets.srcDir(layout.buildDirectory.dir('deviceSpeech/assets').get().asFile)
         sourceSets.main.jniLibs.srcDir(layout.buildDirectory.dir('deviceSpeech/libs').get().asFile)

@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { verifyWebBuild } from '../../products/config.ts'
 import { stageSpeech } from './android-speech.mjs'
+import { stageLinux } from '../../scripts/mobile-linux-android.mjs'
 
 const [variant = 'debug', ...options] = process.argv.slice(2)
 if (!['debug', 'release'].includes(variant)) throw new Error('Specify debug or release')
@@ -12,6 +13,12 @@ if (!existsSync(join(web, 'index.html'))) throw new Error('Run pnpm build before
 verifyWebBuild(web)
 const speech = process.env.VALUE_BRAND_ANDROID_SPEECH
 if (speech) stageSpeech(speech, project)
+const linux = process.env.VALUE_BRAND_ANDROID_LINUX
+if (linux) {
+  if (variant !== 'debug') throw new Error('Mobile Linux is limited to Android debug builds')
+  await stageLinux(linux, project)
+  options.push('-PmobileLinux=true')
+}
 
 // The pinned CLI ships the Gradle wrapper, so the project needs no vendored JAR.
 const template = join(import.meta.dirname, '../../node_modules/@capacitor/cli/assets/android-template.tar.gz')
