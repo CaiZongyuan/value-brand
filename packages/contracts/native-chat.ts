@@ -39,6 +39,7 @@ export type NativeChatAction = { pageId: string; serial: number } & (
   | { kind: 'edit' | 'send'; text: string }
   | { kind: 'stop' | 'regenerate' | 'reply'; id: string }
   | { kind: 'read'; seq: number }
+  | { kind: 'compose'; tool: 'add' | 'voice' | 'call' | 'destination' }
   | { kind: 'navigate'; tab: MobileTab }
   | { kind: 'back' | 'full' | 'earlier' | 'clearReply' | 'retry' | 'refresh' }
 )
