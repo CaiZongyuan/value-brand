@@ -101,19 +101,20 @@ export class PersonalData {
     return { ...card, currentGoal: current?.mode === 'goal' ? current : undefined, skillName: skill?.name, memoryText: memory?.text }
   }
 
-  private clearSuggestions(owner: string, memory: Memory, replacement?: Source) {
-    this.store.withdraw(owner, memory.source, preferencePhrase(memory.text), replacement?.at)
+  private clearSuggestions(owner: string, through: Source, phrase: string, memory?: Memory) {
+    this.store.withdraw(owner, memory?.source ?? through, phrase, through)
     for (const card of this.store.list(owner, 'card')) {
-      if (card.kind === 'memory' && (card.previous?.id === memory.id || card.text === memory.text)) {
-        if (card.source.messageId !== replacement?.messageId) this.store.withdraw(owner, card.source)
-        this.store.remove(owner, 'card', card.id)
-      }
+      if (card.kind !== 'memory') continue
+      const linked = memory && (card.previous?.id === memory.id || card.text === memory.text)
+      if (!linked && (!card.text.includes(phrase) || this.store.later(card.source, through))) continue
+      if (card.source.messageId !== through.messageId) this.store.withdraw(owner, card.source)
+      this.store.remove(owner, 'card', card.id)
     }
   }
 
-  private forget(owner: string, memory: Memory) {
+  private forget(owner: string, memory: Memory, source: Source, phrase = preferencePhrase(memory.text)) {
     this.scheduler.invalidate(owner, 'memoryId', memory.id, '关联记忆已删除，请补充任务条件')
-    this.clearSuggestions(owner, memory)
+    this.clearSuggestions(owner, source, phrase, memory)
     this.store.remove(owner, 'memory', memory.id)
     return memory
   }
@@ -127,7 +128,7 @@ export class PersonalData {
       return this.propose(owner, source, { kind: 'memory', text, previous })
     }
     if (old) {
-      this.clearSuggestions(owner, old, source)
+      this.clearSuggestions(owner, source, preferencePhrase(old.text), old)
       this.scheduler.invalidate(owner, 'memoryId', old.id, '关联记忆已更正，请确认后恢复')
     }
     const memory: Memory = { ...(old ? revision(old) : newEntry(source)), source, text, topic: topic(text) }
@@ -160,22 +161,39 @@ export class PersonalData {
         const phrase = raw.replace(forget, '').replace(/[。！!]|这条记忆|这个偏好|的偏好|关于/g, '').trim()
         if (phrase.length < 2) return null
         const matches = memories.filter(m => m.text.includes(phrase) || phrase.includes(m.text))
-        if (matches.length === 1 && matches[0].source.at <= source.at) {
+        if (matches.length > 1) return null
+        const requested = preferencePhrase(phrase)
+        const match = matches[0]
+        if (match && !this.store.later(match.source, source)) {
           this.store.withdraw(owner, source)
-          return this.forget(owner, matches[0])
+          const saved = preferencePhrase(match.text)
+          return this.forget(owner, match, source, saved.includes(requested) ? requested : saved)
         }
+        // An earlier topic can still be running or waiting for background review.
+        this.clearSuggestions(owner, source, requested)
         return null
       }
       const text = raw.replace(explicit, '').replace(change, '').split(/[，,。；;！!]/)[0].trim()
       if (text.length < 2 || temporary.test(text)) return null
       if (!deliberate && !stable.test(text) && !/偏好|喜欢|优先|习惯/.test(text)) return null
       if (automatic && !stable.test(text)) return null
-      if (this.store.withdrawn(owner, source, preferencePhrase(text)) || memories.some(m => m.text === text)) return null
+      if (this.store.withdrawn(owner, source, preferencePhrase(text))) {
+        this.store.withdraw(owner, source)
+        return null
+      }
+      const duplicate = memories.find(m => m.text === text)
+      if (duplicate) {
+        // A later explicit opt-in supersedes an older forget that is still queued.
+        if (automatic || !this.store.later(source, duplicate.source)) return null
+        const reaffirmed = { ...revision(duplicate), source }
+        this.store.put(owner, 'memory', reaffirmed)
+        return reaffirmed
+      }
       const subject = topic(text)
       const related = memories.filter(m => subject !== '个人偏好' && m.topic === subject)
       const candidates = !related.length && editing && raw.includes('偏好') ? memories : related
       const old = candidates.length === 1 ? candidates[0] : undefined
-      if (old && old.source.at > source.at) return null
+      if (old && this.store.later(old.source, source)) return null
       if (old && !correcting) return this.propose(owner, source, { kind: 'memory', text, previous: reference(old) })
       return this.remember(owner, source, text, old && reference(old))
     })
@@ -251,7 +269,7 @@ export class PersonalData {
         return { id: owner, version: settings.version }
       }
       case 'memory': return this.remember(owner, source, cmd.text, cmd.previous)
-      case 'forget': return this.forget(owner, this.store.require(owner, 'memory', cmd.target.id, cmd.target.version))
+      case 'forget': return this.forget(owner, this.store.require(owner, 'memory', cmd.target.id, cmd.target.version), source)
       case 'skill': {
         const old = cmd.previous && this.store.require(owner, 'skill', cmd.previous.id, cmd.previous.version)
         return this.skill(owner, source, cmd.skill, old)

@@ -17,7 +17,8 @@ declare module '../contracts/server.ts' {
 }
 
 type StoredSettings = Settings & { customized?: AssistantField[] }
-type Withdrawal = { id: string; length: number; updated: number }
+type MessageTime = Pick<Source, 'at' | 'messageId'>
+type Withdrawal = { id: string; length: number; updated: number; messageId?: string }
 type Rows = { memory: Memory; skill: Skill; plan: Plan; card: Card; run: Execution; settings: StoredSettings; withdrawal: Withdrawal }
 type Kind = keyof Rows
 
@@ -30,6 +31,13 @@ function customized(settings?: StoredSettings): AssistantField[] {
 export function personalizedFields(db: DatabaseSync, owner: string) {
   const row = db.prepare("SELECT data FROM personal_entries WHERE owner=? AND kind='settings' AND id=?").get(owner, owner)
   return customized(row && JSON.parse(String(row.data)))
+}
+
+// One indexed read covers both the prompt preview and any memory returned by a tool.
+export function memoryRevisionReader(db: DatabaseSync) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='personal_entries'").get()) return
+  const read = db.prepare("SELECT data FROM personal_entries WHERE owner=? AND kind='memoryRevision' AND id=?")
+  return (owner: string) => Number(read.get(owner, owner)?.data ?? 0)
 }
 
 export type ItemKind = Exclude<Kind, 'settings' | 'run' | 'withdrawal'>
@@ -136,18 +144,49 @@ export class Store {
       ORDER BY r.rowid LIMIT ?`).all(after, limit) as (Pick<Message, 'id' | 'conversationId' | 'createdAt' | 'text'> & { owner: string; position: number })[]
   }
 
-  withdraw(owner: string, source: Source, phrase = '', through = Date.now()) {
+  // Different topics can receive messages in the same millisecond. Use the original
+  // message order in that case, including on retries with a newer run ID.
+  later(source: MessageTime, cutoff: MessageTime) {
+    if (source.at !== cutoff.at) return source.at > cutoff.at
+    if (!source.messageId || !cutoff.messageId || !this.hasChat()) return false
+    return !!this.services.db.prepare(`SELECT 1 FROM chat_messages m JOIN chat_messages boundary
+      ON m.rowid>boundary.rowid WHERE m.id=? AND boundary.id=?`).get(source.messageId, cutoff.messageId)
+  }
+
+  withdraw(owner: string, source: Source, phrase = '', through = source) {
     if (source.messageId) this.once(owner, 'withdraw:' + source.messageId, null, () => null)
+    if (!phrase) return
+    this.services.db.prepare(`INSERT INTO personal_entries VALUES (?, 'memoryRevision', ?, '1')
+      ON CONFLICT(owner,kind,id) DO UPDATE SET data=data+1`).run(owner, owner)
     if (phrase.length >= 2) {
-      this.put(owner, 'withdrawal', { id: hash('sha256', phrase), length: phrase.length, updated: through })
+      const id = hash('sha256', phrase)
+      const previous = this.get(owner, 'withdrawal', id)
+      if (previous && this.later({ at: previous.updated, messageId: previous.messageId }, through)) return
+      this.put(owner, 'withdrawal', { id, length: phrase.length, updated: through.at, messageId: through.messageId })
     }
   }
 
   withdrawn(owner: string, source: Source, phrase: string) {
-    const marker = this.get(owner, 'withdrawal', hash('sha256', phrase))
-    if (marker && source.at <= marker.updated) return true
+    if (this.withdrawnPhrases(owner)(phrase, source)) return true
     return !!this.services.db.prepare('SELECT 1 FROM personal_requests WHERE owner=? AND request=?')
       .get(owner, 'withdraw:' + source.messageId)
+  }
+
+  private withdrawnPhrases(owner: string) {
+    const markers = this.list(owner, 'withdrawal')
+    const lengths = new Set(markers.map(m => m.length))
+    const through = new Map(markers.map(m => [m.id, { at: m.updated, messageId: m.messageId }]))
+    // A short forget request can also match a longer preference or an assistant's recap.
+    return (text: string, source: MessageTime) => {
+      if (!markers.length || source.at > markers[0].updated) return false
+      for (const size of lengths) {
+        for (let i = 0; i + size <= text.length; i++) {
+          const marker = through.get(hash('sha256', text.slice(i, i + size)))
+          if (marker && !this.later(source, marker)) return true
+        }
+      }
+      return false
+    }
   }
 
   availableHistory(owner: string, history: Message[]) {
@@ -159,22 +198,10 @@ export class Store {
     for (const card of this.list(owner, 'card')) {
       if (card.kind === 'memory' && card.state !== 'done' && card.source.messageId) withdrawn.add(card.source.messageId)
     }
-    const markers = this.list(owner, 'withdrawal')
-    const lengths = new Set(markers.map(m => m.length))
-    const through = new Map(markers.map(m => [m.id, m.updated]))
-    // An assistant may restate a preference without quoting the original message.
-    function echoes(message: Message) {
-      if (!markers.length || message.createdAt > markers[0].updated) return false
-      for (const size of lengths) {
-        for (let i = 0; i + size <= message.text.length; i++) {
-          const until = through.get(hash('sha256', message.text.slice(i, i + size)))
-          if (until !== undefined && message.createdAt <= until) return true
-        }
-      }
-      return false
-    }
+    const echoes = this.withdrawnPhrases(owner)
     return history.filter(message => {
-      if (withdrawn.has(message.id) || (message.replyTo && withdrawn.has(message.replyTo)) || echoes(message)) {
+      if (withdrawn.has(message.id) || (message.replyTo && withdrawn.has(message.replyTo)) ||
+        echoes(message.text, { at: message.createdAt, messageId: message.id })) {
         withdrawn.add(message.id)
         return false
       }

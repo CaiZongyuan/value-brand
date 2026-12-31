@@ -127,6 +127,107 @@ test('review keeps the earlier unfinished turn eligible when another topic finis
   expect((await get()).memories.map(m => m.text)).toEqual(['我喜欢安静', '我偏爱下午场'])
 })
 
+test('forgetting in a second topic fences the unfinished source through review and restart', async () => {
+  const chat = createChat(h.app, h.services)
+  h.services.chat = chat
+  const main = chat.main(alice)
+  const topic = await (await h.app.request('/api/conversations', jsonPost({ kind: 'topic' }))).json()
+  let finish!: (answer: string) => void
+  h.services.respond = async request => {
+    h.personal.context(request)
+    if (request.conversationId === main) return new Promise(resolve => { finish = resolve })
+    return '已处理'
+  }
+  const original = chat.send(alice, main, { text: '我喜欢安静', clientMessageId: 'slow' })
+  await vi.advanceTimersByTimeAsync(1)
+  chat.send(alice, topic.id, { text: '忘记安静', clientMessageId: 'forget' })
+  await vi.advanceTimersByTimeAsync(1)
+  expect((await get()).memories).toEqual([])
+  finish('你喜欢安静。')
+  await vi.advanceTimersByTimeAsync(1)
+  restart()
+  h.services.chat = createChat(h.app, h.services)
+  h.personal.start()
+  expect((await get()).memories).toEqual([])
+  expect(h.db.prepare('SELECT text FROM chat_messages WHERE id=?').get(original.id)?.text).toBe('我喜欢安静')
+  expect(JSON.stringify(h.db.prepare('SELECT * FROM personal_entries').all())).not.toContain('安静')
+  expect(JSON.stringify(h.db.prepare('SELECT * FROM personal_requests').all())).not.toContain('安静')
+  let next!: Run
+  h.services.respond = async request => {
+    next = request
+    h.personal.context(request)
+    return '收到'
+  }
+  h.services.chat.send(alice, main, { text: '继续', clientMessageId: 'continue' })
+  await vi.advanceTimersByTimeAsync(1)
+  expect(next.history).toEqual([])
+  h.services.chat.send(alice, main, { text: '请记住我喜欢安静', clientMessageId: 'opt-in' })
+  await vi.advanceTimersByTimeAsync(1)
+  expect((await get()).memories.map(m => m.text)).toEqual(['我喜欢安静'])
+})
+
+test('a delayed forget only covers matching earlier preferences, even when the same command arrives out of order', async () => {
+  const olderForget = run('忘记安静')
+  vi.setSystemTime(now + 1)
+  const pending = run('我喜欢安静的书店')
+  const unrelated = run('我喜欢下午场')
+  vi.setSystemTime(now + 2)
+  const forget = run('忘记我喜欢安静')
+  vi.setSystemTime(now + 3)
+  const optIn = run('请记住我喜欢安静的书店')
+  vi.setSystemTime(now + 4)
+  h.personal.context(forget)
+  h.personal.context(olderForget)
+  h.personal.observe(pending, '')
+  h.personal.observe(unrelated, '')
+  expect((await get()).memories.map(m => m.text)).toEqual(['我喜欢下午场'])
+  h.personal.context(optIn)
+  expect((await get()).memories[0].source.messageId).toBe(optIn.source.id)
+})
+
+test('a short forget clears matching pending approvals and earlier sources even when a longer memory exists', async () => {
+  await post({ action: 'memory', text: '我喜欢安静的书店' })
+  const pending = run('我喜欢安静')
+  h.personal.context(run('请记住我的家人喜欢安静'))
+  const [card] = (await get()).cards
+  expect(card).toMatchObject({ kind: 'memory', state: 'pending' })
+  vi.setSystemTime(now + 1)
+  h.personal.context(run('忘记安静'))
+  h.personal.observe(pending, '')
+  expect((await get()).memories).toEqual([])
+  expect((await get()).cards).toEqual([])
+  await post({ action: 'approve', target: target(card) }, 404)
+})
+
+test('original message order distinguishes reauthorization from delayed extraction within a millisecond', async () => {
+  const chat = createChat(h.app, h.services)
+  h.services.chat = chat
+  const room = chat.main(alice)
+  h.services.respond = async request => {
+    h.personal.context(request)
+    return '收到'
+  }
+  const send = (text: string) => chat.send(alice, room, { text, clientMessageId: randomUUID() })
+  const original = send('我喜欢安静')
+  send('忘记安静')
+  const optedIn = send('请记住我喜欢安静')
+  expect(optedIn.createdAt).toBe(original.createdAt)
+  await vi.advanceTimersByTimeAsync(1)
+  h.personal.start()
+  expect((await get()).memories.map(m => m.source.messageId)).toEqual([optedIn.id])
+})
+
+test('a delayed forget cannot revoke a newer explicit confirmation of the same preference', async () => {
+  h.personal.observe(run('我喜欢安静'), '')
+  vi.setSystemTime(now + 1)
+  const delayed = run('忘记安静')
+  vi.setSystemTime(now + 2)
+  const reaffirmed = run('请记住我喜欢安静')
+  h.personal.context(reaffirmed)
+  h.personal.context(delayed)
+  expect((await get()).memories.map(m => m.source.messageId)).toEqual([reaffirmed.source.id])
+})
+
 test('a paused source stays excluded from delayed review and regeneration, while other topics and scheduled work retain access', async () => {
   const chat = createChat(h.app, h.services)
   h.services.chat = chat
