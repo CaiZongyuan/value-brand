@@ -70,6 +70,12 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
   const receipt = db.prepare(`SELECT id,fingerprint,seq FROM chat_messages
     WHERE conversationId=? AND senderId=? AND clientId=?`)
 
+  // A slow request body may outlive the login checked by the HTTP middleware.
+  function checkSession(userId: string, sessionId: string | undefined) {
+    if (sessionId !== undefined && !db.prepare('SELECT 1 FROM auth_session WHERE id=? AND userId=? AND expiresAt>?')
+      .get(sessionId, userId, new Date().toISOString())) throw new UserError('请重新登录', 401)
+  }
+
   function replay(roomId: string, senderId: string, clientId: string, hash: string, from: number) {
     const previous = receipt.get(roomId, senderId, clientId)
     if (!previous) return
@@ -80,10 +86,12 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
   function send(user: User, roomId: string, data: z.output<typeof draft>, sessionId?: string, localApp = false) {
     if (!data.text.trim() && !data.attachments.length) throw new UserError('请输入消息或添加附件')
     return store.write(() => {
+      checkSession(user.id, sessionId)
       const { room, members, seat, sharedFrom, user: current } = store.access(roomId, user.id)
       if (data.voiceCall && room.kind !== 'main' && room.kind !== 'topic') throw new UserError('请在私人助手对话中发起通话')
       if (localApp) {
-        if ((room.kind !== 'main' && room.kind !== 'topic') || room.ownerId !== current.id) {
+        if ((room.kind !== 'main' && room.kind !== 'topic') || room.ownerId !== current.id || members.length !== 2 ||
+          !members.some(member => member.kind === 'agent' && member.participantId === 'agent:' + current.id)) {
           throw new UserError('请在本人的主对话或话题中制作应用', 403)
         }
         if (data.execution || data.voiceCall || data.replyTo || data.mentions.length || data.attachments.length) {
@@ -150,16 +158,21 @@ export function createChat(app: App, services: Services): Chat & { visibleFrom: 
   })
   app.post('/api/conversations/:id/messages', async c => {
     const data = await body(c.req.raw, draft)
-    const mode = c.req.query('localApp')
-    if (mode !== undefined && mode !== '1') throw new UserError('本机应用指令无效')
-    return c.json(send(c.get('user'), c.req.param('id'), data, c.get('authSession')?.id, mode === '1'))
+    const modes = c.req.queries('localApp')
+    if (modes && (modes.length !== 1 || modes[0] !== '1')) throw new UserError('本机应用指令无效')
+    return c.json(send(c.get('user'), c.req.param('id'), data, c.get('authSession')?.id, !!modes))
   })
   app.post('/api/conversations/:id/message-receipt', async c => {
     const { clientMessageId } = await body(c.req.raw, z.strictObject({ clientMessageId: id }))
-    const { user, room, seat } = store.access(c.req.param('id'), c.get('user').id)
-    const previous = receipt.get(room.id, user.id, 'send:' + clientMessageId)
-    if (!previous || Number(previous.seq) < seat.startSeq) return c.body(null, 204)
-    return c.json(store.message(room.id, String(previous.id), seat.startSeq))
+    const message = store.write(() => {
+      const userId = c.get('user').id
+      checkSession(userId, c.get('authSession')?.id)
+      const { room, seat } = store.access(c.req.param('id'), userId)
+      if ((room.kind === 'main' || room.kind === 'topic') && room.ownerId !== userId) throw new UserError('无权访问该会话', 403)
+      const previous = receipt.get(room.id, userId, 'send:' + clientMessageId)
+      if (previous && Number(previous.seq) >= seat.startSeq) return store.message(room.id, String(previous.id), seat.startSeq)
+    })
+    return message ? c.json(message) : c.body(null, 204)
   })
   app.get('/api/conversations/:id/context', c => c.json(store.context(c.req.param('id'), c.get('user').id)))
   app.post('/api/conversations/:id/context', async c => {

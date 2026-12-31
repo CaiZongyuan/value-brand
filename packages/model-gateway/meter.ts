@@ -47,6 +47,17 @@ export function meter(db: DatabaseSync, accounts: Accounts, runId: string, subje
         AND state<>'rejected' ORDER BY id DESC LIMIT 1`).get(callId)
       if (previous?.state === 'unknown' || previous?.state === 'reserved') throw pendingCharge()
       if (previous) throw missingResult()
+      // A widget request represents one prompt and recipient, even after a rejected attempt.
+      // Check under the same writer lock as the reservation so competing workers cannot rebind it.
+      if (runId.startsWith('widget:')) {
+        const prior = db.prepare(`SELECT turn,mode,model,api,upstream FROM agent_model_calls
+          WHERE runId=? AND subject=? ORDER BY id LIMIT 1`).get(runId, subject.id)
+        if (prior && prior.turn !== turn) throw new ModelError('model_error', '调用编号已用于其他轻应用请求。', 409)
+        if (prior && (prior.mode !== mode || prior.model !== model || prior.api !== selected.api ||
+          prior.upstream !== (selected.upstream ?? model))) {
+          throw new ModelError('model_error', '模型接收方已变更，请核对后重新发送。', 409)
+        }
+      }
       if (runId.startsWith('plan:') && db.prepare(`SELECT 1 FROM agent_model_calls
         WHERE logicalRun=? AND subject=? AND runId<>? AND state IN ('unknown','reserved')`)
         .get(logicalRun(runId), subject.id, runId)) throw pendingCharge()

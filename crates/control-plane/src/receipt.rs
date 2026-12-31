@@ -5,12 +5,12 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 
 use crate::{ApiError, Snapshot, User};
 
-fn client_message_id(body: &[u8]) -> Result<String, ApiError> {
+pub(super) fn client_message_id(body: &[u8]) -> Result<String, ApiError> {
     let input: Value = if body.is_empty() {
         json!({})
     } else {
@@ -112,23 +112,40 @@ pub(super) async fn lookup(
         .optional()?
         .ok_or(ApiError(StatusCode::NOT_FOUND, "会话不存在或已关闭"))?;
     let forbidden = ApiError(StatusCode::FORBIDDEN, "无权访问该会话");
-    if kind == "ops" && (owner != user.id || user.role != "admin" || !state.community) {
+    if (kind == "ops" && (owner != user.id || user.role != "admin" || !state.community))
+        || (matches!(kind.as_str(), "main" | "topic") && owner != user.id)
+    {
         return Err(forbidden);
     }
     let start = start.ok_or(forbidden)?;
-    let found = db
+    Ok(response(find(&db, &room, &user.id, &client_id, start)?))
+}
+
+pub(super) fn find(
+    db: &Connection,
+    room: &str,
+    user: &str,
+    client_id: &str,
+    start: i64,
+) -> Result<Value, ApiError> {
+    Ok(db
         .query_row(
             "SELECT m.*, e.deviceId, e.allowHandoff
              FROM chat_messages m LEFT JOIN chat_execution e ON e.sourceId=m.id
              WHERE m.conversationId=? AND m.senderId=? AND m.clientId=? AND m.seq>=?",
-            params![room, user.id, client_id, start],
+            params![room, user, client_id, start],
             message,
         )
-        .optional()?;
-    Ok(match found {
-        Some(message) => Json(message).into_response(),
-        None => StatusCode::NO_CONTENT.into_response(),
-    })
+        .optional()?
+        .unwrap_or(Value::Null))
+}
+
+pub(super) fn response(found: Value) -> Response {
+    if found.is_null() {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        Json(found).into_response()
+    }
 }
 
 #[test]

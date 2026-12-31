@@ -1,5 +1,11 @@
 use std::sync::{Arc, Mutex};
 
+use axum::{
+    body::{Body, to_bytes},
+    http::Request,
+};
+use tower::ServiceExt;
+
 use super::*;
 
 fn extracted(state: &Snapshot) -> Account {
@@ -18,6 +24,102 @@ fn extracted(state: &Snapshot) -> Account {
             expires_at: "2099-01-01T00:00:00.000Z".into(),
             role: "admin".into(),
         },
+    }
+}
+
+#[tokio::test]
+async fn local_app_uses_the_core_once_and_rechecks_access_on_replay_and_receipt() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE instance(id TEXT);
+         INSERT INTO instance VALUES('here');
+         CREATE TABLE auth_user(id TEXT,name TEXT,role TEXT);
+         INSERT INTO auth_user VALUES('alice','Alice','user');
+         CREATE TABLE auth_session(id TEXT,userId TEXT,expiresAt TEXT);
+         INSERT INTO auth_session VALUES('phone','alice','2099-01-01');
+         CREATE TABLE chat_rooms(id TEXT,kind TEXT,ownerId TEXT,title TEXT,updatedAt INTEGER,lastSeq INTEGER,closed INTEGER);
+         INSERT INTO chat_rooms VALUES('travel','topic','alice','',1,0,0);
+         CREATE TABLE chat_members(roomId TEXT,participantId TEXT,kind TEXT,startSeq INTEGER,endSeq INTEGER,readSeq INTEGER);
+         INSERT INTO chat_members VALUES('travel','alice','human',1,NULL,0),('travel','agent:alice','agent',1,NULL,0);
+         CREATE TABLE chat_messages(id TEXT,conversationId TEXT,seq INTEGER,senderId TEXT,sender TEXT,createdAt INTEGER,
+           version INTEGER DEFAULT 1,text TEXT,status TEXT,mentions TEXT,attachments TEXT,replyTo TEXT,runId TEXT,
+           clientId TEXT,fingerprint TEXT,voiceCall INTEGER DEFAULT 0,localApp INTEGER DEFAULT 0);
+         CREATE TABLE chat_execution(sourceId TEXT,deviceId TEXT,allowHandoff INTEGER);
+         CREATE TABLE chat_tool_steps(runId TEXT,name TEXT,status TEXT);
+         CREATE TABLE auth_changes(user_id TEXT,seq INTEGER,kind TEXT,key TEXT);
+         CREATE TABLE auth_outbox(user_id TEXT,session_id TEXT,seq INTEGER);
+         CREATE TRIGGER changes AFTER INSERT ON auth_changes BEGIN
+           INSERT INTO auth_outbox VALUES(new.user_id,'',new.seq);
+         END;",
+    ).unwrap();
+    let state = Snapshot::from_connection(db, false).unwrap();
+    let worker = Router::new().fallback(|| async { StatusCode::IM_A_TEAPOT });
+    let (_, endpoint) = tokio::sync::watch::channel(Some(worker));
+    let fallback = crate::worker::fallback(
+        Some(endpoint),
+        routes().with_state(state.clone()),
+        state.clone(),
+    );
+    let app = crate::read_routes()
+        .with_state(state.clone())
+        .fallback_service(fallback);
+    let post = |action: &str, data: Value| {
+        let login = extracted(&state);
+        let request = Request::post(format!("/api/conversations/travel/{action}"))
+            .extension(crate::VerifiedIdentity {
+                instance_id: "here".into(),
+                user_id: "alice".into(),
+            })
+            .extension(login.user)
+            .extension(login.session)
+            .body(Body::from(data.to_string()))
+            .unwrap();
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status().as_u16();
+            let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+            (
+                status,
+                serde_json::from_slice::<Value>(&bytes).unwrap_or_default(),
+            )
+        }
+    };
+    let local = "messages?localApp=1";
+    let key = json!({"clientMessageId":"trip"});
+    let draft = json!({"clientMessageId":"trip","text":"做个旅行记账本"});
+    assert_eq!(post("messages", draft.clone()).await.0, 418);
+    assert_eq!(post("message-receipt", key.clone()).await.0, 204);
+    let saved = post(local, draft.clone()).await;
+    assert_eq!(saved.0, 200);
+    assert_eq!(saved.1["localApp"], true);
+    assert_eq!(post("messages?%6cocalApp=1", draft.clone()).await, saved);
+    assert_eq!(post("message-receipt", key.clone()).await, saved);
+    assert_eq!(
+        post("messages?localApp=1&localApp=0", draft.clone())
+            .await
+            .0,
+        400
+    );
+    let mut delegated = draft.clone();
+    delegated["execution"] = json!({"deviceId":"other","allowHandoff":true});
+    assert_eq!(post(local, delegated).await.0, 400);
+    let change = |sql: &str| state.connection().unwrap().execute_batch(sql).unwrap();
+    change("UPDATE chat_members SET participantId='agent:bob' WHERE kind='agent'");
+    assert_eq!(post(local, draft.clone()).await.0, 403);
+    change("UPDATE chat_rooms SET ownerId='bob'");
+    assert_eq!(post("message-receipt", key.clone()).await.0, 403);
+    change("UPDATE chat_rooms SET ownerId='alice'; DELETE FROM auth_session");
+    assert_eq!(post("message-receipt", key).await.0, 401);
+    assert_eq!(post(local, draft).await.0, 401);
+    let db = state.connection().unwrap();
+    for table in ["chat_messages", "auth_outbox"] {
+        let count: i64 = db
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 1);
     }
 }
 
