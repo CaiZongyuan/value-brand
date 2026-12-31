@@ -3,6 +3,7 @@ import tailwind from '@tailwindcss/vite'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { iconSetPath, product, webIconPath, webIdentity } from '../../products/config.ts'
+import { projectAssets } from './project-assets.ts'
 import { speechAssets } from './speechAssets.ts'
 
 const { name, wordmark, assistantName, defaultServerUrl, iconSet } = product
@@ -38,7 +39,8 @@ if (iconSet) {
 export default defineConfig({
   base: './',
   define: { __VB_PRODUCT__: JSON.stringify({ name, wordmark, assistantName, defaultServerUrl, icon, iconSet }) },
-  plugins: [tailwind(), runtime ? speechAssets(runtime) : undefined, {
+  worker: { plugins: () => [projectAssets()] },
+  plugins: [tailwind(), projectAssets(), runtime ? speechAssets(runtime) : undefined, {
     name: 'client-product',
     transformIndexHtml: html => ({
       html: html.replace('%PRODUCT_NAME%', name),
