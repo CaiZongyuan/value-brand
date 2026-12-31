@@ -66,6 +66,15 @@ export function accessLost(error: unknown) {
   return error instanceof HttpError && [401, 403, 404, 410].includes(error.status)
 }
 
+function retryable(error: unknown) {
+  if (!(error instanceof HttpError)) return true
+  return error.status === 0 || error.status === 408 || error.status === 429 || error.status >= 500
+}
+
+function retryDelay(failures: number) {
+  return Math.min(30_000, 1000 * 2 ** (failures - 1))
+}
+
 const pageSize = 50
 
 export function conversationHistory(api: Api, roomId: string, paged: boolean,
@@ -73,54 +82,115 @@ export function conversationHistory(api: Api, roomId: string, paged: boolean,
   const room = '/api/conversations/' + encodeURIComponent(roomId)
   const path = room + '/messages'
   const reader = messageReader(api, path, paged ? pageSize : undefined)
-  const controller = new AbortController()
-  const { signal } = controller
+  let closed = false
   let entries: Message[] | undefined
   let earlier = false
   let revoked = false
-  let generation = 0
   let receipt = 0
-  let readSeq = 0
-  let fetching = false
+  let offline = navigator.onLine === false
+  let fetching: AbortController | undefined
   let queued = false
   let before: number | undefined
-  let offline = navigator.onLine === false
-  let failed = false
-  let stalled: ReturnType<typeof setTimeout> | undefined
+  let fetchFailures = 0
+  let streaming = false
+  let fetchTimer: ReturnType<typeof setTimeout> | undefined
+
+  // A native page may report a visible position only once. Keep the highest one until acknowledged.
+  let acknowledgedSeq = 0
+  let pendingRead: { id: string; seq: number; refresh: () => void } | undefined
+  let reading: AbortController | undefined
+  let readFailures = 0
+  let readTimer: ReturnType<typeof setTimeout> | undefined
+
+  function active() {
+    return !closed && !document.hidden && !offline
+  }
+
+  function clearReadTimer() {
+    clearTimeout(readTimer)
+    readTimer = undefined
+  }
+
+  function cancelRead() {
+    clearReadTimer()
+    reading?.abort()
+    reading = undefined
+    pendingRead = undefined
+    readFailures = 0
+    acknowledgedSeq = 0
+  }
 
   function clear(error?: unknown) {
+    clearTimeout(fetchTimer)
+    cancelRead()
+    fetchFailures = 0
+    streaming = false
     entries = undefined
     before = undefined
-    readSeq = 0
     earlier = false
     reader.remember([])
     if (error) {
       revoked = true
       queued = false
-      generation++
+      fetching?.abort()
     }
     publish(undefined, error)
   }
 
+  async function flushRead() {
+    if (!pendingRead || reading || readTimer !== undefined || !active()) return
+    const target = pendingRead
+    reading = new AbortController()
+    const { signal } = reading
+    try {
+      await api(room + '/read', {
+        ...jsonPost({ seq: target.seq }),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+      })
+      if (signal.aborted) return
+      acknowledgedSeq = target.seq
+    } catch (error) {
+      if (signal.aborted) return
+      if (accessLost(error)) return clear(error)
+      if (retryable(error)) {
+        reading = undefined
+        readFailures++
+        if (active()) readTimer = setTimeout(() => {
+          readTimer = undefined
+          void flushRead()
+        }, retryDelay(readFailures))
+        return
+      }
+    }
+    reading = undefined
+    readFailures = 0
+    if (target !== pendingRead) void flushRead()
+    else {
+      pendingRead = undefined
+      if (target.seq === acknowledgedSeq) target.refresh()
+    }
+  }
+
   async function refetch() {
-    clearTimeout(stalled)
-    if (signal.aborted) return
+    clearTimeout(fetchTimer)
+    if (closed) return
     if (fetching || document.hidden || offline) {
       queued = true
       return
     }
     const previous = before
     if (!previous) queued = false
-    fetching = true
+    fetching = new AbortController()
+    const { signal } = fetching
     const started = receipt
-    const access = generation
     try {
       const rows = previous
         ? await api<Message[]>(path + '?before=' + previous + (paged ? '&limit=' + pageSize : ''), {
           signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
         })
         : await reader.read(signal, clear)
-      if (signal.aborted || access !== generation) return
+      if (signal.aborted) return
+      fetchFailures = 0
       if (previous) {
         before = undefined
         entries = rows.concat(entries ?? [])
@@ -130,36 +200,48 @@ export function conversationHistory(api: Api, roomId: string, paged: boolean,
         return
       } else {
         if (!entries || entries[0]?.id !== rows[0]?.id) earlier = paged && rows.length >= pageSize && rows[0].seq > 1
+        const target = pendingRead
+        if (target && !rows.some(row => row.seq === target.seq && row.id === target.id)) cancelRead()
         entries = rows
       }
       revoked = false
       reader.remember(entries)
-      failed = false
+      streaming = entries.some(row => row.status === 'streaming')
       publish(entries, undefined, earlier)
+      if (!queued) void flushRead()
     } catch (error) {
-      if (signal.aborted || access !== generation) return
-      failed = true
+      if (signal.aborted) return
       if (accessLost(error)) clear(error)
       else {
         before = undefined
+        if (!previous) streaming = false
+        // The sync cursor can already cover the only notification for this room.
+        if (!previous && retryable(error)) {
+          fetchFailures++
+          queued = true
+        } else fetchFailures = 0
         publish(entries, error, earlier)
       }
     } finally {
-      fetching = false
-      if (!signal.aborted && !document.hidden && !offline) {
-        if (before || queued) void refetch()
-        else if (entries?.some(row => row.status === 'streaming')) stalled = setTimeout(refetch, failed ? 4000 : 1000)
+      fetching = undefined
+      if (active()) {
+        if (fetchFailures) fetchTimer = setTimeout(refetch, retryDelay(fetchFailures))
+        else if (before || queued) void refetch()
+        else if (streaming) fetchTimer = setTimeout(refetch, 1000)
       }
     }
   }
   function resume(event: Event) {
     if (event.type === 'offline') {
       offline = true
-      queued = true
+      queued = !revoked
     }
     if (event.type === 'online') offline = false
-    if (document.hidden || offline) clearTimeout(stalled)
-    else if (queued || failed || entries?.some(row => row.status === 'streaming')) void refetch()
+    if (!active()) {
+      clearTimeout(fetchTimer)
+      clearReadTimer()
+    } else if (queued || streaming) void refetch()
+    else if (!fetching) void flushRead()
   }
   document.addEventListener('visibilitychange', resume)
   window.addEventListener('online', resume)
@@ -174,7 +256,7 @@ export function conversationHistory(api: Api, roomId: string, paged: boolean,
       if (!fetching) void refetch()
     },
     received(sent: Message) {
-      if (signal.aborted || revoked || sent.conversationId !== roomId) return
+      if (closed || revoked || sent.conversationId !== roomId) return
       receipt++
       if (!entries?.some(row => row.id === sent.id)) {
         entries = [...(entries ?? []), sent].sort((a, b) => a.seq - b.seq)
@@ -182,21 +264,17 @@ export function conversationHistory(api: Api, roomId: string, paged: boolean,
       }
     },
     async read(seq: number, refresh: () => void) {
-      if (signal.aborted || document.hidden || seq <= readSeq || !entries?.some(item => item.seq === seq)) return
-      const access = generation
-      readSeq = seq
-      try {
-        await api(room + '/read', jsonPost({ seq }))
-        if (!signal.aborted) refresh()
-      } catch (error) {
-        if (signal.aborted || access !== generation) return
-        if (readSeq === seq) readSeq = 0
-        if (accessLost(error)) clear(error)
-      }
+      if (closed || document.hidden || seq <= (pendingRead?.seq ?? acknowledgedSeq)) return
+      const message = entries?.find(item => item.seq === seq)
+      if (!message) return
+      pendingRead = { id: message.id, seq, refresh }
+      await flushRead()
     },
     close() {
-      controller.abort()
-      clearTimeout(stalled)
+      closed = true
+      fetching?.abort()
+      clearTimeout(fetchTimer)
+      cancelRead()
       document.removeEventListener('visibilitychange', resume)
       window.removeEventListener('online', resume)
       window.removeEventListener('offline', resume)
