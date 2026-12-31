@@ -28,7 +28,7 @@ struct GardenHome: View {
                         }.padding(.horizontal, 12).background(home.phase.glass, in: RoundedRectangle(cornerRadius: 18))
                     }
                     intro(compact: compact)
-                    companion(compact: compact).frame(maxHeight: .infinity)
+                    if proxy.size.height >= 300 { companion(compact: compact).frame(maxHeight: .infinity) }
                     if canPrompt && !home.prompts.isEmpty { prompts }
                 }
                 .padding(.horizontal, 14).padding(.vertical, 4)
@@ -37,6 +37,7 @@ struct GardenHome: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.interactively)
+            .background(compact ? home.phase.glass : Color.clear)
         }
         .foregroundStyle(home.phase.ink)
         .buttonStyle(.plain)

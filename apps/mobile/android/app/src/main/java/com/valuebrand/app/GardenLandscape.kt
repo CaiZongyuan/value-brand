@@ -156,9 +156,17 @@ internal fun GardenLandscape(home: GardenHome, art: Map<String, ImageBitmap>, mo
                 contentScale = ContentScale.Fit, alpha = if (night) 0.76f else 0.95f, colorFilter = light)
         }
         if (home.weather != "fair") Atmosphere(home.weather, night, motion)
-        val veil = MaterialTheme.colorScheme.surface.copy(alpha = if (portrait) 0.18f else 0.52f)
+        val short = maxHeight < 520.dp
+        val veil = MaterialTheme.colorScheme.surface.copy(alpha = when {
+            short -> 0.72f
+            portrait -> 0.18f
+            else -> 0.52f
+        })
         Canvas(Modifier.fillMaxSize()) {
-            drawRect(Brush.verticalGradient(0f to Color.Transparent, 0.32f to veil, 0.56f to Color.Transparent))
+            val gradient = if (short) {
+                Brush.verticalGradient(0.08f to Color.Transparent, 0.29f to veil, 0.61f to veil, 0.81f to Color.Transparent)
+            } else Brush.verticalGradient(0f to Color.Transparent, 0.32f to veil, 0.56f to Color.Transparent)
+            drawRect(gradient)
         }
     }
 }

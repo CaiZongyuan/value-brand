@@ -103,7 +103,7 @@ internal fun GardenHero(
                     }
                 }
             }
-            GardenCompanion(page, home, art, motion, size)
+            if (!short) GardenCompanion(page, home, art, motion, size)
             Spacer(Modifier.size(4.dp))
         }
     }
