@@ -1,0 +1,144 @@
+import { readFileSync } from 'node:fs'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { prepareWidget, type WidgetReply, type WidgetRequest } from './engine.ts'
+import { widgetLimits, type WidgetEvent, type WidgetState } from './types.ts'
+
+const init: WidgetEvent = { type: 'init', name: '', value: null }
+const wasm = readFileSync(new URL(import.meta.resolve('quickjs-wasi/quickjs.wasm')))
+const load = vi.fn(async () => new Response(wasm))
+const scope = {
+  onmessage: async (_event: { data: WidgetRequest }) => {},
+  postMessage: vi.fn<(reply: WidgetReply) => void>(),
+}
+
+beforeEach(async () => {
+  vi.resetModules()
+  load.mockClear()
+  vi.stubGlobal('fetch', load)
+  vi.stubGlobal('self', scope)
+  await import('./engine.worker.ts')
+})
+
+afterEach(() => vi.unstubAllGlobals())
+
+async function run(html: string, state: WidgetState = {}, event: WidgetEvent = init) {
+  scope.postMessage.mockClear()
+  await scope.onmessage({ data: prepareWidget(html, state, event) })
+  expect(scope.postMessage).toHaveBeenCalledOnce()
+  const [reply] = scope.postMessage.mock.calls[0]
+  if ('error' in reply) throw new Error(reply.error)
+  return reply.output
+}
+
+function script(code: string) {
+  return '<script>' + code + '</script>'
+}
+
+test('extracts a static form and updates named fields without loading the VM', async () => {
+  const form = '<label>已付<input type="checkbox" name="paid"></label><textarea name="note"></textarea>'
+  const html = '<!doctype html><html><head><title>登记</title></head><body>' + form + '</body></html>'
+  const state = { note: '初稿' }
+  const output = await run(html, state, { type: 'input', name: 'paid', value: false })
+  expect(output).toEqual({ html: form, state: { note: '初稿', paid: false } })
+  expect(state).toEqual({ note: '初稿' })
+  expect(load).not.toHaveBeenCalled()
+})
+
+test('a failed WASM load can be retried in the same worker', async () => {
+  load.mockResolvedValueOnce(new Response(null, { status: 404 }))
+  const html = script('function update(s){s.loaded=true}')
+  await expect(run(html)).rejects.toThrow(/无法加载/)
+  expect((await run(html)).state).toEqual({ loaded: true })
+  expect(load).toHaveBeenCalledTimes(2)
+})
+
+test('runs a real QuickJS calculation after each input, preserves state on init and isolates globals', async () => {
+  const form = '<input name="days"><output data-bind="cost"></output><progress data-bind="cost" max="500"></progress>'
+  const html = '<title>预算</title>' + script(`
+    let count = 0
+    function update(state, event) {
+      state.days ??= '2'
+      state.cost = Number(state.days) * 50
+      state.count = ++count
+      if (event.type === 'action' && event.name === 'add') state.cost += Number(event.value)
+    }
+  `) + form
+  const initial = await run(html, { saved: [true, null] })
+  expect(initial).toEqual({ html: form, state: { days: '2', cost: 100, count: 1, saved: [true, null] } })
+  const edited = await run(html, initial.state, { type: 'input', name: 'days', value: '4' })
+  expect(edited.state).toEqual({ ...initial.state, days: '4', cost: 200 })
+  expect(await run(html, edited.state)).toEqual(edited)
+  const added = await run(html, edited.state, { type: 'action', name: 'add', value: '80' })
+  expect(added.state.cost).toBe(280)
+  expect(load).toHaveBeenCalledOnce()
+})
+
+test('renders the replacement state, handles plugin results as text and drops the original script and body', async () => {
+  const html = '<p>旧页面</p>' + script(`
+    const update = (s, e) => ({ ...s, [e.name]: e.value, ratio: 75 })
+    function render(s) { return '<section><meter max="100" value="' + s.ratio + '"></meter></section>' }
+  `)
+  const text = '"</script>\nthrow 1;\u0000旅行🧳'
+  const output = await run(html, { paid: false }, { type: 'plugin', name: 'agent', value: text })
+  expect(output).toEqual({ html: '<section><meter max="100" value="75"></meter></section>', state: { paid: false, ratio: 75, agent: text } })
+})
+
+test('exposes only the guest runtime and keeps its serializer private', async () => {
+  const output = await run(script(`
+    function update(s) {
+      const names = ['window', 'document', 'self', 'fetch', 'WebSocket', 'postMessage', 'console', 'navigator',
+        'localStorage', 'indexedDB', 'require', 'process', 'Capacitor', 'WebAssembly', 'setTimeout', 'Worker',
+        'queueMicrotask', 'eval', 'Function', 'Proxy', 'Date', 'performance']
+      JSON.stringify = () => '{}'
+      s.exposed = names.filter(key => key in globalThis)
+    }
+  `))
+  expect(output.state).toEqual({ exposed: [] })
+})
+
+test('rejects additional, external, inert and generated scripts as well as unsupported markup', async () => {
+  for (const html of [
+    script('function update(){}') + '<div><SCRIPT></SCRIPT></div>',
+    '<script src=""></script>', '<script SRC="https://example.org/x.js">function update(){}</script>',
+    '<script type="module">function update(){}</script>', '<script>function update(){}',
+    '<template>' + script('function update(){}') + '</template>', '<svg><script>function update(){}</script></svg>',
+    '<noscript>' + script('function update(){}') + '</noscript>',
+    '<iframe srcdoc=""></iframe>', '<input>', '<input name="constructor">', '<button onclick="x()">x</button>',
+    '<div style="background:url(https://example.org)"></div>', '<div>'.repeat(40),
+    script('function update(){} function render(){return "<scr"+"ipt>1</scr"+"ipt>"}'),
+    script('function update(){} function render(){return "<section>".repeat(50)}'),
+  ]) await expect(run(html)).rejects.toThrow()
+})
+
+test('rejects unsupported synchronous API shapes, syntax errors and module loads', async () => {
+  for (const code of [
+    '', 'const x = ;', 'function render() {}', 'async function update(){}', 'function* update(){}',
+    'function update(){ return null }', 'function update(){ return [] }', 'function update(){ return 0 }',
+    'function update(){} async function render() {return "x"}', 'function update(){} const render = 9',
+    'function update(){} function render(){return {}}', 'function update(){fetch("https://example.org")}',
+    'import x from "node:fs"; function update(){}', 'function update(){void import("node:fs")}',
+  ]) await expect(run(script(code))).rejects.toThrow()
+  await expect(run(script('function update(s){throw new Error(s.secret)}'), { secret: 'private' })).rejects.toThrow(/^请检查应用脚本和 JSON 数据格式$/)
+})
+
+test('rejects non-JSON guest state, getters, cycles, dangerous keys, deep graphs and oversized output', async () => {
+  for (const body of [
+    's.x = undefined', 's.x = Infinity', 's.x = NaN', 's.x = 1n', 's.x = () => 1', 's.x = Symbol()',
+    's.x = new Map()', 's.x = new Set()', 's.x = /x/', 's.x = Array(50)', 's.x = s', 's[Symbol()] = 1',
+    's.x = { get x(){return 1} }', 's.x = { toJSON(){return 1} }', 's.x = Object.create({hidden: true})',
+    's.x = [{ ["__proto__"]: 1 }]', 's.x = {prototype: {}}', 's.x = {constructor: 1}',
+    'for (let i = 0; i < 50; i++) s.x = {x: s.x ?? null}', 's.x = "a".repeat(65536)', 's.x = "中".repeat(30000)',
+  ]) await expect(run(script('function update(s){' + body + '}'))).rejects.toThrow()
+  await expect(run(script('function update(){} function render(){return "x".repeat(131073)}'))).rejects.toThrow(/render/)
+  await expect(run(script('function update(){} function render(){return "京".repeat(50000)}'))).rejects.toThrow(/过大/)
+  await expect(run('>'.repeat(widgetLimits.html))).rejects.toThrow(/过大/)
+  const expanded = '<p><b title="' + 'x'.repeat(4096) + '">a</p>' + '<p>b</p>'.repeat(64)
+  await expect(run(expanded)).rejects.toThrow(/过大/)
+})
+
+test('interrupts runaway code, bounds heap and stack, then runs a clean VM', async () => {
+  await expect(run(script('function update(){while (true) {}}'))).rejects.toThrow(/超时/)
+  await expect(run(script('function update(){const huge = "x".repeat(16 * 1024 * 1024)}'))).rejects.toThrow()
+  await expect(run(script('function update(){update()}'))).rejects.toThrow()
+  expect((await run(script('function update(s){s.ok = true}'))).state).toEqual({ ok: true })
+})
