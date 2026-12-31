@@ -18,7 +18,7 @@ import { appointmentFixture } from './appointment-fixture.ts'
 let env: ReturnType<typeof appointmentFixture>
 const signal = new AbortController().signal
 const button = { kind: 'button' } as const
-const assistant = { kind: 'assistant', runId: 'my-run', callId: 'call' } as const
+const assistant = { kind: 'assistant', runId: 'run', callId: 'approve' } as const
 const project = { kind: 'project', projectId: 'trainer', version: 1 } as const
 
 beforeEach(async () => {
