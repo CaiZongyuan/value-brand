@@ -3,12 +3,12 @@
 // Usable as a CLI (`node scripts/run-jsonl.mjs <file> --base-url <url>`)
 // and as an ES module (`import { runJsonlSuite } from './run-jsonl.mjs'`).
 
-import { execFileSync, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 
 const EXPECT_KEYS = new Set(['status', 'headers', 'body', 'json', 'contains', 'notContains'])
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
@@ -184,7 +184,7 @@ function shortValue(value) {
 }
 
 /**
- * Deep partial match identical to `@hono/cli` `subsetDiff`:
+ * Deep partial match:
  * - Declared object keys must exist and match recursively; extra keys are ignored.
  * - Arrays must have identical length and match element by element.
  * - Primitives use strict equality (`===`).
@@ -814,35 +814,6 @@ export async function spawnServer(spec, options = {}) {
   }
 }
 
-function runViaHonoCli(file, options = {}) {
-  let cliPath
-  try {
-    cliPath = fileURLToPath(import.meta.resolve('@hono/cli/dist/cli.js'))
-  } catch {
-    throw new BatchError('HONO_UNAVAILABLE', '--mode hono requires @hono/cli to be installed')
-  }
-  const appPath = options.appPath ?? 'apps/server/index.ts'
-  const args = [cliPath, 'batch', file, appPath]
-  if (options.compact) args.push('--compact')
-  for (const [key, value] of Object.entries(options.headers ?? {})) {
-    args.push('-H', `${key}: ${value}`)
-  }
-  const output = execFileSync(process.execPath, args, {
-    encoding: 'utf8',
-    windowsHide: true,
-    cwd: options.cwd ?? process.cwd(),
-    env: options.env ? { ...process.env, ...options.env } : process.env,
-  })
-  const parsed = JSON.parse(output)
-  const summary = parsed?.data?.summary
-  return {
-    ok: Boolean(parsed?.ok),
-    passed: Boolean(parsed?.ok && summary?.total > 0 && summary?.failed === 0 && summary?.passed === summary?.total),
-    data: parsed?.data,
-    ...(parsed?.error ? { error: parsed.error } : {}),
-  }
-}
-
 async function readStdin() {
   if (process.stdin.isTTY) {
     throw new BatchError('MISSING_STDIN', 'No input on stdin')
@@ -857,16 +828,8 @@ async function readStdin() {
  * - `{ baseUrl }`: live HTTP target using pure Node 24 `fetch`
  * - `{ spawn }`: spawns target server, runs via `fetch`, tears server down
  * - `{ app }`: in-process app implementing `app.request(Request)`
- * - `{ mode: 'hono', appPath? }`: transition fallback invoking `@hono/cli` lazily
  */
 export async function runJsonlSuite(file, options = {}) {
-  const mode = options.mode ?? 'http'
-  if (mode === 'hono' && !options.app) {
-    if (file === '-') {
-      throw new BatchError('INVALID_OPTION', 'Passing stdin "-" with --mode hono requires an in-process app')
-    }
-    return runViaHonoCli(file, options)
-  }
 
   let raw
   let baseDir = options.baseDir ?? process.cwd()
@@ -929,8 +892,6 @@ function parseCliArgs(argv) {
     file: undefined,
     baseUrl: undefined,
     spawn: undefined,
-    mode: 'http',
-    appPath: undefined,
     compact: false,
     headers: [],
     timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
@@ -952,14 +913,6 @@ function parseCliArgs(argv) {
       opts.spawn = argv[++i]
     } else if (arg.startsWith('--spawn=')) {
       opts.spawn = arg.slice('--spawn='.length)
-    } else if (arg === '--mode') {
-      opts.mode = argv[++i]
-    } else if (arg.startsWith('--mode=')) {
-      opts.mode = arg.slice('--mode='.length)
-    } else if (arg === '--app') {
-      opts.appPath = argv[++i]
-    } else if (arg.startsWith('--app=')) {
-      opts.appPath = arg.slice('--app='.length)
     } else if (arg === '-H' || arg === '--header') {
       opts.headers.push(argv[++i])
     } else if (arg.startsWith('--header=')) {
@@ -995,8 +948,6 @@ Options:
   --ready-path <path>     Readiness probe path when using --spawn (e.g. /api/health)
   --ready-timeout <ms>    Max milliseconds to wait for spawned server (default 60000)
   --timeout <ms>          Per-request timeout in milliseconds (default 30000)
-  --mode <http|hono>      Execution mode: pure fetch http (default) or hono transition fallback
-  --app <file>            Hono app entry file when --mode hono (default apps/server/index.ts)
   -H, --header <K: V>     Shared header sent with every step (repeatable)
   --compact               Output single-line JSON with only failed steps and summary
   -h, --help              Show this help message`
@@ -1011,19 +962,14 @@ async function main() {
     if (!opts.file) {
       throw new BatchError('INVALID_ARGUMENTS', 'Missing JSONL suite path (or "-" for stdin)')
     }
-    if (opts.mode !== 'http' && opts.mode !== 'hono') {
-      throw new BatchError('INVALID_OPTION', `Unknown --mode "${opts.mode}". Expected "http" or "hono"`)
-    }
-    const baseUrl = opts.baseUrl ?? (opts.mode === 'http' && !opts.spawn ? process.env.API_BASE_URL : undefined)
-    if (opts.mode === 'http' && !baseUrl && !opts.spawn) {
+    const baseUrl = opts.baseUrl ?? (!opts.spawn ? process.env.API_BASE_URL : undefined)
+    if (!baseUrl && !opts.spawn) {
       throw new BatchError('MISSING_TARGET', 'Pass --base-url <url>, --spawn <cmd>, or set API_BASE_URL')
     }
 
     const result = await runJsonlSuite(opts.file, {
-      mode: opts.mode,
       baseUrl,
       spawn: opts.spawn,
-      appPath: opts.appPath,
       compact: opts.compact,
       headers: parseHeaderFlag(opts.headers),
       timeoutMs: opts.timeoutMs,

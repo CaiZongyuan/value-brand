@@ -4,8 +4,7 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
 import type { DirectChannel, DirectSettings } from '../contracts/gateway.ts'
-import type { User } from '../contracts/index.ts'
-import { UserError, type App, type Services } from '../contracts/server.ts'
+import { UserError } from '../contracts/server.ts'
 import { publicUrl } from '../files/network.ts'
 import { endpoint, loadCatalog, type Catalog } from './catalog.ts'
 import { chatId } from './discovery.ts'
@@ -133,86 +132,6 @@ export function directChannels(db: DatabaseSync, dir: string | undefined, base: 
     return { settings, catalog: { ...base, models, channelKeys } }
   }
 
-  let current = load()
-  function update(write: () => void, services: Pick<Services, 'users' | 'notify'>) {
-    db.exec('BEGIN IMMEDIATE')
-    try {
-      const locked = db.prepare('UPDATE agent_direct_settings SET version=version+1 WHERE id=1 AND version=?')
-        .run(current.settings.version)
-      if (!locked.changes) throw conflict()
-      write()
-      const next = load()
-      for (const user of services.users()) services.notify(user.id, 'agent', 'settings')
-      db.exec('COMMIT')
-      current = next
-    } catch (error) {
-      db.exec('ROLLBACK')
-      throw error
-    }
-  }
-
-  function mount(app: App, services: Pick<Services, 'users' | 'notify'>, admin: (user: User) => void,
-    replace: (catalog: Catalog) => void) {
-    app.post('/api/admin/model-channels/models', async c => {
-      const actor = c.get('user')
-      admin(actor)
-      const input = query.safeParse(await c.req.json())
-      if (!input.success) throw invalid()
-      admin(actor)
-      const { id, version, api, apiKey } = input.data
-      const saved = current.settings.channels.find(row => row.id === id)
-      const baseUrl = destination(api, input.data.baseUrl)
-      if ((saved?.version ?? 0) !== version) throw conflict()
-      const key = apiKey ?? (saved?.api === api && saved.baseUrl === baseUrl && current.catalog.channelKeys.get(id))
-      if (!key || baseUrl.includes(key)) throw new UserError('请先输入该渠道的密钥。')
-      const models = await discover(api, baseUrl, key)
-      admin(actor)
-      if (saved?.version !== current.settings.channels.find(row => row.id === id)?.version) throw conflict()
-      return c.json({ models })
-    })
-    app.post('/api/admin/model-channels', async c => {
-      const actor = c.get('user')
-      admin(actor)
-      const input = channelEdit.safeParse(await c.req.json())
-      if (!input.success) throw invalid()
-      admin(actor)
-      const { apiKey, ...channel } = input.data
-      const previous = current.settings.channels.find(row => row.id === channel.id)
-      if ((previous?.version ?? 0) !== channel.version) throw conflict()
-      channel.baseUrl = destination(channel.api, channel.baseUrl)
-      if (!apiKey && (!previous || previous.api !== channel.api || previous.baseUrl !== channel.baseUrl)) {
-        throw new UserError('新增渠道或更改地址、协议时须重新输入密钥。')
-      }
-      if (current.settings.channels.some(row => row.id !== channel.id && row.name === channel.name)) throw invalid()
-      const fields = [channel.name, channel.baseUrl, ...channel.models.map(model => model.id)]
-      const oldKey = current.catalog.channelKeys.get(channel.id)
-      if (fields.some(field => secret.test(field) || field.includes('://') && field !== channel.baseUrl ||
-        [apiKey, oldKey, base.apiKey].some(key => key && field.includes(key)))) throw invalid()
-      channel.version++
-      update(() => {
-        const config = JSON.stringify(channel)
-        if (apiKey) {
-          const credential = seal(channel, channelKey(dir, !current.settings.channels.length), apiKey)
-          db.prepare(`INSERT INTO agent_direct_channels(id,config,credential) VALUES(?,?,?)
-            ON CONFLICT(id) DO UPDATE SET config=excluded.config,credential=excluded.credential`)
-            .run(channel.id, config, credential)
-        } else db.prepare('UPDATE agent_direct_channels SET config=? WHERE id=?').run(config, channel.id)
-      }, services)
-      replace(current.catalog)
-      return c.json(current.settings)
-    })
-    app.post('/api/admin/model-channels/default', async c => {
-      const actor = c.get('user')
-      admin(actor)
-      const input = preferred.safeParse(await c.req.json())
-      if (!input.success) throw invalid()
-      admin(actor)
-      const { model, version } = input.data
-      if (version !== current.settings.version || !current.catalog.models.some(item => item.id === model)) throw conflict()
-      update(() => { db.prepare('UPDATE agent_direct_settings SET preferred=? WHERE id=1').run(model) }, services)
-      replace(current.catalog)
-      return c.json(current.settings)
-    })
-  }
-  return { mount, get catalog() { return current.catalog }, get settings() { return current.settings } }
+  const current = load()
+  return { get catalog() { return current.catalog }, get settings() { return current.settings } }
 }

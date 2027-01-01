@@ -134,7 +134,7 @@ probe() {
   # Never print parser errors, which can contain raw config values. Use the
   # candidate's own startup checks on an empty database, with workers disabled.
   detected=$(docker run --rm --pull never --network none --env-file "$dir/app.env" --env-file "$dir/instance.env" \
-    -e NODE_ENV=production "$image" node --import tsx --input-type=module -e "$(<"$deploy/bootstrap.mjs")" probe 2>/dev/null) ||
+    -e NODE_ENV=production "$image" node --input-type=module -e "$(<"$deploy/bootstrap.mjs")" probe 2>/dev/null) ||
     config_error 'Image preflight failed. Check app.env (FILE_STORAGE, S3 endpoint and bucket, model settings, TRUSTED_ORIGINS), instance.env and Docker disk space, then retry.'
   [[ $detected == sse || $detected == centrifugo ]] || die 'Cannot read image capabilities. Verify the server image and retry.'
   if [[ $realtime == sse && $detected != sse ]]; then
@@ -252,7 +252,7 @@ bootstrap() {
   fi
   [[ $email != *$'\n'* && $password != *$'\n'* && $password != *$'\r'* ]] || die 'Expected one line per credential.'
   printf '%s\n%s\n' "$email" "$password" | compose "$next" run --rm --no-deps --pull never -T app \
-    node --import tsx --input-type=module -e "$(<"$deploy/bootstrap.mjs")" 2>/dev/null ||
+    node --input-type=module -e "$(<"$deploy/bootstrap.mjs")" 2>/dev/null ||
     die 'Administrator setup failed. Check the email, 12-128 character password and data volume permissions, then rerun bash deploy/vivian.sh install.'
 }
 

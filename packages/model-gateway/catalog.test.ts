@@ -1,7 +1,7 @@
 import { mkdtempDisposableSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { useLocalPi } from '../../apps/server/local-pi.ts'
+import { useLocalPi } from './local-pi.ts'
 import { loadCatalog, publicModel } from './catalog.ts'
 import { discoverModels, gatewayCatalog } from './discovery.ts'
 import { reasoningLevels } from '../contracts/agent.ts'

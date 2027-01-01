@@ -1,7 +1,7 @@
 import type { AssistantMessageEvent, TranscriptContext, Usage } from '@earendil-works/pi-ai'
 import type { Reasoning, RunInsights } from '../contracts/agent.ts'
 import type { Message } from '../contracts/index.ts'
-import { type App, type Run, type Services, UserError } from '../contracts/server.ts'
+import { type Run, type Services, UserError } from '../contracts/server.ts'
 import { describeFile } from '../files/media.ts'
 import type { RunUsage } from './index.ts'
 import { type Accounts, billingSubject, denied, type MemberFunding, ModelError } from '../model-gateway/accounts.ts'
@@ -53,43 +53,13 @@ export function createModelAccess(accounts: Accounts, subject: Parameters<Accoun
   return { catalog, reasoning, check, credentials, preparePricing, attempt, reject: usage.reject, settle: usage.settle }
 }
 
-export function createInsights(services: Pick<Services, 'db'> & { dir?: string }, accounts: Accounts, app?: App,
+export function createInsights(services: Pick<Services, 'db'> & { dir?: string }, accounts: Accounts,
   content = createRunContent(services)) {
   const { db } = services
   db.exec(`CREATE TABLE IF NOT EXISTS agent_runs(
     runId TEXT PRIMARY KEY, requester TEXT NOT NULL, subject TEXT NOT NULL, mode TEXT NOT NULL,
     startedAt INTEGER NOT NULL, binding TEXT NOT NULL, progress TEXT NOT NULL
   )`)
-  app?.get('/api/agent/runs/:runId', c => {
-    const row = db.prepare('SELECT startedAt,progress,subject FROM agent_runs WHERE runId=? AND requester=?')
-      .get(c.req.param('runId'), c.get('user').id)
-    if (!row) throw new UserError('执行记录不存在。', 404)
-    const info = publicRun(String(row.progress), Number(row.startedAt), true)
-    if (info.errorCode === 'settlement_unknown' || info.errorCode === 'model_error') {
-      const calls = db.prepare(`SELECT id,state,inputTokens,outputTokens,costMicros,totalTokens,hasResult,reviewedAt
-        FROM agent_model_calls WHERE runId=? AND subject=?`).all(info.runId, row.subject)
-      const progress: Progress = JSON.parse(String(row.progress))
-      for (const round of info.rounds ?? []) {
-        const id = progress.rounds?.find(item => item.index === round.index)?.callId
-        const call = calls.find(item => item.id === id && item.reviewedAt && item.state === 'settled')
-        if (!call) continue
-        round.inputTokens = Number(call.inputTokens)
-        round.outputTokens = Number(call.outputTokens)
-        if (typeof call.costMicros === 'number') round.costUsd = call.costMicros / 1_000_000
-      }
-      if (calls.some(item => item.reviewedAt) && calls.every(item => item.state === 'settled' || item.state === 'rejected')) {
-        if (info.errorCode === 'settlement_unknown') delete info.errorCode
-        for (const field of ['inputTokens', 'outputTokens', 'totalTokens'] as const) {
-          info[field] = calls.reduce((sum, call) => sum + Number(call[field]), 0)
-        }
-        if (calls.some(item => item.reviewedAt && !item.hasResult && item.state === 'settled')) {
-          info.summary = '模型调用已计费，结果缺失。'
-        }
-      }
-    }
-    if (c.req.query('content') === '1' && info.runId === c.req.param('runId')) content.attachDetails(info, c.get('user').id)
-    return c.json(info)
-  })
 
   return function start(run: Run) {
     const payer = billingSubject(run, db)

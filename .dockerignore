@@ -6,13 +6,14 @@
 !pnpm-*.yaml
 !tsconfig.json
 !apps/web/**
+!apps/runtime-worker/**
 !apps/mobile/*.ts
 !apps/mobile/*.tsx
 !apps/desktop/device-client.ts
-!apps/server/**
 !packages/**
 !products/**
 !scripts/precompress.mjs
+!scripts/build-worker.mjs
 !modules/**
 **/node_modules
 **/dist

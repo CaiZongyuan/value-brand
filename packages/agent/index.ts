@@ -17,7 +17,6 @@ import { createRunContent } from './run-content.ts'
 import { createModel, modelFailure } from './model.ts'
 import { pendingModelCleanup, recoverModel } from './model-recovery.ts'
 import { createTools, RunDoc } from './tools.ts'
-import { mountWidgetModel } from './widget-model.ts'
 
 const maxConcurrentRuns = 4
 
@@ -66,16 +65,15 @@ async function missingCalendarReceipt(root: Conversation) {
   return !messages.some(item => item.role === 'toolResult' && item.toolName === 'propose_calendar' && !item.isError)
 }
 
-export function createAgent(services: Services, app?: import('../contracts/server.ts').App, openGateway?: OpenGateway,
+export function createAgent(services: Services, openGateway?: OpenGateway,
   content = createRunContent(services)) {
-  const accounts = createAccounts(services, app, openGateway)
-  const start = createInsights(services, accounts, app, content)
+  const accounts = createAccounts(services, openGateway)
+  const start = createInsights(services, accounts, content)
   const memoryRevision = memoryRevisionReader(services.db)
   const directory = join(services.dir, 'agent')
   mkdirSync(directory, { recursive: true })
   const active = new Map<string, Promise<string>>()
   const shutdown = new AbortController()
-  if (app) mountWidgetModel(app, services, accounts, { active, maxConcurrentRuns, shutdown: shutdown.signal })
 
   async function execute(run: Run, onText: (text: string) => void, signal: AbortSignal, insight: Insight, usage: RunUsage) {
     const stop = new AbortController()

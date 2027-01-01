@@ -6,7 +6,6 @@ import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
-// @ts-expect-error ESM script without declaration file
 import * as rawRunJsonl from './run-jsonl.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -168,12 +167,11 @@ describe('helpers', () => {
   })
 
   test('splitCommand handles quoted arguments and Windows paths', () => {
-    expect(splitCommand('node --import tsx "apps/server/start.ts" --flag \'hello world\'')).toEqual([
+    expect(splitCommand('node --flag "bin/server.mjs" --title \'hello world\'')).toEqual([
       'node',
-      '--import',
-      'tsx',
-      'apps/server/start.ts',
       '--flag',
+      'bin/server.mjs',
+      '--title',
       'hello world',
     ])
     expect(splitCommand('"C:\\Program Files\\nodejs\\node.exe" "D:\\dir\\server.mjs"')).toEqual([
