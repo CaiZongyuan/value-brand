@@ -1,6 +1,5 @@
 mod auth;
 pub mod community;
-mod compat;
 pub mod dataspace;
 mod db;
 pub mod devices;
@@ -10,6 +9,7 @@ pub mod jobs;
 pub mod legacy_apps;
 pub mod legacy_retired;
 pub mod membership;
+#[cfg(test)]
 mod messaging;
 pub mod migrations;
 pub mod models;
@@ -29,7 +29,6 @@ mod sync;
 mod p1_tests;
 #[cfg(test)]
 mod tests;
-mod worker;
 
 pub use auth::AuthSession;
 pub use spaces::run_space_writer;
@@ -234,15 +233,6 @@ fn shared_reads() -> Router<Snapshot> {
     Router::new()
         .route("/api/me", get(|user: User| async { Json(user) }))
         .route("/api/sync", get(sync::page))
-}
-
-fn read_routes() -> Router<Snapshot> {
-    shared_reads()
-        .route(
-            "/api/conversations/{id}/message-receipt",
-            post(messaging::receipt),
-        )
-        .route("/api/conversations/{id}/read", post(messaging::mark_read))
 }
 
 pub fn router(snapshot: &Path, community: bool) -> rusqlite::Result<Router> {

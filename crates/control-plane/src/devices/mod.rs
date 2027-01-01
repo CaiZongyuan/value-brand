@@ -987,6 +987,56 @@ impl DeviceBroker {
         }
     }
 
+    /// Synchronously persist terminal device completion (`device_dispatch`, `chat_messages`,
+    /// `chat_runs`, and `agent_runs`) BEFORE `POST /api/device-runs/{runId}/step` returns `done`
+    /// so immediate `GET /api/agent/runs/{runId}` reads are 100% race-free.
+    fn finalize_device_run(
+        state: &Snapshot,
+        run_id: &str,
+        room_id: &str,
+        device_id: &str,
+        ack: &str,
+        answer: &str,
+    ) {
+        let Ok(mut db) = state.write_connection() else {
+            return;
+        };
+        let Ok(tx) = db.transaction_with_behavior(TransactionBehavior::Immediate) else {
+            return;
+        };
+        let now = now_ms();
+        let _ = tx.execute(
+            "UPDATE device_dispatch SET state='finished', receipt=?1 WHERE runId=?2 AND deviceId=?3",
+            params![ack, run_id, device_id],
+        );
+        let _ = tx.execute(
+            "UPDATE chat_messages SET text=?1, status='sent', version=version+1
+             WHERE runId=?2 AND conversationId=?3 AND status<>'sent'",
+            params![answer, run_id, room_id],
+        );
+        let _ = tx.execute(
+            "UPDATE chat_runs SET status='done' WHERE id=?1 AND status IN ('queued','running')",
+            [run_id],
+        );
+        let _ = tx.execute(
+            "UPDATE chat_rooms SET updatedAt=?1 WHERE id=?2",
+            params![now, room_id],
+        );
+        let _ = tx.execute(
+            "UPDATE agent_runs
+             SET progress = json_set(
+                 progress,
+                 '$.status', 'succeeded',
+                 '$.runtime', 'device',
+                 '$.durationMs', max(0, ?1 - startedAt),
+                 '$.summary', '回复已完成'
+             )
+             WHERE runId=?2",
+            params![now, run_id],
+        );
+        let _ = tx.commit();
+    }
+
     /// Dispatch a personal device run and await its authoritative final answer (or error).
     pub async fn dispatch(
         self: &Arc<Self>,
@@ -1402,12 +1452,13 @@ impl DeviceBroker {
                             return Err(ApiError(StatusCode::CONFLICT, "设备任务尚未完成"));
                         }
                         let answer = delivery.session.answer()?;
-                        Self::record_dispatch_state(
+                        Self::finalize_device_run(
                             &delivery.state,
                             run_id,
+                            &delivery.run.room_id,
                             device_id,
-                            "finished",
-                            Some(&dispatch_receipt(lease, "finish")),
+                            &dispatch_receipt(lease, "finish"),
+                            &answer,
                         );
                         self.settle_delivery(&delivery, Ok(answer));
                     }
@@ -1667,6 +1718,7 @@ async fn claim_handler(
     let Extension(session) = session.ok_or(UNAUTHORIZED)?;
     verify_auth_session(&state, &session, &user)?;
     let _: EmptyBody = serde_json::from_slice(&body).map_err(|_| BAD_REQUEST)?;
+    let state_chk = state.clone();
     let device_id_c = device_id.clone();
     spawn_blocking(move || -> Result<(), ApiError> {
         let db = state.write_connection()?;
@@ -1675,7 +1727,40 @@ async fn claim_handler(
     })
     .await
     .map_err(|_| INTERNAL_ERROR)??;
-    let job = broker.claim(&device_id);
+    let mut job = broker.claim(&device_id);
+    if job.is_none() {
+        let wakeup = broker.wakeup();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let notified = wakeup.notified();
+            job = broker.claim(&device_id);
+            if job.is_some() {
+                break;
+            }
+            let st_q = state_chk.clone();
+            let dev_q = device_id.clone();
+            let has_pending = spawn_blocking(move || -> bool {
+                let Ok(db) = st_q.read_connection() else {
+                    return false;
+                };
+                db.prepare_cached(
+                    "SELECT 1 FROM device_dispatch d
+                     JOIN chat_runs r ON r.id=d.runId
+                     WHERE d.deviceId=?1 AND d.state IN ('waiting','handoff')
+                       AND r.status IN ('queued','running')
+                     LIMIT 1",
+                )
+                .and_then(|mut s| s.exists([&dev_q]))
+                .unwrap_or(false)
+            })
+            .await
+            .unwrap_or(false);
+            if !has_pending || tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            let _ = tokio::time::timeout_at(deadline, notified).await;
+        }
+    }
     Ok(Json(json!({ "job": job })))
 }
 

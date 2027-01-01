@@ -51,16 +51,13 @@ async fn local_app_uses_the_core_once_and_rechecks_access_on_replay_and_receipt(
          END;",
     ).unwrap();
     let state = Snapshot::from_connection(db, false).unwrap();
-    let worker = Router::new().fallback(|| async { StatusCode::IM_A_TEAPOT });
-    let (_, endpoint) = tokio::sync::watch::channel(Some(worker));
-    let fallback = crate::worker::fallback(
-        Some(endpoint),
-        routes().with_state(state.clone()),
-        state.clone(),
-    );
-    let app = crate::read_routes()
-        .with_state(state.clone())
-        .fallback_service(fallback);
+    let app = routes()
+        .route(
+            "/api/conversations/{id}/message-receipt",
+            axum::routing::post(receipt),
+        )
+        .route("/api/conversations/{id}/read", axum::routing::post(mark_read))
+        .with_state(state.clone());
     let post = |action: &str, data: Value| {
         let login = extracted(&state);
         let request = Request::post(format!("/api/conversations/travel/{action}"))
@@ -86,7 +83,7 @@ async fn local_app_uses_the_core_once_and_rechecks_access_on_replay_and_receipt(
     let local = "messages?localApp=1";
     let key = json!({"clientMessageId":"trip"});
     let draft = json!({"clientMessageId":"trip","text":"做个旅行记账本"});
-    assert_eq!(post("messages", draft.clone()).await.0, 418);
+    assert_eq!(post("messages", draft.clone()).await.0, 503);
     assert_eq!(post("message-receipt", key.clone()).await.0, 204);
     let saved = post(local, draft.clone()).await;
     assert_eq!(saved.0, 200);
