@@ -600,6 +600,18 @@ github_curl() {
   fi
 }
 
+download_curl() {
+  local token=${GH_TOKEN:-${GITHUB_TOKEN:-}}
+  if [[ -n $token ]]; then
+    curl -fsSL --connect-timeout 15 --max-time 300 \
+      -H "Authorization: Bearer ${token}" \
+      -H "User-Agent: fioly-cli" "$@"
+  else
+    curl -fsSL --connect-timeout 15 --max-time 300 \
+      -H "User-Agent: fioly-cli" "$@"
+  fi
+}
+
 # Resolves latest release download URL & version into RESOLVED_ARCHIVE_URL, RESOLVED_VERSION.
 resolve_latest_remote() {
   local arch=$1 json urls=() best_ver='' best_url='' url ver
@@ -712,8 +724,8 @@ acquire_release_archive() {
   local url downloaded=0
   for url in "${candidate_urls[@]}"; do
     log "Downloading ${url}..."
-    if github_curl "${url}.sha256" -o "$sha_path" \
-      && github_curl "$url" -o "$archive_path"; then
+    if download_curl "${url}.sha256" -o "$sha_path" \
+      && download_curl "$url" -o "$archive_path"; then
       downloaded=1
       break
     fi
@@ -967,9 +979,15 @@ create_backup() {
   chmod 700 -- "$backup_dir"
 
   "$bin" --backup "$FIOLY_DATA_DIR/app.sqlite" "$backup_dir/app.sqlite" || {
+    if [[ $FIOLY_NO_SYSTEMD != 1 ]]; then
+      chown -f "$FIOLY_USER:$FIOLY_USER" "$FIOLY_DATA_DIR"/app.sqlite* 2>/dev/null || true
+    fi
     rm -rf -- "$backup_dir"
     die "Online SQLite backup failed."
   }
+  if [[ $FIOLY_NO_SYSTEMD != 1 ]]; then
+    chown -f "$FIOLY_USER:$FIOLY_USER" "$FIOLY_DATA_DIR"/app.sqlite* 2>/dev/null || true
+  fi
   chmod 600 -- "$backup_dir/app.sqlite"
 
   if [[ -d "$FIOLY_DATA_DIR/files" ]]; then
@@ -1435,9 +1453,9 @@ cmd_migrate_from_docker() {
           saw_new_api_url=1
           if [[ -n ${FIOLY_NEW_API_URL:-} ]]; then
             val=$FIOLY_NEW_API_URL
-          elif [[ $val == 'http://new-api:3000' || $val == 'http://new-api:3000/' ]]; then
+          elif [[ $val == 'http://new-api:3000' || $val == 'http://new-api:3000/' || ( -z $val && $model_gateway == new-api ) ]]; then
             val='http://127.0.0.1:4392'
-            warn "Rewrote NEW_API_URL from http://new-api:3000 to http://127.0.0.1:4392 (ensure new-api publishes 127.0.0.1:4392:3000)."
+            warn "Set NEW_API_URL=http://127.0.0.1:4392 for host-native new-api access (ensure new-api publishes 127.0.0.1:4392:3000)."
           fi
           ;;
       esac
