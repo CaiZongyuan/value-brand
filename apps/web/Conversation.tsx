@@ -30,19 +30,22 @@ export function Timestamp({ at }: { at: number }) {
   return <time dateTime={date.toISOString()}>{time}</time>
 }
 
-export function ChatBubble({ mine = false, agent = false, who, at, execution, id, children, actions }: {
-  mine?: boolean; agent?: boolean; who?: string; at?: number; execution?: boolean; id?: string; children: ReactNode; actions?: ReactNode
+export function ChatBubble({ mine = false, agent = false, who, showByline = true, actionsVisible = true, onBubbleClick, at, execution, id, children, actions }: {
+  mine?: boolean; agent?: boolean; who?: string; showByline?: boolean; actionsVisible?: boolean
+  onBubbleClick?: (event: React.MouseEvent<HTMLDivElement>) => void
+  at?: number; execution?: boolean; id?: string; children: ReactNode; actions?: ReactNode
 }) {
   return <article className={'vb-message' + (mine ? ' vb-owner' : '')} id={id} tabIndex={-1}
+    data-actions-visible={actionsVisible || undefined}
     aria-label={mine ? t('我的消息', 'My message') : who}>
-    {!mine && who && <div className="vb-byline">
+    {!mine && who && showByline && <div className="vb-byline">
       {agent ? <Bloom /> : <span className="vb-initial" aria-hidden="true">{Array.from(who)[0]}</span>}
       <strong>{who}</strong>
       {agent && <small>AI</small>}
       {agent && execution && <small>{t('设备任务', 'Device task')}</small>}
       {at !== undefined && <Timestamp at={at} />}
     </div>}
-    <div className="vb-bubble">{children}</div>
+    <div className="vb-bubble" onClick={onBubbleClick}>{children}</div>
     {actions && <div className="vb-message-actions">{actions}</div>}
   </article>
 }
@@ -74,7 +77,7 @@ export function MessageField({ composing, ...props }: ComponentProps<typeof Text
 export function SendMessage({ disabled, pending, retry, stop, label, confirm }: {
   disabled: boolean; pending?: boolean; retry?: boolean; stop?: () => void; label?: string; confirm?: string
 }) {
-  if (stop) return <IconButton className="vb-submit" variant="primary" data-ui-round="" disabled={disabled}
+  if (stop) return <IconButton className="vb-submit" data-stop="" variant="primary" data-ui-round="" disabled={disabled}
     onClick={stop} aria-label={label ?? t('停止生成', 'Stop generating')}><Square size={16} fill="currentColor" /></IconButton>
   return <IconButton className="vb-submit" variant="primary" data-ui-round="" type="submit" disabled={disabled}
     onMouseDown={event => event.preventDefault()}

@@ -22,7 +22,7 @@ body, #root { margin: 0; height: 100dvh; overflow: hidden }
   padding: var(--s2) var(--s4);
   transform: translateY(-160%);
 }
-.vb-skip:focus { transform: none }
+.vb-skip:focus-visible { transform: none }
 .vb-bloom {
   display: inline-block;
   width: 1em;

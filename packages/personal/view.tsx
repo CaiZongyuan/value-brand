@@ -416,9 +416,12 @@ function Workspace({ view, section, children, onSectionChange }: { view: ViewPro
   return <div className="personal-ui personal-view">
     <div className="personal-inner">
       <header className="personal-heading personal-row personal-between">
-        <div>
-          <h2>{following ? t('待跟进', 'Follow-ups') : section === 'me' ? view.user.name : t('我的任务', 'My tasks')}</h2>
-          {!following && <p>{section === 'me' ? view.user.email : view.profile.assistant + ' · ' + deviceZone()}</p>}
+        <div className="personal-heading-id">
+          {!following && section === 'me' && <span className="personal-avatar" aria-hidden="true">{Array.from(view.user.name.trim()).at(-1)}</span>}
+          <div>
+            <h2>{following ? t('待跟进', 'Follow-ups') : section === 'me' ? view.user.name : t('我的任务', 'My tasks')}</h2>
+            {!following && <p>{section === 'me' ? view.user.email : view.profile.assistant + ' · ' + deviceZone()}</p>}
+          </div>
         </div>
         {tab === 'plan' && <Button className="follow-up-switch" onClick={() => {
           if (onSectionChange) onSectionChange(following ? 'tasks' : 'followups')

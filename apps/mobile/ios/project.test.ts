@@ -90,7 +90,9 @@ test('the native garden uses accessible actions, the shared dock and only bundle
   }
   expect(home).toContain('.accessibilityLabel(prompt.label)')
   expect(home).toContain('perform(.prompt(index))')
-  expect(home).toContain('Picker(label, selection: selection)')
+  expect(home).toContain('.sheet(isPresented:')
+  expect(home).toContain('perform(.light(')
+  expect(home).toContain('.accessibilityAddTraits(chosen ? .isSelected : [])')
   expect(controller).toContain('page.action(.garden, garden: action)')
   expect(controller).toContain('page.action(.garden, garden: .wake)')
   expect(controller).toContain('UIStackView(arrangedSubviews: [composer, navigation.view])')

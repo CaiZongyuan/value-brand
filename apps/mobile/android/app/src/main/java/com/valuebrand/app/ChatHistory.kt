@@ -10,9 +10,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.ElevatedButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -28,7 +26,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 @Composable
 internal fun ChatHistory(
@@ -90,11 +90,15 @@ internal fun ChatHistory(
         }
     }
 
+    val ambient = LocalAmbient.current
+    val latestAssistantId = remember(frame.rows) { frame.rows.lastOrNull { !it.mine }?.id }
+    val latestOwnId = remember(frame.rows) { frame.rows.lastOrNull { it.mine }?.id }
+
     Box(modifier.fillMaxWidth()) {
         LazyColumn(
             Modifier.fillMaxSize().semantics { contentDescription = frame.t("对话记录", "Conversation history") },
             state = list,
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
         ) {
             if (frame.earlier) {
                 item(key = -1) {
@@ -103,14 +107,23 @@ internal fun ChatHistory(
                             pause()
                             page.earlier()
                         }) {
-                            Text(frame.t("加载更早的消息", "Load earlier messages"))
+                            Text(frame.t("加载更早的消息", "Load earlier messages"), color = ambient.ink2,
+                                fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
             }
             items(frame.rows, key = { it.id }) { row ->
                 val quote = rows[row.replyTo]
-                ChatMessage(page, row, quote, reply) {
+                ChatMessage(
+                    page = page,
+                    row = row,
+                    quote = quote,
+                    latestAssistant = !row.mine && row.id == latestAssistantId,
+                    latestOwn = row.mine && row.id == latestOwnId,
+                    active = active,
+                    reply = reply,
+                ) {
                     val index = frame.rows.indexOfFirst { it.id == row.replyTo }
                     if (index >= 0) {
                         pause()
@@ -121,14 +134,19 @@ internal fun ChatHistory(
         }
         if (latest == null && !frame.earlier && frame.error == null) {
             Text(frame.t("今天想聊什么？", "What’s on your mind?"), Modifier.align(Alignment.Center),
-                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.titleMedium)
+                color = ambient.ink2, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
         }
         if (pausedAt != null && latest != null && !editingChecklist) {
             val changed = pausedAt != (latest.id to latest.version)
-            ElevatedButton(onClick = { pausedAt = null }, modifier = Modifier.align(Alignment.BottomCenter)) {
-                Icon(ChatIcon.Up, null, Modifier.size(16.dp).rotate(180f))
+            PetalChip(
+                onClick = { pausedAt = null },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+                height = 38.dp,
+                strong = true,
+            ) {
+                Icon(ChatIcon.Up, null, Modifier.size(16.dp).rotate(180f), tint = ambient.accent)
                 Text(if (changed) frame.t("有新消息", "New messages") else frame.t("回到最新", "Jump to latest"),
-                    Modifier.padding(start = 8.dp))
+                    color = ambient.ink, fontSize = 13.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
             }
         }
     }

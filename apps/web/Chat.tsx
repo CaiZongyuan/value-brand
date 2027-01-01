@@ -499,6 +499,8 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
     },
   } : undefined
   const question = personal && onBuild && !garden && !nativeOpen && entries?.findLast(row => row.sender.id === user.id)
+  const lastAgentId = entries?.findLast(row => row.sender.kind === 'agent')?.id
+  const lastMineId = entries?.findLast(row => row.sender.id === user.id)?.id
   const history = useMemo(() => garden || nativeOpen ? undefined : entries?.map(message => (
     <Fragment key={message.id}>
       {message.seq === firstLoaded && <Button variant="ghost" onClick={() => loadMore().catch(reason => toast(chatError(reason)))}>
@@ -507,6 +509,8 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
       <ChatMessage
         message={message}
         autoRead={readReply === message}
+        isLatestAgent={message.id === lastAgentId}
+        isLatestMine={message.id === lastMineId}
         quote={messages.get(message.replyTo ?? '')}
         names={names}
         userId={user.id}
@@ -526,7 +530,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
         inspect={insights?.runs.has(message.id) ? () => inspect(message.runId) : undefined}
       />
     </Fragment>
-  )), [garden, nativeOpen, entries, messages, names, user.id, room.kind, personal, localRequest, client, attachmentScope, toast, draft.state.pending, reply, control, controlling, locale,
+  )), [garden, nativeOpen, entries, lastAgentId, lastMineId, messages, names, user.id, room.kind, personal, localRequest, client, attachmentScope, toast, draft.state.pending, reply, control, controlling, locale,
     insights, display, byRun, firstLoaded, loadMore, readReply])
   const conversation = personal && onDevelopment && history ? entries?.map((message, index) => {
     if (message.sender.id !== user.id || !message.localApp) return history[index]
@@ -544,6 +548,7 @@ function RoomChat({ view, client, server, instanceId, room, openGroup, draftKey,
       {canReopen && !voiceMode && native?.header && createPortal(
         <IconButton aria-label={t('打开原生对话', 'Open native chat')} onClick={native.reopen}><Smartphone /></IconButton>, native.header)}
       {personal && assistant && <AssistantHome slot={assistant} view={view} room={room} welcome={welcome} nativeOpen={nativeOpen}
+        loaded={entries !== undefined}
         garden={garden && { ...garden, native: nativeGarden, obscured: garden.obscured || inCall }}
         working={working} latest={entries?.at(-1)} typing={!!voiceMode || !!draft.state.text.trim() || !!draft.state.attachments.length}
         open={homeOpen} onOpenChange={setHomeOpen} controlling={!!controlling}

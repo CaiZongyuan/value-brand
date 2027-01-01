@@ -11,8 +11,9 @@
 }
 [data-preset='garden'] .vb-registration-actions button { border-radius: var(--r-pill) }
 [data-preset='garden'] .vb-registration-actions [data-ui-button='outline'] {
-  background: var(--paper);
-  box-shadow: var(--shadow);
+  color: var(--air-ink);
+  background: var(--air-petal-strong);
+  box-shadow: inset 0 1px 0 var(--air-petal-rim), 0 0 0 .5px var(--air-petal-edge), var(--air-e1);
 }
 .vb-registration-mode {
   display: grid;
@@ -22,8 +23,8 @@
   background: var(--wash);
 }
 [data-preset='garden'] .vb-registration-mode {
-  background: var(--daylight);
-  box-shadow: inset 0 0 0 1px var(--glint);
+  background: var(--air-petal);
+  box-shadow: inset 0 1px 0 var(--air-petal-rim), 0 0 0 .5px var(--air-hair);
 }
 .vb-registration-mode [data-slot='field-label'] { font-weight: 600 }
 .vb-registration-mode [data-slot='field-description'] { color: var(--muted); font-size: var(--text-sm) }

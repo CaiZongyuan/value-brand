@@ -21,6 +21,8 @@ const Activity = lazy(() => import('../../packages/agent-ui/activity'))
 type Props = {
   message: Message
   autoRead?: boolean
+  isLatestAgent?: boolean
+  isLatestMine?: boolean
   quote?: Message
   userId: string
   group: boolean
@@ -122,8 +124,9 @@ const Answer = memo(function Answer({ ref, text, streaming, download, downloadLa
   )
 })
 
-export function ChatMessage({ message, autoRead, quote, userId, names, group, personal, localRequest, client, attachmentScope, toast, onReply, control, controlling, inspect, display, activity, openContext }: Props) {
+export function ChatMessage({ message, autoRead, isLatestAgent = true, isLatestMine = true, quote, userId, names, group, personal, localRequest, client, attachmentScope, toast, onReply, control, controlling, inspect, display, activity, openContext }: Props) {
   const [copied, setCopied] = useState(false)
+  const [revealed, setRevealed] = useState(false)
   const mine = message.sender.id === userId
   const agent = message.sender.kind === 'agent'
   const who = names.get(message.sender.id) ?? message.sender.name
@@ -131,6 +134,7 @@ export function ChatMessage({ message, autoRead, quote, userId, names, group, pe
   const canControl = agent && message.runId && (!group || quote?.sender.id === userId)
   const queued = isQueued(message)
   const liveProcess = streaming && inspect && display && display.thinking !== 'hidden' && !queued
+  const pinnedActions = (agent && isLatestAgent) || streaming || message.status === 'stopped' || message.status === 'failed' || copied
   const answer = useRef<HTMLDivElement>(null)
   const downloads = useRef<AbortController>(null)
   useEffect(() => () => {
@@ -165,7 +169,7 @@ export function ChatMessage({ message, autoRead, quote, userId, names, group, pe
       streaming={streaming && display?.motion !== false} download={download} downloadLabel={t('下载', 'Download')} />
   )
   const actions = <>
-    {mine && (
+    {mine && isLatestMine && (
       <span className="vb-delivery">
         <Timestamp at={message.createdAt} />
         <Check size={16} /><span className="vb-chat-sr">{t('已送达', 'Delivered')}</span>
@@ -208,7 +212,13 @@ export function ChatMessage({ message, autoRead, quote, userId, names, group, pe
     )}
   </>
   return (
-    <ChatBubble id={'vb-message-' + message.id} mine={mine} agent={agent} who={who}
+    <ChatBubble id={'vb-message-' + message.id} mine={mine} agent={agent} who={who} showByline={!personal}
+      actionsVisible={pinnedActions || revealed}
+      onBubbleClick={pinnedActions ? undefined : event => {
+        if ((event.target as Element).closest('a, button, input, label, summary')) return
+        if (window.getSelection()?.toString()) return
+        setRevealed(value => !value)
+      }}
       at={message.createdAt} execution={!!message.execution} actions={actions}>
       {quote && (!agent || group) && (
         <Button variant="plain" className="vb-quote" onClick={() => {

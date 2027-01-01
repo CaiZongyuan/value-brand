@@ -292,9 +292,11 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
     }
 
     private var topBar: ChatHeader {
-        ChatHeader(style: style, title: page.frame.title, connection: page.frame.connection,
-                   error: page.frame.error, automatic: page.automatic,
-                   changeAutomatic: { [weak self] in self?.performVoice(.automatic($0)) }) { [weak self] action in self?.perform(action) }
+        let working = page.rows.values.contains { $0.status == .streaming }
+        return ChatHeader(style: style, title: page.frame.title, connection: page.frame.connection,
+                          error: page.frame.error, automatic: page.automatic,
+                          changeAutomatic: { [weak self] in self?.performVoice(.automatic($0)) },
+                          working: working) { [weak self] action in self?.perform(action) }
     }
 
     private var tabBar: ChatTabBar {
@@ -323,11 +325,11 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
         }
         if let current = garden?.rootView, current.home == home, current.style == style,
            current.title == page.frame.title, current.connection == page.frame.connection,
-           current.error == page.frame.error, current.canPrompt == page.canPrompt, current.automatic == page.automatic { return }
+           current.error == page.frame.error, current.canPrompt == page.canPrompt { return }
         let content = GardenHome(home: home, style: style, title: page.frame.title, connection: page.frame.connection,
-                                 error: page.frame.error, canPrompt: page.canPrompt, automatic: page.automatic,
-                                 changeAutomatic: { [weak self] in self?.performVoice(.automatic($0)) }, motion: motion,
+                                 error: page.frame.error, canPrompt: page.canPrompt, motion: motion,
                                  perform: { [weak self] action in self?.performGarden(action) },
+                                 openFull: { [weak self] in self?.perform(.full) },
                                  reload: { [weak self] in self?.perform(.refresh) })
         if let garden {
             garden.rootView = content
@@ -440,6 +442,9 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
         table.scrollRectToVisible(rect, animated: false)
     }
 
+    private var latestAssistantID: String? { page.ids.last { page.rows[$0]?.mine == false } }
+    private var lastOwnID: String? { page.ids.last { page.rows[$0]?.mine == true } }
+
     private func bubble(for id: String) -> ChatBubble? {
         guard let row = page.rows[id] else { return nil }
         let quote = row.replyTo.flatMap { page.rows[$0]?.message }
@@ -457,7 +462,9 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
                           }, focusChecklist: { [weak self] editor in
                               self?.checklistEditor = editor
                               self?.reveal(editor)
-                          })
+                          },
+                          latest: id == latestAssistantID,
+                          lastOwn: id == lastOwnID)
     }
 
     private func performChecklist(_ operation: NativeChecklistAction, id: String) -> Bool {
@@ -508,6 +515,8 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
         let sending = page.sending
         let controlling = page.controlling
         let last = page.ids.last.flatMap { page.rows[$0]?.message }
+        let oldLatestAssistant = latestAssistantID
+        let oldLastOwn = lastOwnID
         let personal = page.frame.personal
         let acknowledged = page.acknowledgedChecklists(through: frame.ack)
         let checklistOnly = frame.base != nil && frame.removed.isEmpty && frame.rows.allSatisfy {
@@ -539,8 +548,17 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
         }
         if !following, last != page.ids.last.flatMap({ page.rows[$0]?.message }) { hasNewMessages = true }
         let refresh = oldStyle != style || personal != frame.personal || sending != page.sending || controlling != page.controlling
-        let changes = Set(frame.rows.map(\.id) + frame.removed + acknowledged)
-        if checklistOnly && !refresh && frame.earlier == (table.tableHeaderView != nil) {
+        var changes = Set(frame.rows.map(\.id) + frame.removed + acknowledged)
+        if oldLatestAssistant != latestAssistantID {
+            if let oldLatestAssistant { changes.insert(oldLatestAssistant) }
+            if let newLatest = latestAssistantID { changes.insert(newLatest) }
+        }
+        if oldLastOwn != lastOwnID {
+            if let oldLastOwn { changes.insert(oldLastOwn) }
+            if let newOwn = lastOwnID { changes.insert(newOwn) }
+        }
+        if checklistOnly && !refresh && oldLatestAssistant == latestAssistantID && oldLastOwn == lastOwnID &&
+            frame.earlier == (table.tableHeaderView != nil) {
             for id in changes { refreshChecklist(id) }
         } else {
             renderMessages(changed: refresh || frame.base == nil ? nil : changes)
@@ -566,14 +584,27 @@ final class ChatController: UIViewController, UITableViewDelegate, UIGestureReco
     private func renderLatest() {
         latest.isHidden = following || page.ids.isEmpty
         guard !latest.isHidden else { return }
+        let ambient = style.ambient
         var config = UIButton.Configuration.filled()
         config.cornerStyle = .capsule
-        config.image = UIImage(systemName: "arrow.down")
-        config.imagePadding = 8
+        config.image = UIImage(systemName: "arrow.down",
+                               withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
+        config.imagePadding = 6
         config.title = hasNewMessages ? style.t("有新消息", "New messages") : style.t("回到最新", "Jump to latest")
-        config.baseBackgroundColor = UIColor(style.accent)
-        config.baseForegroundColor = style.dark ? .black : .white
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { source in
+            var attributes = source
+            attributes.font = Air.uiFont(13.5, .medium, relativeTo: .subheadline)
+            return attributes
+        }
+        config.baseBackgroundColor = UIColor(style.dark ? ambient.solid : ambient.petalStrong)
+        config.baseForegroundColor = UIColor(hasNewMessages ? ambient.accent : ambient.ink)
+        config.background.strokeColor = UIColor(ambient.edge)
+        config.background.strokeWidth = 0.5
         latest.configuration = config
+        latest.layer.shadowColor = UIColor(ambient.shadow).cgColor
+        latest.layer.shadowOpacity = style.dark ? 0.3 : 0.14
+        latest.layer.shadowRadius = 8
+        latest.layer.shadowOffset = CGSize(width: 0, height: 6)
     }
 
     private func renderMessages(changed: Set<String>? = nil) {

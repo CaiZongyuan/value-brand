@@ -126,3 +126,16 @@ export const UserRoundPlus = icon(UserRoundPlusLine)
 export const UsersRound = icon(UsersRoundLine)
 export const Workflow = icon(WorkflowLine)
 export const X = icon(XLine)
+
+export function Petals({ size = 20, strokeWidth = 1.6, ...props }: { size?: number; strokeWidth?: number; className?: string }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
+      <path d="M10.5 13.5C8.2 12.8 7 10.9 7.6 8.9c.5-1.7 2.4-2.5 3.9-1.6 1.2.7 1.5 2.6-1 6.2Z" />
+      <path d="M10.5 13.5c-2.3.7-4.3-.1-4.9-2M10.5 13.5c-1 2.2-3 3.4-4.8 2.6-1.5-.7-1.7-2.7-.3-3.8 1-.8 2.9-.7 5.1 1.2Z" />
+      <path d="M10.5 13.5c2.3-.9 4.4-.3 5.1 1.5.6 1.6-.5 3.3-2.3 3.3-1.4 0-2.7-1.3-2.8-4.8Z" />
+      <path d="M10.5 13.5c.2 2.5-1 4.3-3 4.6" />
+      <path d="M14.5 9.5c.3-2.8 2.2-4.8 5-5.3-.2 2.9-2.1 4.9-5 5.3Z" />
+    </svg>
+  )
+}

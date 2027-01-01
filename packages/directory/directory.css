@@ -167,6 +167,7 @@
 }
 
 .dir-page:not(.dir-create) .dir-avatar { width: var(--s11); height: var(--s11); font-size: var(--text-lg); }
+.dir-avatar .dir-avatar-initial { display: none; }
 .dir-avatar[data-kind='group'] { border-radius: var(--r-md); }
 .dir-avatar[data-kind='group'], .dir-ai { color: var(--accent); background: var(--peach); }
 .dir-avatar[data-kind='agent'] { color: var(--success); background: var(--wash); }

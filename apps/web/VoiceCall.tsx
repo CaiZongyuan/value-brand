@@ -171,16 +171,19 @@ export function VoiceCall(props: Props) {
       </header>
       <div className="vb-call-stage" data-activity={activity}>
         <div className="vb-call-pet">
+          <span className="vb-call-ring vb-call-ring-1" aria-hidden="true" />
+          <span className="vb-call-ring vb-call-ring-2" aria-hidden="true" />
+          <span className="vb-call-ring vb-call-ring-3" aria-hidden="true" />
           {speaking && <SpeechAura watchLevel={watchLevel} reduced={reduced} />}
           <Companion size="call" state={activity} reduced={reduced} fallback={<Bloom />} />
         </div>
-        <div className="vb-call-state" role="status">{status}</div>
+        <div className="vb-call-state" data-activity={activity} role="status">{status}</div>
         <VoiceWave energy={energy} reduced={reduced} />
       </div>
       <div className="vb-call-captions" ref={transcript} data-agent-hidden hidden={!captions}>
         {sent && <p dir="auto">{sent}</p>}
         {answer}
-        {preview && <p dir="auto">{preview}</p>}
+        {preview && <p className="vb-call-provisional" dir="auto">{preview}</p>}
       </div>
       <footer>
         <IconButton aria-label={muted ? t('取消静音', 'Unmute') : t('麦克风静音', 'Mute microphone')} data-ui-round=""

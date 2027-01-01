@@ -84,16 +84,16 @@ internal fun chatBlocks(raw: String, codeBackground: Color): List<ChatBlock> {
 
 @Composable
 internal fun ChatMarkdown(raw: String) {
-    val colors = MaterialTheme.colorScheme
-    val tint = colors.primary.copy(alpha = 0.09f)
+    val ambient = LocalAmbient.current
+    val tint = if (ambient.serif) ambient.accent.copy(alpha = 0.08f) else ambient.cloud
     val blocks = remember(raw, tint) { chatBlocks(raw, tint) }
     for ((index, block) in blocks.withIndex()) {
         val spacing = Modifier.padding(top = if (index == 0) 0.dp else 8.dp)
         if (block.code) {
-            Box(spacing.fillMaxWidth().background(tint, RoundedCornerShape(12.dp))) {
-                Text(block.text, Modifier.horizontalScroll(rememberScrollState()).padding(12.dp), color = colors.onSurface,
+            Box(spacing.fillMaxWidth().background(tint, RoundedCornerShape(14.dp))) {
+                Text(block.text, Modifier.horizontalScroll(rememberScrollState()).padding(12.dp), color = ambient.ink,
                     fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 21.sp, softWrap = false)
             }
-        } else Text(block.text, spacing, color = colors.onSurface, fontSize = 16.sp, lineHeight = 25.sp)
+        } else Text(block.text, spacing, color = ambient.ink, fontSize = 16.sp, lineHeight = 26.sp)
     }
 }

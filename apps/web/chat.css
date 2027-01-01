@@ -1,4 +1,5 @@
 .vb-chat {
+  position: relative;
   container: conversation / size;
   display: flex;
   flex-direction: column;

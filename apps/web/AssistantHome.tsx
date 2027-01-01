@@ -4,7 +4,7 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react
 import { isQueued, streamingStatus, useConversationDisplay } from '../../packages/agent-ui'
 import { toolLabel } from '../../packages/agent-ui/tools'
 import type { Connection } from '../../packages/client-runtime'
-import { Companion, CompanionSettings, type Activity } from '../../packages/companion'
+import { Companion, CompanionSettings, useCompanion, type Activity } from '../../packages/companion'
 import type { Conversation, Message, ViewProps } from '../../packages/contracts'
 import type { Attention } from '../../packages/personal/types'
 import { usePersonal } from '../../packages/personal/view'
@@ -30,6 +30,7 @@ type Props = {
   slot: AssistantSlot
   view: ViewProps
   room: Conversation
+  loaded?: boolean
   working?: Message
   latest?: Message
   typing: boolean
@@ -75,6 +76,7 @@ export function AssistantHome(props: Props) {
   const previous = useRef(working?.id)
   const trigger = useRef<HTMLElement | null>(null)
   const display = useConversationDisplay()
+  const pet = useCompanion()
   const personal = { ...view, revision: slot.revision }
   const { result, retry, error } = usePersonal<Attention>(personal, '/api/personal/attention', true)
   const attention = error ? undefined : result
@@ -116,8 +118,12 @@ export function AssistantHome(props: Props) {
   const homeLabel = t('打开' + assistant + '的助手主页', 'Open ' + assistant + '’s assistant profile')
   const followLabel = t('待跟进', 'Follow-ups')
   const reduced = display?.motion === false
+  const live = !!(working || state === 'thinking' || state === 'working' || state === 'speaking')
   const header = !props.nativeOpen && createPortal(<>
-    {!welcome && !garden && <div className="assistant-avatar">
+    {!garden && pet?.image && <div className="vb-chat-aura-wrap" aria-hidden="true">
+      <img className="vb-chat-aura" src={pet.image} alt="" />
+    </div>}
+    {!welcome && !garden && <div className="assistant-avatar" data-live={live || undefined}>
       {open ? <Bloom /> : <Companion state={state} size="header" fallback={<Bloom />} reduced={reduced} />}
     </div>}
     <Button variant="plain" className="assistant-identity" aria-label={homeLabel} aria-description={title + ' · ' + text} aria-haspopup="dialog"
@@ -162,7 +168,7 @@ export function AssistantHome(props: Props) {
   return <>
     {header}
     {garden && <Garden controls={garden} view={view} room={room} header={slot.header}
-      latest={props.latest?.status} covered={open} reduced={reduced} typing={props.typing}
+      loaded={props.loaded} latest={props.latest?.status} covered={open} reduced={reduced} typing={props.typing}
       notice={hasFollowUps && slot.connection !== 'offline' && props.latest?.status !== 'failed' ? notice : undefined}
       openProfile={show} />}
   </>

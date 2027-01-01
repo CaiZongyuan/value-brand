@@ -15,8 +15,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -102,11 +100,25 @@ internal fun Modifier.dictationGesture(page: ChatPage, active: Boolean): Modifie
 
 @Composable
 internal fun HoldButton(page: ChatPage) {
-    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(CircleShape)
-        .clickable(enabled = page.canDictate, role = Role.Button) { page.startDictation(held = false) },
-        contentAlignment = Alignment.Center) {
-        Text(page.frame.t("按住说话", "Hold to talk"), color = MaterialTheme.colorScheme.primary,
-            fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val ambient = LocalAmbient.current
+    val holding = page.capture?.held == true
+    val label = if (holding) {
+        if (page.releaseOp == DictationOp.Cancel) page.frame.t("松开取消", "Release to cancel")
+        else page.frame.t("松开发送 · 上滑取消", "Release to send · Slide up to cancel")
+    } else {
+        page.frame.t("按住说话", "Hold to talk")
+    }
+    Box(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(CircleShape)
+            .clickable(enabled = page.canDictate, role = Role.Button) { page.startDictation(held = false) },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            color = if (holding && page.releaseOp == DictationOp.Cancel) Air.rose else ambient.ink,
+            fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 20.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -114,38 +126,53 @@ internal fun HoldButton(page: ChatPage) {
 internal fun DictationFeedback(page: ChatPage, voice: ChatVoice?, active: Boolean, modifier: Modifier) {
     val frame = page.frame
     val input = page.capture
-    val colors = MaterialTheme.colorScheme
+    val ambient = LocalAmbient.current
+    val cancelling = input?.held == true && page.releaseOp == DictationOp.Cancel
     val prompt = when {
         input?.held != true -> voice?.status ?: frame.t("正在准备麦克风…", "Preparing microphone…")
         page.releaseOp == DictationOp.Cancel -> frame.t("松开取消", "Release to cancel")
         page.releaseOp == DictationOp.Edit -> frame.t("松开转文字", "Release to edit")
         else -> frame.t("松开发送", "Release to send")
     }
-    Surface(modifier.widthIn(max = 400.dp).fillMaxWidth().padding(horizontal = 24.dp),
-        color = colors.surface, shape = RoundedCornerShape(28.dp), shadowElevation = 8.dp) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val shape = RoundedCornerShape(28.dp)
+    Box(
+        modifier.widthIn(max = 400.dp).fillMaxWidth().padding(horizontal = 24.dp)
+            .petal(shape, strong = true, level = 2),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             if (voice != null && voice.preview.isNotBlank()) {
-                Text(voice.preview, color = colors.onSurface, textAlign = TextAlign.Center,
-                    maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(voice.preview, color = ambient.ink, fontSize = 16.sp, lineHeight = 24.sp,
+                    textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
             } else if (input?.held == true && voice != null) {
-                Text(voice.status, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
+                Text(voice.status, color = ambient.ink2, fontSize = 14.sp, lineHeight = 20.sp, textAlign = TextAlign.Center)
             }
-            VoiceLevel(voice, active)
-            Text(prompt, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                color = if (input?.held == true && page.releaseOp == DictationOp.Cancel) colors.error else colors.primary,
-                fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+            Box(
+                Modifier.fillMaxWidth().cloudWell(RoundedCornerShape(18.dp)).padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                VoiceLevel(voice, active)
+            }
+            Text(
+                prompt,
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                color = if (cancelling) Air.rose else ambient.accent,
+                fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
+            )
             if (input?.held == true) {
                 val hint = if (input.canSend) frame.t("上滑取消 · 右滑转文字", "Slide up to cancel · Right to edit")
                     else frame.t("上滑取消", "Slide up to cancel")
-                Text(hint, color = colors.onSurfaceVariant, textAlign = TextAlign.Center, fontSize = 13.sp)
+                Text(hint, color = ambient.ink3, textAlign = TextAlign.Center, fontSize = 12.5.sp, lineHeight = 16.sp)
             } else {
-                Row {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     TextButton(onClick = { page.cancelDictation(input?.id ?: voice?.id) }) {
-                        Text(frame.t("取消听写", "Cancel dictation"))
+                        Text(frame.t("取消听写", "Cancel dictation"), color = ambient.ink2, fontWeight = FontWeight.Medium)
                     }
                     if (input != null) TextButton(onClick = { page.finishDictation(input.id, DictationOp.Edit) }) {
-                        Text(frame.t("完成听写", "Finish dictation"))
+                        Text(frame.t("完成听写", "Finish dictation"), color = ambient.accent, fontWeight = FontWeight.Medium)
                     }
                 }
             }

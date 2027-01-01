@@ -19,6 +19,7 @@ const weatherIcons = { fair: Sun, mist: CloudFog, rain: CloudRain, snow: CloudSn
 export const Scenery = memo(function Scenery({ layers }: { layers: GardenLayers }) {
   const { sky, view, left, right } = layers
   const landscape = selectedViews(view)
+  const bokeh = flowers[left] || flowers[right]
   return <>
     {skies[sky] && <img alt="" className="garden-clouds" src={skies[sky]} />}
     {sky === 'stars' && <div className="garden-stars" />}
@@ -27,6 +28,7 @@ export const Scenery = memo(function Scenery({ layers }: { layers: GardenLayers 
     </div>}
     {flowers[left] && <img alt="" className="garden-cosmos" data-flower={left} src={flowers[left]} />}
     {flowers[right] && <img alt="" className="garden-flax" data-flower={right} src={flowers[right]} />}
+    {bokeh && <img alt="" className="garden-bokeh" src={bokeh} />}
     {layers.weather !== 'fair' && <div className="garden-atmosphere" data-weather={layers.weather} />}
   </>
 })

@@ -65,13 +65,17 @@ function frame(selector: '.garden-sample' | '.garden-landscape') {
   }
 }
 
+async function openStyle(user: ReturnType<typeof userEvent.setup>, english = false) {
+  await user.click(screen.getByRole('button', { name: english ? 'Garden light' : '花园光线' }))
+  await user.click(await screen.findByRole('button', { name: english ? 'Style your garden' : '装扮花园' }))
+}
+
 test('all eight landscape combinations use only the selected textures in depth order', async () => {
   const saved = { ...gardens.meadow, weather: 'rain', daily: false, speak: true }
   localStorage.setItem(key, JSON.stringify(saved))
   const user = userEvent.setup()
   render(<Home />)
-  const open = screen.getByRole('button', { name: '装扮花园' })
-  await user.click(open)
+  await openStyle(user)
   const group = within(screen.getByRole('group', { name: '远景' }))
   expect(group.getAllByRole('checkbox', { checked: false })).toHaveLength(3)
   const steps = [
@@ -92,7 +96,7 @@ test('all eight landscape combinations use only the selected textures in depth o
   expect(frame('.garden-landscape')).toEqual(preview)
   expect(readScene(key)).toEqual({ ...saved, view: ['alpine', 'forest', 'lake'] })
 
-  await user.click(open)
+  await openStyle(user)
   for (const choice of screen.getAllByRole('checkbox', { checked: true })) await user.click(choice)
   expect(document.querySelector('.garden-sample .garden-distance')).toBeNull()
   await user.click(screen.getByRole('button', { name: '应用' }))
@@ -104,7 +108,7 @@ test('the agent can mix landscape options and a mood replaces the whole stack', 
   setLocale('en')
   const user = userEvent.setup()
   render(<Home />)
-  await user.click(screen.getByRole('button', { name: 'Style your garden' }))
+  await openStyle(user, true)
   const controls = agent.snapshot().filter(entry => !entry.offPage && entry.component !== 'more' && entry.component !== 'closed')
   for (const entry of controls) expect(entry.label, entry.component).toBeTruthy()
   const labels = controls.map(entry => entry.label)
@@ -141,7 +145,7 @@ test('a cached city forecast replaces a stack and allows another layer before ap
   const user = userEvent.setup()
   render(<Home />)
   expect(frame('.garden-landscape').views).toEqual(['forest', 'lake'])
-  await user.click(screen.getByRole('button', { name: '装扮花园' }))
+  await openStyle(user)
   await user.type(screen.getByRole('textbox', { name: '城市' }), '杭州')
   await user.click(screen.getByRole('button', { name: '按天气搭配' }))
   await screen.findByText('杭州 · 雪天')
@@ -159,8 +163,7 @@ test('daily preview, apply and manual edits use the same local day, including mi
   vi.setSystemTime(new Date(2027, 0, 6, 12))
   const user = userEvent.setup()
   render(<Home />)
-  const open = screen.getByRole('button', { name: '装扮花园' })
-  await user.click(open)
+  await openStyle(user)
   const daily = screen.getByRole('switch', { name: '每天换一景' })
   daily.focus()
   await user.keyboard('[Space]')
@@ -180,7 +183,7 @@ test('daily preview, apply and manual edits use the same local day, including mi
   fireEvent(window, new Event('pageshow'))
   const nextDay = frame('.garden-landscape')
   expect(nextDay).not.toEqual(tomorrow)
-  await user.click(open)
+  await openStyle(user)
   expect(frame('.garden-sample')).toEqual(nextDay)
   await user.click(screen.getByRole('radio', { name: '下雨' }))
   expect(screen.getByRole('switch', { name: '每天换一景', checked: false })).toBeTruthy()

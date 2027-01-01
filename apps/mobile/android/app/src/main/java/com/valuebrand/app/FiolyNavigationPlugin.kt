@@ -7,7 +7,6 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
@@ -87,7 +86,7 @@ class FiolyNavigationPlugin : Plugin() {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             setContent {
                 val frame = pages.current ?: return@setContent
-                MaterialTheme(colorScheme = chatPalette(frame.garden, frame.dark, frame.light).colors) {
+                AirTheme(chatPalette(frame.garden, frame.dark, frame.light)) {
                     Box(contentAlignment = Alignment.BottomCenter) {
                         ChatTabBar(frame.tabs, frame.locale, Modifier.padding(top = 8.dp)) { tab ->
                             navigate(this@apply, frame, tab)

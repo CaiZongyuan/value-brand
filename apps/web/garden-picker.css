@@ -15,7 +15,7 @@
 }
 .garden-sample .garden-sample-pet { position: absolute; height: 42%; top: 28%; left: 50%; transform: translateX(-50%) }
 .garden-picker > :is(footer, label), .garden-moods { display: flex; align-items: center; justify-content: space-between; gap: var(--s2) }
-.garden-picker footer { position: sticky; bottom: 0; background: var(--panel); padding-block: var(--s2) }
+.garden-picker footer { position: sticky; bottom: 0; background: var(--air-modal-bg, var(--panel)); padding-block: var(--s2) }
 .garden-picker footer [data-ui-button='primary'] { min-width: 40% }
 .garden-moods { flex-wrap: wrap; gap: var(--s1) }
 .garden-moods button { flex: auto; padding-inline: var(--s2); font-size: var(--text-sm); background: var(--wash) }

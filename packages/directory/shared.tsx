@@ -40,11 +40,13 @@ export function memberCount(count: number) {
 }
 
 export function Avatar({ kind, name }: { kind: Participant['kind'] | 'group'; name: string }) {
+  const initial = Array.from(name.trim())[0]
+  const tone = Array.from(name.trim()).reduce((sum, ch) => sum + ch.charCodeAt(0), 0) % 5
   return (
-    <span className="dir-avatar" data-kind={kind} data-ui-round="" aria-hidden="true">
-      {kind === 'group' && <UsersRound size={20} />}
+    <span className="dir-avatar" data-kind={kind} data-tone={tone} data-ui-round="" aria-hidden="true">
+      {kind === 'group' && <><UsersRound className="dir-avatar-icon" size={20} /><span className="dir-avatar-initial">{initial}</span></>}
       {kind === 'agent' && <Sparkles size={20} />}
-      {kind === 'human' && Array.from(name.trim())[0]}
+      {kind === 'human' && initial}
     </span>
   )
 }

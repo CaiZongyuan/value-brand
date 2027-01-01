@@ -13,6 +13,7 @@ import {
   MessagesSquare,
   Notebook,
   PanelLeft,
+  Petals,
   Plus,
   Search,
   Settings2,
@@ -595,6 +596,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   }))
   const backToMessages = active === 'messages' && page === 'chat'
   const privateChat = ready && page === 'chat' && !appChat && (current?.kind === 'main' || current?.kind === 'topic')
+  const onGardenHome = !!(garden && privateChat && current?.kind === 'main' && !roomId && !source)
   const nativeRoom = current && current.kind !== 'ops' && (current.kind !== 'direct' ||
     current.members.length === 2 && current.members.every(member => member.kind === 'human')) ? current.kind : undefined
   function navigateFromChat(tab: MobileTab) {
@@ -625,7 +627,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
         }
         onClick={() => navigate(key)}
       >
-        {key === 'chat' ? <Bloom /> : <Icon />}
+        {key === 'chat' ? (garden ? <Petals /> : <Bloom />) : <Icon />}
         <span>{titles[key]}</span>
         {key === 'messages' && unread > 0 && <b>{unread > 99 ? '99+' : unread}</b>}
       </Button>
@@ -754,7 +756,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                 {sidebar}
               </DrawerContent>
             </Drawer>
-            <div className="vb-stage">
+            <div className="vb-stage" data-page={page} data-view-kind={onGardenHome ? 'garden' : page === 'chat' && !appChat ? 'chat' : 'page'}>
               <header className="vb-topbar">
                 <IconButton
                   className="vb-desktop"
@@ -811,7 +813,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                     </Button>
                   </>
                 )}
-                {privateChat && <AutoReadButton />}
+                {privateChat && !onGardenHome && <AutoReadButton />}
                 {page === 'apps' && !editingTopic && sharing && <Button variant="ghost" onClick={() => setShare({ manage: true })}>
                   {t('清单链接', 'List links')}
                 </Button>}

@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Menu, MenuContent, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, MenuTrigger } from '@ui-sdk/react/menu'
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ui-sdk/react/popover'
+import { Radio, RadioGroup } from '@ui-sdk/react/radio'
 import { Companion, useCompanion } from '../../packages/companion'
 import type { Conversation, Message, ViewProps } from '../../packages/contracts'
 import type { NativeGarden } from '../../packages/contracts/native-chat'
 import { GroupProposal } from '../../packages/directory/GroupProposal'
-import { Button, IconButton } from '../../packages/ui/controls'
-import { Check, ChevronDown, ChevronRight, Clock3, Moon, RefreshCw, Settings2, Sun, Sunrise, Sunset } from '../../packages/ui/icons'
+import { Button } from '../../packages/ui/controls'
+import { Check, ChevronDown, ChevronRight, Moon, RefreshCw, Settings2, Sun, Sunrise, Sunset } from '../../packages/ui/icons'
 import { getLocale, t } from '../../packages/ui/i18n'
 import { Bloom } from './ui'
 import { syncBars, usePreset } from './Preferences'
@@ -19,10 +20,10 @@ import { useVoicePreferences } from './VoiceSettings'
 import './garden.css'
 
 const lights = {
-  morning: { Icon: Sunrise, hour: 8, top: '#a4c9e8', bottom: '#9fb695' },
-  golden: { Icon: Sun, hour: 16, top: '#edd2a6', bottom: '#7b8849' },
-  dusk: { Icon: Sunset, hour: 18, top: '#cc9eaf', bottom: '#796879' },
-  night: { Icon: Moon, hour: 21, top: '#1b2035', bottom: '#090e19' },
+  morning: { Icon: Sunrise, hour: 8, top: '#A7C8EE', bottom: '#F9FBFD' },
+  golden: { Icon: Sun, hour: 16, top: '#EDC38F', bottom: '#FCFAF6' },
+  dusk: { Icon: Sunset, hour: 18, top: '#D2A4C0', bottom: '#FBF9FC' },
+  night: { Icon: Moon, hour: 21, top: '#121834', bottom: '#242A4B' },
 }
 type Light = keyof typeof lights
 const phases = Object.keys(lights) as Light[]
@@ -239,6 +240,8 @@ function Sky({ phase, moving }: { phase: Light; moving: boolean }) {
     {fade && <div className="garden-layer" data-light={previous} />}
     <div key={phase} className="garden-layer" data-light={phase} data-fade={fade || undefined}
       onAnimationEnd={() => setPrevious(phase)} />
+    <div className="garden-sun" data-light={phase} />
+    {phase === 'night' && <div className="garden-night-stars" />}
   </>
 }
 
@@ -247,6 +250,7 @@ type Props = {
   view: ViewProps
   room: Conversation
   header: HTMLElement
+  loaded?: boolean
   latest?: Message['status']
   typing: boolean
   reduced: boolean
@@ -255,9 +259,10 @@ type Props = {
   openProfile: (trigger: HTMLElement | null, followUps: boolean) => void
 }
 
-export function Garden({ controls, view, room, header, latest, typing, covered, reduced, notice, openProfile }: Props) {
+export function Garden({ controls, view, room, header, loaded = true, latest, typing, covered, reduced, notice, openProfile }: Props) {
   const { native, scene, layers, phase, mode, light, now } = controls
   const [picking, setPicking] = useState(false)
+  const [lightOpen, setLightOpen] = useState(false)
   const { moving, still, visible, previewMotion, landscape, wake } = useGardenLight(controls, reduced, covered, picking)
   const pet = useCompanion()
   const { line: greetingLine, greet } = useGardenGreeting(!!pet && visible && !typing, scene.speak)
@@ -278,11 +283,14 @@ export function Garden({ controls, view, room, header, latest, typing, covered, 
     auto: t('跟随时间', 'Time of day'), morning: t('清晨', 'Morning'), golden: t('金色时刻', 'Golden hour'),
     dusk: t('暮色', 'Dusk'), night: t('夜晚', 'Night'), cycle: t('循环播放', 'Cycle through scenes'),
   }
-  const date = now.toLocaleDateString(getLocale(), { month: 'long', day: 'numeric' })
-    + ' · ' + now.toLocaleDateString(getLocale(), { weekday: 'long' })
+  const day = now.toLocaleDateString(getLocale(), { month: 'long', day: 'numeric' })
+  const weekday = now.toLocaleDateString(getLocale(), { weekday: 'long' })
+  const date = day + ' · ' + weekday
+  const displayDate = day + ' ' + weekday
   const name = view.profile.nickname || view.user.name
   const hello = greeting(name, mode === 'auto' ? now.getHours() : hour)
   const resume = latest && (latest === 'failed' ? t('回复未完成，查看对话', 'Reply incomplete · View chat') : t('继续主对话', 'Continue chat'))
+  const statusTitle = notice ?? resume ?? t('继续主对话', 'Continue chat')
   const home: NativeGarden | undefined = native && {
     date, greeting: hello, phase, mode, moving, reduced: still,
     sky: layers.sky, views: selectedViews(layers.view), left: layers.left, right: layers.right, weather: layers.weather,
@@ -332,46 +340,86 @@ export function Garden({ controls, view, room, header, latest, typing, covered, 
       data-moving={moving || undefined} aria-hidden="true">
       <Sky phase={phase} moving={moving} />
       <Scenery layers={layers} />
+      <div className="garden-veil" />
+      <div className="air-grain garden-grain" />
     </div>, header)}
     <div className="garden-hero" data-moving={!native && moving || undefined} data-still={still || undefined}>
       <div className="garden-intro">
         {!native && <div className="garden-date-row">
-        <Menu>
-          <MenuTrigger className="garden-date" aria-label={label} aria-description={date + ' · ' + choices[mode]}>
-            <Icon size={18} /><span>{date}</span><ChevronDown size={14} />
-          </MenuTrigger>
-          <MenuContent className="garden-light-menu" align="start" sideOffset={4} collisionPadding={12}>
-            <MenuRadioGroup<GardenChoice> aria-label={label} value={mode} onValueChange={controls.select}>
-              {(Object.keys(choices) as GardenChoice[]).map(value => {
-                if (still && value === 'cycle') return null
-                const Mark = value === 'auto' ? Clock3 : value === 'cycle' ? RefreshCw : lights[value].Icon
-                return <MenuRadioItem key={value} value={value} closeOnSelect>
-                  <Mark size={17} />{choices[value]}<MenuItemIndicator><Check size={16} /></MenuItemIndicator>
-                </MenuRadioItem>
-              })}
-            </MenuRadioGroup>
-          </MenuContent>
-        </Menu>
-        <IconButton aria-label={t('装扮花园', 'Style your garden')} aria-haspopup="dialog" onClick={() => setPicking(true)}>
-          <Settings2 size={17} />
-        </IconButton>
+        <Popover open={lightOpen} onOpenChange={setLightOpen} presentation="auto">
+          <PopoverTrigger className="garden-date" aria-label={label} aria-description={choices[phase] + ' · ' + displayDate + ' · ' + choices[mode]}>
+            <Icon size={15} /><span>{choices[phase]} · {displayDate}</span><ChevronDown size={14} />
+          </PopoverTrigger>
+          <PopoverContent className="garden-light-panel air-petal-strong" align="start" sideOffset={8} collisionPadding={12}>
+            <div className="garden-light-head">
+              <PopoverTitle>{label}</PopoverTitle>
+              <span className="garden-light-now">{t('现在 · ', 'Now · ')}{choices[phase]}</span>
+            </div>
+            <RadioGroup<GardenChoice> className="garden-light-group" aria-label={label} value={mode}
+              onValueChange={(value, details) => {
+                if (!value) return
+                controls.select(value)
+                if (details.source !== 'keyboard') setLightOpen(false)
+              }}>
+              <div className="garden-light-tiles">
+                {phases.map(value => (
+                  <Radio key={value} value={value} className="garden-light-tile" data-phase={value} data-current={phase === value || undefined}>
+                    <span className="garden-light-swatch" data-phase={value} aria-hidden="true">
+                      {value === 'night' && <><i /><i /><i /></>}
+                    </span>
+                    <span className="garden-light-name">
+                      <span>{choices[value]}</span>
+                      {phase === value && <small>{t(' · 现在', ' · Now')}</small>}
+                    </span>
+                  </Radio>
+                ))}
+              </div>
+              <div className="garden-light-modes">
+                <Radio value="auto" className="garden-light-option">
+                  <Sun size={18} />
+                  <span>{choices.auto}</span>
+                  {mode === 'auto' && <Check size={16} />}
+                </Radio>
+                {!still && (
+                  <Radio value="cycle" className="garden-light-option">
+                    <RefreshCw size={18} />
+                    <span>{choices.cycle}</span>
+                    {mode === 'cycle' ? <Check size={16} /> : <small>{t('依次换景', 'Rotate scenes')}</small>}
+                  </Radio>
+                )}
+              </div>
+            </RadioGroup>
+            <Button variant="plain" className="garden-style-entry air-petal"
+              aria-label={t('装扮花园', 'Style your garden')}
+              aria-description={t('天气、天空、远景和花枝', 'Weather, sky, views and flowers')}
+              aria-haspopup="dialog"
+              onClick={() => { setLightOpen(false); setPicking(true) }}>
+              <Settings2 size={18} />
+              <span>
+                <strong>{t('装扮花园', 'Style your garden')}</strong>
+                <small>{t('天气、天空、远景和花枝', 'Weather, sky, views and flowers')}</small>
+              </span>
+              <ChevronRight size={16} />
+            </Button>
+          </PopoverContent>
+        </Popover>
         </div>}
         {!native && <h1 key={phase}>{hello}</h1>}
         <div className="garden-links">
-          {!native && notice && <Button variant="plain" onClick={event => openProfile(event.currentTarget, true)}>
-            {notice}<ChevronRight size={16} />
+          {!native && loaded && <Button variant="plain" className="garden-status-chip air-petal"
+            onClick={event => notice ? openProfile(event.currentTarget, true) : controls.continueChat()}>
+            {notice && <span className="air-pollen-dot" aria-hidden="true" />}
+            <span>{statusTitle}</span>
+            <ChevronRight size={15} />
           </Button>}
           <span className="garden-proposal" style={{ display: 'contents' }}>
             <GroupProposal {...view} roomId={room.id} reviewInChat={controls.continueChat} />
           </span>
-          {!native && resume && <Button variant="plain" onClick={controls.continueChat}>
-            {resume}
-            <ChevronRight size={16} />
-          </Button>}
         </div>
       </div>
       {!native && <div className="garden-companion">
-        {greetingLine && <span className="garden-greeting">{greetingLine}</span>}
+        <span className="garden-halo" aria-hidden="true" />
+        {greetingLine && <span className="garden-greeting air-petal-strong">{greetingLine}</span>}
         <Companion size="hero" state={typing ? 'listening' : greetingLine ? 'done' : 'idle'} reduced={!visible} fallback={<Bloom />} />
       </div>}
     </div>

@@ -41,13 +41,23 @@ class NavigationPageTest {
             assertEquals(mode, frame.light)
             chatPalette(frame.garden, frame.dark, frame.light)
         }
-        assertEquals(4, palettes.map { it.sky }.distinct().size)
-        assertEquals(4, palettes.map { it.colors.surface }.distinct().size)
-        assertEquals(4, palettes.map { it.colors.primaryContainer }.distinct().size)
-        for (palette in palettes) {
+        assertEquals(4, palettes.map { it.ambient.a1 }.distinct().size)
+        assertEquals(4, palettes.map { it.ambient.paper }.distinct().size)
+        assertEquals(4, palettes.map { it.ambient.shadow }.distinct().size)
+        // Fioly Air keeps day text, primary and selection constant across morning, golden hour and dusk.
+        val day = palettes.take(3)
+        assertEquals(1, day.map { it.colors.onSurface }.distinct().size)
+        assertEquals(1, day.map { it.colors.primary }.distinct().size)
+        assertEquals(1, day.map { it.colors.primaryContainer }.distinct().size)
+        assertFalse(day.any { it.ambient.night })
+        val night = palettes.last().ambient
+        assertTrue(night.night)
+        assertEquals(Air.moon, night.ink)
+        assertTrue(night.petal.alpha in 0.09f..0.17f && night.petalStrong.alpha in 0.09f..0.17f)
+        for (palette in palettes + listOf(chatPalette(false, false, null), chatPalette(false, true, null))) {
             val colors = palette.colors
-            for ((text, paper) in listOf(colors.primary to colors.primaryContainer, colors.onSurface to colors.background,
-                colors.onSurfaceVariant to colors.surface)) {
+            for ((text, paper) in listOf(colors.onPrimaryContainer to colors.primaryContainer,
+                colors.onSurface to colors.background, colors.onSurfaceVariant to colors.surface)) {
                 val a = text.luminance() + 0.05f
                 val b = paper.luminance() + 0.05f
                 assertTrue(maxOf(a, b) / minOf(a, b) >= 4.5f)
