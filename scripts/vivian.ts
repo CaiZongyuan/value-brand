@@ -1,6 +1,10 @@
 import { parseArgs } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createClient, HttpError, serverUrl } from '../packages/client-runtime/index.ts'
+import {
+  isBusinessOrMcpInvocation,
+  runBusinessCli,
+} from '../packages/client-runtime/business-mcp.ts'
 import { jsonPost, type Api, type Conversation, type Message } from '../packages/contracts/index.ts'
 import type { AgentSettings } from '../packages/contracts/agent.ts'
 import type { ExecutionTarget } from '../packages/contracts/device.ts'
@@ -20,8 +24,21 @@ const help = `Usage: pnpm fioly <command> [argument] [--server URL] [--demo user
                        Use --device ID to choose a device and --handoff to allow server continuation
   search "keywords"    Ask the assistant for a sourced web search
 
-Use VIVIAN_SERVER, VIVIAN_TOKEN or VIVIAN_EMAIL and VIVIAN_PASSWORD.
---demo is restricted to local development. Use --request-id ID for safe send retries.`
+Business Command Gateway & MCP (requires VIVIAN_AGENT_TOKEN=vba_*):
+  business catalog [--json]
+  business describe [--json]
+  business preview <commandId> [--input <file|json>] [--json]
+  business exec <commandId> [--input <file|json>] [--idempotency-key <key>] [--expected-revision <n>] [--json]
+  business approvals [list|get <id>|cancel <id>] [--json]
+  business member search [--query <text>] [--json]
+  business employee create --input <file|json> [--json]
+  business service list [--json]
+  business task list [--json]
+  mcp [--base-url URL] Start stdio MCP server over vba_* delegated token
+
+Use VIVIAN_SERVER, VIVIAN_TOKEN or VIVIAN_EMAIL and VIVIAN_PASSWORD for legacy personal commands.
+Use VIVIAN_URL (default http://127.0.0.1:4173) and VIVIAN_AGENT_TOKEN (vba_*) for business and mcp commands.
+--demo is restricted to local development and is rejected for business and mcp commands. Use --request-id ID for safe send retries.`
 
 async function ask(api: Api, text: string, requestId: string, execution?: ExecutionTarget) {
   const rooms = await api<Conversation[]>('/api/conversations')
@@ -51,6 +68,12 @@ async function ask(api: Api, text: string, requestId: string, execution?: Execut
 }
 
 async function main() {
+  const rawArgv = process.argv.slice(2)
+  if (isBusinessOrMcpInvocation(rawArgv)) {
+    const exitCode = await runBusinessCli(rawArgv)
+    if (exitCode !== 0) process.exitCode = exitCode
+    return undefined
+  }
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
