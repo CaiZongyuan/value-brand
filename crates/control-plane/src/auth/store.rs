@@ -71,13 +71,20 @@ pub(super) fn validate_schema(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-pub(super) fn resolve(
+enum ResolveOutcome {
+    Missing,
+    Expired(String),
+    Valid(Login),
+    NeedsRenewal(Login),
+}
+
+fn query_session(
     db: &Connection,
     instance: &str,
     token: &str,
     headers: &HeaderMap,
     refresh: bool,
-) -> Result<Option<Login>, ApiError> {
+) -> Result<ResolveOutcome, ApiError> {
     let row = db
         .prepare_cached(SESSION)?
         .query_row([token, instance], |row| {
@@ -108,33 +115,100 @@ pub(super) fn resolve(
             Ok((user, session, valid, due))
         })
         .optional()?;
-    let Some((user, mut session, valid, due)) = row else {
-        return Ok(None);
+    let Some((user, session, valid, due)) = row else {
+        return Ok(ResolveOutcome::Missing);
     };
     if !valid {
-        db.execute(
-            "DELETE FROM auth_session WHERE id=? AND julianday(expiresAt)<=julianday('now')",
-            [&session.id],
-        )?;
-        return Ok(None);
+        return Ok(ResolveOutcome::Expired(session.id));
     }
     check_expected(headers, &session.user_id)?;
-    // Better Auth 1.7.32 has a seven-day lifetime and one-day updateAge.
-    let renewed = refresh && due;
-    if renewed {
-        let dates = db.query_row(
-            "UPDATE auth_session SET expiresAt=strftime('%Y-%m-%dT%H:%M:%fZ','now','+7 days'),
-                 updatedAt=strftime('%Y-%m-%dT%H:%M:%fZ','now')
-             WHERE id=? AND token=? AND julianday(expiresAt)>julianday('now') RETURNING expiresAt, updatedAt",
-            [&session.id, token], |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional()?.ok_or(UNAUTHORIZED)?;
-        (session.expires_at, session.updated_at) = dates;
-    }
-    Ok(Some(Login {
+    let login = Login {
         user,
         session,
-        renewed,
-    }))
+        renewed: false,
+    };
+    // Better Auth 1.7.32 has a seven-day lifetime and one-day updateAge.
+    if refresh && due {
+        Ok(ResolveOutcome::NeedsRenewal(login))
+    } else {
+        Ok(ResolveOutcome::Valid(login))
+    }
+}
+
+/// Fast read-pool session lookup: only acquires the writer lock on expiry cleanup or daily renewal.
+pub(super) fn resolve_with_pool(
+    state: &Snapshot,
+    token: &str,
+    headers: &HeaderMap,
+    refresh: bool,
+) -> Result<Option<Login>, ApiError> {
+    let outcome = {
+        let db = state.read_connection()?;
+        query_session(&db, &state.instance_id, token, headers, refresh)?
+    };
+    match outcome {
+        ResolveOutcome::Missing => Ok(None),
+        ResolveOutcome::Valid(login) => Ok(Some(login)),
+        ResolveOutcome::Expired(session_id) => {
+            let db = state.write_connection()?;
+            db.execute(
+                "DELETE FROM auth_session WHERE id=? AND julianday(expiresAt)<=julianday('now')",
+                [&session_id],
+            )?;
+            Ok(None)
+        }
+        ResolveOutcome::NeedsRenewal(mut login) => {
+            let db = state.write_connection()?;
+            let dates = db
+                .query_row(
+                    "UPDATE auth_session SET expiresAt=strftime('%Y-%m-%dT%H:%M:%fZ','now','+7 days'),
+                         updatedAt=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                     WHERE id=? AND token=? AND julianday(expiresAt)>julianday('now') RETURNING expiresAt, updatedAt",
+                    [&login.session.id, token],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?
+                .ok_or(UNAUTHORIZED)?;
+            (login.session.expires_at, login.session.updated_at) = dates;
+            login.renewed = true;
+            Ok(Some(login))
+        }
+    }
+}
+
+pub(super) fn resolve(
+    db: &Connection,
+    instance: &str,
+    token: &str,
+    headers: &HeaderMap,
+    refresh: bool,
+) -> Result<Option<Login>, ApiError> {
+    match query_session(db, instance, token, headers, refresh)? {
+        ResolveOutcome::Missing => Ok(None),
+        ResolveOutcome::Valid(login) => Ok(Some(login)),
+        ResolveOutcome::Expired(session_id) => {
+            db.execute(
+                "DELETE FROM auth_session WHERE id=? AND julianday(expiresAt)<=julianday('now')",
+                [&session_id],
+            )?;
+            Ok(None)
+        }
+        ResolveOutcome::NeedsRenewal(mut login) => {
+            let dates = db
+                .query_row(
+                    "UPDATE auth_session SET expiresAt=strftime('%Y-%m-%dT%H:%M:%fZ','now','+7 days'),
+                         updatedAt=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                     WHERE id=? AND token=? AND julianday(expiresAt)>julianday('now') RETURNING expiresAt, updatedAt",
+                    [&login.session.id, token],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?
+                .ok_or(UNAUTHORIZED)?;
+            (login.session.expires_at, login.session.updated_at) = dates;
+            login.renewed = true;
+            Ok(Some(login))
+        }
+    }
 }
 
 pub(super) fn sign_in(
@@ -146,7 +220,7 @@ pub(super) fn sign_in(
 ) -> Result<Login, ApiError> {
     let email = input.email.trim().to_lowercase();
     let credential = state
-        .connection()?
+        .read_connection()?
         .query_row(CREDENTIAL, [&email], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })
@@ -160,7 +234,7 @@ pub(super) fn sign_in(
     let token = credentials::new_token()?;
     let id = Uuid::new_v4().simple().to_string();
     let lifetime = if remember { "+7 days" } else { "+1 day" };
-    let mut db = state.connection()?;
+    let mut db = state.write_connection()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let inserted = tx.execute(
         "INSERT INTO auth_session(id, token, userId, createdAt, updatedAt, expiresAt, ipAddress, userAgent)
@@ -180,7 +254,7 @@ pub(super) fn sign_in(
 }
 
 pub(super) fn revoke(state: &Snapshot, token: &str, headers: &HeaderMap) -> Result<bool, ApiError> {
-    let mut db = state.connection()?;
+    let mut db = state.write_connection()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let login = resolve(&tx, &state.instance_id, token, headers, false)?;
     if let Some(login) = &login {

@@ -1,5 +1,3 @@
-use std::sync::{Arc, Mutex};
-
 use axum::{
     body::{Body, to_bytes},
     http::Request,
@@ -138,11 +136,7 @@ async fn rechecks_identity_and_role_after_extraction_before_committing_a_read() 
          CREATE TABLE chat_members(roomId TEXT,participantId TEXT,kind TEXT,startSeq INTEGER,endSeq INTEGER,readSeq INTEGER);
          INSERT INTO chat_members VALUES('ops','alice','human',1,NULL,0);",
     ).unwrap();
-    let state = Snapshot {
-        db: Arc::new(Mutex::new(db)),
-        instance_id: "here".into(),
-        community: true,
-    };
+    let state = Snapshot::from_connection(db, true).unwrap();
     for (change, status) in [
         ("UPDATE auth_user SET role='user'", 403),
         ("UPDATE auth_session SET userId='bob'", 401),

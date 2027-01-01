@@ -107,7 +107,7 @@ fn commit(
     code_hash: Option<&str>,
     password_hash: &str,
 ) -> Result<Option<String>, ApiError> {
-    let mut db = state.connection()?;
+    let mut db = state.write_connection()?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let now = now_ms()?;
     let user = Uuid::new_v4().simple().to_string();
@@ -141,7 +141,7 @@ fn commit(
 
 fn submit(state: &Snapshot, input: Signup, code_hash: Option<&str>) -> ResultBody {
     let check = {
-        let db = state.connection()?;
+        let db = state.read_connection()?;
         admission(&db, &input, code_hash, now_ms()?)?
     };
     // Both the initial and racing retry verify the stored credential outside the SQLite lock.

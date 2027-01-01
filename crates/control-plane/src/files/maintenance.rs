@@ -35,8 +35,8 @@ pub(crate) fn start(state: &Snapshot, dir: &Path) -> std::result::Result<(), Box
         dirs.mode(0o700);
     }
     dirs.recursive(true).create(root.join(".staging"))?;
-    install(&mut *connection(&state.db)?)?;
-    let weak = Arc::downgrade(&state.db);
+    install(&mut *connection(state.db.writer())?)?;
+    let weak = Arc::downgrade(state.db.writer());
     tokio::spawn(async move {
         let mut next_sweep = Instant::now();
         while let Some(db) = weak.upgrade() {

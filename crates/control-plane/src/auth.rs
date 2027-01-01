@@ -63,8 +63,7 @@ struct Auth {
 impl Auth {
     fn load(state: &Snapshot, secure: bool) -> Result<Self, Box<dyn Error>> {
         let db = state
-            .db
-            .lock()
+            .read_connection()
             .map_err(|_| "cannot open authentication database")?;
         store::validate_schema(&db)?;
         let production = env::var("NODE_ENV").as_deref() == Ok("production");
@@ -148,8 +147,7 @@ impl Auth {
         let state = self.state.clone();
         let headers = headers.clone();
         spawn_blocking(move || {
-            let db = state.connection()?;
-            store::resolve(&db, &state.instance_id, &token, &headers, refresh)
+            store::resolve_with_pool(&state, &token, &headers, refresh)
         })
         .await
         .map_err(|_| INTERNAL_ERROR)?

@@ -43,22 +43,32 @@ impl Replay {
     }
 }
 
-#[tokio::main(flavor = "current_thread")]
+#[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let (path, community) = match args.as_slice() {
-        [flag] if flag == "--instance" => return server::instance().await,
-        [flag, path] if flag == "--serve" => return server::serve(Path::new(path), None).await,
-        [flag, path, address] if flag == "--serve" => {
-            let address = address.to_str().ok_or("invalid listen address")?;
-            return server::serve(Path::new(path), Some(address)).await;
+    if args.len() == 1 && args[0] == "--healthcheck" {
+        if !server::healthcheck().await {
+            std::process::exit(1);
         }
-        [flag, path] if flag == "--space-writer" => return run_space_writer(Path::new(path)),
-        [path] => (path, false),
-        [path, flag] if flag == "--community" => (path, true),
+        return Ok(());
+    }
+    let dev = args.iter().any(|arg| arg == "--dev");
+    let filtered: Vec<_> = args.iter().filter(|arg| *arg != "--dev").collect();
+    let (path, community) = match filtered.as_slice() {
+        [flag] if *flag == "--instance" => return server::instance_with_dev(dev).await,
+        [flag, path] if *flag == "--serve" => {
+            return server::serve_with_dev(Path::new(path), None, dev).await;
+        }
+        [flag, path, address] if *flag == "--serve" => {
+            let address = address.to_str().ok_or("invalid listen address")?;
+            return server::serve_with_dev(Path::new(path), Some(address), dev).await;
+        }
+        [flag, path] if *flag == "--space-writer" => return run_space_writer(Path::new(path)),
+        [path] if !dev => (*path, false),
+        [path, flag] if !dev && *flag == "--community" => (*path, true),
         _ => {
             return Err(
-                "usage: value-brand-control SNAPSHOT [--community] | --space-writer APP_DB | --serve APP_DB [IP:PORT] | --instance".into(),
+                "usage: value-brand-control SNAPSHOT [--community] | --space-writer APP_DB | --serve APP_DB [IP:PORT] [--dev] | --instance [--dev] | --healthcheck".into(),
             );
         }
     };

@@ -68,22 +68,31 @@ impl Admin {
         operation: impl FnOnce(&Transaction<'_>, &AuthSession) -> ResultBody + Send + 'static,
     ) -> Reply {
         spawn_blocking(move || {
-            let mut db = self.state.connection()?;
-            let tx = db.transaction_with_behavior(behavior)?;
-            let session = &self.session;
-            let authorized = tx
-                .prepare_cached(
-                    "SELECT 1 FROM auth_session s JOIN auth_user u ON s.userId=u.id
-                 WHERE s.id=? AND u.id=? AND julianday(s.expiresAt)>julianday('now')
-                 AND u.role='admin' AND (SELECT id FROM instance)=?",
-                )?
-                .exists([&session.session_id, &session.user_id, &session.instance_id])?;
-            if !authorized {
-                return Err(ApiError(StatusCode::FORBIDDEN, "账号授权已失效"));
+            let execute = |tx: Transaction<'_>| -> Reply {
+                let session = &self.session;
+                let authorized = tx
+                    .prepare_cached(
+                        "SELECT 1 FROM auth_session s JOIN auth_user u ON s.userId=u.id
+                     WHERE s.id=? AND u.id=? AND julianday(s.expiresAt)>julianday('now')
+                     AND u.role='admin' AND (SELECT id FROM instance)=?",
+                    )?
+                    .exists([&session.session_id, &session.user_id, &session.instance_id])?;
+                if !authorized {
+                    return Err(ApiError(StatusCode::FORBIDDEN, "账号授权已失效"));
+                }
+                let value = operation(&tx, session)?;
+                tx.commit()?;
+                Ok(Json(value))
+            };
+            if matches!(behavior, TransactionBehavior::Deferred) {
+                let mut db = self.state.read_connection()?;
+                let tx = db.transaction_with_behavior(behavior)?;
+                execute(tx)
+            } else {
+                let mut db = self.state.write_connection()?;
+                let tx = db.transaction_with_behavior(behavior)?;
+                execute(tx)
             }
-            let value = operation(&tx, session)?;
-            tx.commit()?;
-            Ok(Json(value))
         })
         .await
         .map_err(|_| INTERNAL_ERROR)?

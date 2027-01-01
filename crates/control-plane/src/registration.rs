@@ -60,7 +60,7 @@ fn settings(db: &Connection, instance: &str) -> ResultBody {
 
 async fn policy(State(state): State<Snapshot>) -> Result<Json<Value>, ApiError> {
     spawn_blocking(move || {
-        let db = state.connection()?;
+        let db = state.read_connection()?;
         let mut policy = settings(&db, &state.instance_id)?;
         policy["minPasswordLength"] = json!(min_password_length());
         policy["maxPasswordLength"] = json!(MAX_PASSWORD_LENGTH);
@@ -126,7 +126,7 @@ impl Invitation {
 
 fn verify(state: &Snapshot, body: &[u8]) -> ResultBody {
     let hash = input::verification(body, &state.instance_id)?;
-    let db = state.connection()?;
+    let db = state.read_connection()?;
     let item = Invitation::find(&db, &state.instance_id, &hash, now_ms()?)?;
     if item.status != "active" {
         return Err(CLAIMED);

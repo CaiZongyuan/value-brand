@@ -104,7 +104,7 @@ fn read_receipt(
     room: String,
     client_id: String,
 ) -> Result<Response, ApiError> {
-    let db = state.connection()?;
+    let db = state.read_connection()?;
     let (kind, owner, start) = db
         .query_row(
             "SELECT r.kind, r.ownerId, m.startSeq FROM chat_rooms r

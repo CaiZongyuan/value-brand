@@ -2,9 +2,10 @@
 use std::{
     env,
     error::Error,
-    net::SocketAddr,
-    path::Path,
+    net::{Ipv4Addr, SocketAddr},
+    path::{Path, PathBuf},
     sync::{Arc, LazyLock},
+    time::Duration,
 };
 
 use axum::{
@@ -19,10 +20,21 @@ use axum::{
     routing::get,
 };
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::{TcpListener, TcpStream},
+    time::timeout,
+};
+use tower::ServiceExt;
 use tower_http::cors::CorsLayer;
 
-use crate::{ApiError, Snapshot, auth, no_store, read_routes, worker};
+use crate::{
+    ApiError, Snapshot, auth,
+    migrations::{self, InitOptions},
+    no_store, read_routes,
+    static_files::StaticSite,
+    worker,
+};
 
 fn setting(name: &str) -> Option<String> {
     env::var(name).ok().filter(|value| !value.is_empty())
@@ -151,10 +163,13 @@ fn server_version() -> String {
 
 async fn ready(State(state): State<Snapshot>) -> impl IntoResponse {
     let result = tokio::task::spawn_blocking(move || -> Result<bool, ApiError> {
-        let db = state.connection()?;
-        Ok(db.prepare_cached(
-            "SELECT id FROM instance WHERE id = ? AND NOT (SELECT query_only FROM pragma_query_only)",
-        )?.exists([state.instance_id.as_str()])?)
+        if !state.db.is_writable() {
+            return Ok(false);
+        }
+        let db = state.read_connection()?;
+        Ok(db
+            .prepare_cached("SELECT id FROM instance WHERE id = ?")?
+            .exists([state.instance_id.as_str()])?)
     })
     .await;
     let ok = matches!(result, Ok(Ok(true)));
@@ -166,8 +181,24 @@ async fn ready(State(state): State<Snapshot>) -> impl IntoResponse {
     (status, Json(json!({ "ok": ok })))
 }
 
-fn router(path: &Path, worker: Option<worker::Endpoint>) -> Result<Router, Box<dyn Error>> {
-    let development = setting("NODE_ENV").as_deref() == Some("development");
+fn resolve_web_dist() -> Option<PathBuf> {
+    let configured = setting("WEB_DIST_DIR").unwrap_or_else(|| "apps/web/dist".into());
+    let path = PathBuf::from(configured);
+    path.join("index.html").is_file().then_some(path)
+}
+
+#[cfg(test)]
+pub(crate) fn router(path: &Path, worker: Option<worker::Endpoint>) -> Result<Router, Box<dyn Error>> {
+    router_with_options(path, worker, resolve_web_dist(), false)
+}
+
+pub(crate) fn router_with_options(
+    path: &Path,
+    worker: Option<worker::Endpoint>,
+    web_dist: Option<PathBuf>,
+    dev_flag: bool,
+) -> Result<Router, Box<dyn Error>> {
+    let development = dev_flag || setting("NODE_ENV").as_deref() == Some("development");
     let base = setting("BETTER_AUTH_URL").unwrap_or_else(|| "http://127.0.0.1:4310".into());
     let allowed = origins(&base, development)?;
     let cors = CorsLayer::new()
@@ -200,11 +231,25 @@ fn router(path: &Path, worker: Option<worker::Endpoint>) -> Result<Router, Box<d
     let default_community = product.modules.iter().any(|module| module == "community");
     let community = setting("MODULES").map_or(default_community, |modules| modules != "empty");
     let state = Snapshot::writable(path, community)?;
+    let mut capabilities = serde_json::Map::new();
+    capabilities.insert("messageReceipt".into(), json!(true));
+    capabilities.insert("realtimeSse".into(), json!(true));
+    capabilities.insert("lightSpaces".into(), json!(true));
+    capabilities.insert("memberInvitations".into(), json!(true));
+    if crate::files::local() {
+        capabilities.insert("media".into(), json!(true));
+    }
     let info = json!({
-        "id": state.instance_id, "name": setting("APP_NAME").as_deref().unwrap_or(&product.name),
-        "version": 1, "serverVersion": server_version(), "protocolVersion": 1,
-        "community": community, "development": development, "realtime": null, "model": null,
-        "capabilities": { "messageReceipt": true, "realtimeSse": true, "lightSpaces": true, "memberInvitations": true }
+        "id": state.instance_id,
+        "name": setting("APP_NAME").as_deref().unwrap_or(&product.name),
+        "version": 1,
+        "serverVersion": server_version(),
+        "protocolVersion": 1,
+        "community": community,
+        "development": development,
+        "realtime": setting("REALTIME_URL"),
+        "model": setting("MODEL_ID"),
+        "capabilities": Value::Object(capabilities),
     });
 
     let dir = path
@@ -226,7 +271,27 @@ fn router(path: &Path, worker: Option<worker::Endpoint>) -> Result<Router, Box<d
     let standby = standby
         .route("/api/server-info", get(move || async move { Json(info) }))
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "请求的接口不存在") });
-    let fallback = worker::fallback(worker.clone(), standby, state.clone());
+    let api_fallback = worker::fallback(worker.clone(), standby, state.clone());
+    let static_site = web_dist.as_deref().and_then(StaticSite::open);
+    let fallback = match static_site {
+        Some(site) => Router::new().fallback(move |request: Request| {
+            let site = site.clone();
+            let api_fallback = api_fallback.clone();
+            async move {
+                let path = request.uri().path();
+                if path != "/api"
+                    && !path.starts_with("/api/")
+                    && matches!(*request.method(), Method::GET | Method::HEAD)
+                {
+                    return Ok::<_, std::convert::Infallible>(
+                        site.serve(request.method(), path, request.headers()).await,
+                    );
+                }
+                api_fallback.oneshot(request).await
+            }
+        }),
+        None => api_fallback,
+    };
     Ok(core
         .merge(
             crate::registration::public_routes()
@@ -251,18 +316,45 @@ fn router(path: &Path, worker: Option<worker::Endpoint>) -> Result<Router, Box<d
 }
 
 pub async fn serve(path: &Path, address: Option<&str>) -> Result<(), Box<dyn Error>> {
-    listen(router(path, None)?, address).await
+    serve_with_dev(path, address, false).await
+}
+
+pub async fn serve_with_dev(
+    path: &Path,
+    address: Option<&str>,
+    dev: bool,
+) -> Result<(), Box<dyn Error>> {
+    migrations::initialize_with_options(path, InitOptions::from_env(dev))?;
+    listen(router_with_options(path, None, resolve_web_dist(), dev)?, address).await
 }
 
 pub async fn instance() -> Result<(), Box<dyn Error>> {
+    instance_with_dev(false).await
+}
+
+pub async fn instance_with_dev(dev: bool) -> Result<(), Box<dyn Error>> {
     if setting("VALUE_BRAND_SPACE_WRITER").as_deref() == Some("hono") {
         return worker::legacy().await;
     }
     let dir = setting("DATA_DIR").unwrap_or_else(|| ".data".into());
     let path = Path::new(&dir).join("app.sqlite");
+    migrations::initialize_with_options(&path, InitOptions::from_env(dev))?;
+
+    let no_legacy_worker = matches!(
+        setting("VALUE_BRAND_NO_LEGACY_WORKER").as_deref(),
+        Some("1" | "true")
+    );
+    if no_legacy_worker {
+        let app = router_with_options(&path, None, resolve_web_dist(), dev)?;
+        return tokio::select! {
+            result = listen(app, None) => result,
+            _ = worker::shutdown() => Ok(()),
+        };
+    }
+
     let (endpoint, process) = worker::start().await?;
     let result = async {
-        let app = router(&path, Some(endpoint))?;
+        let app = router_with_options(&path, Some(endpoint), resolve_web_dist(), dev)?;
         tokio::select! {
             result = listen(app, None) => result,
             _ = worker::shutdown() => Ok(()),
@@ -271,6 +363,33 @@ pub async fn instance() -> Result<(), Box<dyn Error>> {
     .await;
     process.close().await;
     result
+}
+
+pub async fn healthcheck() -> bool {
+    let port = setting("PORT")
+        .and_then(|value| value.parse::<u16>().ok())
+        .unwrap_or(4310);
+    healthcheck_port(port).await
+}
+
+pub async fn healthcheck_port(port: u16) -> bool {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let probe = async {
+        let mut stream = TcpStream::connect(address).await.ok()?;
+        let request = format!(
+            "GET /api/ready HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).await.ok()?;
+        stream.flush().await.ok()?;
+        let mut reader = BufReader::new(stream);
+        let mut status_line = String::new();
+        reader.read_line(&mut status_line).await.ok()?;
+        let mut parts = status_line.split_whitespace();
+        let version = parts.next()?;
+        let code = parts.next()?;
+        Some(version.starts_with("HTTP/1.") && code == "200")
+    };
+    matches!(timeout(Duration::from_secs(5), probe).await, Ok(Some(true)))
 }
 
 async fn listen(app: Router, address: Option<&str>) -> Result<(), Box<dyn Error>> {

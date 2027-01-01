@@ -10,7 +10,7 @@ use axum::{
     routing::get,
 };
 use futures_util::stream;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use tokio::{
     sync::{Mutex, watch},
     task::spawn_blocking,
@@ -39,22 +39,47 @@ pub(crate) fn routes(state: &Snapshot) -> Router {
 // One sampler per active set of streams. A fresh channel on reconnect keeps the
 // previous sampler's closed() signal permanent, even during a rapid reconnect.
 async fn sample(state: Snapshot, changed: watch::Sender<()>) {
+    // On file-backed WAL databases, poll PRAGMA data_version on a private RO connection so
+    // the sampler never contends with the writer mutex.
+    let ro_sampler = state.db.path().and_then(|path| {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        conn.execute_batch("PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;")
+            .ok()?;
+        Some(Arc::new(std::sync::Mutex::new(conn)))
+    });
     let mut previous = None;
     loop {
         tokio::select! {
             _ = changed.closed() => return,
             _ = time::sleep(Duration::from_millis(250)) => {}
         }
-        let db = state.db.clone();
-        let Ok(Some(current)) = spawn_blocking(move || {
-            let connection = db.try_lock().ok()?;
-            let version =
-                connection.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0));
-            Some(version.map(|v| (v, connection.total_changes())).ok())
-        })
-        .await
-        else {
-            continue;
+        let current = if let Some(sampler) = &ro_sampler {
+            let sampler = sampler.clone();
+            let Ok(sample) = spawn_blocking(move || {
+                let conn = sampler.lock().ok()?;
+                let version = conn
+                    .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+                    .ok()?;
+                Some((version, 0u64))
+            })
+            .await
+            else {
+                continue;
+            };
+            sample
+        } else {
+            let db = state.db.writer().clone();
+            let Ok(Some(current)) = spawn_blocking(move || {
+                let connection = db.try_lock().ok()?;
+                let version =
+                    connection.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0));
+                Some(version.map(|v| (v, connection.total_changes())).ok())
+            })
+            .await
+            else {
+                continue;
+            };
+            current
         };
         // Always signal the first sample to cover commits since the initial frame.
         if previous != current || current.is_none() {
@@ -62,6 +87,28 @@ async fn sample(state: Snapshot, changed: watch::Sender<()>) {
             changed.send_replace(());
         }
     }
+}
+
+fn read_sequence(state: &Snapshot, session: &AuthSession) -> Result<(i64, Instant), ApiError> {
+    let db = state.read_connection()?;
+    let (seq, remaining) = db
+        .prepare_cached(
+            "SELECT COALESCE((SELECT max(seq) FROM auth_changes WHERE user_id=s.userId),0),
+            max(1, CAST((julianday(s.expiresAt)-julianday('now'))*86400000 AS INTEGER))
+         FROM auth_session s JOIN auth_user u ON s.userId=u.id
+         WHERE s.id=? AND s.userId=? AND julianday(s.expiresAt)>julianday('now')
+         AND (SELECT id FROM instance)=?",
+        )?
+        .query_row(
+            params![session.session_id, session.user_id, session.instance_id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .optional()?
+        .ok_or(UNAUTHORIZED)?;
+    Ok((
+        seq,
+        Instant::now() + HEARTBEAT.min(Duration::from_millis(remaining as u64)),
+    ))
 }
 
 impl Events {
@@ -76,32 +123,11 @@ impl Events {
         tokio::spawn(sample(self.state.clone(), changed));
         receiver
     }
-
-    fn sequence(&self, session: &AuthSession) -> Result<(i64, Instant), ApiError> {
-        let db = self.state.connection()?;
-        let (seq, remaining) = db
-            .prepare_cached(
-                "SELECT COALESCE((SELECT max(seq) FROM auth_changes WHERE user_id=s.userId),0),
-                max(1, CAST((julianday(s.expiresAt)-julianday('now'))*86400000 AS INTEGER))
-             FROM auth_session s JOIN auth_user u ON s.userId=u.id
-             WHERE s.id=? AND s.userId=? AND julianday(s.expiresAt)>julianday('now')
-             AND (SELECT id FROM instance)=?",
-            )?
-            .query_row(
-                params![session.session_id, session.user_id, session.instance_id],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-            )
-            .optional()?
-            .ok_or(UNAUTHORIZED)?;
-        Ok((
-            seq,
-            Instant::now() + HEARTBEAT.min(Duration::from_millis(remaining as u64)),
-        ))
-    }
 }
 
 struct Subscription {
     events: Arc<Mutex<Events>>,
+    state: Snapshot,
     session: AuthSession,
     changed: watch::Receiver<()>,
     refresh: Instant,
@@ -109,13 +135,21 @@ struct Subscription {
 
 impl Subscription {
     async fn sequence(&mut self) -> Result<i64, ApiError> {
-        // Queue readers asynchronously so one change cannot tie up a blocking
-        // thread per stream waiting for the same SQLite connection.
-        let events = self.events.clone().lock_owned().await;
         let session = self.session.clone();
-        let (seq, refresh) = spawn_blocking(move || events.sequence(&session))
-            .await
-            .map_err(|_| INTERNAL_ERROR)??;
+        let (seq, refresh) = if self.state.db.path().is_some() {
+            // File-backed WAL DB: fan out concurrently across the read-only pool.
+            let state = self.state.clone();
+            spawn_blocking(move || read_sequence(&state, &session))
+                .await
+                .map_err(|_| INTERNAL_ERROR)??
+        } else {
+            // Single-connection in-memory DB: queue readers asynchronously so one change
+            // cannot tie up a blocking thread per stream waiting for the same SQLite lock.
+            let events = self.events.clone().lock_owned().await;
+            spawn_blocking(move || read_sequence(&events.state, &session))
+                .await
+                .map_err(|_| INTERNAL_ERROR)??
+        };
         self.refresh = refresh;
         Ok(seq)
     }
@@ -125,9 +159,13 @@ async fn open(
     State(events): State<Arc<Mutex<Events>>>,
     Extension(session): Extension<AuthSession>,
 ) -> Result<Response, ApiError> {
-    let changed = events.lock().await.subscribe();
+    let (changed, state) = {
+        let mut guard = events.lock().await;
+        (guard.subscribe(), guard.state.clone())
+    };
     let mut subscriber = Subscription {
         events,
+        state,
         session,
         changed,
         refresh: Instant::now(),
