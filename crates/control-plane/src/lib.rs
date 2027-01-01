@@ -1,8 +1,10 @@
 mod auth;
 mod compat;
+pub mod dataspace;
 mod db;
 mod events;
 mod files;
+pub mod legacy_apps;
 mod messaging;
 pub mod migrations;
 mod receipt;
