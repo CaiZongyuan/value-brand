@@ -1,3 +1,5 @@
+import type { FrameRateLimitOptions } from '../../app-runtime/rate-limit.ts'
+
 export type ProjectKind = 'web' | 'react' | 'plugin'
 export type ProjectTest = {
   action: 'click' | 'fill' | 'expectText'
@@ -15,8 +17,23 @@ export type Project = {
   tests: ProjectTest[]
 }
 export type PackageLock = Record<string, { version: string; integrity: string }>
-export type BuildResult = { html: string; lock: PackageLock }
-export type ProjectVersion = { number: number; createdAt: number; project: Project; lock: PackageLock }
+export type BuildResult = {
+  html: string
+  lock: PackageLock
+  contentDigest?: string
+  sdkVersion?: number
+  reactRuntimeVersion?: string
+}
+export type ProjectVersion = {
+  number: number
+  createdAt: number
+  project: Project
+  lock: PackageLock
+  compiledHtml?: string
+  contentDigest?: string
+  sdkVersion?: number
+  reactRuntimeVersion?: string
+}
 export type ProjectTurn = {
   request: string
   answer?: string
@@ -51,6 +68,14 @@ export type FrameOptions = {
   signal: AbortSignal
   onCall: (call: ProjectCall) => Promise<unknown>
   onError: (message: string) => void
+  /** Optional host-injected React 19 preamble JS for L2 externalized React bundles. */
+  reactRuntime?: string
+  /** Optional unified `window.app.info` identity metadata. */
+  appInfo?: Record<string, unknown>
+  /** Optional per-frame host token-bucket rate limit overrides. */
+  rateLimit?: FrameRateLimitOptions
+  /** Optional lifecycle session gate; returning false rejects inbound bridge RPCs. */
+  sessionGuard?: () => boolean
 }
 export type AppFrame = {
   inspect: () => Promise<string>

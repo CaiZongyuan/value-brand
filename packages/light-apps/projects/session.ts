@@ -240,8 +240,21 @@ export class ProjectSession {
         if ((await getProject(this.scope, record.id))?.revision !== record.revision) throw new ProjectConflict()
         return record
       }
-      const version: ProjectVersion = { project: record.draft, number: (record.versions.at(-1)?.number ?? 0) + 1,
-        createdAt: Math.max(Date.now(), record.versions.at(-1)?.createdAt ?? 0), lock: checked.build.lock }
+      let contentDigest = checked.build.contentDigest
+      if (!contentDigest && checked.build.html && globalThis.crypto?.subtle) {
+        const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(checked.build.html))
+        contentDigest = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
+      }
+      const version: ProjectVersion = {
+        project: record.draft,
+        number: (record.versions.at(-1)?.number ?? 0) + 1,
+        createdAt: Math.max(Date.now(), record.versions.at(-1)?.createdAt ?? 0),
+        lock: checked.build.lock,
+        ...(checked.build.html ? { compiledHtml: checked.build.html } : {}),
+        ...(contentDigest ? { contentDigest } : {}),
+        ...(checked.build.sdkVersion !== undefined ? { sdkVersion: checked.build.sdkVersion } : {}),
+        ...(checked.build.reactRuntimeVersion ? { reactRuntimeVersion: checked.build.reactRuntimeVersion } : {}),
+      }
       const turns = record.turns.slice()
       const last = turns.findLastIndex(item => item.status === 'ready' && !item.answer && !item.version)
       if (last >= 0) turns[last] = { ...turns[last], version: version.number }

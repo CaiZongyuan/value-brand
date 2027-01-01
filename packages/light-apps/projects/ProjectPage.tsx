@@ -152,13 +152,32 @@ function Management({ session, host, record, close, error, report, home }: {
   </Modal>
 }
 
+function cachedBuild(version: ProjectVersion): BuildResult | undefined {
+  if (version.project.kind === 'plugin' || !version.compiledHtml) return undefined
+  return {
+    html: version.compiledHtml,
+    lock: version.lock,
+    contentDigest: version.contentDigest,
+    sdkVersion: version.sdkVersion,
+    reactRuntimeVersion: version.reactRuntimeVersion,
+  }
+}
+
 export function Published({ host, id, version }: { host: WidgetHost; id: string; version: ProjectVersion }) {
   const approval = useApprovals()
-  const [build, setBuild] = useState<BuildResult>()
+  // Mount cached immutable compiledHtml immediately (0 ms build time on open!).
+  // Only fall back to buildProject() for legacy uncached versions missing compiledHtml.
+  const [build, setBuild] = useState<BuildResult | undefined>(() => cachedBuild(version))
   const [failed, setFailed] = useState(false)
   const [attempt, retry] = useState(0)
   useEffect(() => {
     if (version.project.kind === 'plugin') return
+    const cached = cachedBuild(version)
+    if (cached) {
+      setBuild(cached)
+      setFailed(false)
+      return
+    }
     const task = new AbortController()
     const { signal } = task
     setBuild(undefined)
@@ -172,7 +191,7 @@ export function Published({ host, id, version }: { host: WidgetHost; id: string;
   return <div className="project-installed">
     {failed ? <div role="alert" className="vb-error">{t('应用暂时打不开，请重新加载。', 'Could not open the app. Please reload.')}<Button onClick={() => retry(n => n + 1)}>
       <RefreshCcw />{t('重新加载', 'Reload')}</Button></div>
-      : build ? <Surface html={build.html} preview={false} onFailure={() => setFailed(true)}
+      : build ? <Surface key={attempt} html={build.html} preview={false} onFailure={() => setFailed(true)}
           requests={signal => applicationCalls(host, id, version, approval, signal)} />
         : <p role="status">{t('正在本机准备应用…', 'Preparing the app on this device…')}</p>}
     {approval.modal}

@@ -26,7 +26,14 @@ export function attachFrame(container: HTMLElement, client: Client) {
   return nativeFrame(container, client, plugin)
 }
 
+function createMountNonce(): string {
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+}
+
 function webFrame(container: HTMLElement, client: Client) {
+  const nonce = createMountNonce()
   const frame = document.createElement('iframe')
   frame.title = t('应用预览', 'App preview')
   frame.setAttribute('sandbox', 'allow-scripts')
@@ -38,19 +45,20 @@ function webFrame(container: HTMLElement, client: Client) {
     .map(name => name + " 'none'").join('; ')
   if ('share' in navigator) frame.allow += "; web-share 'none'"
   frame.style.cssText = 'display:block;width:100%;height:100%;border:0'
-  frame.src = './fioly-sandbox.html'
+  // S2 Hardening: Pass per-mount cryptographic nonce via URL hash (not sent in HTTP requests).
+  frame.src = './fioly-sandbox.html#nonce=' + nonce
   const { port1, port2 } = new MessageChannel()
   const failed = () => client.fail(new Error('轻应用沙箱加载失败'))
   frame.onerror = port1.onmessageerror = failed
   frame.onload = () => {
     frame.onload = failed
     port1.onmessage = ({ data }) => {
-      if (data !== 'fioly:connected') return failed()
+      if (data !== 'fioly:connected:' + nonce) return failed()
       port1.onmessage = event => client.receive(event.data)
       client.connect(json => port1.postMessage(json))
     }
-    // The opaque origin cannot be a targetOrigin. Transfer only the dedicated port here.
-    frame.contentWindow?.postMessage('fioly:connect', '*', [port2])
+    // The opaque origin cannot be a targetOrigin. Authenticate handshake with cryptographic per-mount nonce.
+    frame.contentWindow?.postMessage({ type: 'fioly:connect', nonce }, '*', [port2])
   }
   container.append(frame)
   return () => {

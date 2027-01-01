@@ -49,7 +49,7 @@ afterEach(() => {
 
 // jsdom needs the iframe documents and transferred ports delivered explicitly. Both scripts run unmodified.
 function deliver(target: Window, source: Window) {
-  target.postMessage = (data: string, _origin: unknown, ports?: Transferable[]) => {
+  target.postMessage = (data: unknown, _origin: unknown, ports?: Transferable[]) => {
     target.dispatchEvent(new MessageEvent('message', { source, data, ports: ports as MessagePort[] }))
   }
 }
@@ -62,8 +62,10 @@ function write(target: Window, html: string) {
 async function loadPage() {
   const iframe = container.querySelector('iframe')!
   expect(iframe.getAttribute('sandbox')).toBe('allow-scripts')
-  expect(iframe.src).toMatch(/\/fioly-sandbox.html$/)
+  expect(iframe.src).toMatch(/\/fioly-sandbox\.html#nonce=[0-9a-f]{32}$/i)
+  const hash = new URL(iframe.src).hash
   const relay = iframe.contentWindow!
+  relay.location.hash = hash
   deliver(relay, relay.parent)
   write(relay, sandbox)
   iframe.dispatchEvent(new Event('load'))
