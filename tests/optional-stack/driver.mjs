@@ -1,14 +1,52 @@
 // Executed from stdin in a disposable Fioly container on the driver CPU.
 import assert from 'node:assert/strict'
+import { createHash, createHmac } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { setTimeout as wait } from 'node:timers/promises'
-import { CreateBucketCommand, HeadObjectCommand, S3Client } from '@aws-sdk/client-s3'
 
 const { mode, accounts, origin, credentials, password, ids, seconds, template, started } = config
 const endpoint = 'http://rustfs:9000'
 const Bucket = 'private-fioly'
-const s3 = credentials && new S3Client({ endpoint, region: 'us-east-1', credentials, forcePathStyle: true, maxAttempts: 1 })
+const region = 'us-east-1'
 const model = 'gpt-4o-mini'
+
+function sha256Hex(data) {
+  return createHash('sha256').update(data).digest('hex')
+}
+
+function hmac(key, data) {
+  return createHmac('sha256', key).update(data).digest()
+}
+
+async function s3Request(method, path) {
+  const url = new URL(path, endpoint)
+  const now = new Date()
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '')
+  const dateStamp = amzDate.slice(0, 8)
+  const payloadHash = sha256Hex('')
+  const canonicalHeaders = `host:${url.host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amzDate}\n`
+  const signedHeaders = 'host;x-amz-content-sha256;x-amz-date'
+  const canonicalRequest = [method, url.pathname, '', canonicalHeaders, signedHeaders, payloadHash].join('\n')
+  const scope = `${dateStamp}/${region}/s3/aws4_request`
+  const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256Hex(canonicalRequest)].join('\n')
+  const kDate = hmac('AWS4' + credentials.secretAccessKey, dateStamp)
+  const kRegion = hmac(kDate, region)
+  const kService = hmac(kRegion, 's3')
+  const kSigning = hmac(kService, 'aws4_request')
+  const signature = createHmac('sha256', kSigning).update(stringToSign).digest('hex')
+  const res = await fetch(url, {
+    method,
+    headers: {
+      'x-amz-date': amzDate,
+      'x-amz-content-sha256': payloadHash,
+      authorization: `AWS4-HMAC-SHA256 Credential=${credentials.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
+    },
+    redirect: 'error',
+    signal: AbortSignal.timeout(10000),
+  })
+  if (!res.ok) throw new Error(`S3 ${method} ${path} HTTP ${res.status}`)
+  return res
+}
 
 async function retry(fn) {
   const deadline = Date.now() + 30000
@@ -34,9 +72,9 @@ async function request(url, headers = {}, body, expected = 200) {
 }
 
 async function provision() {
-  if (s3) {
-    await retry(() => s3.send(new CreateBucketCommand({ Bucket })))
-    return { FILE_STORAGE: 's3', S3_BUCKET: Bucket, S3_REGION: 'us-east-1', S3_ENDPOINT: endpoint,
+  if (credentials) {
+    await retry(() => s3Request('PUT', '/' + Bucket))
+    return { FILE_STORAGE: 's3', S3_BUCKET: Bucket, S3_REGION: region, S3_ENDPOINT: endpoint,
       S3_ACCESS_KEY_ID: credentials.accessKeyId, S3_SECRET_ACCESS_KEY: credentials.secretAccessKey }
   }
   async function admin(path, token, body, proof) {
@@ -85,9 +123,10 @@ async function warm() {
   const { id } = await alice.call('files', file)
   assert.ok((await (await request(api + 'files/' + id, alice.headers)).text()) === content)
   await request(api + 'files/' + id, bob.headers, null, 404)
-  if (s3) {
+  if (credentials) {
     const Key = 'attachments/' + id
-    assert.equal((await s3.send(new HeadObjectCommand({ Bucket, Key }))).ContentLength, content.length)
+    const head = await s3Request('HEAD', `/${Bucket}/${Key}`)
+    assert.equal(Number(head.headers.get('content-length')), content.length)
     await request(endpoint + '/' + Bucket + '/' + Key, {}, null, 403)
   }
   if (mode === 'new-api') {

@@ -23,20 +23,7 @@ services:
       - app-data:/data
     networks: [default, gateway]
     healthcheck:
-      test:
-        - CMD
-        - node
-        - -e
-        - |
-          (async () => {
-            const base = 'http://127.0.0.1:4310'
-            let health = await fetch(base + '/api/ready')
-            // Pre-readiness releases route an unknown API through login or a 404.
-            if ([401, 404].includes(health.status)) health = await fetch(base + '/api/health')
-            const web = await fetch(base + '/')
-            if (!health.ok || !(await health.json()).ok || !web.ok ||
-                !web.headers.get('content-type')?.includes('text/html')) process.exit(1)
-          })()
+      test: ["CMD", "value-brand-control", "--healthcheck"]
       interval: 5s
       timeout: 4s
       start_period: 30s

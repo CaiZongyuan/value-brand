@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { createAgent } from '@ui-sdk/react/agent'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { jsonPost, type Api, type ViewProps } from '../../contracts/index.ts'
-import { createChat } from '../../messaging/index.ts'
+import { mountTestChat } from '../../messaging/tests/fixture.ts'
 import { setLocale } from '../../ui/i18n'
 import type { Dashboard, Ref } from '../types.ts'
 import PersonalView, { PendingCards } from '../view.tsx'
@@ -317,7 +317,7 @@ test('manual skill and scheduled task work without model tools', async () => {
 })
 
 test('a private assistant proposal appears in its own topic and starts only after the user accepts the steps', async () => {
-  const chat = createChat(h.app, h.services)
+  const chat = mountTestChat(h.app, h.services)
   h.services.chat = chat
   const topic = await view.api<{ id: string }>('/api/conversations', jsonPost({ kind: 'topic', title: '京都' }))
   h.services.respond = async (run, _, signal) => {

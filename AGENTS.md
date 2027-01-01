@@ -8,8 +8,7 @@
 - 颜色、材质、字体、圆角、动效和组件形态以 [Fioly Air 设计语言](docs/design-language.md) 为准，Web、Desktop、Android 与 iOS 共用同一组 token。
 - 变更 UI 时使用仓库的 [ui-sdk 技能](.agents/skills/ui-sdk/SKILL.md)。接入账号和通信时查[验证记录](docs/connection-and-auth.md)，修改群聊时运行[群聊回归检查](docs/group-chat.md)。
 
-<!-- hono-cli:start -->
-## Hono CLI
+## Axum Contract Verification
 
-- Verify changes with Hono CLI instead of a browser or curl: `pnpm exec hono request <path>`, `pnpm exec hono batch -` for flows. Run `pnpm exec hono --help` first.
-<!-- hono-cli:end -->
+- Verify HTTP API changes against the standalone Rust control plane (`value-brand-control --instance`): run `pnpm run smoke` for the smoke suite, `pnpm run check:api` for all 14 `.jsonl` contract suites (375 steps), or `node scripts/run-jsonl.mjs <suite.jsonl> --base-url <url>` against a running instance.
+- Run `pnpm run audit:no-hono` to confirm zero Hono code or direct dependencies remain in the repository.

@@ -98,7 +98,6 @@ async function trial() {
     NODE_ENV:'production', MODULES: template === 'blank' ? 'empty' : 'community', FILE_STORAGE:'local', MODEL_GATEWAY:'mock',
     AUTH_BOOTSTRAP_FILE:'/bootstrap.json', BETTER_AUTH_URL:origin, BETTER_AUTH_SECRET:secret(),
     ...(legacy && { CENTRIFUGO_API_URL:'http://realtime:8000', CENTRIFUGO_TOKEN_SECRET:sig, CENTRIFUGO_API_KEY:key }),
-    ...(group !== 'A' && { VALUE_BRAND_SPACE_WRITER: ['B','C'].includes(group) ? 'hono' : 'rust' }),
   },[...bootstrap,'--mount','type=volume,target=/data',image])
   if (tls) await startProxy()
   await drive('seed')

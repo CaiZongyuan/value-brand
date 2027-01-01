@@ -4,44 +4,18 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { disk, inventory, origin, processes, ready, ticksPerSecond } from './metrics.mjs'
 
-const control = process.argv[2] === 'hono'
 const id = 'acf04000-eeb1-450a-b221-000000000000'
 const route = '/api/light-apps/spaces/' + id
 const warmup = 80
 const attempts = 1000
 const timeoutMs = 10_000
 const elapsedUs = start => Math.round((performance.now() - start) * 1000)
-let runtime
-let transactions = []
 
-if (control) {
-  // The compatibility writer exposes synchronous BEGIN/COMMIT on this one connection.
-  process.env.VALUE_BRAND_SPACE_WRITER = 'hono'
-  const { createApplication } = await import('/app/apps/server/application.ts')
-  runtime = await createApplication('/data', false)
-  const db = runtime.services.db
-  const exec = db.exec.bind(db)
-  let begin
-  db.exec = sql => {
-    if (sql === 'BEGIN IMMEDIATE') begin = { cpu: process.cpuUsage(), time: performance.now() }
-    const result = exec(sql)
-    if (sql === 'COMMIT' && begin) {
-      const us = elapsedUs(begin.time)
-      const cpu = process.cpuUsage(begin.cpu)
-      transactions.push([us, cpu.user + cpu.system])
-      begin = undefined
-    }
-    if (sql === 'ROLLBACK') begin = undefined
-    return result
-  }
-} else {
-  await ready()
-}
+await ready()
 
 function request(path, headers = {}, body) {
   const options = { method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json', ...headers },
     body, signal: AbortSignal.timeout(timeoutMs), redirect: 'error' }
-  if (control) return runtime.app.request(path, options)
   return fetch(origin + path, options)
 }
 
@@ -93,7 +67,6 @@ async function check(version) {
   const checked = Math.floor((version - 1) / 20) % 2 === 0
   const body = JSON.stringify({ requestId, version, itemGrant, change: { op: 'check', itemId: 'i' + itemIndex, checked } })
   lastRequest = { headers, body }
-  transactions = []
   let status = 0
   let failure
   let bytes = 0
@@ -113,7 +86,6 @@ async function check(version) {
         || !items.every((item, i) => item.id === 'i' + i && item.text === '物品' + i && item.checked === (i <= itemIndex ? checked : !checked))) {
         failure = 'projection'
       }
-      if (control && transactions.length !== 1) failure = 'transaction count'
     }
   } catch (error) {
     previousEnd = performance.now()
@@ -122,7 +94,7 @@ async function check(version) {
   if (failure) errors.push({ version, status, failure })
   if (version > warmup) {
     const us = Math.round((previousEnd - start) * 1000)
-    samples.push([status, us, queued, Buffer.byteLength(body), bytes, ...(transactions[0] ?? [])])
+    samples.push([status, us, queued, Buffer.byteLength(body), bytes])
     sampleDisk(version - warmup)
   }
 }
@@ -130,12 +102,12 @@ async function check(version) {
 for (let version = 1; version <= warmup; version++) await check(version)
 const before = audit()
 sampleDisk(0)
-const startCpu = control ? process.cpuUsage() : processes()
+const startCpu = processes()
 const start = performance.now()
 previousEnd = undefined
 for (let n = 1; n <= attempts; n++) await check(warmup + n)
 const elapsed = elapsedUs(start)
-const endCpu = control ? process.cpuUsage() : processes()
+const endCpu = processes()
 const after = audit()
 // Same request ID, account and payload after an assumed lost response, outside the timed loop.
 const replay = await request(route + '/items', lastRequest.headers, lastRequest.body)
@@ -144,8 +116,6 @@ await sleep(1000)
 const final = audit()
 sampleDisk(attempts + 1)
 const columns = ['status', 'requestUs', 'gapUs', 'requestBodyBytes', 'responseBodyBytes']
-if (control) columns.push('transactionUs', 'transactionCpuUs')
 const result = { warmup, attempts, timeoutMs, elapsed, initial, coldFiles, before, after, replayStatus: replay.status,
   replayVersion, final, startCpu, endCpu, ticksPerSecond, errors, diskChanges, columns, samples }
-await runtime?.close()
 console.log(JSON.stringify(result))

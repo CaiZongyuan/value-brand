@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Field, FieldDescription, FieldLabel } from '@ui-sdk/react/field'
 import { SegmentedControl, SegmentedControlItem } from '@ui-sdk/react/segmented-control'
-import type { MemberInvitation, RegistrationSettings } from '../../packages/auth/invitations'
+import type { MemberInvitation, RegistrationSettings } from '../../packages/contracts/registration'
 import { HttpError } from '../../packages/client-runtime'
 import { jsonPost, type Api } from '../../packages/contracts'
 import { Button, Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle, DialogTrigger, IconButton } from '../../packages/ui/controls'

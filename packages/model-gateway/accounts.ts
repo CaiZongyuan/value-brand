@@ -3,7 +3,7 @@ import type { AgentSettings, AccountPolicy, AccountReport, ModelAccount } from '
 import type { GatewaySubject, ModelGateway, OpenGateway } from '../contracts/gateway.ts'
 import type { User } from '../contracts/index.ts'
 import type { DailyUsage, Plan } from '../contracts/membership.ts'
-import { type App, type Run, type Services, UserError } from '../contracts/server.ts'
+import { type Run, type Services, UserError } from '../contracts/server.ts'
 import { activePlan, dayStart, initMembership } from '../membership/store.ts'
 import { endpoint, loadCatalog, publicModel, reasoning, type Catalog, type CatalogModel } from './catalog.ts'
 import { directChannels } from './channels.ts'
@@ -74,7 +74,7 @@ function userSubject({ id, name, role }: User): Subject {
   return { id, name, role, kind: 'user' }
 }
 
-export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify' | 'community'> & { dir?: string }, app?: App, openGateway?: OpenGateway) {
+export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify' | 'community'> & { dir?: string }, openGateway?: OpenGateway) {
   const { db } = services
   initMembership(db)
   db.exec(`
@@ -415,54 +415,6 @@ export function createAccounts(services: Pick<Services, 'db' | 'users' | 'notify
     return result
   }
 
-  if (app) direct?.mount(app, services, admin, replaceCatalog)
-  app?.post('/api/admin/model-receipts', async c => {
-    const actor = c.get('user')
-    admin(actor)
-    const receipt = await c.req.json()
-    admin(actor)
-    return c.json(reviewCall(db, actor.id, receipt, services.notify))
-  })
-  app?.get('/api/agent/settings', async c => c.json(await settings(c.get('user'))))
-  app?.post('/api/agent/settings', async c => {
-    const parsed = preferences.safeParse(await c.req.json())
-    if (!parsed.success) throw new UserError('模型偏好格式有误。')
-    const user = c.get('user')
-    const { model, reasoning } = parsed.data
-    check(userSubject(user), model)
-    if (!byId.get(model)?.levels.includes(reasoning)) throw denied()
-    db.exec('BEGIN IMMEDIATE')
-    try {
-      const saved = db.prepare(`INSERT INTO agent_preferences(userId,model,reasoning) VALUES (?,?,?)
-        ON CONFLICT(userId) DO UPDATE SET model=excluded.model,reasoning=excluded.reasoning
-        WHERE model<>excluded.model OR reasoning<>excluded.reasoning`).run(user.id, model, reasoning)
-      if (saved.changes) services.notify(user.id, 'agent', 'settings')
-      db.exec('COMMIT')
-    } catch (error) {
-      db.exec('ROLLBACK')
-      throw error
-    }
-    return c.json(await settings(user))
-  })
-  app?.get('/api/admin/model-accounts', async c => {
-    admin(c.get('user'))
-    const month = period()
-    const [accounts, unit] = await Promise.all([Promise.all(subjects().map(subject => account(subject, month))), quotaPerUnit()])
-    admin(c.get('user'))
-    const models = catalog().models.map(model => ({ ...publicModel(model), cost: model.cost }))
-    const report: AccountReport = { mode: catalog().mode, period: month, models, accounts, quotaPerUnit: unit }
-    return c.json({ ...report, direct: direct?.settings, pendingCalls: pendingCalls(db) })
-  })
-  app?.post('/api/admin/model-accounts/:id', async c => {
-    const actor = c.get('user')
-    admin(actor)
-    const parsed = update.safeParse(await c.req.json())
-    if (!parsed.success) throw new UserError('模型账号配置格式有误。')
-    admin(actor)
-    const subject = subjects().find(item => item.id === c.req.param('id'))
-    if (!subject) throw new UserError('模型账号不存在。', 404)
-    return c.json(await configure(actor, subject, parsed.data))
-  })
   return { catalog, selection, check, totals, dailyTotals, credentials, admin, replaceGatewayCatalog, quotaPerUnit, preparePricing,
     offeredPlans, planModelIds }
 }

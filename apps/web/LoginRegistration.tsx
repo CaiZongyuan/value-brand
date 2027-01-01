@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { PasswordInput, PasswordInputControl, PasswordInputToggle } from '@ui-sdk/react/password-input'
-import type { RegistrationPolicy } from '../../packages/auth/invitations'
+import type { RegistrationPolicy } from '../../packages/contracts/registration'
 import { createClient, HttpError, type ServerInfo } from '../../packages/client-runtime'
 import { jsonPost } from '../../packages/contracts'
 import { Button, Input } from '../../packages/ui/controls'

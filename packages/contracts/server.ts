@@ -1,9 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { Hono } from 'hono'
 import type { User, Message, Participant, Profile, Draft, Attachment } from './index.ts'
 
-export type AppEnv = { Variables: { user: User } }
-export type App = Hono<AppEnv>
 export type Notify = (userId: string, kind: string, key: string) => void
 export interface Base {
   db: DatabaseSync

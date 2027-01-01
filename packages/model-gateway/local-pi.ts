@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { loadCatalog } from '../../packages/model-gateway/catalog.ts'
+import { loadCatalog } from './catalog.ts'
 
 function checkEndpoint(value: string) {
   if (!URL.canParse(value)) throw new Error('自定义模型地址有误')

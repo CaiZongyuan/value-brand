@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { runJsonlSuite, spawnServer } from './run-jsonl.mjs'
 
 const VIVIAN_SUITES = [
@@ -55,17 +55,49 @@ function parseArgs(argv) {
   return opts
 }
 
-function resolveControlBinary(explicit) {
+function cargoEnv() {
+  const env = { ...process.env }
+  const candidates = [resolve('.cache', 'huacnlee-cargo')]
+  try {
+    const commonDir = execFileSync('git', ['rev-parse', '--git-common-dir'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    }).trim()
+    if (commonDir) {
+      candidates.push(resolve(dirname(resolve(commonDir)), '.cache', 'huacnlee-cargo'))
+    }
+  } catch {}
+  for (const dir of candidates) {
+    if (existsSync(dir)) {
+      env.PATH = `${dir}${delimiter}${env.PATH ?? ''}`
+      break
+    }
+  }
+  return env
+}
+
+function findControlBinary(explicit) {
   const exe = process.platform === 'win32' ? 'value-brand-control.exe' : 'value-brand-control'
   const candidates = []
   if (explicit) candidates.push(resolve(explicit))
   if (process.env.VALUE_BRAND_CONTROL_BINARY) candidates.push(resolve(process.env.VALUE_BRAND_CONTROL_BINARY))
-  if (process.env.VALUE_BRAND_SPACE_BINARY) candidates.push(resolve(process.env.VALUE_BRAND_SPACE_BINARY))
   if (process.env.CARGO_TARGET_DIR) {
     candidates.push(resolve(process.env.CARGO_TARGET_DIR, 'debug', exe))
     candidates.push(resolve(process.env.CARGO_TARGET_DIR, 'release', exe))
   }
   candidates.push(resolve('target', 'debug', exe), resolve('target', 'release', exe))
+  try {
+    const meta = JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1'], {
+      env: cargoEnv(),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    }))
+    if (typeof meta?.target_directory === 'string' && meta.target_directory) {
+      candidates.push(resolve(meta.target_directory, 'debug', exe), resolve(meta.target_directory, 'release', exe))
+    }
+  } catch {}
   try {
     const commonDir = execFileSync('git', ['rev-parse', '--git-common-dir'], {
       encoding: 'utf8',
@@ -80,9 +112,36 @@ function resolveControlBinary(explicit) {
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate
   }
+  return null
+}
+
+function resolveControlBinary(explicit) {
+  const existing = findControlBinary(explicit)
+  if (existing) return existing
+  if (explicit) {
+    throw new Error(`Control binary not found at --binary ${explicit}`)
+  }
+  console.log('Building value-brand-control (Rust debug binary)...')
+  execFileSync('cargo', ['build', '-p', 'value-brand-control'], {
+    env: cargoEnv(),
+    stdio: 'inherit',
+  })
+  const built = findControlBinary()
+  if (built) return built
   throw new Error(
-    `Cannot find ${exe}. Build with "cargo build -p value-brand-control" or pass --binary / VALUE_BRAND_CONTROL_BINARY.`,
+    'Cannot find value-brand-control after cargo build. Pass --binary / VALUE_BRAND_CONTROL_BINARY.',
   )
+}
+
+function ensureWorkerBundle() {
+  const workerPath = resolve('dist', 'pi-worker.min.mjs')
+  if (!existsSync(workerPath)) {
+    console.log('Building dist/pi-worker.min.mjs...')
+    execFileSync(process.execPath, [resolve('scripts', 'build-worker.mjs')], {
+      stdio: 'inherit',
+    })
+  }
+  return workerPath
 }
 
 function assertPassed(file, result) {
@@ -110,7 +169,7 @@ function allocatePort() {
   })
 }
 
-function suiteEnv(product, dataDir, port) {
+function suiteEnv(product, dataDir, port, workerPath) {
   return {
     VALUE_BRAND_PRODUCT: product,
     MODULES: '',
@@ -120,11 +179,11 @@ function suiteEnv(product, dataDir, port) {
     DATA_DIR: dataDir,
     HOST: '127.0.0.1',
     PORT: String(port),
+    PI_WORKER_PATH: workerPath,
     BETTER_AUTH_SECRET: randomBytes(40).toString('hex'),
     BETTER_AUTH_URL: `http://127.0.0.1:${port}`,
     CENTRIFUGO_TOKEN_SECRET: randomBytes(40).toString('hex'),
     CENTRIFUGO_API_KEY: randomBytes(40).toString('hex'),
-    VALUE_BRAND_SPACE_WRITER: undefined,
   }
 }
 
@@ -134,38 +193,23 @@ function removeTempDir(dir) {
   } catch {}
 }
 
-async function runSuiteInHono(file, product) {
-  const result = await runJsonlSuite(file, {
-    mode: 'hono',
-    compact: true,
-    env: {
-      VALUE_BRAND_PRODUCT: product,
-      MODULES: '',
-      MODEL_GATEWAY: 'mock',
-      FILE_STORAGE: 'local',
-    },
-  })
-  const summary = assertPassed(file, result)
-  console.log(product, file, summary.passed)
-}
-
 async function runSuiteAgainstBaseUrl(file, product, baseUrl) {
   const result = await runJsonlSuite(file, { baseUrl })
   const summary = assertPassed(file, result)
   console.log(product, file, summary.passed)
 }
 
-async function runSuiteInSpawnedServer(file, product, command, args, headers = {}) {
+async function runSuiteInAxum(file, product, binary, workerPath) {
   const dataDir = mkdtempSync(join(tmpdir(), `vb-check-${product}-`))
   const port = await allocatePort()
   const server = await spawnServer({
-    command,
-    args,
-    env: suiteEnv(product, dataDir, port),
+    command: binary,
+    args: ['--instance'],
+    env: suiteEnv(product, dataDir, port, workerPath),
     readyPath: '/api/health',
   })
   try {
-    const result = await runJsonlSuite(file, { baseUrl: server.baseUrl, headers })
+    const result = await runJsonlSuite(file, { baseUrl: server.baseUrl })
     const summary = assertPassed(file, result)
     console.log(product, file, summary.passed)
   } finally {
@@ -193,7 +237,7 @@ function selectSuites(opts) {
 const USAGE = `Usage: node scripts/check-api.mjs [options] [suite...]
 
 Options:
-  --mode <hono|axum|http>  Execution mode (default: hono, or http when --base-url/API_BASE_URL is set)
+  --mode <axum|http>       Execution mode (default: axum, or http when --base-url/API_BASE_URL is set)
   --base-url <url>         Run against an already-running HTTP server (or set API_BASE_URL)
   --binary <path>          Path to value-brand-control binary for --mode axum
   --product <blank|vivian> Filter suites by product
@@ -206,42 +250,24 @@ if (opts.help) {
 }
 
 const baseUrl = opts.baseUrl ?? process.env.API_BASE_URL
-const mode = opts.mode ?? (baseUrl ? 'http' : 'hono')
-if (!['hono', 'axum', 'http'].includes(mode)) {
-  throw new Error(`Unknown --mode "${mode}". Expected hono, axum, or http.`)
+const mode = opts.mode ?? (baseUrl ? 'http' : 'axum')
+if (!['axum', 'http'].includes(mode)) {
+  throw new Error(`Unknown --mode "${mode}". Expected axum or http.`)
 }
 
 const selected = selectSuites(opts)
 
-if (baseUrl && !opts.mode) {
+if (mode === 'http') {
+  if (!baseUrl) {
+    throw new Error('--mode http requires --base-url <url> or API_BASE_URL')
+  }
   for (const { file, product } of selected) {
     await runSuiteAgainstBaseUrl(file, product, baseUrl)
   }
-} else if (mode === 'hono') {
-  for (const { file, product } of selected) {
-    await runSuiteInHono(file, product)
-  }
-} else if (mode === 'http') {
-  if (baseUrl) {
-    for (const { file, product } of selected) {
-      await runSuiteAgainstBaseUrl(file, product, baseUrl)
-    }
-  } else {
-    // Node fetch sends `sec-fetch-mode: cors`, so Better Auth's CSRF check on Hono
-    // expects an Origin header when a step omits one. Step-level headers still win.
-    for (const { file, product } of selected) {
-      await runSuiteInSpawnedServer(
-        file,
-        product,
-        process.execPath,
-        ['--import', 'tsx', 'apps/server/start.ts'],
-        { origin: 'http://localhost' },
-      )
-    }
-  }
-} else if (mode === 'axum') {
+} else {
+  const workerPath = ensureWorkerBundle()
   const binary = resolveControlBinary(opts.binary)
   for (const { file, product } of selected) {
-    await runSuiteInSpawnedServer(file, product, binary, ['--instance'])
+    await runSuiteInAxum(file, product, binary, workerPath)
   }
 }

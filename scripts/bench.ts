@@ -1,12 +1,14 @@
 import { randomBytes } from 'node:crypto'
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
-import { gzipSync } from 'node:zlib'
 import { parseArgs } from 'node:util'
+import { gzipSync } from 'node:zlib'
 import type { Conversation, Message } from '../packages/contracts/index.ts'
+import { useLocalPi } from '../packages/model-gateway/local-pi.ts'
+import { spawnServer } from './run-jsonl.mjs'
 
 const { values } = parseArgs({
   options: {
@@ -76,81 +78,71 @@ async function desktop(profile: string) {
   }
 }
 
+function controlBinary() {
+  const exe = process.platform === 'win32' ? 'value-brand-control.exe' : 'value-brand-control'
+  for (const candidate of [
+    process.env.VALUE_BRAND_CONTROL_BINARY,
+    resolve('target', 'release', exe),
+    resolve('target', 'debug', exe),
+  ]) {
+    if (candidate && existsSync(candidate)) return candidate
+  }
+  throw new Error('Build value-brand-control first with cargo build -p value-brand-control.')
+}
+
 const footprint = bundle()
 const directory = mkdtempSync(join(tmpdir(), 'vivian-bench-'))
 async function benchmark() {
-  // An isolated development account and database keep samples out of real conversations.
-  Object.assign(process.env, {
+  const env: Record<string, string | undefined> = {
     NODE_ENV: 'development',
+    DATA_DIR: directory,
+    HOST: '127.0.0.1',
+    PORT: '0',
     BETTER_AUTH_SECRET: randomBytes(40).toString('hex'),
     BETTER_AUTH_URL: 'http://localhost',
     MODEL_GATEWAY: values.pi ? 'direct' : 'mock',
     MODEL_PROVIDER: 'development',
     MODEL_ID: '',
-  })
-  for (const key of [
-    'MODEL_CATALOG',
-    'MCP_URL',
-    'MCP_TOKEN',
-    'CENTRIFUGO_API_KEY',
-    'CENTRIFUGO_TOKEN_SECRET',
-  ])
-    delete process.env[key]
-  if (values.pi) (await import('../apps/server/local-pi.ts')).useLocalPi()
+    MODEL_CATALOG: undefined,
+    MCP_URL: undefined,
+    MCP_TOKEN: undefined,
+    CENTRIFUGO_API_KEY: undefined,
+    CENTRIFUGO_TOKEN_SECRET: undefined,
+    PI_WORKER_PATH: resolve('dist', 'pi-worker.min.mjs'),
+  }
+  if (values.pi) useLocalPi(undefined, env)
   const started = ms()
-  const { createApplication } = await import('../apps/server/application.ts')
-  const { app, services, close } = await createApplication(directory, false)
+  const server = await spawnServer({
+    command: controlBinary(),
+    args: ['--instance'],
+    env,
+    readyPath: '/api/health',
+  })
   const bootMs = ms() - started
-  const rss = () => round(process.memoryUsage.rss() / 1048576)
-  const initialRssMiB = rss()
   let token = ''
   async function request<T>(path: string, body?: object) {
     const headers = new Headers({ 'Content-Type': 'application/json', Origin: 'http://localhost' })
     if (token) headers.set('Authorization', 'Bearer ' + token)
-    const res = await app.request('/api/' + path, {
+    const res = await fetch(server.baseUrl + '/api/' + path, {
       method: body ? 'POST' : 'GET',
       headers,
-      body: JSON.stringify(body),
+      body: body ? JSON.stringify(body) : undefined,
     })
     if (!res.ok) throw new Error(path + ' HTTP ' + res.status)
     return (await res.json()) as T
   }
   const rooms: number[] = [],
-    first: number[] = [],
-    run: number[] = [],
-    tool: number[] = []
+    run: number[] = []
   try {
     token = (await request<{ token: string }>('login', { email: 'user1@example.test', password: '123qwe' }))
       .token
     const main = (await request<Conversation[]>('conversations')).find((c) => c.kind === 'main')!
     const path = 'conversations/' + encodeURIComponent(main.id) + '/messages'
-    const respond = services.respond
-    services.respond = async (request, publish, signal) => {
-      const contacts = services.chat.context?.(request).tools.find((spec) => spec.name === 'list_contacts')
-      if (!contacts) throw new Error('Missing contacts tool')
-      const beforeTool = ms()
-      await contacts.execute({}, signal)
-      tool.push(ms() - beforeTool)
-      const start = ms()
-      let visible = false
-      const text = await respond(
-        request,
-        (part) => {
-          if (!visible && part.trim()) {
-            first.push(ms() - start)
-            visible = true
-          }
-          publish(part)
-        },
-        signal,
-      )
-      run.push(ms() - start)
-      return text
-    }
     for (let i = 0; i < samples; i++) {
       const before = ms()
       await request('conversations')
       rooms.push(ms() - before)
+      const start = ms()
       const sent = await request<Message>(path, { text: '只回复 OK', clientMessageId: crypto.randomUUID() })
       const limit = ms() + 185000
       while (true) {
@@ -162,21 +154,18 @@ async function benchmark() {
           throw new Error('Benchmark run failed: ' + (reply?.text ?? 'timeout'))
         await delay(values.pi ? 150 : 30)
       }
+      run.push(ms() - start)
     }
     return {
       node: process.version,
       platform: process.platform,
-      provider: values.pi ? process.env.MODEL_ID : 'mock',
+      provider: values.pi ? env.MODEL_ID : 'mock',
       bootMs: round(bootMs),
-      initialRssMiB,
-      finalRssMiB: rss(),
       conversationsMs: distribution(rooms),
-      contactsToolMs: distribution(tool),
-      firstVisibleTextMs: distribution(first),
       completedMs: distribution(run),
     }
   } finally {
-    await close()
+    await server.close()
   }
 }
 try {

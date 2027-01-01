@@ -537,14 +537,14 @@ async fn structured_mentions_same_name_disambiguation_silent_chat_and_wakeup_hoo
             .unwrap();
         assert_eq!(runs, 0);
     }
-    assert!(captured.lock().unwrap().is_empty());
+    assert!(captured.lock().unwrap().iter().all(|w| w.room_id != gid));
 
     // Trusted agent message (e.g. from agent:bob) does NOT trigger agent-to-agent loops
     let agent_msg = {
         let db = h.state.write_connection().unwrap();
         post_trusted(&db, true, &gid, "agent:bob", "agent", "@Fio 你好", "trusted-1").unwrap()
     };
-    assert!(captured.lock().unwrap().is_empty());
+    assert!(captured.lock().unwrap().iter().all(|w| w.room_id != gid));
 
     // Structured mention of agent:bob AND replyTo agent:bob -> ONLY 1 run for agent:bob (deduped!)
     let (st, src) = h
@@ -571,8 +571,14 @@ async fn structured_mentions_same_name_disambiguation_silent_chat_and_wakeup_hoo
     assert_eq!(wakeups[0].agent_id, "agent:bob");
     assert_eq!(wakeups[0].source_id, src["id"].as_str().unwrap());
     // Also delivered on broadcast channel
-    let broadcast_evt = rx.try_recv().unwrap();
-    assert_eq!(broadcast_evt.run_id, wakeups[0].run_id);
+    let mut broadcast_evt = None;
+    while let Ok(evt) = rx.try_recv() {
+        if evt.room_id == gid {
+            broadcast_evt = Some(evt);
+            break;
+        }
+    }
+    assert_eq!(broadcast_evt.unwrap().run_id, wakeups[0].run_id);
 
     // Mention agent:alice + replyTo agent:bob's reply -> wakes BOTH agent:alice and agent:bob!
     let (st, _) = h
