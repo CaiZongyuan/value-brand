@@ -2176,7 +2176,7 @@ dependencies = [
 
 [[package]]
 name = "value-brand-control"
-version = "0.7.0"
+version = "0.9.0"
 dependencies = [
  "aes-gcm",
  "axum",

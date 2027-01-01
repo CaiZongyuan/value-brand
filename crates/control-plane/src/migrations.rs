@@ -61,6 +61,7 @@ pub fn initialize_with_options(
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent.join("agent"))?;
     }
     let mut db = Connection::open_with_flags(
         path,
