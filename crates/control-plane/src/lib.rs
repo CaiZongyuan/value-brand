@@ -1,14 +1,20 @@
 mod auth;
 mod compat;
 mod db;
+pub mod devices;
 mod events;
 mod files;
+pub mod legacy_retired;
+pub mod membership;
 mod messaging;
 pub mod migrations;
+pub mod push;
 mod receipt;
 mod registration;
+pub mod s3;
 pub mod server;
 mod spaces;
+pub mod speech;
 mod static_files;
 mod sync;
 #[cfg(test)]
