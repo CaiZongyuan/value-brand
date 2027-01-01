@@ -74,10 +74,13 @@ impl Chat<'_> {
         self.validate_targets(room, &draft)?;
         self.verify_files(&mut draft.attachments)?;
 
-        let (seq, now): (i64, i64) = self.db.query_row(
-            "UPDATE chat_rooms SET lastSeq=lastSeq+1,updatedAt=CAST(unixepoch('subsec')*1000 AS INTEGER)
-             WHERE id=? RETURNING lastSeq,updatedAt", [&room.id], |row| Ok((row.get(0)?,row.get(1)?)),
-        )?;
+        let (seq, now): (i64, i64) = self
+            .db
+            .prepare_cached(
+                "UPDATE chat_rooms SET lastSeq=lastSeq+1,updatedAt=CAST(unixepoch('subsec')*1000 AS INTEGER)
+                 WHERE id=? RETURNING lastSeq,updatedAt",
+            )?
+            .query_row([&room.id], |row| Ok((row.get(0)?, row.get(1)?)))?;
         let id = Uuid::new_v4().to_string();
         let sender = json!({"id":self.user.id,"name":self.user.name,"kind":"human"});
         let attachments = serde_json::to_string(&draft.attachments).map_err(|_| INTERNAL_ERROR)?;
@@ -210,18 +213,19 @@ impl Chat<'_> {
     fn queue_push(&self, room: &str, seq: i64) -> rusqlite::Result<()> {
         // Hono's mobile_push_insert is TEMP and only exists on the Node connection.
         if self.db.table_exists(None, "mobile_push_pending")? {
-            self.db.execute(
-                "INSERT INTO mobile_push_pending(registrationId,roomId,seq,due,expires)
-                 SELECT t.registrationId,m.roomId,?1,unixepoch()*1000+3000,unixepoch()*1000+600000
-                 FROM chat_members m JOIN auth_session s ON s.userId=m.participantId
-                 JOIN mobile_push_targets t ON t.sessionId=s.id
-                 WHERE m.roomId=?2 AND m.kind='human' AND m.endSeq IS NULL AND m.participantId<>?3
-                   AND ?1>=m.startSeq AND ?1>m.readSeq AND julianday(s.expiresAt)>julianday('now')
-                 ON CONFLICT(registrationId,roomId) DO UPDATE SET seq=excluded.seq,attempts=0,
-                   due=min(mobile_push_pending.due,excluded.due),expires=excluded.expires
-                   WHERE excluded.seq>mobile_push_pending.seq",
-                params![seq, room, self.user.id],
-            )?;
+            self.db
+                .prepare_cached(
+                    "INSERT INTO mobile_push_pending(registrationId,roomId,seq,due,expires)
+                     SELECT t.registrationId,m.roomId,?1,unixepoch()*1000+3000,unixepoch()*1000+600000
+                     FROM chat_members m JOIN auth_session s ON s.userId=m.participantId
+                     JOIN mobile_push_targets t ON t.sessionId=s.id
+                     WHERE m.roomId=?2 AND m.kind='human' AND m.endSeq IS NULL AND m.participantId<>?3
+                       AND ?1>=m.startSeq AND ?1>m.readSeq AND julianday(s.expiresAt)>julianday('now')
+                     ON CONFLICT(registrationId,roomId) DO UPDATE SET seq=excluded.seq,attempts=0,
+                       due=min(mobile_push_pending.due,excluded.due),expires=excluded.expires
+                       WHERE excluded.seq>mobile_push_pending.seq",
+                )?
+                .execute(params![seq, room, self.user.id])?;
         }
         Ok(())
     }

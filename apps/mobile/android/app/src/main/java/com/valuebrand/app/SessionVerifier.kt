@@ -15,7 +15,6 @@ import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -80,7 +79,6 @@ internal object SessionVerifier {
             .retryOnConnectionFailure(true)
             .cookieJar(CookieJar.NO_COOKIES)
             .cache(null)
-            .proxy(Proxy.NO_PROXY)
             .callTimeout(5500, TimeUnit.MILLISECONDS)
             .build()
     }

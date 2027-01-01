@@ -186,3 +186,35 @@ test('心跳、限流与会话过期共用调度器，取消和关闭释放监�
   auth.close()
   expect(vi.getTimerCount()).toBe(0)
 })
+
+test('无本地 SSE 且未启用 Centrifugo 时降频轮询，并在有订阅时立即恢复 250ms 刷新', async () => {
+  const { app, auth, db, login, notify } = await open()
+  const { user, headers } = await login()
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  auth.start()
+  await vi.advanceTimersByTimeAsync(0)
+  // After the initial sweep, an idle server without SSE or Centrifugo backs off to 60s.
+  notify(user.id, 'room', 'idle-1')
+  await vi.advanceTimersByTimeAsync(59_000)
+  expect(db.prepare('SELECT seq FROM auth_outbox').all()).toEqual([{ seq: 1 }])
+  await vi.advanceTimersByTimeAsync(1_000)
+  expect(db.prepare('SELECT * FROM auth_outbox').all()).toEqual([])
+
+  // Subscribing immediately wakes the 250ms cadence without waiting for the 60s idle sweep.
+  const stream = events(await app.request(path, { headers }))
+  await stream.next(1)
+  notify(user.id, 'room', 'active-2')
+  await vi.advanceTimersByTimeAsync(250)
+  await stream.next(2)
+  expect(db.prepare('SELECT * FROM auth_outbox').all()).toEqual([])
+
+  // After the last stream disconnects, polling returns to 60s and still sweeps session revocations.
+  await stream.reader.cancel()
+  await vi.advanceTimersByTimeAsync(250)
+  db.exec('DELETE FROM auth_session')
+  expect(db.prepare("SELECT session_id FROM auth_outbox WHERE session_id <> ''").all()).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(db.prepare('SELECT * FROM auth_outbox').all()).toEqual([])
+  auth.close()
+  expect(vi.getTimerCount()).toBe(0)
+})

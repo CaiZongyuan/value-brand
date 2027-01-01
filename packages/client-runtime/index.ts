@@ -1,4 +1,3 @@
-import { Centrifuge } from 'centrifuge'
 import type { Api, SyncPage, User } from '../contracts/index.ts'
 import type { NativeSyncPlugin } from '../contracts/native-sync.ts'
 import { t } from '../ui/i18n.ts'
@@ -268,19 +267,40 @@ export function follow(
         signal, cache: 'no-store', headers: { Accept: 'text/event-stream' },
       }), subscribed, schedule, disconnected)
     }
-    const centrifuge = new Centrifuge(realtimeUrl(session.server, info), {
-      getToken: async () => (await api<{ token: string }>('/api/realtime/token', requestOptions())).token,
-      minReconnectDelay: 600,
-      maxReconnectDelay: 8000,
-    })
-    centrifuge.on('connected', () => subscribed())
-    centrifuge.on('disconnected', disconnected)
-    centrifuge.on('connecting', disconnected)
-    centrifuge.on('subscribed', () => schedule())
-    centrifuge.on('publication', ({ data }) => {
-      schedule(Number.isSafeInteger(data?.seq) && data.seq > 0 ? data.seq : undefined)
-    })
-    return centrifuge
+    let active = false
+    let client: import('centrifuge').Centrifuge | undefined
+    let loading: Promise<void> | undefined
+    return {
+      connect() {
+        active = true
+        if (client) return client.connect()
+        if (loading) return
+        loading = import('centrifuge').then(({ Centrifuge }) => {
+          if (lifetime.signal.aborted) return
+          const centrifuge = new Centrifuge(realtimeUrl(session.server, info), {
+            getToken: async () => (await api<{ token: string }>('/api/realtime/token', requestOptions())).token,
+            minReconnectDelay: 600,
+            maxReconnectDelay: 8000,
+          })
+          centrifuge.on('connected', () => subscribed())
+          centrifuge.on('disconnected', disconnected)
+          centrifuge.on('connecting', disconnected)
+          centrifuge.on('subscribed', () => schedule())
+          centrifuge.on('publication', ({ data }) => {
+            schedule(Number.isSafeInteger(data?.seq) && data.seq > 0 ? data.seq : undefined)
+          })
+          client = centrifuge
+          if (active) centrifuge.connect()
+        }, () => {
+          loading = undefined
+          if (active) disconnected()
+        })
+      },
+      disconnect() {
+        active = false
+        client?.disconnect()
+      },
+    }
   }
   const transport = realtime()
   const resume = (event?: Event) => {

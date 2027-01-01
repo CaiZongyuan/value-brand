@@ -2,7 +2,7 @@ import { appointmentChoices, appointmentPath, prepareAppointment, type Appointme
 import { getLocale, t } from '../../ui/i18n.ts'
 import type { WidgetHost } from '../widgets/types.ts'
 import type { ProjectVersion } from './contract.ts'
-import type { Approve } from './runner.ts'
+import type { Approve } from './review.ts'
 
 export async function invokeAppointment(host: WidgetHost, id: string, version: ProjectVersion, input: unknown,
   approve: Approve, valid: () => Promise<void>, signal: AbortSignal) {

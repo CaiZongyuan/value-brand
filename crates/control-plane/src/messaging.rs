@@ -10,7 +10,7 @@ use axum::{
     body::Bytes,
     extract::{FromRequestParts, Path, RawQuery},
     http::{StatusCode, request::Parts},
-    routing::{get, post},
+    routing::get,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
@@ -30,7 +30,6 @@ pub(crate) fn routes() -> Router<Snapshot> {
         .route("/api/participants", get(participants))
         .route("/api/conversations", get(list).post(create))
         .route("/api/conversations/{id}/messages", get(history).post(send))
-        .route("/api/conversations/{id}/read", post(mark_read))
 }
 
 pub(super) struct Account {
@@ -210,17 +209,19 @@ pub(super) async fn receipt(
     Ok(crate::receipt::response(found))
 }
 
-async fn mark_read(account: Account, Path(id): Path<String>, body: Bytes) -> Response {
+pub(super) async fn mark_read(account: Account, Path(id): Path<String>, body: Bytes) -> Response {
     let seq = input::read_seq(&body)?;
     account
         .run(TransactionBehavior::Immediate, move |chat| {
             let room = chat.access(&id)?;
             let until = seq.unwrap_or(room.last).min(room.last);
-            let changed = chat.db.execute(
-                "UPDATE chat_members SET readSeq=?1 WHERE roomId=?2 AND participantId=?3
-             AND kind='human' AND endSeq IS NULL AND readSeq<?1 AND startSeq<=?1",
-                params![until, id, chat.user.id],
-            )?;
+            let changed = chat
+                .db
+                .prepare_cached(
+                    "UPDATE chat_members SET readSeq=?1 WHERE roomId=?2 AND participantId=?3
+                 AND kind='human' AND endSeq IS NULL AND readSeq<?1 AND startSeq<=?1",
+                )?
+                .execute(params![until, id, chat.user.id])?;
             if changed > 0 {
                 chat.notify(&chat.user.id, "read", &id)?;
             }

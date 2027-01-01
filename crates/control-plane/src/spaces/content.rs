@@ -32,29 +32,38 @@ pub(super) fn create(
     }
     // A tombstone or mismatched fingerprint yields NULL, distinct from an unused key.
     let prior = tx
-        .query_row(
+        .prepare_cached(
             "SELECT CASE WHEN fingerprint=? THEN id END FROM light_spaces
              WHERE ownerId=? AND requestId=?",
-            params![create.hash, actor, create.request_id],
-            |row| row.get::<_, Option<String>>(0),
-        )
+        )?
+        .query_row(params![create.hash, actor, create.request_id], |row| {
+            row.get::<_, Option<String>>(0)
+        })
         .optional()?;
     if let Some(id) = prior {
         return id.ok_or(CONFLICT);
     }
     reserve(tx, actor, create.bytes)?;
-    tx.execute(
+    tx.prepare_cached(
         "INSERT INTO light_spaces(ownerId,requestId,bytes,id,kind,title,html,state,version,updatedAt,fingerprint)
          VALUES (?,?,?,?,?,?,?,?,1,?,?)",
-        params![
-            actor, create.request_id, create.bytes, create.space_id, create.kind,
-            create.title, create.html, create.content, create.now, create.hash,
-        ],
-    )?;
-    tx.execute(
+    )?
+    .execute(params![
+        actor,
+        create.request_id,
+        create.bytes,
+        create.space_id,
+        create.kind,
+        create.title,
+        create.html,
+        create.content,
+        create.now,
+        create.hash,
+    ])?;
+    tx.prepare_cached(
         "INSERT INTO light_space_members(spaceId,requestId,userId,role,status) VALUES (?,'',?,'owner','active')",
-        params![create.space_id, actor],
-    )?;
+    )?
+    .execute(params![create.space_id, actor])?;
     notify(tx, actor, &create.space_id)?;
     Ok(create.space_id)
 }
@@ -132,12 +141,14 @@ pub(super) fn delete(tx: &Transaction<'_>, actor: &str, id: String) -> Result<St
     owner(tx, actor, &id)?;
     notify_members(tx, &id, "active")?;
     notify_members(tx, &id, "pending")?;
-    tx.execute("DELETE FROM light_space_edits WHERE spaceId=?", [&id])?;
-    tx.execute("DELETE FROM light_space_members WHERE spaceId=?", [&id])?;
-    tx.execute(
+    tx.prepare_cached("DELETE FROM light_space_edits WHERE spaceId=?")?
+        .execute([&id])?;
+    tx.prepare_cached("DELETE FROM light_space_members WHERE spaceId=?")?
+        .execute([&id])?;
+    tx.prepare_cached(
         "UPDATE light_spaces SET id=NULL,kind=NULL,title=NULL,html=NULL,state=NULL,version=NULL,
          updatedAt=NULL,fingerprint=NULL,bytes=octet_length(ownerId)+octet_length(requestId) WHERE id=?",
-        [&id],
-    )?;
+    )?
+    .execute([&id])?;
     Ok(id)
 }

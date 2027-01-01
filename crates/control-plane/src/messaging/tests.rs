@@ -191,3 +191,110 @@ fn preserves_javascript_ids_and_normalizes_drafts_before_hashing() {
         })
     );
 }
+
+#[test]
+fn participants_batch_resolution_matches_all_assistant_fallback_layers() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE auth_user(id TEXT PRIMARY KEY, name TEXT);
+         INSERT INTO auth_user VALUES
+             ('u1','PersonalNew'),
+             ('u2','PersonalLegacy'),
+             ('u3','LegacyVivian'),
+             ('u4','CommunityUser'),
+             ('u5','ExtraGroup'),
+             ('u6','PrimaryGroup'),
+             ('u7','DefaultGroup'),
+             ('u8','CommunityDefault');
+         CREATE TABLE personal_entries(owner TEXT, kind TEXT, id TEXT, data TEXT);
+         INSERT INTO personal_entries VALUES
+             ('u1','settings','u1','{\"profile\":{\"assistant\":\"小星\"},\"customized\":[\"assistant\"]}'),
+             ('u2','settings','u2','{\"profile\":{\"assistant\":\"旧定制\"}}'),
+             ('u3','settings','u3','{\"profile\":{\"assistant\":\"Vivian\"}}'),
+             ('u4','settings','u4','{\"profile\":{\"assistant\":\"未勾选项\"},\"customized\":[]}');
+         CREATE TABLE community_assistants(scope TEXT, target TEXT, assistant TEXT, groups TEXT);
+         INSERT INTO community_assistants VALUES
+             ('default','','社群助手','[]'),
+             ('group','雅集会员','雅集助手','[]'),
+             ('group','茶室','','[]'),
+             ('group','书房','书房助手','[]'),
+             ('group','贵宾','贵宾助手','[]'),
+             ('user','u4','专属助手','[\"书房\"]'),
+             ('user','u5','','[\"茶室\",\"书房\",\"贵宾\"]');
+         CREATE TABLE community_members(userId TEXT PRIMARY KEY, groupName TEXT);
+         INSERT INTO community_members VALUES
+             ('u6','贵宾'),
+             ('u8','茶室');",
+    )
+    .unwrap();
+    let user = User {
+        id: "u1".into(),
+        name: "PersonalNew".into(),
+        email: "u1@example.test".into(),
+        role: "user".into(),
+    };
+    let chat = Chat {
+        db: &db,
+        user: &user,
+        community: true,
+    };
+    let roster = chat.participants().unwrap();
+    let assistants: Vec<(&str, &str)> = roster
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["kind"] == "agent")
+        .map(|entry| {
+            (
+                entry["id"].as_str().unwrap(),
+                entry["name"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        assistants,
+        vec![
+            ("agent:u1", "小星"),
+            ("agent:u2", "旧定制"),
+            ("agent:u3", "雅集助手"),
+            ("agent:u4", "专属助手"),
+            ("agent:u5", "书房助手"),
+            ("agent:u6", "贵宾助手"),
+            ("agent:u7", "雅集助手"),
+            ("agent:u8", "社群助手"),
+            ("agent:events", "活动助手"),
+        ]
+    );
+    let non_community = Chat {
+        db: &db,
+        user: &user,
+        community: false,
+    };
+    let default_name = crate::server::default_assistant().unwrap();
+    let fallback_roster = non_community.participants().unwrap();
+    let fallback: Vec<(&str, &str)> = fallback_roster
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["kind"] == "agent")
+        .map(|entry| {
+            (
+                entry["id"].as_str().unwrap(),
+                entry["name"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        fallback,
+        vec![
+            ("agent:u1", "小星"),
+            ("agent:u2", "旧定制"),
+            ("agent:u3", default_name),
+            ("agent:u4", default_name),
+            ("agent:u5", default_name),
+            ("agent:u6", default_name),
+            ("agent:u7", default_name),
+            ("agent:u8", default_name),
+        ]
+    );
+}

@@ -47,13 +47,14 @@ function stream() {
   }
 }
 
-function start(native = false) {
+async function start(native = false) {
   stop = follow(sync as Api, session, info, change, status, native)
+  await vi.advanceTimersByTimeAsync(0)
   socket.emit('connected')
   socket.emit('subscribed')
 }
 
-function nativeSync(cursor: number, sse = false) {
+async function nativeSync(cursor: number, sse = false) {
   const host = {
     openSync: vi.fn<NativeSyncPlugin['openSync']>().mockResolvedValue({ cursor, generation: 'current' }),
     syncPage: vi.fn<NativeSyncPlugin['syncPage']>(),
@@ -61,7 +62,10 @@ function nativeSync(cursor: number, sse = false) {
   }
   const expire = vi.fn()
   stop = follow(sync as Api, { ...session, token: 'installed' }, sse ? streaming : info, change, status, true, { host, expire })
-  if (!sse) socket.emit('connected')
+  if (!sse) {
+    await vi.advanceTimersByTimeAsync(0)
+    socket.emit('connected')
+  }
   return { host, expire }
 }
 function visible(value: boolean) {
@@ -81,7 +85,7 @@ afterEach(() => {
 })
 
 test('one startup pull, infrequent connected checks, fast fallback, no hidden web or offline polling', async () => {
-  start()
+  await start()
   await tick(60000)
   expect(sync).toHaveBeenCalledTimes(2)
   expect(status).toHaveBeenLastCalledWith('online')
@@ -112,7 +116,7 @@ test.each([
   page({ seq: 7, kind: 'removed', key: 'room' }, { seq: 6, kind: 'conversation', key: 'room' }),
   page({ seq: 6, kind: 'removed', key: 'room' }, { seq: 6, kind: 'conversation', key: 'room' }),
 ])('keeps the last checkpoint on malformed compact pages %#', async invalid => {
-  const { host } = nativeSync(5)
+  const { host } = await nativeSync(5)
   const recovery = page({ seq: 9, kind: 'removed', key: 'room' })
   host.syncPage.mockResolvedValueOnce({ status: 200, page: invalid })
     .mockResolvedValueOnce({ status: 200, page: recovery })
@@ -130,7 +134,7 @@ test('merge room keys across pages and skip replayed hints including those cover
   const third = { seq: 3, kind: 'device', key: 'local' }
   const gate = pendingPage()
   sync.mockResolvedValueOnce({ ...page(first), more: true }).mockReturnValueOnce(gate.promise)
-  start()
+  await start()
   await tick()
   expect(sync.mock.calls.map(([path]) => path)).toEqual(['/api/sync?after=0&compact=1', '/api/sync?after=1&compact=1'])
   expect(localStorage.getItem(storageKey)).toBeNull()
@@ -153,7 +157,7 @@ test('a new sequence beyond the response queues one pull, a stale cursor resets,
   const gate = pendingPage()
   const late = pendingPage()
   sync.mockRejectedValueOnce(new HttpError('reset', 409)).mockReturnValueOnce(gate.promise).mockReturnValueOnce(late.promise)
-  start()
+  await start()
   await tick(240)
   expect(change).toHaveBeenCalledWith(new Set())
   expect(localStorage.getItem(storageKey)).toBeNull()
@@ -171,7 +175,7 @@ test('a new sequence beyond the response queues one pull, a stale cursor resets,
 })
 
 test('native background publications still wake unread notifications without idle polling', async () => {
-  start(true)
+  await start(true)
   await tick()
   visible(false)
   sync.mockResolvedValueOnce(page({ seq: 1, kind: 'conversation', key: 'group' }))
@@ -186,7 +190,7 @@ test('native background publications still wake unread notifications without idl
 
 test('native sync uses one account checkpoint for the full batch and leaves the old Web cursor available for rollback', async () => {
   localStorage.setItem(storageKey, '88')
-  const { host } = nativeSync(7)
+  const { host } = await nativeSync(7)
   const first = page({ seq: 8, kind: 'removed', key: 'a' })
   const second = page({ seq: 9, kind: 'conversation', key: 'b' })
   host.syncPage.mockResolvedValueOnce({ status: 200, page: { ...first, more: true } })
@@ -202,7 +206,7 @@ test('native sync uses one account checkpoint for the full batch and leaves the 
 })
 
 test('a rejected native checkpoint is reopened and a stale server cursor is reset before replay', async () => {
-  const { host } = nativeSync(9)
+  const { host } = await nativeSync(9)
   host.openSync.mockResolvedValueOnce({ generation: 'current', cursor: 9 })
     .mockResolvedValueOnce({ generation: 'current', cursor: 14 })
   host.syncPage.mockResolvedValueOnce({ status: 200, page: page({ seq: 12, kind: 'conversation', key: 'a' }) })
@@ -215,7 +219,7 @@ test('a rejected native checkpoint is reopened and a stale server cursor is rese
 })
 
 test('a late 401 from a retired native session cannot expire the next account', async () => {
-  const { host, expire } = nativeSync(0)
+  const { host, expire } = await nativeSync(0)
   let finish!: () => void
   host.syncPage.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ status: 401 }) }))
   await tick()
@@ -229,7 +233,7 @@ test('a late 401 from a retired native session cannot expire the next account', 
 
 test('outage retries back off despite publication bursts, then a successful pull restores delivery', async () => {
   sync.mockRejectedValueOnce(new HttpError('unavailable', 503)).mockRejectedValueOnce(new HttpError('busy', 429))
-  start()
+  await start()
   await tick()
   expect(status).toHaveBeenLastCalledWith('offline')
   publish(1)
@@ -388,7 +392,7 @@ test('native SSE retries interrupted background pages from the committed cursor,
   const feed = stream()
   const request = vi.fn<typeof fetch>().mockResolvedValueOnce(feed.response).mockResolvedValueOnce(Response.json({}, { status: 401 }))
   vi.stubGlobal('fetch', request)
-  const { host, expire } = nativeSync(5, true)
+  const { host, expire } = await nativeSync(5, true)
   const first = { ...page({ seq: 6, kind: 'removed', key: 'room' }), more: true }
   const last = page({ seq: 8, kind: 'lightSpace', key: 'space' })
   host.syncPage.mockResolvedValueOnce({ status: 200, page: { cursor: 5, changes: [], more: false } })
@@ -428,4 +432,12 @@ test('a Web SSE 401 revalidates with the signed-in API and invokes its expiry ca
   await tick(60_000)
   expect(expire).toHaveBeenCalledOnce()
   expect(request.mock.calls.map(([url]) => url)).toEqual([session.server + '/api/realtime/events', session.server + '/api/sync?after=0&compact=1'])
+})
+
+test('stopping before legacy Centrifuge finishes loading does not attach listeners', async () => {
+  stop = follow(sync as Api, session, info, change, status)
+  stop()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(socket.listenerCount('connected')).toBe(0)
+  expect(socket.listenerCount('publication')).toBe(0)
 })

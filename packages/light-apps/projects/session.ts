@@ -5,7 +5,7 @@ import type { WidgetModel } from '../widgets/types'
 import { projectLimits, type PackageLock, type Project, type ProjectData, type ProjectKind, type ProjectRecord, type ProjectTurn, type ProjectVersion } from './contract'
 import { parseData } from './data'
 import { developProject, failureText } from './developer'
-import type { Approve, CheckedProject } from './runner'
+import type { Approve, CheckedProject } from './review'
 import { accessTrial, getProject, ProjectConflict, saveProject } from './store'
 
 const entries = { web: 'index.html', react: 'src/main.tsx', plugin: 'plugin.js' }
@@ -201,8 +201,11 @@ export class ProjectSession {
         this.progress({ status: 'ready', answer })
         return
       }
-      const { checkProject, matchingLock } = await import('./runner')
-      const verify = (project: Project) => checkProject(project, checked?.build.lock ?? this.previousLock ?? matchingLock(record, project), signal, approve, step)
+      const verify = async (project: Project) => {
+        const { checkProject, matchingLock } = await import('./runner')
+        signal.throwIfAborted()
+        return checkProject(project, checked?.build.lock ?? this.previousLock ?? matchingLock(record, project), signal, approve, step)
+      }
       const { result, summary } = model ? await developProject({
         model: (prompt, signal, progress) => model(prompt, signal, progress, record.id),
         kind: record.draft.kind, goal: request, previous: isStarter(record.draft) ? undefined : record.draft,

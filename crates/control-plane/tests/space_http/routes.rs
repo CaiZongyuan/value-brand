@@ -228,6 +228,11 @@ async fn forged_missing_and_mismatched_credentials_fail_before_access() {
             .extension(identity("alice"))
             .extension(session("alice"))
             .header("x-expected-user", "bob"),
+        request()
+            .extension(identity("alice"))
+            .extension(session("alice"))
+            .header("x-expected-user", "alice")
+            .header("x-expected-user", "bob"),
     ] {
         let response = fixture
             .app

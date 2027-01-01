@@ -16,6 +16,7 @@ pub use auth::AuthSession;
 pub use spaces::run_space_writer;
 
 use std::{
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
@@ -24,7 +25,7 @@ use std::{
 use axum::{
     Json, Router,
     extract::{FromRequestParts, Request},
-    http::{HeaderValue, StatusCode, header::CACHE_CONTROL, request::Parts},
+    http::{HeaderMap, HeaderValue, StatusCode, header::CACHE_CONTROL, request::Parts},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -109,7 +110,7 @@ struct User {
     role: String,
 }
 
-fn check_expected(headers: &axum::http::HeaderMap, user_id: &str) -> Result<(), ApiError> {
+fn check_expected(headers: &HeaderMap, user_id: &str) -> Result<(), ApiError> {
     for expected in headers.get_all("x-expected-user") {
         if !expected.is_empty() && expected.as_bytes() != user_id.as_bytes() {
             return Err(ApiError(
@@ -119,6 +120,23 @@ fn check_expected(headers: &axum::http::HeaderMap, user_id: &str) -> Result<(), 
         }
     }
     Ok(())
+}
+
+pub(crate) fn client_address(peer: IpAddr, headers: &HeaderMap) -> IpAddr {
+    // Only the bundled loopback proxy appends the trusted address to X-Forwarded-For.
+    let address = peer.to_canonical();
+    if (address == Ipv4Addr::LOCALHOST || address == Ipv6Addr::LOCALHOST)
+        && let Some(forwarded) = headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .next_back()
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.rsplit(',').next())
+            .and_then(|value| value.trim().parse::<IpAddr>().ok())
+    {
+        return forwarded.to_canonical();
+    }
+    address
 }
 
 impl FromRequestParts<Snapshot> for User {
@@ -175,10 +193,12 @@ fn shared_reads() -> Router<Snapshot> {
 }
 
 fn read_routes() -> Router<Snapshot> {
-    shared_reads().route(
-        "/api/conversations/{id}/message-receipt",
-        post(messaging::receipt),
-    )
+    shared_reads()
+        .route(
+            "/api/conversations/{id}/message-receipt",
+            post(messaging::receipt),
+        )
+        .route("/api/conversations/{id}/read", post(messaging::mark_read))
 }
 
 pub fn router(snapshot: &Path, community: bool) -> rusqlite::Result<Router> {

@@ -40,7 +40,7 @@ function applyNetworkPolicy(web) {
     "default-src 'self'", "script-src 'self' 'wasm-unsafe-eval'",
     existsSync(join(web, 'speech-runtime/browser.mjs')) ? "worker-src 'self' blob:" : "worker-src 'self'",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob: https:", "connect-src 'self' blob: https: wss:",
+    "img-src 'self' data: blob: https:", "media-src 'self' blob:", "connect-src 'self' blob: https: wss:",
     "object-src 'none'", "frame-src 'none'", "base-uri 'none'", "form-action 'none'",
   ].join('; ')
   const html = readFileSync(join(web, 'index.html'), 'utf8')

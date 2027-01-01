@@ -35,7 +35,7 @@ function install(db: DatabaseSync) {
   }
 }
 
-export function repository(db: DatabaseSync, dir: string, shutdown: AbortSignal) {
+export function repository(db: DatabaseSync, dir: string, shutdown: AbortSignal, community = false) {
   const objects = createStorage(dir)
   install(db)
   const owned = db.prepare(`SELECT id, name, mime, size FROM files_attachments
@@ -43,6 +43,9 @@ export function repository(db: DatabaseSync, dir: string, shutdown: AbortSignal)
   const metadata = db.prepare(`SELECT id, owner_id, name, mime, size, storage, digest, due_at, length(data) AS backup
     FROM files_attachments WHERE id = ? AND state = 'ready'`)
   const hasGrants = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'attachment_access'")
+  const hasSharedTables = db.prepare(`SELECT count(*) AS n FROM sqlite_schema
+    WHERE type = 'table' AND name IN ('attachment_access', 'chat_rooms', 'chat_members', 'chat_messages')`)
+  const hasUsers = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'auth_user'")
   const reserve = db.prepare(`
     INSERT INTO files_attachments (id, owner_id, name, mime, size, data, created_at, storage, digest, state, due_at)
     SELECT ?, ?, ?, ?, ?, X'', ?, ?, ?, 'writing', ?
@@ -83,9 +86,26 @@ export function repository(db: DatabaseSync, dir: string, shutdown: AbortSignal)
     checkSession(user.id, sessionId)
     if (!file) throw unavailable()
     if (file.owner_id !== user.id) {
-      if (!shared || !hasGrants.get()) throw unavailable()
-      const grant = db.prepare('SELECT 1 FROM attachment_access WHERE attachment_id = ? AND user_id = ?')
-      if (!grant.get(id, user.id)) throw unavailable()
+      if (!shared || Number(hasSharedTables.get()?.n) !== 4) throw unavailable()
+      // Grants have no message ID, so a stale grant must also match a message in this membership.
+      const usersTable = !!hasUsers.get()
+      const adminCheck = usersTable
+        ? "EXISTS (SELECT 1 FROM auth_user WHERE id=?2 AND role='admin')"
+        : '?5'
+      const grant = db.prepare(`SELECT 1 FROM attachment_access a
+        JOIN chat_rooms r ON r.id=a.room_id AND r.closed=0
+        JOIN chat_members c ON c.roomId=r.id AND c.participantId=a.user_id
+          AND c.kind='human' AND c.endSeq IS NULL
+        JOIN chat_messages m ON m.conversationId=r.id AND m.seq BETWEEN c.startSeq AND r.lastSeq
+          AND m.senderId=?3 AND m.status='sent'
+        WHERE a.attachment_id=?1 AND a.user_id=?2
+          AND (r.kind<>'ops' OR (?4 AND r.ownerId=?2 AND ${adminCheck}))
+          AND EXISTS (SELECT 1 FROM json_each(m.attachments) ref
+            WHERE ref.type='object' AND ref.value->>'id'=?1)`)
+      const visible = usersTable
+        ? grant.get(id, user.id, file.owner_id, Number(community))
+        : grant.get(id, user.id, file.owner_id, Number(community), Number(user.role === 'admin'))
+      if (!visible) throw unavailable()
     } else if (file.storage !== 'sqlite' && file.due_at !== null && file.due_at < Date.now() + draftLifetime - 3600000) {
       db.prepare("UPDATE files_attachments SET due_at = ? WHERE id = ? AND state = 'ready' AND due_at = ?")
         .run(Date.now() + draftLifetime, id, file.due_at)
@@ -224,7 +244,7 @@ export function repository(db: DatabaseSync, dir: string, shutdown: AbortSignal)
     return batch.length === 16
   }
 
-  let timer: NodeJS.Timeout
+  let timer: NodeJS.Timeout | undefined
   let nextCleanup = 0
   async function tick() {
     let more = false
@@ -239,10 +259,12 @@ export function repository(db: DatabaseSync, dir: string, shutdown: AbortSignal)
     }
     if (!shutdown.aborted) timer = setTimeout(tick, more ? 100 : 60000).unref()
   }
-  timer = setTimeout(tick, 0).unref()
+  function start() {
+    if (!timer && !shutdown.aborted) timer = setTimeout(tick, 0).unref()
+  }
   shutdown.addEventListener('abort', () => {
     clearTimeout(timer)
     void objects.close()
   }, { once: true })
-  return { verify, findOwned, authorize, read, save, stage: objects.stage }
+  return { verify, findOwned, authorize, read, save, start, stage: objects.stage }
 }

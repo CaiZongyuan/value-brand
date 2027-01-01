@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -9,7 +9,7 @@ use axum::{
     Json,
     body::to_bytes,
     extract::{ConnectInfo, Request, State},
-    http::{HeaderMap, StatusCode, header::RETRY_AFTER},
+    http::{StatusCode, header::RETRY_AFTER},
     response::IntoResponse,
     routing::{MethodRouter, post},
 };
@@ -19,25 +19,9 @@ use tokio::{
 };
 
 use super::{ApiError, BODY_LIMIT, INTERNAL_ERROR, ResultBody, Snapshot, TOO_LARGE};
+use crate::client_address;
 
 const WINDOW: Duration = Duration::from_secs(60);
-
-fn client_address(peer: IpAddr, headers: &HeaderMap) -> IpAddr {
-    // Only the bundled loopback proxy appends the trusted address to X-Forwarded-For.
-    let address = peer.to_canonical();
-    if (address == Ipv4Addr::LOCALHOST || address == Ipv6Addr::LOCALHOST)
-        && let Some(forwarded) = headers
-            .get_all("x-forwarded-for")
-            .iter()
-            .next_back()
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.rsplit(',').next())
-            .and_then(|value| value.trim().parse::<IpAddr>().ok())
-    {
-        return forwarded.to_canonical();
-    }
-    address
-}
 
 struct Window {
     start: Instant,
@@ -116,12 +100,19 @@ impl Limits {
 
 #[cfg(test)]
 mod tests {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    use axum::http::HeaderMap;
+
     use super::*;
 
     #[test]
     fn only_the_loopback_proxy_can_supply_the_last_forwarded_address() {
         let mut headers = HeaderMap::new();
-        headers.insert("x-forwarded-for", "192.0.2.1, 192.0.2.2".parse().unwrap());
+        headers.insert(
+            "x-forwarded-for",
+            "192.0.2.1, ::ffff:192.0.2.2".parse().unwrap(),
+        );
         for peer in ["192.0.2.3", "127.0.0.2"] {
             let address = peer.parse().unwrap();
             assert_eq!(client_address(address, &headers), address);

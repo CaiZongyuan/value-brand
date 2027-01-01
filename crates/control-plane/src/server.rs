@@ -12,7 +12,7 @@ use axum::{
     extract::{Request, State},
     http::{
         HeaderValue, Method, StatusCode, Uri,
-        header::{AUTHORIZATION, COOKIE, ORIGIN, REFERER},
+        header::{AUTHORIZATION, COOKIE, ORIGIN, REFERER, X_CONTENT_TYPE_OPTIONS},
     },
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -130,6 +130,15 @@ async fn check_origin(
     Ok(next.run(request).await)
 }
 
+async fn nosniff(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .entry(X_CONTENT_TYPE_OPTIONS)
+        .or_insert(HeaderValue::from_static("nosniff"));
+    response
+}
+
 fn server_version() -> String {
     // In an installation use the product release, otherwise report the standalone binary version.
     std::fs::read("package.json")
@@ -237,7 +246,8 @@ fn router(path: &Path, worker: Option<worker::Endpoint>) -> Result<Router, Box<d
             check_origin,
         ))
         .layer(cors)
-        .layer(middleware::from_fn(no_store)))
+        .layer(middleware::from_fn(no_store))
+        .layer(middleware::from_fn(nosniff)))
 }
 
 pub async fn serve(path: &Path, address: Option<&str>) -> Result<(), Box<dyn Error>> {
@@ -281,4 +291,57 @@ async fn listen(app: Router, address: Option<&str>) -> Result<(), Box<dyn Error>
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use rusqlite::Connection;
+    use tower::ServiceExt;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn responses_include_nosniff_and_read_route_is_mounted_directly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.sqlite");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE instance(id TEXT PRIMARY KEY);
+                 INSERT INTO instance VALUES ('here');
+                 CREATE TABLE auth_local(id INTEGER PRIMARY KEY, secret TEXT, demo INTEGER);
+                 INSERT INTO auth_local VALUES (1, '0123456789abcdef0123456789abcdef', 0);
+                 CREATE TABLE auth_user(id TEXT PRIMARY KEY, name TEXT, email TEXT, role TEXT,
+                     emailVerified INTEGER, image TEXT, createdAt TEXT, updatedAt TEXT);
+                 CREATE TABLE auth_account(userId TEXT, providerId TEXT, accountId TEXT, password TEXT);
+                 CREATE TABLE auth_session(id TEXT PRIMARY KEY, token TEXT, userId TEXT,
+                     expiresAt TEXT, createdAt TEXT, updatedAt TEXT, ipAddress TEXT, userAgent TEXT);
+                 CREATE TABLE auth_changes(user_id TEXT, seq INTEGER, kind TEXT, key TEXT);",
+            )
+            .unwrap();
+        let worker_hit = Router::new().fallback(|| async { StatusCode::IM_A_TEAPOT });
+        let (_, endpoint) = tokio::sync::watch::channel(Some(worker_hit));
+        let app = router(&path, Some(endpoint)).unwrap();
+
+        let health = app
+            .clone()
+            .oneshot(Request::get("/api/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(health.status(), StatusCode::OK);
+        assert_eq!(health.headers()[X_CONTENT_TYPE_OPTIONS], "nosniff");
+
+        // /api/conversations/{id}/read is mounted directly on core (returns 401, never 418 from worker).
+        let read = app
+            .oneshot(
+                Request::post("/api/conversations/room/read")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(read.headers()[X_CONTENT_TYPE_OPTIONS], "nosniff");
+    }
 }

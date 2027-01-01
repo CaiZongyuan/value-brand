@@ -168,12 +168,24 @@ class LinuxPlugin : Plugin() {
                 else "Send the result to the current conversation and model at $server. Temporary files are cleared afterwards."
             message + "\n\n" + task.input
         }
-        dialog = AlertDialog.Builder(activity)
+        var alert: AlertDialog? = null
+        fun finish(approved: Boolean) {
+            if (dialog === alert) dialog = null
+            if (result.isActive) result.resume(approved)
+        }
+        alert = AlertDialog.Builder(activity)
             .setTitle(if (task == null) "Linux · $server" else "$label · " + task.operation)
             .setMessage(detail)
-            .setNegativeButton(android.R.string.cancel) { _, _ -> result.resume(false) }
-            .setPositiveButton(if (zh) "允许" else "Allow") { _, _ -> result.resume(true) }
-            .setOnCancelListener { result.resume(false) }
+            .setNegativeButton(android.R.string.cancel) { _, _ -> finish(false) }
+            .setPositiveButton(if (zh) "允许" else "Allow") { _, _ -> finish(true) }
+            .setOnCancelListener { finish(false) }
             .show()
+        dialog = alert
+        result.invokeOnCancellation {
+            activity.runOnUiThread {
+                if (dialog === alert) dialog = null
+                runCatching { if (alert.isShowing) alert.dismiss() }
+            }
+        }
     }
 }

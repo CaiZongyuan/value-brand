@@ -3,7 +3,10 @@ use std::{error::Error, io, process::Stdio, time::Duration};
 use axum::{
     Router,
     extract::Request,
-    http::{Method, Uri},
+    http::{
+        Method, Uri,
+        header::{AUTHORIZATION, COOKIE},
+    },
 };
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -14,26 +17,27 @@ use tokio::{
 };
 use tower::ServiceExt;
 
-use crate::{Snapshot, compat};
+use crate::{AuthSession, Snapshot, compat};
 
 pub(crate) type Endpoint = watch::Receiver<Option<Router>>;
 
 // Keep the complete assistant wake-up transaction on the worker. The selected handler
 // rechecks membership and the room audience inside its transaction.
-async fn core_message(method: &Method, uri: &Uri, state: Snapshot) -> bool {
+async fn core_message(method: &Method, uri: &Uri, authenticated: bool, state: Snapshot) -> bool {
     let Some(path) = uri.path().strip_prefix("/api/conversations/") else {
         return false;
     };
     let Some((room, action)) = path.split_once('/') else {
         return false;
     };
-    if action == "read" {
-        return true;
-    }
     if action != "messages" {
         return false;
     }
     if method != Method::POST {
+        return true;
+    }
+    // Reject unauthenticated POSTs on the standby auth layer without acquiring SQLite.
+    if !authenticated {
         return true;
     }
     let query = uri.query().unwrap_or_default();
@@ -72,8 +76,16 @@ pub(crate) fn fallback(endpoint: Option<Endpoint>, standby: Router, state: Snaps
         let standby = standby.clone();
         let state = state.clone();
         async move {
+            let authenticated = request.headers().contains_key(COOKIE)
+                || request.headers().contains_key(AUTHORIZATION)
+                || request.extensions().get::<AuthSession>().is_some();
             let target = match proxy {
-                Some(proxy) if !core_message(request.method(), request.uri(), state).await => proxy,
+                Some(proxy)
+                    if !core_message(request.method(), request.uri(), authenticated, state)
+                        .await =>
+                {
+                    proxy
+                }
                 _ => standby,
             };
             target.oneshot(request).await
@@ -224,10 +236,38 @@ async fn dispatch_keeps_the_selected_worker_and_recovers_on_the_next_request() {
     let send = || {
         app.clone().oneshot(
             Request::post("/api/conversations/trip/messages")
+                .header(AUTHORIZATION, "Bearer test")
                 .body(Body::empty())
                 .unwrap(),
         )
     };
+
+    // Unauthenticated POSTs route directly to standby without touching the SQLite mutex.
+    {
+        let (locked, ready) = oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let held = state.clone();
+        let holder = tokio::task::spawn_blocking(move || {
+            let _guard = held.connection().unwrap();
+            locked.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(2))
+        });
+        ready.await.unwrap();
+        let unauth = timeout(
+            Duration::from_secs(1),
+            app.clone().oneshot(
+                Request::post("/api/conversations/trip/messages")
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(unauth.status(), StatusCode::CREATED);
+        release.send(()).unwrap();
+        holder.await.unwrap().unwrap();
+    }
 
     // A failed worker response must never cause a second dispatch to the standby.
     assert_eq!(

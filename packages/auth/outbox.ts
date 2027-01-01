@@ -105,16 +105,22 @@ export function createDispatcher(db: DatabaseSync) {
 
   let timer: NodeJS.Timeout | undefined
   let publishing = false
+  let idle = false
   function pump() {
+    let delay = 250
     try {
       if (db.isTransaction) return
       const now = Date.now()
       // Select before flushing so a concurrent commit can never be acknowledged ahead of SSE.
       const batch = publishing ? [] : pending.all(key ? now : Number.MAX_SAFE_INTEGER, key ? 16 : 256) as Pending[]
       events.flush(now)
-      if (!batch.length) return
+      if (!batch.length) {
+        if (!key && !events.active()) delay = 60_000
+        return
+      }
       if (!key) {
         acknowledgeLocal.run(JSON.stringify(batch))
+        if (!events.active() && batch.length < 256) delay = 60_000
         return
       }
       // At most one legacy batch in flight. Local fan-out continues during timeouts and backoff.
@@ -124,19 +130,32 @@ export function createDispatcher(db: DatabaseSync) {
         if (results.some(result => result.status === 'rejected')) console.error('实时通知队列更新失败，将自动重试')
       })
     } catch {
+      delay = 250
       console.error('实时通知队列读取或更新失败，将自动重试')
     } finally {
-      if (!controller.signal.aborted) timer = setTimeout(pump, 250).unref()
+      if (!controller.signal.aborted) {
+        idle = delay > 250
+        timer = setTimeout(pump, delay).unref()
+      }
     }
   }
 
   return {
-    subscribe: events.subscribe,
+    subscribe(user: string, session: string, signal: AbortSignal) {
+      const stream = events.subscribe(user, session, signal)
+      if (idle && !controller.signal.aborted) {
+        idle = false
+        clearTimeout(timer)
+        timer = setTimeout(pump, 250).unref()
+      }
+      return stream
+    },
     disconnect: events.disconnect,
     start() {
       if (!timer && !controller.signal.aborted) timer = setTimeout(pump, 0).unref()
     },
     close() {
+      idle = false
       clearTimeout(timer)
       events.close()
       controller.abort()

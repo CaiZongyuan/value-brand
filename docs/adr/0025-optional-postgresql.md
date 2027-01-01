@@ -1,6 +1,6 @@
 # ADR 0025 · Fioly Server 业务库的可选 PostgreSQL
 
-2027-01-01，提议。**建议保留 SQLite WAL 默认部署，暂缓在正式安装器开放 PostgreSQL。** 优先验证有现成数据库和恢复服务的团队所需的外接方式。新增生产依赖、双数据库支持周期和默认部署选择交产品负责人决定。本轮交付独立实验，使用 `node tests/storage-audit/run.mjs` 在空卷复跑。[实验与测量](../../tests/storage-audit/README.md) · [事务代码](../../tests/storage-audit/store.mjs) · [样本](../../tests/storage-audit/sample.json)
+2027-01-01，已采纳。**继续使用 SQLite WAL 作为唯一业务数据库，暂缓正式引入 PostgreSQL。** 优先持续优化同机 SQLite 的热路径、锁等待与恢复能力；仅在触发条件明确成立时再重估外接 PostgreSQL 试点。本轮保留独立实验与基线证据，使用 `node tests/storage-audit/run.mjs` 在空卷复跑。[实验与测量](../../tests/storage-audit/README.md) · [事务代码](../../tests/storage-audit/store.mjs) · [样本](../../tests/storage-audit/sample.json)
 
 ## 触发条件
 

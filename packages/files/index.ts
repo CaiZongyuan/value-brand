@@ -11,8 +11,8 @@ import { readWebpage, searchProviders, searchWeb } from './web.ts'
 const pageSize = 12000
 const denied = () => new UserError('会话或工具授权已失效。', 403)
 
-export function createFiles(app: App, services: Pick<Base, 'db' | 'dir'> & { chat: Pick<Chat, 'valid'> },
-  location: 'instance' | 'standalone' = 'instance'): Files {
+export function createFiles(app: App, services: Pick<Base, 'db' | 'dir'> & { community?: boolean; chat: Pick<Chat, 'valid'> },
+  location: 'instance' | 'standalone' = 'instance'): Files & { start: () => void } {
   const shutdown = new AbortController()
   const store = createStore(app, services, shutdown.signal)
   let active = 0
@@ -154,7 +154,7 @@ export function createFiles(app: App, services: Pick<Base, 'db' | 'dir'> & { cha
   }
 
   return {
-    context, verify: store.verify, close: () => shutdown.abort(),
+    context, verify: store.verify, start: store.start, close: () => shutdown.abort(),
     publishDeviceFile(run, name, content, image, signal, check) {
       check()
       if (!run.execution || run.scope !== 'private' || !services.chat.valid(run)) throw denied()

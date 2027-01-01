@@ -49,9 +49,10 @@ it.each([
   { action: 'send before a failed claim', grant: true, due: null, fail: true },
   { action: 'renewal before a failed claim', grant: false, due: renewed, fail: true },
 ])('preserves a concurrent $action during attachment expiry', async ({ grant, due, fail }) => {
-  const { db, writer, expired, get, row } = sharedDatabase()
+  const { db, writer, expired, seedMessage, get, row } = sharedDatabase()
   const draft = expired(1)
   const abandoned = expired(2)
+  if (grant) seedMessage(draft.id, bob.id, 'room')
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
   let committed = false
   // SQLite authorizes a write before taking the lock. Commit from the other connection at that boundary.
@@ -117,7 +118,22 @@ it('retries a failed deletion after restart without the optional grant table', a
   writeFileSync(draft.path, 'draft')
   db.prepare('UPDATE files_attachments SET due_at = 0 WHERE id = ?').run(draft.id)
   const restarted = createFiles(new Hono(), services)
+  restarted.start()
   onTestFinished(() => restarted.close())
+  await vi.waitFor(() => expect(row.get(draft.id)).toBeUndefined())
+  expect(existsSync(draft.path)).toBe(false)
+})
+
+it('does not run background maintenance until start() is called', async () => {
+  const { db, expired, files, services, row } = sharedDatabase()
+  files.close()
+  const draft = expired(1)
+  const idle = createFiles(new Hono(), services)
+  onTestFinished(() => idle.close())
+  await new Promise(resolve => setTimeout(resolve, 40))
+  expect(row.get(draft.id)).toEqual({ state: 'ready', due_at: 1 })
+  expect(existsSync(draft.path)).toBe(true)
+  idle.start()
   await vi.waitFor(() => expect(row.get(draft.id)).toBeUndefined())
   expect(existsSync(draft.path)).toBe(false)
 })

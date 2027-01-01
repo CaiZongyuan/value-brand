@@ -8,7 +8,7 @@ import { createInstalledData, parseData, storedData, storedGeneration } from './
 import { runLocalFunction } from './functions'
 import { access, notifyData, ProjectConflict } from './storage'
 import { checkVersion, listProjects, storedRecord } from './store'
-import { builtIns, entrySource, projectFunction } from './runner'
+import { builtIns, entrySource, projectFunction } from './runtime'
 import type { useApprovals } from './approvals'
 
 type Approvals = ReturnType<typeof useApprovals>

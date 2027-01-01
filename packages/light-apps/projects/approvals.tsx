@@ -4,7 +4,7 @@ import { Button, Modal } from '../../ui/controls'
 import { t } from '../../ui/i18n'
 import { PluginApproval } from '../widgets/Plugins'
 import type { PluginCall, WidgetHost } from '../widgets/types'
-import { denied, type Review } from './runner'
+import { denied, type Review } from './review'
 
 type Request = { review: Review } | { plugin: PluginCall; host: WidgetHost; id: string; title: string }
 type Pending = { request: Request; finish: (value?: string) => void }

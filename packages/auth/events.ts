@@ -103,6 +103,7 @@ export function createEventStreams(db: DatabaseSync) {
 
   return {
     subscribe, disconnect, flush,
+    active: () => sessions.size > 0,
     close() {
       closed = true
       for (const id of sessions.keys()) disconnect(id)

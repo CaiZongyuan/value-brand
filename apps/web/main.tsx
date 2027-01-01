@@ -5,7 +5,6 @@ import { HttpError, serverUrl, type ServerInfo, type Session } from '../../packa
 import { verifySession } from '../mobile/session'
 import { createSessionPersistence } from './sessionPersistence'
 import { Login } from './Login'
-import { PersonalMode } from './PersonalMode'
 import { OfflineApps } from './LocalLists'
 import { Bloom, BrandIcon } from './ui'
 import { usePreferences } from './Preferences'
@@ -15,6 +14,7 @@ import './styles.css'
 
 const loadWorkspace = () => import('./Workspace')
 const Workspace = lazy(async () => ({ default: (await loadWorkspace()).Workspace }))
+const PersonalMode = lazy(async () => ({ default: (await import('./PersonalMode')).PersonalMode }))
 const UpdateNotice = lazy(async () => ({ default: (await import('../../packages/updates')).UpdateNotice }))
 
 const developmentServers = new Set(['http://127.0.0.1:4310', 'http://localhost:4310', 'http://10.0.2.2:4310'])
@@ -92,12 +92,20 @@ function SessionView() {
     const owner = data ? [data.session.server, data.info.id, data.session.user.id] : ['guest']
     const scope = 'vb.personal:' + JSON.stringify(owner)
     return (
-      <PersonalMode
-        key={scope}
-        scope={scope}
-        instance={data?.session.server ?? origin}
-        onExit={() => setPersonal(false)}
-      />
+      <Suspense
+        fallback={
+          <main className="vb-loading">
+            <Bloom />
+          </main>
+        }
+      >
+        <PersonalMode
+          key={scope}
+          scope={scope}
+          instance={data?.session.server ?? origin}
+          onExit={() => setPersonal(false)}
+        />
+      </Suspense>
     )
   }
   if (data)

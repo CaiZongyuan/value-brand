@@ -7,8 +7,8 @@ import type { Access } from './network.ts'
 import { repository } from './repository.ts'
 import { parseRange, receive, transfers } from './transfer.ts'
 
-export function createStore(app: App, { db, dir }: Pick<Base, 'db' | 'dir'>, shutdown: AbortSignal) {
-  const files = repository(db, dir, shutdown)
+export function createStore(app: App, { db, dir, community = false }: Pick<Base, 'db' | 'dir'> & { community?: boolean }, shutdown: AbortSignal) {
+  const files = repository(db, dir, shutdown, community)
   const upload = transfers(3, 32, 64 * 1024 * 1024)
   const download = transfers(6, 240, 256 * 1024 * 1024)
   const generating = new Map<string, Promise<{ id: string }>>()
@@ -94,5 +94,5 @@ export function createStore(app: App, { db, dir }: Pick<Base, 'db' | 'dir'>, shu
     })
   })
 
-  return { verify: files.verify, generate, read, findOwned: files.findOwned }
+  return { verify: files.verify, generate, read, findOwned: files.findOwned, start: files.start }
 }

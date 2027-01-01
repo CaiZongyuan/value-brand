@@ -84,7 +84,7 @@ it('migrates a pre-upgrade database after interruption and retains the original 
   db.prepare("INSERT INTO files_attachments VALUES (?, 'alice', 'old.txt', 'text/plain', 6, ?, 1, NULL)")
     .run(id, Buffer.from('legacy'))
   f = fixture(db)
-  db.prepare('INSERT INTO attachment_access VALUES (?, ?, ?)').run(id, bob.id, 'room')
+  f.grant(id, bob.id, 'room')
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
   // A directory at the destination prevents publishing the copy.
   mkdirSync(path(id))
@@ -99,6 +99,7 @@ it('migrates a pre-upgrade database after interruption and retains the original 
   const app = new Hono<AppEnv>()
   app.use('*', async (c, next) => { c.set('user', bob); await next() })
   const resumed = createFiles(app, f.services)
+  resumed.start()
   try {
     await vi.waitFor(() => expect(row.get(id)).toEqual({ storage: 'local', backup: 6 }))
     expect(readFileSync(path(id), 'utf8')).toBe('legacy')
@@ -159,6 +160,7 @@ it('reaps abandoned uploads and interrupted writes, retaining active drafts, gra
   f.db.prepare("UPDATE files_attachments SET state = 'writing' WHERE id = ?").run(partial.id)
   f.db.prepare("INSERT INTO attachment_access VALUES (?, 'bob', 'room')").run(shared.id)
   const restarted = createFiles(new Hono(), f.services)
+  restarted.start()
   try {
     await vi.waitFor(() => expect(due(partial.id)).toBeUndefined())
     expect(existsSync(path(abandoned.id))).toBe(false)

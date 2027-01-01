@@ -66,7 +66,7 @@ fn read_page(
     let db = state.connection()?;
     if after != 0
         && !db
-            .prepare("SELECT 1 FROM auth_changes WHERE user_id=? AND seq=?")?
+            .prepare_cached("SELECT 1 FROM auth_changes WHERE user_id=? AND seq=?")?
             .exists(params![user.id, after])?
     {
         return Err(ApiError(StatusCode::CONFLICT, "同步游标已失效，请重新同步"));
@@ -88,7 +88,7 @@ fn read_page(
         )
     };
     let mut changes = db
-        .prepare(sql)?
+        .prepare_cached(sql)?
         .query_map(args, |row| {
             Ok(Change {
                 seq: row.get(0)?,
@@ -104,7 +104,7 @@ fn read_page(
         || (compact
             && cursor - after >= SCAN_LIMIT
             && db
-                .prepare("SELECT 1 FROM auth_changes WHERE user_id=? AND seq>? LIMIT 1")?
+                .prepare_cached("SELECT 1 FROM auth_changes WHERE user_id=? AND seq>? LIMIT 1")?
                 .exists(params![user.id, cursor])?);
     Ok(Json(Page {
         changes,

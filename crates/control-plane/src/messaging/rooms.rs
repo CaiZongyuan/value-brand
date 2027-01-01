@@ -1,9 +1,38 @@
+use std::collections::HashMap;
+
 use axum::http::StatusCode;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{ASSISTANT_UNAVAILABLE, ApiError, Chat, FORBIDDEN, INTERNAL_ERROR, input};
+
+struct CommunityAssistants {
+    default: Option<String>,
+    groups: HashMap<String, String>,
+    users: HashMap<String, (String, Vec<String>)>,
+    members: HashMap<String, String>,
+}
+
+impl CommunityAssistants {
+    fn resolve(&self, owner: &str) -> Option<&str> {
+        if let Some((assistant, groups)) = self.users.get(owner) {
+            if !assistant.is_empty() {
+                return Some(assistant);
+            }
+            for group in groups {
+                if let Some(name) = self.groups.get(group) {
+                    return Some(name);
+                }
+            }
+        }
+        let primary = self.members.get(owner).map_or("雅集会员", String::as_str);
+        if let Some(name) = self.groups.get(primary) {
+            return Some(name);
+        }
+        self.default.as_deref()
+    }
+}
 
 pub(super) struct Room {
     pub id: String,
@@ -108,16 +137,111 @@ impl Chat<'_> {
         Ok(json!({"id": id, "kind":"agent", "name":name}))
     }
 
+    fn personal_assistants(&self) -> rusqlite::Result<HashMap<String, String>> {
+        let mut names = HashMap::new();
+        if !self.db.table_exists(None, "personal_entries")? {
+            return Ok(names);
+        }
+        let mut stmt = self.db.prepare_cached(
+            "SELECT owner, json_extract(data,'$.profile.assistant') AS name
+             FROM personal_entries WHERE kind='settings' AND id=owner AND name<>'' AND
+             ((json_type(data,'$.customized') IS NULL AND name<>'Vivian') OR
+               EXISTS(SELECT 1 FROM json_each(data,'$.customized') WHERE value='assistant'))",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            names.insert(row.get(0)?, row.get(1)?);
+        }
+        Ok(names)
+    }
+
+    fn community_assistants(&self) -> rusqlite::Result<Option<CommunityAssistants>> {
+        if !self.community || !self.db.table_exists(None, "community_assistants")? {
+            return Ok(None);
+        }
+        let mut default = None;
+        let mut groups = HashMap::new();
+        let mut users = HashMap::new();
+        let mut stmt = self
+            .db
+            .prepare_cached("SELECT scope,target,assistant,groups FROM community_assistants")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let scope: String = row.get(0)?;
+            let target: String = row.get(1)?;
+            let assistant: String = row.get(2)?;
+            match scope.as_str() {
+                "default" if target.is_empty() && !assistant.is_empty() => {
+                    default = Some(assistant);
+                }
+                "group" if !assistant.is_empty() => {
+                    groups.insert(target, assistant);
+                }
+                "user" => {
+                    let raw: String = row.get(3)?;
+                    let extra = serde_json::from_str::<Value>(&raw)
+                        .ok()
+                        .and_then(|value| match value {
+                            Value::Array(items) => Some(
+                                items
+                                    .into_iter()
+                                    .filter_map(|item| match item {
+                                        Value::String(name) => Some(name),
+                                        _ => None,
+                                    })
+                                    .collect(),
+                            ),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    users.insert(target, (assistant, extra));
+                }
+                _ => {}
+            }
+        }
+        let mut members = HashMap::new();
+        if self.db.table_exists(None, "community_members")? {
+            let mut stmt = self
+                .db
+                .prepare_cached("SELECT userId,groupName FROM community_members")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                if let Some(group) = row.get::<_, Option<String>>(1)? {
+                    members.insert(row.get(0)?, group);
+                }
+            }
+        }
+        Ok(Some(CommunityAssistants {
+            default,
+            groups,
+            users,
+            members,
+        }))
+    }
+
     pub(super) fn participants(&self) -> Result<Value, ApiError> {
+        let default_name = crate::server::default_assistant()?;
+        let personal = self.personal_assistants()?;
+        let community = self.community_assistants()?;
         let mut users = self
             .db
-            .prepare("SELECT id,name FROM auth_user ORDER BY rowid")?;
+            .prepare_cached("SELECT id,name FROM auth_user ORDER BY rowid")?;
         let mut rows = users.query([])?;
         let mut people = vec![];
         while let Some(row) = rows.next()? {
             let id: String = row.get(0)?;
+            let assistant = personal
+                .get(&id)
+                .map(String::as_str)
+                .or_else(|| community.as_ref().and_then(|map| map.resolve(&id)))
+                .unwrap_or(default_name);
             people.push(json!({ "id":id, "kind":"human", "name":row.get::<_, String>(1)? }));
-            people.push(self.assistant(&format!("agent:{id}"))?);
+            people.push(json!({
+                "id": format!("agent:{id}"),
+                "kind": "agent",
+                "name": assistant,
+                "ownerId": id,
+            }));
         }
         if self.community {
             people.push(self.assistant("agent:events")?);
@@ -165,7 +289,7 @@ impl Chat<'_> {
 
     pub(super) fn list(&self) -> Result<Value, ApiError> {
         self.ensure_room("main", None, None)?;
-        let mut inbox = self.db.prepare(&format!(
+        let mut inbox = self.db.prepare_cached(&format!(
             "{ROOM} AND m.participantId=?1 ORDER BY r.updatedAt DESC,r.rowid DESC"
         ))?;
         let mut rooms = vec![];
@@ -189,10 +313,15 @@ impl Chat<'_> {
             return self.view(self.access(&create()?)?);
         };
         let hash = input::fingerprint(&command)?;
-        let previous = self.db.query_row(
-            "SELECT fingerprint,resultId FROM chat_commands WHERE actorId=? AND action='create' AND requestId=?",
-            [&self.user.id, request], |row| Ok((row.get::<_, String>(0)?,row.get::<_, String>(1)?)),
-        ).optional()?;
+        let previous = self
+            .db
+            .prepare_cached(
+                "SELECT fingerprint,resultId FROM chat_commands WHERE actorId=? AND action='create' AND requestId=?",
+            )?
+            .query_row([&self.user.id, request], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .optional()?;
         let id = if let Some((prior, id)) = previous {
             if prior != hash {
                 return Err(ApiError(StatusCode::CONFLICT, "请求 ID 已用于另一项操作"));
@@ -200,10 +329,11 @@ impl Chat<'_> {
             id
         } else {
             let id = create()?;
-            self.db.execute(
-                "INSERT INTO chat_commands(actorId,action,requestId,fingerprint,resultId) VALUES (?,'create',?,?,?)",
-                [&self.user.id, request, &hash, &id],
-            )?;
+            self.db
+                .prepare_cached(
+                    "INSERT INTO chat_commands(actorId,action,requestId,fingerprint,resultId) VALUES (?,'create',?,?,?)",
+                )?
+                .execute([&self.user.id, request, &hash, &id])?;
             id
         };
         self.view(self.access(&id)?)
@@ -262,16 +392,18 @@ impl Chat<'_> {
         let title = title
             .filter(|s| !s.is_empty())
             .unwrap_or(if kind == "topic" { "" } else { "新话题" });
-        self.db.execute(
-            "INSERT INTO chat_rooms(id,kind,title,ownerId,uniqueKey,updatedAt)
-             VALUES(?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER))",
-            params![id, kind, title, owner, key],
-        )?;
-        self.db.execute(
-            "INSERT INTO chat_members(roomId,participantId,kind,startSeq,readSeq) VALUES
-                (?1,?2,'human',1,0), (?1,?3,?4,1,0)",
-            [&id, owner, other, other_kind],
-        )?;
+        self.db
+            .prepare_cached(
+                "INSERT INTO chat_rooms(id,kind,title,ownerId,uniqueKey,updatedAt)
+                 VALUES(?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER))",
+            )?
+            .execute(params![id, kind, title, owner, key])?;
+        self.db
+            .prepare_cached(
+                "INSERT INTO chat_members(roomId,participantId,kind,startSeq,readSeq) VALUES
+                    (?1,?2,'human',1,0), (?1,?3,?4,1,0)",
+            )?
+            .execute([&id, owner, other, other_kind])?;
         self.notify_room(&id)?;
         Ok(id)
     }

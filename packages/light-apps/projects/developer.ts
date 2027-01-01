@@ -3,6 +3,7 @@ import { appSummary } from '../app-chat'
 import type { WidgetModel } from '../widgets/types'
 import type { Project, ProjectKind } from './contract'
 import { projectPrompt } from './protocol'
+import { NeedsApproval } from './review'
 import { parseProject } from './validate'
 
 export function readProposal(raw: string, kind: ProjectKind, previous?: Project, onSummary?: (value: string) => void): Project {
@@ -44,7 +45,7 @@ export function readProposal(raw: string, kind: ProjectKind, previous?: Project,
   return project
 }
 
-export class NeedsApproval extends Error {}
+export { NeedsApproval }
 
 export function failureText(reason: unknown) {
   return reason instanceof Error ? reason.message.slice(0, 600) : t('工程运行失败。', 'Project failed to run.')

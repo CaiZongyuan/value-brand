@@ -97,6 +97,18 @@ async fn opening_and_reading_streams_yield_while_writer_owns_connection() {
     let state = database();
     let app = routes(&state);
     let mut existing = connect(&app).await;
+    let mut probe = connect(&app).await;
+    let mut buffered = connect(&app).await;
+    frame(&mut existing, 0).await;
+    frame(&mut probe, 0).await;
+    state
+        .connection()
+        .unwrap()
+        .execute_batch("INSERT INTO auth_changes VALUES('alice',1)")
+        .unwrap();
+    // Wait until the shared sampler has signaled changed so existing will query SQLite immediately.
+    frame(&mut probe, 1).await;
+    drop(probe);
     let (locked, ready) = oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
     let writer = tokio::task::spawn_blocking(move || {
@@ -105,11 +117,13 @@ async fn opening_and_reading_streams_yield_while_writer_owns_connection() {
         wait.recv_timeout(Duration::from_secs(2))
     });
     ready.await.unwrap();
+    // The initial frame captured in open() must emit without re-querying SQLite.
+    frame(&mut buffered, 0).await;
     let mut stream = pin!(connect(&app));
     assert!(poll!(&mut stream).is_pending());
     assert!(poll!(existing.next()).is_pending());
     release.send(()).unwrap();
     writer.await.unwrap().unwrap();
-    frame(&mut existing, 0).await;
-    frame(&mut stream.await, 0).await;
+    frame(&mut existing, 1).await;
+    frame(&mut stream.await, 1).await;
 }

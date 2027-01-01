@@ -133,7 +133,8 @@ export async function createApplication(dir: string, startWorkers = true, behind
   const services = { ...base } as Services
   const personal = createPersonal(app, services)
   services.personal = personal
-  services.files = createFiles(app, services)
+  const files = createFiles(app, services)
+  services.files = files
   if (community) {
     const { createCommunity } = await import('../../modules/community/index.ts')
     services.communityModule = createCommunity(app, services)
@@ -173,6 +174,7 @@ export async function createApplication(dir: string, startWorkers = true, behind
   }
   if (startWorkers) {
     auth.start()
+    files.start()
     push?.start()
     gateway?.start()
     services.chat.pump()

@@ -72,15 +72,7 @@ impl FromRequestParts<Snapshot> for Caller {
         {
             return Err(UNAUTHORIZED);
         }
-        if let Some(expected) = parts.headers.get("x-expected-user")
-            && !expected.is_empty()
-            && expected.as_bytes() != session.user_id.as_bytes()
-        {
-            return Err(ApiError(
-                StatusCode::UNAUTHORIZED,
-                "当前账号已变更，请重新登录",
-            ));
-        }
+        crate::check_expected(&parts.headers, &session.user_id)?;
         Ok(Self { snapshot, session })
     }
 }
@@ -131,17 +123,17 @@ impl Caller {
             .await
     }
 
-    async fn edit(
+    async fn write_detail(
         &self,
         prepare: impl FnOnce(&Transaction<'_>, &str) -> Result<SpaceMutation, ApiError> + Send + 'static,
     ) -> Reply {
-        let id = self
-            .run(TransactionBehavior::Immediate, move |tx, actor| {
-                apply(tx, actor, prepare(tx, actor)?)
-            })
-            .await?;
-        // A retry returns the current projection, including any intervening revocation.
-        self.detail(id).await
+        self.run(TransactionBehavior::Immediate, move |tx, actor| {
+            let id = apply(tx, actor, prepare(tx, actor)?)?;
+            // Return the current projection from the same write transaction, including on retries.
+            read::detail(tx, actor, &id)
+        })
+        .await
+        .map(Json)
     }
 }
 
@@ -169,8 +161,7 @@ async fn pending(caller: Caller, Path(id): Path<String>) -> Reply {
 
 async fn create(caller: Caller, Input(body): Input<input::Create>) -> Reply {
     let command = input::create(&caller.session.user_id, body)?;
-    let id = caller.commit(command).await?;
-    caller.detail(id).await
+    caller.write_detail(move |_, _| Ok(command)).await
 }
 
 async fn replace(
@@ -179,7 +170,7 @@ async fn replace(
     Input(body): Input<input::Replace>,
 ) -> Reply {
     caller
-        .edit(move |tx, actor| input::replace(tx, actor, id, body))
+        .write_detail(move |tx, actor| input::replace(tx, actor, id, body))
         .await
 }
 
@@ -189,7 +180,7 @@ async fn item(
     Input(body): Input<input::ItemEdit>,
 ) -> Reply {
     caller
-        .edit(move |tx, actor| input::item(tx, actor, id, body))
+        .write_detail(move |tx, actor| input::item(tx, actor, id, body))
         .await
 }
 
@@ -198,8 +189,8 @@ async fn invite(
     Path(id): Path<String>,
     Input(body): Input<input::Invite>,
 ) -> Reply {
-    let id = caller.commit(input::invite(id, body)?).await?;
-    caller.detail(id).await
+    let command = input::invite(id, body)?;
+    caller.write_detail(move |_, _| Ok(command)).await
 }
 
 async fn accept(caller: Caller, Path(invite_id): Path<String>, _: Input<input::Decision>) -> Reply {

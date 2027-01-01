@@ -68,7 +68,7 @@ it.skipIf(!process.env.RUSTFS_BIN)('round-trips private attachments through isol
     const anonymous = await fetch(`${endpoint}/${Bucket}/attachments/${id}`)
     expect(anonymous.status).toBe(403)
     await anonymous.body?.cancel()
-    db.prepare('INSERT INTO attachment_access VALUES (?, ?, ?)').run(id, bob.id, 'room')
+    f.grant(id, bob.id, 'room')
     const check = () => f!.app.request(path, { method: 'HEAD', headers: { 'x-user': bob.id } })
     expect((await check()).status).toBe(200)
     expect(await (await f.get(path, bob)).text()).toBe('private-content')
@@ -80,6 +80,7 @@ it.skipIf(!process.env.RUSTFS_BIN)('round-trips private attachments through isol
     db.prepare('UPDATE files_attachments SET due_at = 1 WHERE id = ?').run(id)
     f.files.close()
     const restarted = createFiles(new Hono(), f.services)
+    restarted.start()
     try {
       await vi.waitFor(() => expect(row.get(id)).toBeUndefined(), { timeout: 5000 })
       await expect(head(id)).rejects.toMatchObject({ $metadata: { httpStatusCode: 404 } })

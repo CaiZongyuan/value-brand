@@ -27,9 +27,8 @@ it('binds upload metadata to the sender and revokes each room grant separately',
   expect(await privateFile.text()).toBe('三人，下午三点')
   expect(f.files.verify(alice, [{ ...file, name: 'other', mime: 'text/html', size: -1 }])).toEqual([file])
   expect((await f.get(path, bob)).status).toBe(404)
-  const grant = f.db.prepare('INSERT INTO attachment_access VALUES (?, ?, ?)')
-  grant.run(file.id, bob.id, 'first')
-  grant.run(file.id, bob.id, 'second')
+  f.grant(file.id, bob.id, 'first')
+  f.grant(file.id, bob.id, 'second')
   expect(await (await f.get(path, bob)).text()).toBe('三人，下午三点')
   expect(() => f.files.verify(bob, [file])).toThrow(UserError)
   f.db.exec("DELETE FROM attachment_access WHERE room_id = 'first'")
@@ -115,4 +114,53 @@ it('blocks writes after cancellation, authorization loss and shutdown', async ()
   f.files.close()
   await expect(create(input)).rejects.toMatchObject({ status: 403 })
   expect(f.db.prepare('SELECT count(*) AS n FROM files_attachments').get()?.n).toBe(0)
+})
+
+it('enforces live room, membership, message reference and ops admin rules on shared downloads', async () => {
+  const file = await (await f.upload('共享.txt', 'visible')).json()
+  const path = `/api/files/${file.id}`
+  f.grant(file.id, bob.id, 'trip', { seq: 3, startSeq: 2, lastSeq: 4 })
+  expect((await f.get(path, bob)).status).toBe(200)
+
+  // Closed room denies even when attachment_access remains.
+  f.db.exec("UPDATE chat_rooms SET closed = 1 WHERE id = 'trip'")
+  expect((await f.get(path, bob)).status).toBe(404)
+  f.db.exec("UPDATE chat_rooms SET closed = 0 WHERE id = 'trip'")
+
+  // Leaving the room or rejoining after the message seq denies stale grants.
+  f.db.exec("UPDATE chat_members SET endSeq = 4 WHERE roomId = 'trip' AND participantId = 'bob'")
+  expect((await f.get(path, bob)).status).toBe(404)
+  f.db.exec("INSERT INTO chat_members VALUES ('trip', 'bob', 'human', 4, NULL, 3)")
+  expect((await f.get(path, bob)).status).toBe(404)
+  f.db.exec("UPDATE chat_members SET startSeq = 2 WHERE roomId = 'trip' AND participantId = 'bob' AND endSeq IS NULL")
+  expect((await f.get(path, bob)).status).toBe(200)
+
+  // Message seq beyond room.lastSeq, non-sent status, wrong sender or missing JSON ref deny access.
+  f.db.exec("UPDATE chat_rooms SET lastSeq = 2 WHERE id = 'trip'")
+  expect((await f.get(path, bob)).status).toBe(404)
+  f.db.exec("UPDATE chat_rooms SET lastSeq = 4 WHERE id = 'trip'")
+  f.db.exec("UPDATE chat_messages SET status = 'error' WHERE conversationId = 'trip'")
+  expect((await f.get(path, bob)).status).toBe(404)
+  f.db.exec("UPDATE chat_messages SET status = 'sent', senderId = 'other' WHERE conversationId = 'trip'")
+  expect((await f.get(path, bob)).status).toBe(404)
+  f.db.exec("UPDATE chat_messages SET senderId = 'alice', attachments = '[\"not-an-object\"]' WHERE conversationId = 'trip'")
+  expect((await f.get(path, bob)).status).toBe(404)
+
+  // Ops room requires community=true, room owner matching caller, and live admin role in auth_user.
+  f.grant(file.id, bob.id, 'ops-room', { roomKind: 'ops', roomOwnerId: bob.id })
+  expect((await f.get(path, bob)).status).toBe(404) // community is false in default fixture
+
+  const community = fixture(undefined, true)
+  try {
+    const opsFile = await (await community.upload('运营.txt', 'ops-data')).json()
+    const opsPath = `/api/files/${opsFile.id}`
+    community.grant(opsFile.id, bob.id, 'ops-other', { roomKind: 'ops', roomOwnerId: alice.id })
+    expect((await community.get(opsPath, bob)).status).toBe(404)
+    community.grant(opsFile.id, bob.id, 'ops-bob', { roomKind: 'ops', roomOwnerId: bob.id })
+    expect((await community.get(opsPath, bob)).status).toBe(200)
+    community.db.exec("UPDATE auth_user SET role = 'user' WHERE id = 'bob'")
+    expect((await community.get(opsPath, bob)).status).toBe(404)
+  } finally {
+    community.close()
+  }
 })

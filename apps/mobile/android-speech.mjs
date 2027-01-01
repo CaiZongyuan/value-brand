@@ -1,8 +1,39 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, cpSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { stageMandarin } from '../../scripts/neutts-model.mjs'
+
+const defaultNdkVersion = '28.2.13676358'
+
+function compareNdkVersions(a, b) {
+  const pa = a.split('.').map(part => Number.parseInt(part, 10))
+  const pb = b.split('.').map(part => Number.parseInt(part, 10))
+  const len = Math.max(pa.length, pb.length)
+  for (let i = 0; i < len; i++) {
+    const na = Number.isFinite(pa[i]) ? pa[i] : 0
+    const nb = Number.isFinite(pb[i]) ? pb[i] : 0
+    if (na !== nb) return nb - na
+  }
+  return b.localeCompare(a)
+}
+
+export function resolveAndroidNdk(env = process.env) {
+  if (env.ANDROID_NDK) return env.ANDROID_NDK
+  const sdk = env.ANDROID_HOME || env.ANDROID_SDK_ROOT
+  if (!sdk) throw new Error('Set ANDROID_NDK or ANDROID_HOME to locate an installed Android NDK')
+  const preferred = join(sdk, 'ndk', defaultNdkVersion)
+  if (existsSync(preferred)) return preferred
+  const root = join(sdk, 'ndk')
+  if (existsSync(root)) {
+    const installed = readdirSync(root, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && /^\d/.test(entry.name))
+      .map(entry => entry.name)
+      .sort(compareNdkVersions)
+    if (installed.length) return join(root, installed[0])
+  }
+  throw new Error('Android NDK not found under ' + root + '. Set ANDROID_NDK or install an NDK via sdkmanager.')
+}
 
 // Keep the model archive and native libraries outside the WebView's public asset tree.
 export function stageSpeech(input, project) {
@@ -28,7 +59,7 @@ export function stageSpeech(input, project) {
   }
   copyFileSync(join(engine, 'libs/arm64-v8a/libneutts.so'), join(libs, 'libneutts.so'))
   const host = { win32: 'windows', linux: 'linux', darwin: 'darwin' }[process.platform]
-  const ndk = process.env.ANDROID_NDK || join(process.env.ANDROID_HOME, 'ndk/28.2.13676358')
+  const ndk = resolveAndroidNdk()
   const compiler = join(ndk, 'toolchains/llvm/prebuilt', host + '-x86_64', 'bin/clang++')
   execFileSync(compiler, [
     '--target=aarch64-linux-android26', '-std=c++17', '-O2', '-shared', '-fPIC', '-static-libstdc++',

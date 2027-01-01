@@ -5,7 +5,7 @@ import type { AppFrame, Project, ProjectData, ProjectVersion } from './contract'
 import { failureText } from './developer'
 import { mountFrame } from './frame'
 import { runLocalFunction } from './functions'
-import { entrySource, projectTheme } from './runner'
+import { entrySource, projectTheme } from './runtime'
 import { invokePlugin } from './operations'
 
 type Props = {

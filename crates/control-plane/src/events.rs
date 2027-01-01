@@ -104,7 +104,6 @@ struct Subscription {
     events: Arc<Mutex<Events>>,
     session: AuthSession,
     changed: watch::Receiver<()>,
-    last: Option<i64>,
     refresh: Instant,
 }
 
@@ -131,27 +130,33 @@ async fn open(
         events,
         session,
         changed,
-        last: None,
         refresh: Instant::now(),
     };
-    subscriber.sequence().await?;
-    let body = stream::unfold(subscriber, |mut sub| async move {
-        loop {
-            if sub.last.is_some()
-                && let Ok(Err(_)) = time::timeout_at(sub.refresh, sub.changed.changed()).await
-            {
-                return None;
-            }
-            let seq = sub.sequence().await.ok()?;
-            if sub.last.is_none_or(|last| seq > last) {
-                sub.last = Some(seq);
+    let initial = subscriber.sequence().await?;
+    let body = stream::unfold(
+        (subscriber, Some(initial), initial),
+        |(mut sub, pending, mut last)| async move {
+            if let Some(seq) = pending {
                 let event = Event::default()
                     .json_data(serde_json::json!({ "seq": seq }))
                     .ok()?;
-                return Some((Ok::<_, Infallible>(event), sub));
+                return Some((Ok::<_, Infallible>(event), (sub, None, seq)));
             }
-        }
-    });
+            loop {
+                if let Ok(Err(_)) = time::timeout_at(sub.refresh, sub.changed.changed()).await {
+                    return None;
+                }
+                let seq = sub.sequence().await.ok()?;
+                if seq > last {
+                    last = seq;
+                    let event = Event::default()
+                        .json_data(serde_json::json!({ "seq": seq }))
+                        .ok()?;
+                    return Some((Ok::<_, Infallible>(event), (sub, None, last)));
+                }
+            }
+        },
+    );
     Ok((
         [
             ("cache-control", "no-store, no-transform"),

@@ -27,7 +27,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::{sync::Semaphore, task::spawn_blocking};
 
-use crate::{ApiError, INTERNAL_ERROR, Snapshot, UNAUTHORIZED, VerifiedIdentity};
+use crate::{ApiError, INTERNAL_ERROR, Snapshot, UNAUTHORIZED, VerifiedIdentity, client_address};
 use credentials::Cookies;
 
 const INVALID_LOGIN: ApiError = ApiError(StatusCode::UNAUTHORIZED, "邮箱或密码错误");
@@ -156,25 +156,6 @@ impl Auth {
     }
 }
 
-fn client_address(peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
-    // Match registration-limit.ts. The bundled loopback proxy appends the actual peer.
-    let address = peer.ip().to_canonical();
-    if address.is_loopback()
-        && let Some(forwarded) = headers
-            .get_all("x-forwarded-for")
-            .iter()
-            .next_back()
-            .and_then(|h| h.to_str().ok())
-        && let Some(last) = forwarded
-            .rsplit(',')
-            .next()
-            .and_then(|s| s.trim().parse().ok())
-    {
-        return last;
-    }
-    address
-}
-
 async fn login(
     State(auth): State<Arc<Auth>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -189,7 +170,7 @@ async fn login(
     }
     let direct = uri.path() == "/api/auth/sign-in/email";
     let remember = !direct || input.remember_me.unwrap_or(true);
-    let address = client_address(peer, &headers);
+    let address = client_address(peer.ip(), &headers);
     let agent = headers
         .get(USER_AGENT)
         .and_then(|v| v.to_str().ok())
