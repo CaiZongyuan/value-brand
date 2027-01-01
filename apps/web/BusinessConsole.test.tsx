@@ -220,6 +220,76 @@ function createMockBackend() {
       lineEnd: number
       rawText: string
     }>>,
+    definitionRevision: 2,
+    definitionDoc: {
+      templateId: 'vivian_club',
+      templateVersion: '1.0.0',
+      title: 'Vivian Club 会员俱乐部',
+      roles: ['owner', 'manager', 'coach'],
+      memberTiers: ['silver', 'gold', 'vip'],
+      serviceIds: ['svc_pilates'],
+      teamIds: ['team_pilates'],
+      spaceId: 'business_workspace',
+      objects: [
+        {
+          universalId: 'vivian.object.member_intake',
+          id: 'member_intake',
+          label: { zhCN: '会员建档问卷', en: 'Member Intake' },
+          storage: 'dataspace_collection',
+          subjectScope: 'member',
+          origin: 'template',
+          status: 'active',
+          fields: [
+            {
+              universalId: 'vivian.field.member_intake.goal',
+              id: 'goal',
+              label: { zhCN: '核心目标', en: 'Primary Goal' },
+              type: 'string',
+              required: false,
+              indexed: true,
+              origin: 'template',
+              status: 'active',
+            },
+          ],
+        },
+      ],
+      views: [],
+    },
+    rules: [
+      {
+        ruleId: 'rule_postpartum_01',
+        definitionId: 'workspace',
+        objectId: 'member_intake',
+        name: '产后康复目标自动回访',
+        eventKind: 'record.updated',
+        watchFields: ['goal'],
+        filterAst: { kind: 'predicate', field: 'goal', op: 'eq', value: 'postpartum' },
+        actionCommandId: 'task.create',
+        actionTemplate: { title: '跟进产后康复体验课', priority: 'high' },
+        enabled: false,
+        revision: 1,
+        maxPerHour: 60,
+        cycleTrips: 0,
+        pausedReason: null,
+        createdBy: 'admin-1',
+        createdAt: now - 500,
+        updatedAt: now - 500,
+      },
+    ],
+    dynamicRecords: [
+      {
+        recordId: 'int_001',
+        objectId: 'member_intake',
+        spaceId: 'business_workspace',
+        subjectId: 'M-101',
+        revision: 1,
+        body: { goal: '核心塑形' },
+        updatedBy: 'admin-1',
+        updatedAt: now - 300,
+      },
+    ],
+    definitionPlanCalls: [] as Record<string, unknown>[],
+    ruleEnableCalls: [] as Record<string, unknown>[],
   }
 
   const scenarioPacks: ScenarioPackDescriptor[] = [
@@ -767,6 +837,248 @@ function createMockBackend() {
       const target = state.tasks.find((item) => item.taskId === input.taskId)
       if (target) target.status = 'completed'
       return { status: 'executed', commandId: 'task.complete', riskTier: 'R1', data: target } as T
+    }
+
+    if (path === '/api/business/commands/definition.get/execute' && method === 'POST') {
+      return {
+        status: 'executed',
+        commandId: 'definition.get',
+        riskTier: 'R0',
+        data: {
+          definitionId: 'workspace',
+          definitionRevision: state.definitionRevision,
+          definition: state.definitionDoc,
+        },
+      } as T
+    }
+
+    if (path === '/api/business/commands/definition.plan/execute' && method === 'POST') {
+      const input = (body.input ?? {}) as Record<string, unknown>
+      state.definitionPlanCalls.push(input)
+      return {
+        status: 'executed',
+        commandId: 'definition.plan',
+        riskTier: 'R0',
+        data: {
+          definitionId: 'workspace',
+          baseRevision: state.definitionRevision,
+          nextRevision: state.definitionRevision + 1,
+          planDigest: 'plan_digest_schema_998877665544',
+          rollbackable: true,
+          affectedCount: 1,
+          affectedObjects: ['member_intake'],
+          typeScans: [
+            {
+              objectId: 'member_intake',
+              fieldId: 'waist_cm',
+              fromType: 'string',
+              toType: 'integer',
+              totalRecords: 1,
+              lossless: 1,
+              lossy: 0,
+              parse_error: 0,
+              null: 0,
+              sampleFailingRecordIds: [],
+            },
+          ],
+          inboundLinkChecks: [],
+          indexBackfills: [],
+          before: state.definitionDoc,
+          after: state.definitionDoc,
+          diff: { ops: input.ops ?? [] },
+          warnings: [],
+          expiresAt: Date.now() + 120_000,
+        },
+      } as T
+    }
+
+    if (path === '/api/business/commands/definition.apply/execute' && method === 'POST') {
+      const input = (body.input ?? {}) as Record<string, unknown>
+      const appr = await addApproval({
+        commandId: 'definition.apply',
+        riskTier: 'R2',
+        spokenSummary: `应用业务定义变更（r${state.definitionRevision} -> r${state.definitionRevision + 1}）`,
+        canonicalPlan: input,
+        preview: {
+          affectedCount: 1,
+          diff: [{ field: 'definitionRevision', before: state.definitionRevision, after: state.definitionRevision + 1 }],
+        },
+        onConfirm: () => {
+          state.definitionRevision += 1
+          return { definitionRevision: state.definitionRevision }
+        },
+      })
+      return { status: 'needs_confirmation', commandId: 'definition.apply', riskTier: 'R2', approvalId: appr.approvalId } as T
+    }
+
+    if (path === '/api/business/commands/definition.rollback_plan/execute' && method === 'POST') {
+      const input = (body.input ?? {}) as { targetRevision?: number }
+      return {
+        status: 'executed',
+        commandId: 'definition.rollback_plan',
+        riskTier: 'R0',
+        data: {
+          definitionId: 'workspace',
+          baseRevision: state.definitionRevision,
+          targetRevision: input.targetRevision ?? 1,
+          nextRevision: state.definitionRevision + 1,
+          planDigest: 'rollback_digest_123456',
+          rollbackable: true,
+          restoredObjects: [],
+          restoredFields: [],
+          recordsToRestore: 2,
+        },
+      } as T
+    }
+
+    if (path === '/api/business/commands/rule.list/execute' && method === 'POST') {
+      return {
+        status: 'executed',
+        commandId: 'rule.list',
+        riskTier: 'R0',
+        data: { rules: state.rules, total: state.rules.length },
+      } as T
+    }
+
+    if (path === '/api/business/commands/rule.create/execute' && method === 'POST') {
+      const input = (body.input ?? {}) as Record<string, unknown>
+      const created = {
+        ruleId: `rule_${++seq}`,
+        definitionId: 'workspace',
+        objectId: String(input.objectId ?? 'member_intake'),
+        name: String(input.name ?? '新规则'),
+        eventKind: String(input.eventKind ?? 'record.updated'),
+        watchFields: Array.isArray(input.watchFields) ? input.watchFields.map(String) : [],
+        filterAst: (input.filterAst as Record<string, unknown>) ?? { kind: 'predicate', field: 'goal', op: 'eq', value: '' },
+        actionCommandId: String(input.actionCommandId ?? 'task.create'),
+        actionTemplate: (input.actionTemplate as Record<string, unknown>) ?? {},
+        enabled: false,
+        revision: 1,
+        maxPerHour: Number(input.maxPerHour ?? 60),
+        cycleTrips: 0,
+        pausedReason: null,
+        createdBy: 'admin-1',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      }
+      state.rules.unshift(created as (typeof state.rules)[number])
+      return { status: 'executed', commandId: 'rule.create', riskTier: 'R1', data: created } as T
+    }
+
+    if (path === '/api/business/commands/rule.enable/execute' && method === 'POST') {
+      const input = (body.input ?? {}) as { ruleId?: string }
+      state.ruleEnableCalls.push(input)
+      const target = state.rules.find((r) => r.ruleId === input.ruleId)
+      const appr = await addApproval({
+        commandId: 'rule.enable',
+        riskTier: 'R2',
+        spokenSummary: `即将启用业务规则「${target?.name ?? input.ruleId}」，当前历史记录 dry-run 命中 3 条，请人工确认。`,
+        canonicalPlan: { ruleId: input.ruleId, dryRunMatchedCount: 3 },
+        preview: {
+          affectedCount: 3,
+          diff: [{ field: 'enabled', before: false, after: true }],
+          warnings: ['dry-run 命中样本：int_001'],
+        },
+        onConfirm: () => {
+          if (target) {
+            target.enabled = true
+            target.revision += 1
+          }
+          return target
+        },
+      })
+      return { status: 'needs_confirmation', commandId: 'rule.enable', riskTier: 'R2', approvalId: appr.approvalId } as T
+    }
+
+    if (path === '/api/business/commands/rule.disable/execute' && method === 'POST') {
+      const input = (body.input ?? {}) as { ruleId?: string }
+      const target = state.rules.find((r) => r.ruleId === input.ruleId)
+      if (target) target.enabled = false
+      return { status: 'executed', commandId: 'rule.disable', riskTier: 'R1', data: target } as T
+    }
+
+    if (path === '/api/business/commands/record.query/execute' && method === 'POST') {
+      const input = (body.input ?? {}) as { objectId?: string }
+      const rows = state.dynamicRecords.filter((r) => !input.objectId || r.objectId === input.objectId)
+      return {
+        status: 'executed',
+        commandId: 'record.query',
+        riskTier: 'R0',
+        data: {
+          objectId: input.objectId ?? 'member_intake',
+          spaceId: 'business_workspace',
+          records: rows,
+          total: rows.length,
+          queryPlan: { usedFieldIndex: false, usedLinkIndex: false, subjectScoped: false },
+        },
+      } as T
+    }
+
+    if (path === '/api/business/commands/template.upgrade_plan/execute' && method === 'POST') {
+      return {
+        status: 'executed',
+        commandId: 'template.upgrade_plan',
+        riskTier: 'R0',
+        data: {
+          definitionId: 'workspace',
+          baseRevision: state.definitionRevision,
+          nextRevision: state.definitionRevision + 1,
+          planDigest: 'upgrade_digest_7788',
+          hasConflicts: false,
+          conflicts: [],
+          decisions: [
+            {
+              action: 'fast_forward_add',
+              universalId: 'vivian.object.pilates_progress',
+              objectId: 'pilates_progress',
+              detail: '新增模板对象「pilates_progress」',
+            },
+            {
+              action: 'detach_to_custom',
+              universalId: 'vivian.field.member_intake.legacyNote',
+              objectId: 'member_intake',
+              fieldId: 'legacyNote',
+              populatedRecords: 4,
+              detail: '含数据字段自动转为 origin=custom',
+            },
+          ],
+          detachedToCustom: [
+            {
+              action: 'detach_to_custom',
+              universalId: 'vivian.field.member_intake.legacyNote',
+              objectId: 'member_intake',
+              fieldId: 'legacyNote',
+              populatedRecords: 4,
+              detail: '含数据字段自动转为 origin=custom',
+            },
+          ],
+          before: state.definitionDoc,
+          after: state.definitionDoc,
+          warnings: [],
+        },
+      } as T
+    }
+
+    if (path === '/api/business/commands/template.export/execute' && method === 'POST') {
+      return {
+        status: 'executed',
+        commandId: 'template.export',
+        riskTier: 'R0',
+        data: {
+          schemaFormat: 'value-brand-template-v1',
+          templateId: 'vivian_club',
+          templateVersion: '1.0.0',
+          title: 'Vivian Club 会员俱乐部',
+          exportedAt: Date.now(),
+          roles: ['owner', 'manager', 'coach'],
+          memberTiers: ['silver', 'gold', 'vip'],
+          objects: state.definitionDoc.objects,
+          views: [],
+          services: [],
+          rules: [],
+          containsBusinessData: false,
+        },
+      } as T
     }
 
     const challengeMatch = /^\/api\/approvals\/([^/]+)\/challenge$/.exec(path)
@@ -1489,5 +1801,268 @@ describe('Golden Scenarios, Fioly Air Assistant Right Rail, SSE Handoffs & KB Cr
     expect(await screen.findByText('VIP 续费复盘')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: '删除会话 VIP 续费复盘' }))
     await waitFor(() => expect(state.deletedSessionIds).toEqual(['sess-hist-1']))
+  })
+})
+
+describe('W3 Dynamic Schema/Rules Studio, Voice CRM Disambiguation & Privacy spokenSummary', () => {
+  test('navigates to 定制与规则, inspects schema/rules, runs definition.plan -> CSCAP apply, triggers CSCAP rule.enable, and previews template export', async () => {
+    const user = userEvent.setup()
+    const { state, view } = createMockBackend()
+    render(<BusinessConsole view={view} instanceId="inst-1" />)
+
+    await screen.findByText('业务控制台概览')
+    await user.click(screen.getByRole('tab', { name: '定制与规则' }))
+
+    // Schema panel loads objects and displays universalId, origin, storage, indexed count out of 8
+    await screen.findByText(/会员建档问卷 \(member_intake\)/)
+    expect(screen.getByText(/universalId: vivian\.object\.member_intake/)).toBeTruthy()
+    expect(screen.getByText('索引字段 1/8')).toBeTruthy()
+
+    // Open 新增字段 dialog, fill field, run definition.plan -> inspect lossless/lossy/parse_error/null preview
+    await user.click(screen.getByRole('button', { name: '新增字段' }))
+    await user.type(screen.getByLabelText('字段标识 (fieldId)'), 'waist_cm')
+    await user.type(screen.getByLabelText('字段中文名称'), '腰围')
+    await user.click(screen.getByRole('button', { name: '运行 definition.plan 预演' }))
+
+    const planCard = await screen.findByTestId('studio-definition-plan')
+    expect(planCard.textContent).toContain('r2 → r3')
+    expect(planCard.textContent).toContain('可无损回滚')
+    expect(planCard.textContent).toContain('lossless: 1')
+    expect(planCard.textContent).toContain('parse_error: 0')
+    expect(state.definitionPlanCalls).toHaveLength(1)
+
+    // Submit definition.apply -> opens isolated CSCAP BusinessApprovalSheet
+    await user.click(screen.getByRole('button', { name: '提交 CSCAP 审批生效' }))
+    await screen.findByText('人工安全确认（CSCAP）')
+    expect(document.querySelectorAll('.air-dew')).toHaveLength(1)
+    await user.click(screen.getByRole('button', { name: '关闭审批单' }))
+    await waitFor(() => expect(screen.queryByText('人工安全确认（CSCAP）')).toBeNull())
+
+    // Rules panel: lists disabled rule and triggers CSCAP rule.enable with dry-run match preview
+    await user.click(screen.getByRole('tab', { name: '声明式自动化规则' }))
+    await screen.findByText('产后康复目标自动回访')
+    await user.click(screen.getByRole('button', { name: /启用规则 \(CSCAP\) 产后康复目标自动回访/ }))
+    await screen.findByText('人工安全确认（CSCAP）')
+    expect(screen.getByText(/dry-run 命中 3 条/)).toBeTruthy()
+    expect(state.ruleEnableCalls).toEqual([{ ruleId: 'rule_postpartum_01' }])
+    await user.click(screen.getByRole('button', { name: '确认执行' }))
+    await waitFor(() => expect(state.rules[0]!.enabled).toBe(true))
+
+    // Template panel: previews 3-way upgrade & exports pure template JSON confirming zero PII
+    await user.click(screen.getByRole('tab', { name: '模板演进与纯净导出' }))
+    await user.click(screen.getByRole('button', { name: '预览模板 3-Way 升级' }))
+    const upgradeCard = await screen.findByTestId('studio-upgrade-plan')
+    expect(upgradeCard.textContent).toContain('detach_to_custom')
+    expect(upgradeCard.textContent).toContain('fast_forward_add')
+
+    await user.click(screen.getByRole('button', { name: '导出纯净模板 JSON' }))
+    const exportPreview = await screen.findByTestId('studio-export-preview')
+    expect(exportPreview.textContent).toContain('containsBusinessData: false')
+
+    // Every visible @ui-sdk control inside 定制与规则 must have an accessible name.
+    const studioVisible = agent
+      .snapshot()
+      .filter((entry) => !entry.offPage && !['more', 'closed'].includes(entry.component))
+    for (const entry of studioVisible) {
+      expect(entry.label, `${entry.component} ${entry.ref} missing label`).toBeTruthy()
+    }
+  })
+
+  test('shows 语音消歧确认卡 in BusinessAssistantRail for ambiguous homophone member & vague date, and speaks redacted privacy summary only when unmuted', async () => {
+    const user = userEvent.setup()
+    const { state, view } = createMockBackend()
+    state.members.push(
+      {
+        memberId: 'M-301',
+        accountId: null,
+        name: '林欣',
+        phone: '13800138000',
+        email: 'linxin@vivian.test',
+        tier: 'VIP',
+        status: 'active',
+        ownerEmployeeId: 'E-001',
+        expiresOn: null,
+        notes: '',
+        custom: {},
+        revision: 1,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+      {
+        memberId: 'M-302',
+        accountId: 'acc-302',
+        name: '林心',
+        phone: '13900139000',
+        email: 'linxin2@vivian.test',
+        tier: 'gold',
+        status: 'active',
+        ownerEmployeeId: 'E-001',
+        expiresOn: null,
+        notes: '',
+        custom: {},
+        revision: 1,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+    )
+
+    const spokenTexts: string[] = []
+    vi.stubGlobal(
+      'speechSynthesis',
+      Object.assign(new EventTarget(), {
+        getVoices: () => [{ name: 'Local ZH', lang: 'zh-CN', localService: true }],
+        speak: vi.fn((u: { text: string }) => {
+          spokenTexts.push(u.text)
+        }),
+        cancel: vi.fn(),
+      }),
+    )
+    vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} })
+
+    const streamPayloads: Array<Record<string, unknown>> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/api/business/assistant/stream')) {
+        streamPayloads.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+        const doneText = '已为 **林心** (`mem_302abc`) 预约明天 15:30 普拉提，手机 13900139000，审批单 `apr_776655`。'
+        const sse = [
+          'event: meta\ndata: {"sessionId":"sess-disamb-1","runId":"run-d1","mode":"llm","model":"vivian-pro","title":"语音预约"}\n\n',
+          `event: delta\ndata: ${JSON.stringify({ delta: doneText })}\n\n`,
+          `event: done\ndata: ${JSON.stringify({
+            sessionId: 'sess-disamb-1',
+            runId: 'run-d1',
+            messageId: 'msg-d1',
+            text: doneText,
+            mode: 'llm',
+            model: 'vivian-pro',
+            toolCalls: [],
+            proposals: [],
+          })}\n\n`,
+        ].join('')
+        return createChunkedSseResponse([sse])
+      }
+      throw new Error(`Unexpected fetch: ${url}`)
+    }))
+
+    render(<BusinessConsole view={view} instanceId="inst-1" />)
+    await screen.findByText('业务控制台概览')
+    await user.click(screen.getByRole('button', { name: '切换智能副驾面板' }))
+
+    // Default muted: privacy readout toggle starts aria-pressed="false"
+    const privacyToggle = screen.getByRole('button', { name: '隐私播报已静音，点击开启' })
+    expect(privacyToggle.getAttribute('aria-pressed')).toBe('false')
+    await user.click(privacyToggle)
+    expect(screen.getByRole('button', { name: '隐私播报已开启，点击静音' }).getAttribute('aria-pressed')).toBe('true')
+
+    // Submitting ambiguous prompt does NOT dispatch blindly -> opens 语音消歧确认卡
+    const composer = screen.getByLabelText('向 Vivian 助手提问')
+    await user.type(composer, '给林欣预约明天下午的普拉提{Enter}')
+    await screen.findByTestId('ba-disambiguation-card')
+    expect(streamPayloads).toHaveLength(0)
+
+    // Pick exact candidate 林心 + exact slot 明天 15:30 -> dispatches disambiguated prompt & mention
+    await user.click(screen.getByRole('button', { name: '选择候选 林心 (M-302)' }))
+    await user.click(screen.getByRole('button', { name: '选择时段 明天 15:30' }))
+    await user.click(screen.getByRole('button', { name: '确认消歧并发送' }))
+
+    await waitFor(() => expect(streamPayloads).toHaveLength(1))
+    expect(streamPayloads[0]).toMatchObject({
+      message: '给林心预约明天 15:30的普拉提',
+      mentions: [{ kind: 'member', id: 'M-302', name: '林心' }],
+    })
+
+    // Privacy TTS speaks redacted summary only (no raw phone or internal IDs!)
+    await waitFor(() => expect(spokenTexts).toHaveLength(1))
+    expect(spokenTexts[0]).toContain('139****9000')
+    expect(spokenTexts[0]).not.toContain('13900139000')
+    expect(spokenTexts[0]).not.toContain('mem_302abc')
+    expect(spokenTexts[0]).not.toContain('apr_776655')
+  })
+
+  test('VoiceChat sanitizes approvalSummary with buildPrivacySpokenSummary before speaking aloud', async () => {
+    const user = userEvent.setup()
+    const spoken: string[] = []
+    const sessions: MockRecognition[] = []
+    class MockRecognition {
+      static available = vi.fn(async () => 'available')
+      private local = false
+      get processLocally() {
+        return this.local
+      }
+      set processLocally(value: boolean) {
+        this.local = value
+      }
+      lang = ''
+      continuous = false
+      interimResults = false
+      onstart: (() => void) | null = null
+      onresult: ((event: { results: { isFinal: boolean; 0: { transcript: string } }[] }) => void) | null = null
+      onerror: (() => void) | null = null
+      onend: (() => void) | null = null
+      abort = vi.fn()
+      stop = vi.fn()
+      start() {
+        sessions.push(this)
+        this.onstart?.()
+      }
+    }
+    vi.stubGlobal('webkitSpeechRecognition', MockRecognition)
+    vi.stubGlobal(
+      'speechSynthesis',
+      Object.assign(new EventTarget(), {
+        getVoices: () => [{ name: 'Local ZH', lang: 'zh-CN', localService: true }],
+        speak: vi.fn((u: { text: string }) => spoken.push(u.text)),
+        cancel: vi.fn(),
+      }),
+    )
+    vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} })
+
+    function ApprovalVoiceHarness({ approval, approvalSummary }: { approval: boolean; approvalSummary?: string }) {
+      const input = useRef<HTMLTextAreaElement>(null)
+      const [text, setText] = useState('')
+      const draftState = { text, mentions: [], attachments: [], pending: false, uploading: false }
+      const draft = {
+        state: draftState,
+        snapshot: () => draftState,
+        edit: (patch: { text?: string }) => { if (patch.text !== undefined) setText(patch.text) },
+      } as unknown as ReturnType<typeof useChatDraft>
+      const voice: VoiceOptions = {
+        messages: [],
+        approval,
+        approvalSummary,
+        assistant: 'Vivian',
+        reduced: true,
+        begin: vi.fn(),
+        send: vi.fn(async () => undefined),
+        stop: vi.fn(async () => {}),
+      }
+      const chat = useVoiceChat(voice, draft, input, vi.fn())
+      return (
+        <div>
+          <textarea ref={input} aria-label="草稿" value={chat.text} onChange={(e) => setText(e.target.value)} />
+          {chat.call}
+          {chat.controls}
+        </div>
+      )
+    }
+
+    const page = render(<ApprovalVoiceHarness approval={false} />)
+    await user.click(screen.getByRole('button', { name: '开始实时对话' }))
+    await waitFor(() => expect(sessions).toHaveLength(1))
+    await screen.findByRole('dialog', { name: /Vivian · 实时对话/ })
+
+    page.rerender(
+      <ApprovalVoiceHarness
+        approval
+        approvalSummary="待确认审批单 apr_991122：归档会员 **林欣** (`mem_112233`) 手机 13800138000 邮箱 lin@vivian.club"
+      />,
+    )
+
+    await waitFor(() => expect(spoken).toHaveLength(1))
+    expect(spoken[0]).toContain('138****8000')
+    expect(spoken[0]).not.toContain('13800138000')
+    expect(spoken[0]).not.toContain('lin@vivian.club')
+    expect(spoken[0]).not.toContain('mem_112233')
+    expect(spoken[0]).not.toContain('apr_991122')
   })
 })

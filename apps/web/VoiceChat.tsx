@@ -1,5 +1,6 @@
 import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
+import { Button } from '@ui-sdk/react/button'
 import Mic from 'kubai-icons-react/line/icons/mic'
 import Wave from 'kubai-icons-react/line/icons/audio-lines'
 import type { Message } from '../../packages/contracts'
@@ -13,11 +14,23 @@ import { Elapsed, useDictationGesture, VoiceWave } from './VoiceInput'
 import { VoiceCall } from './VoiceCall'
 import { useVoicePreferences } from './VoiceSettings'
 import { usePhoneInput, usePhoneLayout } from './PhoneInput'
+import {
+  applyVoiceDisambiguation,
+  buildPrivacySpokenSummary,
+  disambiguateVoiceIntent,
+  speakPrivacySummaryLocally,
+  stopPrivacySpeechLocally,
+  type VoiceDisambiguationContext,
+  type VoiceDisambiguationEntity,
+  type VoiceDisambiguationResult,
+} from './voice-disambiguation'
 import './voice-chat.css'
 
 export type VoiceOptions = {
   messages: Message[]
   approval: boolean
+  approvalSummary?: string
+  disambiguationContext?: VoiceDisambiguationContext
   assistant: string
   reduced: boolean
   modeChanged?(mode?: Mode): void
@@ -59,6 +72,11 @@ export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, t
   const [submitted, setSubmitted] = useState('')
   const [sending, setSending] = useState(false)
   const [source, setSource] = useState<string>()
+  const [pendingDisambiguation, setPendingDisambiguation] = useState<{
+    result: VoiceDisambiguationResult
+    selectedEntities: Record<string, VoiceDisambiguationEntity>
+    selectedDates: Record<string, string>
+  } | null>(null)
   const session = useRef(0)
   const capture = useRef<AbortController>(null)
   const flush = useRef<() => void>(null)
@@ -100,7 +118,9 @@ export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, t
   const close = useCallback(() => {
     session.current++
     pausedByApproval.current = false
+    stopPrivacySpeechLocally()
     release()
+    setPendingDisambiguation(null)
     setMode(undefined)
     setSource(undefined)
     setSending(false)
@@ -109,6 +129,7 @@ export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, t
   useLayoutEffect(() => () => {
     session.current++
     capture.current?.abort()
+    stopPrivacySpeechLocally()
   }, [])
   useLayoutEffect(() => {
     if (!mode && (input || !enabled)) return
@@ -254,6 +275,10 @@ export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, t
   const resumeLive = useEffectEvent(() => {
     void start('live')
   })
+  const safeApprovalSummary = voice?.approvalSummary
+    ? buildPrivacySpokenSummary(voice.approvalSummary, { maskPii: true })
+    : ''
+
   useLayoutEffect(() => {
     if (mode !== 'live') {
       pausedByApproval.current = false
@@ -264,31 +289,45 @@ export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, t
         pausedByApproval.current = true
         release()
         setPhase('muted')
+        if (safeApprovalSummary) {
+          speakPrivacySummaryLocally(safeApprovalSummary, lang)
+        }
       }
     } else if (pausedByApproval.current) {
       pausedByApproval.current = false
+      stopPrivacySpeechLocally()
       resumeLive()
     }
-  }, [mode, voice?.approval, phase, release])
+  }, [mode, voice?.approval, phase, release, safeApprovalSummary, lang])
+
+  const dispatchVoiceText = useEffectEvent(async (textToSend: string) => {
+    const turn = session.current
+    setSending(true)
+    setSource(undefined)
+    if (reply?.status === 'streaming') await voice?.stop(reply)
+    if (turn !== session.current) return
+    if (!emptyDraft(draft.snapshot())) return fail(t('请先处理现有草稿。', 'Review the current draft first.'))
+    draft.edit({ text: textToSend, voiceCall: true })
+    const sent = await voice?.send()
+    if (turn !== session.current) return
+    if (!sent) return close()
+    setSource(sent.id)
+    setSending(false)
+  })
 
   const submit = useEffectEvent(async (candidate: typeof result) => {
     const signal = capture.current?.signal
     if (!voice || voice.approval || !signal || signal.aborted || candidate !== result || sending) return
     if (isStopPhrase(pending)) return
-    const turn = session.current
-    setSending(true)
     setSubmitted(result.stable)
-    setSource(undefined)
-    if (reply?.status === 'streaming') await voice.stop(reply)
-    if (turn !== session.current) return
-    if (signal.aborted) return setSending(false)
-    if (!emptyDraft(draft.snapshot())) return fail(t('请先处理现有草稿。', 'Review the current draft first.'))
-    draft.edit({ text: pending, voiceCall: true })
-    const sent = await voice.send()
-    if (turn !== session.current) return
-    if (!sent) return close()
-    setSource(sent.id)
-    setSending(false)
+    if (voice.disambiguationContext) {
+      const check = disambiguateVoiceIntent(pending, voice.disambiguationContext)
+      if (check.ambiguous) {
+        setPendingDisambiguation({ result: check, selectedEntities: {}, selectedDates: {} })
+        return
+      }
+    }
+    await dispatchVoiceText(pending)
   })
   const stopCandidate = isStopPhrase(result.provisional)
     ? result.provisional
@@ -321,7 +360,7 @@ export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, t
   const callProps = {
     energy, preview, reply, muted: muted || approvalPaused, preparing: phase === 'preparing', sending,
     sent: approvalPaused
-      ? t('高风险操作需手动确认，语音收音已暂停', 'Manual confirmation required · voice listening paused')
+      ? safeApprovalSummary || t('高风险操作需手动确认，语音收音已暂停', 'Manual confirmation required · voice listening paused')
       : source ? voice?.messages.find(row => row.id === source)?.text : undefined,
     failed: () => fail(voiceError),
     toggleMute() {
@@ -336,12 +375,48 @@ export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, t
       }
     },
   }
-  return { mode, phase, status, text, start, writeDraft, close, callProps, approvalPaused }
+  return {
+    mode,
+    phase,
+    status,
+    text,
+    start,
+    writeDraft,
+    close,
+    callProps,
+    approvalPaused,
+    safeApprovalSummary,
+    pendingDisambiguation,
+    setPendingDisambiguation,
+    confirmDisambiguation() {
+      if (!pendingDisambiguation) return
+      const applied = applyVoiceDisambiguation(pendingDisambiguation.result.transcript, {
+        entities: pendingDisambiguation.selectedEntities,
+        dates: pendingDisambiguation.selectedDates,
+      })
+      setPendingDisambiguation(null)
+      void dispatchVoiceText(applied.text)
+    },
+  }
 }
 
 export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, input: RefObject<HTMLTextAreaElement | null>,
   toast: (text: string) => void, initialVoiceMode = false) {
-  const { mode, phase, status, text, start, writeDraft, close, callProps, approvalPaused } = useVoiceSession(voice, draft, toast, input)
+  const {
+    mode,
+    phase,
+    status,
+    text,
+    start,
+    writeDraft,
+    close,
+    callProps,
+    approvalPaused,
+    safeApprovalSummary,
+    pendingDisambiguation,
+    setPendingDisambiguation,
+    confirmDisambiguation,
+  } = useVoiceSession(voice, draft, toast, input)
   const { energy, preview } = callProps
   const compact = usePhoneLayout()
   const enabled = !!voice
@@ -355,17 +430,79 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
   })
   useLayoutEffect(() => { if (!mode) phone.reset() }, [mode, phone.reset])
   const recording = compact && phone.action && mode === 'dictate'
+  const disambiguationReady = Boolean(
+    pendingDisambiguation &&
+      pendingDisambiguation.result.entityDisambiguations.every((g) => Boolean(pendingDisambiguation.selectedEntities[g.query])) &&
+      pendingDisambiguation.result.dateDisambiguations.every((g) => Boolean(pendingDisambiguation.selectedDates[g.phrase])),
+  )
+  const disambiguationCard = pendingDisambiguation && (
+    <div className="vb-voice-row" role="region" aria-label={t('语音消歧确认卡', 'Voice disambiguation card')} data-testid="vc-disambiguation-card" style={{ flexWrap: 'wrap', gap: '8px' }}>
+      <span style={{ fontSize: '12.5px', fontWeight: 500 }}>
+        {t('请确认精确对象与时段后再执行：', 'Confirm exact match before sending:')}
+      </span>
+      {pendingDisambiguation.result.entityDisambiguations.map((group) =>
+        group.candidates.map((cand) => {
+          const selected = pendingDisambiguation.selectedEntities[group.query]?.id === cand.id
+          return (
+            <Button
+              key={`${cand.kind}:${cand.id}`}
+              type="button"
+              aria-pressed={selected}
+              aria-label={`${t('选择候选', 'Select candidate')} ${cand.name}`}
+              onClick={() =>
+                setPendingDisambiguation((prev) =>
+                  prev ? { ...prev, selectedEntities: { ...prev.selectedEntities, [group.query]: cand } } : null,
+                )
+              }
+            >
+              {cand.name}
+            </Button>
+          )
+        }),
+      )}
+      {pendingDisambiguation.result.dateDisambiguations.map((group) =>
+        group.slots.map((slot) => {
+          const selected = pendingDisambiguation.selectedDates[group.phrase] === slot
+          return (
+            <Button
+              key={slot}
+              type="button"
+              aria-pressed={selected}
+              aria-label={`${t('选择时段', 'Select slot')} ${slot}`}
+              onClick={() =>
+                setPendingDisambiguation((prev) =>
+                  prev ? { ...prev, selectedDates: { ...prev.selectedDates, [group.phrase]: slot } } : null,
+                )
+              }
+            >
+              {slot}
+            </Button>
+          )
+        }),
+      )}
+      <Button type="button" disabled={!disambiguationReady} onClick={confirmDisambiguation}>
+        {t('确认发送', 'Confirm & Send')}
+      </Button>
+      <Button type="button" onClick={() => setPendingDisambiguation(null)}>
+        {t('取消', 'Cancel')}
+      </Button>
+    </div>
+  )
   const controls = live && voice
     ? approvalPaused
       ? <div className="vb-voice-row vb-voice-paused" data-voice-approval-paused="" data-reduced={voice.reduced || undefined}>
           <span role="status">
             {t('实时通话已暂停 · 请手动确认后自动恢复', 'Voice call paused · confirm manually to resume')}
+            {safeApprovalSummary ? ` · ${safeApprovalSummary}` : ''}
           </span>
           <IconButton variant="danger" data-ui-round="" aria-label={t('结束对话', 'End conversation')} onClick={close}>
             <X />
           </IconButton>
         </div>
-      : <VoiceCall {...callProps} assistant={voice.assistant} reduced={voice.reduced} close={close} />
+      : <>
+          {disambiguationCard}
+          <VoiceCall {...callProps} assistant={voice.assistant} reduced={voice.reduced} close={close} />
+        </>
     : mode === 'dictate' && !recording && <div className="vb-voice-row" data-reduced={voice?.reduced || undefined}>
       <IconButton data-ui-round="" aria-label={t('取消听写', 'Cancel dictation')} onClick={close}><X /></IconButton>
       <span role="status" className={phase === 'listening' ? 'vb-chat-sr' : undefined}>{status}</span>

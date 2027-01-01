@@ -76,6 +76,7 @@ import {
   UserRound,
   UserRoundPlus,
   UsersRound,
+  Workflow,
   X,
 } from '../../packages/ui/icons'
 import type { InjectedAnalyticsQuery } from './AnalyticsStudio'
@@ -95,12 +96,17 @@ const LazyConnectedKnowledgeCenter = lazy(async () => ({
   default: (await import('./BusinessExtensions')).ConnectedKnowledgeCenter,
 }))
 
+const LazyBusinessStudioTabs = lazy(async () => ({
+  default: (await import('./BusinessStudioTabs')).BusinessStudioTabs,
+}))
+
 type SectionId =
   | 'overview'
   | 'employees'
   | 'members'
   | 'services'
   | 'tasks'
+  | 'studio'
   | 'analytics'
   | 'knowledge'
   | 'approvals'
@@ -156,6 +162,7 @@ const VALID_SECTIONS: ReadonlySet<SectionId> = new Set([
   'members',
   'services',
   'tasks',
+  'studio',
   'analytics',
   'knowledge',
   'approvals',
@@ -1059,6 +1066,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
     { id: 'members', label: t('会员', 'Members'), Icon: UsersRound },
     { id: 'services', label: t('服务与预约', 'Services & Appointments'), Icon: CalendarDays },
     { id: 'tasks', label: t('任务', 'Tasks'), Icon: ListChecks },
+    { id: 'studio', label: t('定制与规则', 'Schema & Rules'), Icon: Workflow },
     { id: 'analytics', label: t('分析', 'Analytics'), Icon: Sparkles },
     { id: 'knowledge', label: t('知识库', 'Knowledge'), Icon: BookOpen },
     { id: 'approvals', label: t('待审批', 'Approvals'), Icon: Bell, badge: pendingApprovals.length },
@@ -1086,6 +1094,13 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
     tasks: {
       title: t('业务任务', 'Tasks'),
       subtitle: t('跟踪团队跟进事项与会员服务待办。', 'Track operational follow-ups and service tasks.'),
+    },
+    studio: {
+      title: t('定制对象、规则与模板工作台', 'Schema, Rules & Template Studio'),
+      subtitle: t(
+        '零停机动态 Schema 演进（Plan / CSCAP Apply / 无损回滚）、普拉提双向成长档案、防循环规则引擎与纯净模板导出。',
+        'Zero-DDL schema evolution, PilatesProgress coach/member app, declarative automation rules, and pure template export.',
+      ),
     },
     analytics: {
       title: t('端侧分析与经营报告', 'Local SQL & Analytics'),
@@ -1796,6 +1811,29 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                 )}
               </div>
             </div>
+          </TabsPanel>
+
+          <TabsPanel value="studio" className="bc-panel">
+            {section === 'studio' && (
+              <Suspense
+                fallback={
+                  <div className="bc-card" style={{ padding: '24px', color: 'var(--bc-ink-2)' }}>
+                    {t('正在加载定制对象与规则工作台…', 'Loading schema & rules studio…')}
+                  </div>
+                }
+              >
+                <LazyBusinessStudioTabs
+                  client={client}
+                  members={members}
+                  employees={employees}
+                  services={services}
+                  describe={describe}
+                  onNeedsApproval={(approvalId) => setActiveApprovalId(approvalId)}
+                  onRefreshWorkspace={refreshAll}
+                  onToast={view.toast}
+                />
+              </Suspense>
+            )}
           </TabsPanel>
 
           <TabsPanel value="analytics" className="bc-panel">
