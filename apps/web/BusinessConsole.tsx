@@ -1,6 +1,6 @@
 'use client'
 
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createAgent } from '@ui-sdk/react/agent'
 import { Button } from '@ui-sdk/react/button'
 import {
@@ -41,7 +41,6 @@ import type {
   BusinessAppointment,
   BusinessAuditLogEntry,
   BusinessCommandId,
-  BusinessCommandPreviewResponse,
   BusinessDescribe,
   BusinessEmployee,
   BusinessMember,
@@ -49,6 +48,7 @@ import type {
   BusinessTask,
   BusinessTaskPriority,
   BusinessTemplateId,
+  ScenarioCatalogResponse,
 } from '../../packages/contracts/business'
 import {
   createBusinessClient,
@@ -78,8 +78,12 @@ import {
   UsersRound,
   X,
 } from '../../packages/ui/icons'
+import type { InjectedAnalyticsQuery } from './AnalyticsStudio'
 import { BusinessApprovalSheet } from './BusinessApprovalSheet'
+import { BusinessAssistantRail } from './BusinessAssistantRail'
 import { BusinessCsvImport } from './BusinessCsvImport'
+import { BusinessScenarioDialog } from './BusinessScenarioDialog'
+import type { KnowledgeFocusTarget } from './KnowledgeCenter'
 import { errorMessage } from './ui'
 import './business-console.css'
 
@@ -146,18 +150,40 @@ export type BusinessConsoleProps = {
   instanceId?: string
 }
 
+const VALID_SECTIONS: ReadonlySet<SectionId> = new Set([
+  'overview',
+  'employees',
+  'members',
+  'services',
+  'tasks',
+  'analytics',
+  'knowledge',
+  'approvals',
+  'audit',
+  'settings',
+])
+
 export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsoleProps) {
   useLocale()
   const client = useMemo(() => createBusinessClient(view.api), [view.api])
   const scopeKey = useMemo(() => `${instanceId}:${view.user.id}`, [instanceId, view.user.id])
 
   const [section, setSection] = useState<SectionId>('overview')
-  const [copilotOpen, setCopilotOpen] = useState(false)
+  const [copilotOpen, setCopilotOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1200 : false,
+  )
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [reloadTick, setReloadTick] = useState(0)
 
   const [describe, setDescribe] = useState<BusinessDescribe | null>(null)
+  const [scenarioCatalog, setScenarioCatalog] = useState<ScenarioCatalogResponse | null>(null)
+  const [scenarioDialogOpen, setScenarioDialogOpen] = useState(false)
+  const [injectedAnalyticsQuery, setInjectedAnalyticsQuery] = useState<InjectedAnalyticsQuery | null>(null)
+  const [focusedKnowledgeDoc, setFocusedKnowledgeDoc] = useState<KnowledgeFocusTarget | null>(null)
+  const [highlightedSection, setHighlightedSection] = useState<SectionId | null>(null)
+  const highlightTimerRef = useRef<number | null>(null)
+  const consoleRootRef = useRef<HTMLDivElement | null>(null)
   const [employees, setEmployees] = useState<BusinessEmployee[]>([])
   const [members, setMembers] = useState<BusinessMember[]>([])
   const [services, setServices] = useState<BusinessService[]>([])
@@ -237,15 +263,57 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
   const [freshToken, setFreshToken] = useState<string | null>(null)
   const [settingsError, setSettingsError] = useState('')
 
-  const [copilotCommand, setCopilotCommand] = useState<BusinessCommandId>('member.search')
-  const [copilotInputText, setCopilotInputText] = useState('{}')
-  const [copilotPreview, setCopilotPreview] = useState<BusinessCommandPreviewResponse | null>(null)
-  const [copilotError, setCopilotError] = useState('')
-  const [copilotBusy, setCopilotBusy] = useState(false)
-
   const refreshAll = useCallback(() => {
     setReloadTick((n) => n + 1)
   }, [])
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(highlightTimerRef.current)
+      }
+    }
+  }, [])
+
+  const triggerHighlightPulse = useCallback((targetSection: SectionId, highlightSelector?: string) => {
+    if (highlightTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(highlightTimerRef.current)
+      highlightTimerRef.current = null
+    }
+    setHighlightedSection(targetSection)
+    let matchedEl: HTMLElement | null = null
+    if (highlightSelector && consoleRootRef.current) {
+      try {
+        matchedEl = consoleRootRef.current.querySelector<HTMLElement>(highlightSelector)
+        if (matchedEl) {
+          matchedEl.setAttribute('data-agent-highlight', 'true')
+          matchedEl.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+        }
+      } catch {
+        matchedEl = null
+      }
+    }
+    if (typeof window !== 'undefined') {
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlightedSection(null)
+        matchedEl?.removeAttribute('data-agent-highlight')
+        highlightTimerRef.current = null
+      }, 1800)
+    }
+  }, [])
+
+  const handleNavigateFromAssistant = useCallback(
+    (rawSection: string, highlightSelector?: string) => {
+      const target = (VALID_SECTIONS.has(rawSection as SectionId) ? rawSection : 'overview') as SectionId
+      setSection(target)
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => triggerHighlightPulse(target, highlightSelector))
+      } else {
+        triggerHighlightPulse(target, highlightSelector)
+      }
+    },
+    [triggerHighlightPulse],
+  )
 
   useEffect(() => {
     let active = true
@@ -263,6 +331,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
       client.listApprovalKeys().catch(() => [] as ApprovalKeyRecord[]),
       client.listAgentTokens().catch(() => [] as AgentTokenRecord[]),
       loadStoredApprovalKey(scopeKey),
+      client.listScenarios().catch(() => null),
     ])
       .then(
         ([
@@ -277,6 +346,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
           keyRows,
           tokenRows,
           storedKey,
+          scenariosRes,
         ]) => {
           if (!active) return
           setDescribe(desc)
@@ -290,6 +360,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
           setApprovalKeys(keyRows)
           setAgentTokens(tokenRows)
           setLocalDeviceKey(storedKey)
+          if (scenariosRes) setScenarioCatalog(scenariosRes)
           setDetailTarget((prev) => {
             if (!prev) return null
             if (prev.kind === 'member') {
@@ -342,6 +413,17 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
     () => tasks.filter((item) => item.status === 'open' || item.status === 'in_progress').length,
     [tasks],
   )
+  const activeScenario = useMemo(
+    () =>
+      scenarioCatalog?.packs.find((pack) => pack.packId === scenarioCatalog.activePackId) ?? null,
+    [scenarioCatalog],
+  )
+  const selectedEntityForAssistant = useMemo(() => {
+    if (!detailTarget) return null
+    return detailTarget.kind === 'member'
+      ? { kind: 'member' as const, id: detailTarget.entity.memberId, name: detailTarget.entity.name }
+      : { kind: 'employee' as const, id: detailTarget.entity.employeeId, name: detailTarget.entity.name }
+  }, [detailTarget])
   const needsTemplateInstall = describe !== null && describe.installs.length === 0
 
   async function runCommand(
@@ -676,20 +758,6 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
       setSettingsError(errorMessage(reason))
     } finally {
       setTokenBusy(false)
-    }
-  }
-
-  async function handleCopilotPreview() {
-    setCopilotBusy(true)
-    setCopilotError('')
-    try {
-      const parsed = JSON.parse(copilotInputText || '{}') as Record<string, unknown>
-      const preview = await client.commandPreview(copilotCommand, parsed)
-      setCopilotPreview(preview)
-    } catch (reason) {
-      setCopilotError(errorMessage(reason))
-    } finally {
-      setCopilotBusy(false)
     }
   }
 
@@ -1042,7 +1110,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
   }
 
   return (
-    <div className="bc-shell">
+    <div ref={consoleRootRef} className="bc-shell">
       <Tabs
         className="bc-tabs-layout"
         orientation="vertical"
@@ -1086,13 +1154,30 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
           </div>
         </aside>
 
-        <section className="bc-workspace" aria-label={sectionHeading[section].title}>
+        <section
+          className="bc-workspace"
+          aria-label={sectionHeading[section].title}
+          data-agent-highlight={highlightedSection === section ? 'true' : undefined}
+        >
           <header className="bc-header">
             <div className="bc-header-copy">
               <h2>{sectionHeading[section].title}</h2>
               <p>{sectionHeading[section].subtitle}</p>
             </div>
             <div className="bc-header-actions">
+              <Button
+                type="button"
+                className="bc-btn-petal bc-scenario-trigger"
+                aria-label={t('选择黄金场景', 'Choose golden scenario')}
+                onClick={() => setScenarioDialogOpen(true)}
+              >
+                <Sparkles size={15} aria-hidden="true" />
+                <span>
+                  {activeScenario
+                    ? (getLocale() === 'en' ? activeScenario.titleEn : activeScenario.title)
+                    : t('黄金场景', 'Golden Scenarios')}
+                </span>
+              </Button>
               <Button
                 type="button"
                 className="bc-btn-petal"
@@ -1110,7 +1195,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                 onClick={() => setCopilotOpen((prev) => !prev)}
               >
                 <Sparkles size={15} aria-hidden="true" />
-                {t('智能副驾', 'Copilot')}
+                {t('Vivian 助手', 'Assistant')}
               </Button>
             </div>
           </header>
@@ -1165,6 +1250,25 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                           onClick={() => void handleInstallTemplate('blank')}
                         >
                           {t('初始化空白模板', 'Install Blank Template')}
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="bc-template-option">
+                      <strong>{t('Vivian 黄金场景演练库', 'Vivian Golden Scenario Packs')}</strong>
+                      <p>
+                        {t(
+                          '一键装载完整的会员、教练、课程预约、知识库引文、分析报表与待审批业务演练数据集。',
+                          'Load complete demo packs with members, schedules, KB docs, analytics, and approvals.',
+                        )}
+                      </p>
+                      <div>
+                        <Button
+                          type="button"
+                          className="bc-btn-petal"
+                          onClick={() => setScenarioDialogOpen(true)}
+                        >
+                          <Sparkles size={14} aria-hidden="true" />
+                          {t('浏览演练场景包', 'Browse Scenario Packs')}
                         </Button>
                       </div>
                     </div>
@@ -1705,6 +1809,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
               >
                 <LazyConnectedAnalyticsStudio
                   api={view.api}
+                  injectedQuery={injectedAnalyticsQuery}
                   onToast={view.toast}
                   onProposeFollowUp={(proposal) => {
                     void runCommand(
@@ -1731,84 +1836,55 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                   </div>
                 }
               >
-                <LazyConnectedKnowledgeCenter api={view.api} onToast={view.toast} />
+                <LazyConnectedKnowledgeCenter
+                  api={view.api}
+                  focusedDoc={focusedKnowledgeDoc}
+                  onToast={view.toast}
+                />
               </Suspense>
             )}
           </TabsPanel>
         </section>
 
         {copilotOpen && (
-          <aside className="bc-copilot-rail" aria-label={t('智能副驾与命令预览', 'Agent Copilot Rail')}>
-            <div className="bc-copilot-header">
-              <h3>{t('智能副驾（只读协同）', 'Agent Copilot')}</h3>
-              <Button
-                type="button"
-                className="bc-btn-ghost"
-                aria-label={t('收起智能副驾', 'Collapse Copilot rail')}
-                onClick={() => setCopilotOpen(false)}
-              >
-                <X size={16} />
-              </Button>
-            </div>
-            <p style={{ margin: 0, fontSize: '13px', color: 'var(--bc-ink-2)' }}>
-              {t(
-                '副驾仅协助筛选表格与预演命令影响范围，绝不劫持导航，也不具备 CSCAP 审批放行权限。',
-                'Assists with filtering and read-only command previews. Never hijacks navigation or confirms CSCAP approvals.',
-              )}
-            </p>
-            <div className="bc-form">
-              <Field className="bc-field">
-                <FieldLabel>{t('预演命令', 'Preview command')}</FieldLabel>
-                <Select
-                  items={[
-                    { value: 'member.search', label: 'member.search' },
-                    { value: 'employee.search', label: 'employee.search' },
-                    { value: 'member.batch_assign', label: 'member.batch_assign' },
-                    { value: 'template.install', label: 'template.install' },
-                  ]}
-                  value={copilotCommand}
-                  onValueChange={(value) => {
-                    if (value) setCopilotCommand(value as BusinessCommandId)
-                  }}
-                >
-                  <SelectTrigger className="bc-select-trigger">
-                    <SelectValue />
-                    <ChevronDown size={14} aria-hidden="true" />
-                  </SelectTrigger>
-                  <SelectContent className="bc-select-content">
-                    {(['member.search', 'employee.search', 'member.batch_assign', 'template.install'] as const).map((cmd) => (
-                      <SelectItem key={cmd} value={cmd} className="bc-select-item">
-                        {cmd}
-                        <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
-              <Field className="bc-field">
-                <FieldLabel>{t('预演参数（JSON）', 'Preview input JSON')}</FieldLabel>
-                <Textarea rows={3} value={copilotInputText} onValueChange={setCopilotInputText} />
-              </Field>
-              <Button
-                type="button"
-                className="bc-btn-primary"
-                disabled={copilotBusy}
-                onClick={() => void handleCopilotPreview()}
-              >
-                {copilotBusy ? t('正在预演…', 'Previewing…') : t('运行只读预演', 'Run Dry-Run Preview')}
-              </Button>
-              {copilotError && <div className="bc-alert" role="alert">{copilotError}</div>}
-              {copilotPreview && (
-                <div className="bc-card" style={{ padding: '14px' }}>
-                  <div style={{ display: 'flex', gap: '6px', marginBottom: '6px' }}>
-                    <span className="bc-pill" data-tone="sky">{copilotPreview.effectiveRiskTier}</span>
-                    <span className="bc-pill">{t(`影响 ${copilotPreview.affectedCount} 项`, `${copilotPreview.affectedCount} affected`)}</span>
-                  </div>
-                  <div style={{ fontSize: '13px', color: 'var(--bc-ink-2)' }}>{copilotPreview.spokenSummary}</div>
-                </div>
-              )}
-            </div>
-          </aside>
+          <BusinessAssistantRail
+            client={client}
+            activeSection={section}
+            selectedEntity={selectedEntityForAssistant}
+            members={members}
+            employees={employees}
+            services={services}
+            appointments={appointments}
+            tasks={tasks}
+            approvals={approvals}
+            activeScenario={activeScenario}
+            approvalModalOpen={Boolean(activeApprovalId)}
+            onCollapse={() => setCopilotOpen(false)}
+            onRefreshWorkspace={refreshAll}
+            onOpenApproval={(approvalId) => setActiveApprovalId(approvalId)}
+            onOpenAnalytics={(handoff) => {
+              setInjectedAnalyticsQuery({
+                sql: handoff.sql,
+                chartKind: handoff.chartKind,
+                title: handoff.title,
+                nonce: Date.now(),
+              })
+              setSection('analytics')
+            }}
+            onOpenCitation={(handoff) => {
+              setFocusedKnowledgeDoc({
+                docId: handoff.docId,
+                relPath: handoff.relPath,
+                heading: handoff.heading,
+                lineStart: handoff.lineStart,
+                lineEnd: handoff.lineEnd,
+                nonce: Date.now(),
+              })
+              setSection('knowledge')
+            }}
+            onNavigateSection={handleNavigateFromAssistant}
+            onToast={view.toast}
+          />
         )}
       </Tabs>
 
@@ -2426,6 +2502,51 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
           }}
         />
       )}
+
+      <BusinessScenarioDialog
+        open={scenarioDialogOpen}
+        client={client}
+        initialCatalog={scenarioCatalog}
+        onOpenChange={setScenarioDialogOpen}
+        onLoaded={(res, pack) => {
+          setScenarioCatalog((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  activePackId: res.packId,
+                  activeLoadedAt: res.loadedAt,
+                  liveCounts: res.counts,
+                }
+              : prev,
+          )
+          view.toast(
+            t(
+              `已载入黄金场景「${pack?.title ?? res.title}」（已保留账号与安全密钥）。`,
+              `Loaded golden scenario "${pack?.titleEn ?? res.title}".`,
+            ),
+          )
+          refreshAll()
+        }}
+        onReset={(res) => {
+          setScenarioCatalog((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  activePackId: null,
+                  activeLoadedAt: res.loadedAt,
+                  liveCounts: res.counts,
+                }
+              : prev,
+          )
+          view.toast(
+            t(
+              '已清空演示业务数据，登录账号与 P-256 安全密钥已保留。',
+              'Business demo data reset; auth and keys preserved.',
+            ),
+          )
+          refreshAll()
+        }}
+      />
 
       {activeApprovalId && (
         <BusinessApprovalSheet

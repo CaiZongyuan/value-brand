@@ -4,6 +4,17 @@ import {
   type ApprovalChallengeResponse,
   type ApprovalIntentView,
   type ApprovalKeyRecord,
+  type AssistantProposal,
+  type AssistantSessionDetailResponse,
+  type AssistantSessionsResponse,
+  type AssistantStreamDeltaEvent,
+  type AssistantStreamDoneEvent,
+  type AssistantStreamErrorEvent,
+  type AssistantStreamMetaEvent,
+  type AssistantStreamRequest,
+  type AssistantStreamThinkingEvent,
+  type AssistantStreamToolCallEvent,
+  type AssistantStreamToolResultEvent,
   type BusinessAppointment,
   type BusinessAuditLogEntry,
   type BusinessCatalogResponse,
@@ -22,11 +33,135 @@ import {
   type CreateAgentTokenRequest,
   type CreateAgentTokenResponse,
   type RegisterApprovalKeyRequest,
+  type ScenarioCatalogResponse,
+  type ScenarioLoadResponse,
 } from '../contracts/business.ts'
 import { jsonPost, type Api } from '../contracts/index.ts'
 import { t } from '../ui/i18n.ts'
+import { HttpError } from './index.ts'
 
 export type BusinessListQuery = Record<string, string | number | boolean | null | undefined>
+
+export type AssistantStreamHandlers = {
+  onMeta?: (event: AssistantStreamMetaEvent) => void
+  onThinking?: (event: AssistantStreamThinkingEvent) => void
+  onToolCall?: (event: AssistantStreamToolCallEvent) => void
+  onToolResult?: (event: AssistantStreamToolResultEvent) => void
+  onProposal?: (event: AssistantProposal) => void
+  onDelta?: (event: AssistantStreamDeltaEvent) => void
+  onDone?: (event: AssistantStreamDoneEvent) => void
+  onError?: (event: AssistantStreamErrorEvent) => void
+}
+
+export type StreamAssistantOptions = {
+  signal?: AbortSignal
+  fetchImpl?: typeof fetch
+  baseUrl?: string
+}
+
+function dispatchSseFrame(rawFrame: string, handlers: AssistantStreamHandlers) {
+  let eventName = 'message'
+  const dataLines: string[] = []
+  for (const line of rawFrame.split('\n')) {
+    if (!line || line.startsWith(':')) continue
+    const colon = line.indexOf(':')
+    const field = colon >= 0 ? line.slice(0, colon).trim() : line.trim()
+    const rawValue = colon >= 0 ? line.slice(colon + 1) : ''
+    const value = rawValue.startsWith(' ') ? rawValue.slice(1) : rawValue
+    if (field === 'event') eventName = value
+    else if (field === 'data') dataLines.push(value)
+  }
+  if (dataLines.length === 0) return
+  const payloadText = dataLines.join('\n')
+  let payload: unknown
+  try {
+    payload = JSON.parse(payloadText)
+  } catch {
+    return
+  }
+  switch (eventName) {
+    case 'meta':
+      handlers.onMeta?.(payload as AssistantStreamMetaEvent)
+      break
+    case 'thinking':
+      handlers.onThinking?.(payload as AssistantStreamThinkingEvent)
+      break
+    case 'tool_call':
+      handlers.onToolCall?.(payload as AssistantStreamToolCallEvent)
+      break
+    case 'tool_result':
+      handlers.onToolResult?.(payload as AssistantStreamToolResultEvent)
+      break
+    case 'proposal':
+      handlers.onProposal?.(payload as AssistantProposal)
+      break
+    case 'delta':
+      handlers.onDelta?.(payload as AssistantStreamDeltaEvent)
+      break
+    case 'done':
+      handlers.onDone?.(payload as AssistantStreamDoneEvent)
+      break
+    case 'error':
+      handlers.onError?.(payload as AssistantStreamErrorEvent)
+      break
+  }
+}
+
+export async function streamBusinessAssistant(
+  request: AssistantStreamRequest,
+  handlers: AssistantStreamHandlers,
+  options?: StreamAssistantOptions,
+): Promise<void> {
+  const fetcher = options?.fetchImpl ?? globalThis.fetch
+  const url = `${options?.baseUrl ?? ''}${BUSINESS_ENDPOINTS.assistantStream}`
+  const response = await fetcher(url, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    },
+    body: JSON.stringify(request),
+    signal: options?.signal,
+  })
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { error?: string; message?: string } | null
+    const message = body?.error || body?.message || t('助手流式请求失败，请重试。', 'Assistant stream failed.')
+    throw new HttpError(message, response.status)
+  }
+  if (!response.body) {
+    const text = await response.text()
+    const normalized = text.replace(/\r\n/g, '\n')
+    for (const frame of normalized.split('\n\n')) {
+      if (frame.trim()) dispatchSseFrame(frame, handlers)
+    }
+    return
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let buffer = ''
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
+      let boundary = buffer.indexOf('\n\n')
+      while (boundary >= 0) {
+        const frame = buffer.slice(0, boundary)
+        buffer = buffer.slice(boundary + 2)
+        if (frame.trim()) dispatchSseFrame(frame, handlers)
+        boundary = buffer.indexOf('\n\n')
+      }
+    }
+    buffer += decoder.decode().replace(/\r\n/g, '\n')
+    for (const frame of buffer.split('\n\n')) {
+      if (frame.trim()) dispatchSseFrame(frame, handlers)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+}
 
 export type StoredApprovalKey = {
   keyId: string
@@ -436,6 +571,42 @@ export function createBusinessClient(api: Api) {
 
     revokeAgentToken(tokenId: string) {
       return api<unknown>(BUSINESS_ENDPOINTS.agentTokenById(tokenId), { method: 'DELETE' })
+    },
+
+    listScenarios() {
+      return api<ScenarioCatalogResponse>(BUSINESS_ENDPOINTS.scenarios)
+    },
+
+    loadScenario(packId: string) {
+      return api<ScenarioLoadResponse>(BUSINESS_ENDPOINTS.scenarioLoad(packId), jsonPost({}))
+    },
+
+    resetScenario() {
+      return api<ScenarioLoadResponse>(BUSINESS_ENDPOINTS.scenarioReset, jsonPost({}))
+    },
+
+    listAssistantSessions() {
+      return api<AssistantSessionsResponse>(BUSINESS_ENDPOINTS.assistantSessions)
+    },
+
+    getAssistantSession(sessionId: string) {
+      return api<AssistantSessionDetailResponse>(BUSINESS_ENDPOINTS.assistantSession(sessionId))
+    },
+
+    deleteAssistantSession(sessionId: string) {
+      return api<unknown>(BUSINESS_ENDPOINTS.assistantSession(sessionId), { method: 'DELETE' })
+    },
+
+    cancelAssistantRun(runId: string) {
+      return api<unknown>(BUSINESS_ENDPOINTS.assistantCancel, jsonPost({ runId }))
+    },
+
+    streamAssistant(
+      request: AssistantStreamRequest,
+      handlers: AssistantStreamHandlers,
+      options?: StreamAssistantOptions,
+    ) {
+      return streamBusinessAssistant(request, handlers, options)
     },
   }
 }

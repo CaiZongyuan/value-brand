@@ -90,9 +90,22 @@ export interface KnowledgePublishPreview {
   warnings?: readonly string[]
 }
 
+export interface KnowledgeFocusTarget {
+  docId?: string
+  relPath?: string
+  heading?: string
+  lineStart?: number
+  lineEnd?: number
+  nonce: number
+}
+
 export interface KnowledgeCenterProps {
   documents: readonly KnowledgeDocument[]
   folders?: readonly string[]
+  focusedCitation?: KnowledgeFocusTarget | null
+  loadingDocId?: string | null
+  headerActions?: ReactNode
+  onSelectDocument?: (doc: KnowledgeDocument) => void
   onSearch?: (params: {
     query: string
     visibility: KnowledgeVisibility | 'all'
@@ -286,6 +299,10 @@ function renderHighlightedSnippet(snippet: string, terms: readonly string[]): Re
 export function KnowledgeCenter({
   documents: initialDocuments,
   folders: explicitFolders,
+  focusedCitation = null,
+  loadingDocId = null,
+  headerActions,
+  onSelectDocument,
   onSearch,
   onOpenCitation,
   onPreviewPublish,
@@ -366,6 +383,32 @@ export function KnowledgeCenter({
     [docs, selectedFileId],
   )
 
+  useEffect(() => {
+    if (!focusedCitation || docs.length === 0) return
+    const match = docs.find(
+      (doc) =>
+        (focusedCitation.docId && doc.fileId === focusedCitation.docId) ||
+        (focusedCitation.relPath && doc.relPath === focusedCitation.relPath),
+    )
+    if (!match) return
+    setSelectedFileId(match.fileId)
+    setActiveCitation({
+      fileId: match.fileId,
+      versionId: match.versionId,
+      relPath: focusedCitation.relPath ?? match.relPath,
+      heading: focusedCitation.heading ?? match.title,
+      lineStart: focusedCitation.lineStart,
+      lineEnd: focusedCitation.lineEnd,
+    })
+    onSelectDocument?.(match)
+  }, [docs, focusedCitation, onSelectDocument])
+
+  useEffect(() => {
+    if (selectedDoc && !selectedDoc.content && !(selectedDoc.sections && selectedDoc.sections.length > 0)) {
+      onSelectDocument?.(selectedDoc)
+    }
+  }, [onSelectDocument, selectedDoc])
+
   const publishedCount = useMemo(() => docs.filter((d) => d.status === 'published').length, [docs])
   const draftCount = useMemo(() => docs.filter((d) => d.status === 'draft').length, [docs])
 
@@ -373,6 +416,7 @@ export function KnowledgeCenter({
     const doc = docs.find((d) => d.fileId === hit.fileId)
     setSelectedFileId(hit.fileId)
     setActiveCitation(hit.citation)
+    if (doc) onSelectDocument?.(doc)
     onOpenCitation?.(hit.citation, doc)
   }
 
@@ -497,6 +541,7 @@ export function KnowledgeCenter({
           <span className="as-pill" data-tone="pollen">
             {t(`草稿 ${draftCount}`, `Drafts ${draftCount}`)}
           </span>
+          {headerActions}
         </div>
       </header>
 
@@ -695,10 +740,18 @@ export function KnowledgeCenter({
                 </div>
               )}
 
-              {selectedDoc.sections && selectedDoc.sections.length > 0 ? (
+              {loadingDocId === selectedDoc.fileId ? (
+                <p className="vb-report-empty" role="status">
+                  {t('正在加载文档正文与章节引文…', 'Loading document body and sections…')}
+                </p>
+              ) : selectedDoc.sections && selectedDoc.sections.length > 0 ? (
                 selectedDoc.sections.map((section) => {
                   const isCited =
-                    activeCitation?.fileId === selectedDoc.fileId && activeCitation.heading === section.heading
+                    activeCitation?.fileId === selectedDoc.fileId &&
+                    (activeCitation.heading === section.heading ||
+                      (activeCitation.lineStart !== undefined &&
+                        activeCitation.lineStart >= section.lineStart &&
+                        activeCitation.lineStart <= section.lineEnd))
                   const locLabel =
                     section.page !== undefined
                       ? `p.${section.page}`
@@ -719,7 +772,9 @@ export function KnowledgeCenter({
                 })
               ) : (
                 <article className="kc-section-block">
-                  <p className="kc-section-body">{selectedDoc.content}</p>
+                  <p className="kc-section-body">
+                    {selectedDoc.content || t('暂无正文内容。', 'No document content available.')}
+                  </p>
                 </article>
               )}
             </>
