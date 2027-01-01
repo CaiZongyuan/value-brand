@@ -32,7 +32,7 @@ use tower::ServiceExt;
 use tower_http::cors::CorsLayer;
 
 use crate::{
-    ApiError, Snapshot, auth, business, community,
+    ApiError, Snapshot, auth, business, business_definition, community,
     dataspace::{self, SpaceNotifier},
     devices::{
         self, DeviceBroker,
@@ -438,7 +438,7 @@ fn build_app(
         .merge(file_router)
         .merge(spaces::routes())
         .merge(dataspace::router())
-        .merge(business::router())
+        .merge(business::router_with_scheduler(job_scheduler.clone()))
         .merge(legacy_apps::router())
         .merge(legacy_retired::router())
         .merge(registration::authenticated_routes())
@@ -515,12 +515,14 @@ fn build_app(
     let mut tasks = Vec::new();
     if start_workers {
         tasks.push(chat_pump.spawn(shutdown_rx.clone()));
+        let job_executor = Arc::new(BusinessJobExecutor::new(
+            state.clone(),
+            SpaceNotifier::shared(),
+        ));
+        business_definition::register_job_handlers(&job_executor);
         tasks.push(job_scheduler.spawn(
             state.clone(),
-            Arc::new(BusinessJobExecutor::new(
-                state.clone(),
-                SpaceNotifier::shared(),
-            )),
+            job_executor,
             shutdown_rx.clone(),
         ));
         if !push_channels.is_empty() {

@@ -1,7 +1,10 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, RawQuery, State},
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -23,6 +26,8 @@ use crate::{
         CommandPreviewResponse, EmployeeRecord, MemberRecord, RiskTier, ServiceRecord,
         StateTargetRef, TaskRecord, TemplateInstallRecord,
     },
+    business_definition::{plan as def_plan, projections, rules, schema as def_schema},
+    jobs::JobScheduler,
 };
 
 pub struct PlanExecutionOutput {
@@ -31,6 +36,17 @@ pub struct PlanExecutionOutput {
     pub target_id: String,
     pub summary: String,
     pub diff: Value,
+}
+
+pub(crate) struct RuleActionOutcome {
+    pub risk_tier: RiskTier,
+    pub approval_id: Option<String>,
+    pub receipt_id: Option<String>,
+    pub target_kind: String,
+    pub target_id: String,
+    pub summary: String,
+    pub diff: Value,
+    pub data: Value,
 }
 
 /// Canonical command catalog. Strictly NEVER registers `approval.confirm` or any approval mutation.
@@ -402,6 +418,322 @@ pub fn catalog_descriptors() -> Vec<CommandDescriptor> {
                 }
             }),
         },
+        // --- Phase 2: Zero-DDL Dynamic Business Definitions, Projections, Rules & 3-Way Template Merge ---
+        CommandDescriptor {
+            command_id: "definition.get".into(),
+            title: "读取业务定义".into(),
+            description: "读取当前业务对象、字段、视图定义与修订版本".into(),
+            risk_tier: RiskTier::R0,
+            idempotent: true,
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "definitionId": { "type": "string" }
+                }
+            }),
+        },
+        CommandDescriptor {
+            command_id: "definition.plan".into(),
+            title: "预览定义变更".into(),
+            description: "只读校验类型化定义补丁、扫描字段改型样本与入向关联、输出 planDigest 与回滚能力".into(),
+            risk_tier: RiskTier::R0,
+            idempotent: true,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["ops"],
+                "properties": {
+                    "definitionId": { "type": "string" },
+                    "summary": { "type": "string" },
+                    "expectedBaseRevision": { "type": "integer" },
+                    "ops": { "type": "array", "minItems": 1 }
+                }
+            }),
+        },
+        CommandDescriptor {
+            command_id: "definition.apply".into(),
+            title: "应用定义变更".into(),
+            description: "经 CSCAP 人工确认后原子应用定义补丁、备份 _raw_history 并维护 business_field_index".into(),
+            risk_tier: RiskTier::R2,
+            idempotent: true,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["ops"],
+                "properties": {
+                    "definitionId": { "type": "string" },
+                    "summary": { "type": "string" },
+                    "expectedBaseRevision": { "type": "integer" },
+                    "planDigest": { "type": "string" },
+                    "ops": { "type": "array", "minItems": 1 }
+                }
+            }),
+        },
+        CommandDescriptor {
+            command_id: "definition.rollback_plan".into(),
+            title: "预览定义回滚".into(),
+            description: "只读预览回滚至历史修订版本将恢复的归档对象/字段与 _raw_history 记录数".into(),
+            risk_tier: RiskTier::R0,
+            idempotent: true,
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "definitionId": { "type": "string" },
+                    "targetRevision": { "type": "integer", "minimum": 1 }
+                }
+            }),
+        },
+        CommandDescriptor {
+            command_id: "definition.rollback".into(),
+            title: "执行定义回滚".into(),
+            description: "经 CSCAP 人工确认后无损回滚至历史修订版本并从 _raw_history 还原字段原值".into(),
+            risk_tier: RiskTier::R2,
+            idempotent: true,
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "definitionId": { "type": "string" },
+                    "targetRevision": { "type": "integer", "minimum": 1 }
+                }
+            }),
+        },
+        CommandDescriptor {
+            command_id: "definition.hard_purge".into(),
+            title: "硬清理已归档定义".into(),
+            description: "R3 高风险不可逆清理：仅允许清理已归档且零入向链接、零活跃规则引用的对象或字段".into(),
+            risk_tier: RiskTier::R3,
+            idempotent: true,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["objectId"],
+                "properties": {
+                    "definitionId": { "type": "string" },
+                    "objectId": { "type": "string" },
+                    "fieldId": { "type": "string" }
+                }
+            }),
+        },
+        CommandDescriptor {
+            command_id: "template.upgrade_plan".into(),
+            title: "预览模板三方升级".into(),
+            description: "按不可变 universalId 对 (基础模板 O × 新模板 T × 企业定义 E) 执行无损 3-way 合并预览".into(),
+            risk_tier: RiskTier::R0,
+            idempotent: true,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["incomingTemplate"],
+                "properties": {
+                    "definitionId": { "type": "string" },
+                    "baseTemplate": { "type": "object" },
+                    "incomingTemplate": { "type": "object" },
+                    "resolutions": { "type": "object" }
+                }
+            }),
+        },
+        CommandDescriptor {
+            command_id: "template.upgrade_apply".into(),
+            title: "应用模板三方升级".into(),
+            description: "经 CSCAP 人工确认后原子提交 3-way 模板升级结果并保留企业定制".into(),
+            risk_tier: RiskTier::R2,
+            idempotent: true,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["incomingTemplate"],
+                "properties": {
+                    "definitionId": { "type": "string" },
+                    "baseTemplate": { "type": "object" },
+                    "incomingTemplate": { "type": "object" },
+                    "resolutions": { "type": "object" }
+                }
+            }),
+        },
+        CommandDescriptor {
+            command_id: "template.export".into(),
+            title: "导出纯业务模板".into(),
+            description: "只读导出纯业务定义模板，彻底剥离所有业务记录、员工、会员、私密视图、密钥与 accountId".into(),
+            risk_tier: RiskTier::R0,
+            idempotent: true,
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "definitionId": { "type": "string" }
+                }
+            }),
+        },
+        CommandDescriptor {
+            command_id: "record.create".into(),
+            title: "新建动态业务记录".into(),
+            description: "写入 DataSpace 动态记录并在同一事务内维护 business_field_index、business_record_links 与规则触发".into(),
+            risk_tier: RiskTier::R1,
+            idempotent: true,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["objectId", "body"],
+                "properties": {
+                    "definitionId": { "type": "string" },
+                    "spaceId": { "type": "string" },
+                    "objectId": { "type": "string" },
+                    "recordId": { "type": "string" },
+                    "subjectId": { "type": ["string", "null"] },
+                    "body": { "type": "object" }
+                }
+            }),
+        },
+        CommandDescriptor {
+            command_id: "record.update".into(),
+            title: "更新动态业务记录".into(),
+            description: "更新 DataSpace 动态记录、同步二级投影表并按边沿触发评估业务规则".into(),
+            risk_tier: RiskTier::R1,
+            idempotent: true,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["objectId", "recordId", "body"],
+                "properties": {
+                    "definitionId": { "type": "string" },
+                    "spaceId": { "type": "string" },
+                    "objectId": { "type": "string" },
+                    "recordId": { "type": "string" },
+                    "body": { "type": "object" }
+                }
+            }),
+        },
+        CommandDescriptor {
+            command_id: "record.get".into(),
+            title: "读取动态业务记录".into(),
+            description: "按主键读取单条动态业务记录（强制主体 ACL 隔离并隐藏已归档字段）".into(),
+            risk_tier: RiskTier::R0,
+            idempotent: true,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["objectId", "recordId"],
+                "properties": {
+                    "definitionId": { "type": "string" },
+                    "spaceId": { "type": "string" },
+                    "objectId": { "type": "string" },
+                    "recordId": { "type": "string" },
+                    "includeLinks": { "type": "boolean" },
+                    "includeRawHistory": { "type": "boolean" }
+                }
+            }),
+        },
+        CommandDescriptor {
+            command_id: "record.query".into(),
+            title: "查询动态业务记录".into(),
+            description: "经由 business_field_index 索引过滤排序与 business_record_links 关联查询动态记录（强制主体 ACL）".into(),
+            risk_tier: RiskTier::R0,
+            idempotent: true,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["objectId"],
+                "properties": {
+                    "definitionId": { "type": "string" },
+                    "spaceId": { "type": "string" },
+                    "objectId": { "type": "string" },
+                    "subjectId": { "type": "string" },
+                    "filters": { "type": "array" },
+                    "linkFilter": { "type": "object" },
+                    "sort": { "type": "object" },
+                    "includeLinks": { "type": "boolean" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+                }
+            }),
+        },
+        CommandDescriptor {
+            command_id: "record.archive".into(),
+            title: "归档动态业务记录".into(),
+            description: "经 CSCAP 人工确认后归档动态记录并按 O(log N) 执行 restrict / nullify / cascade_archive 完整性约束".into(),
+            risk_tier: RiskTier::R2,
+            idempotent: true,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["objectId", "recordId"],
+                "properties": {
+                    "definitionId": { "type": "string" },
+                    "spaceId": { "type": "string" },
+                    "objectId": { "type": "string" },
+                    "recordId": { "type": "string" }
+                }
+            }),
+        },
+        CommandDescriptor {
+            command_id: "rule.list".into(),
+            title: "规则列表".into(),
+            description: "查询业务自动化规则列表".into(),
+            risk_tier: RiskTier::R0,
+            idempotent: true,
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "objectId": { "type": "string" },
+                    "enabled": { "type": "boolean" }
+                }
+            }),
+        },
+        CommandDescriptor {
+            command_id: "rule.create".into(),
+            title: "新建业务规则".into(),
+            description: "创建声明式过滤 AST（深度<=4）业务规则，默认禁用（enabled=false）".into(),
+            risk_tier: RiskTier::R1,
+            idempotent: true,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["objectId", "name", "filterAst", "actionCommandId", "actionTemplate"],
+                "properties": {
+                    "ruleId": { "type": "string" },
+                    "definitionId": { "type": "string" },
+                    "objectId": { "type": "string" },
+                    "name": { "type": "string" },
+                    "eventKind": { "type": "string" },
+                    "watchFields": { "type": "array", "items": { "type": "string" } },
+                    "filterAst": { "type": "object" },
+                    "actionCommandId": { "type": "string" },
+                    "actionTemplate": { "type": "object" },
+                    "maxPerHour": { "type": "integer", "minimum": 1, "maximum": 1000 }
+                }
+            }),
+        },
+        CommandDescriptor {
+            command_id: "rule.enable".into(),
+            title: "启用业务规则".into(),
+            description: "经 CSCAP 人工确认（附带 dry-run 匹配预览）后启用业务规则".into(),
+            risk_tier: RiskTier::R2,
+            idempotent: true,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["ruleId"],
+                "properties": {
+                    "ruleId": { "type": "string" }
+                }
+            }),
+        },
+        CommandDescriptor {
+            command_id: "rule.disable".into(),
+            title: "停用业务规则".into(),
+            description: "立即停用规则并递增版本号，使已入队的围栏任务自动中止".into(),
+            risk_tier: RiskTier::R1,
+            idempotent: true,
+            parameters_schema: json!({
+                "type": "object",
+                "required": ["ruleId"],
+                "properties": {
+                    "ruleId": { "type": "string" },
+                    "reason": { "type": "string" }
+                }
+            }),
+        },
+        CommandDescriptor {
+            command_id: "rule.runs".into(),
+            title: "规则运行记录".into(),
+            description: "查询规则执行、审批创建、熔断与限流记录".into(),
+            risk_tier: RiskTier::R0,
+            idempotent: true,
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "ruleId": { "type": "string" },
+                    "status": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+                }
+            }),
+        },
     ]
 }
 
@@ -427,6 +759,18 @@ pub(crate) fn authorize_command_actor(actor: &VerifiedActor, command_id: &str) -
     let admin_only = matches!(
         command_id,
         "template.install"
+            | "template.upgrade_plan"
+            | "template.upgrade_apply"
+            | "template.export"
+            | "definition.plan"
+            | "definition.apply"
+            | "definition.rollback_plan"
+            | "definition.rollback"
+            | "definition.hard_purge"
+            | "rule.create"
+            | "rule.enable"
+            | "rule.disable"
+            | "rule.runs"
             | "employee.create"
             | "employee.update"
             | "employee.archive"
@@ -440,6 +784,29 @@ pub(crate) fn authorize_command_actor(actor: &VerifiedActor, command_id: &str) -
         return Err(BusinessError::forbidden(
             "forbidden_business_role",
             "该命令需要管理员或主管角色权限",
+        ));
+    }
+    // Subject-scoped members (without any staff/employee/admin role) may ONLY access
+    // dynamic record commands (where CallerScope enforces strict subject isolation) and read-only overview.
+    let member_allowed = matches!(
+        command_id,
+        "business.describe"
+            | "definition.get"
+            | "record.create"
+            | "record.update"
+            | "record.get"
+            | "record.query"
+            | "record.archive"
+    );
+    let has_staff_or_admin = actor.is_admin_or_manager()
+        || actor
+            .business_roles
+            .iter()
+            .any(|r| !matches!(r.as_str(), "member" | "space_member"));
+    if !member_allowed && !has_staff_or_admin {
+        return Err(BusinessError::forbidden(
+            "forbidden_business_role",
+            "该命令仅允许工作人员或管理员执行",
         ));
     }
     Ok(())
@@ -2111,6 +2478,23 @@ fn build_command_plan(
                     "该员工已经处于归档状态",
                 ));
             }
+            let link_impact = projections::inspect_inbound_links_on_delete(
+                conn,
+                def_schema::BUSINESS_WORKSPACE_SPACE_ID,
+                "business_employees",
+                &employee_id,
+            )?;
+            if !link_impact.restrict.is_empty() {
+                return Err(BusinessError::conflict(
+                    "relation_restrict_violation",
+                    format!(
+                        "存在 {} 条受限关联记录引用员工 {}，禁止归档",
+                        link_impact.restrict.len(),
+                        existing.name
+                    ),
+                )
+                .with_details(json!({ "blockingLinks": link_impact.restrict })));
+            }
             let reason = opt_str(input, "reason").unwrap_or_default();
             let before = serde_json::to_value(&existing).unwrap_or_else(|_| json!({}));
             let after = json!({
@@ -2119,6 +2503,19 @@ fn build_command_plan(
                 "status": "archived",
                 "revision": existing.revision + 1,
             });
+            let mut warnings = vec!["归档为无损软删除，历史预约与审计记录将完整保留".into()];
+            if !link_impact.nullify.is_empty() {
+                warnings.push(format!(
+                    "归档将置空 {} 条动态记录的员工关联字段（onDelete: nullify）",
+                    link_impact.nullify.len()
+                ));
+            }
+            if !link_impact.cascade_archive.is_empty() {
+                warnings.push(format!(
+                    "归档将级联归档 {} 条动态记录（onDelete: cascade_archive）",
+                    link_impact.cascade_archive.len()
+                ));
+            }
             Ok(BuiltCommandPlan {
                 base_risk: RiskTier::R2,
                 effective_risk: RiskTier::R2,
@@ -2128,7 +2525,7 @@ fn build_command_plan(
                 before: before.clone(),
                 after: after.clone(),
                 diff: json!({ "before": before, "after": after }),
-                warnings: vec!["归档为无损软删除，历史预约与审计记录将完整保留".into()],
+                warnings,
                 collisions: vec![],
                 spoken_summary: format!("即将归档员工「{}」，请人工确认。", existing.name),
                 canonical_plan: json!({
@@ -2535,6 +2932,23 @@ fn build_command_plan(
                     "该会员已经处于归档状态",
                 ));
             }
+            let link_impact = projections::inspect_inbound_links_on_delete(
+                conn,
+                def_schema::BUSINESS_WORKSPACE_SPACE_ID,
+                "business_members",
+                &member_id,
+            )?;
+            if !link_impact.restrict.is_empty() {
+                return Err(BusinessError::conflict(
+                    "relation_restrict_violation",
+                    format!(
+                        "存在 {} 条受限关联记录引用会员 {}，禁止归档",
+                        link_impact.restrict.len(),
+                        existing.name
+                    ),
+                )
+                .with_details(json!({ "blockingLinks": link_impact.restrict })));
+            }
             let reason = opt_str(input, "reason").unwrap_or_default();
             let before = serde_json::to_value(&existing).unwrap_or_else(|_| json!({}));
             let after = json!({
@@ -2543,6 +2957,19 @@ fn build_command_plan(
                 "status": "archived",
                 "revision": existing.revision + 1,
             });
+            let mut warnings = vec!["归档为无损软删除，历史预约与审计记录将完整保留".into()];
+            if !link_impact.nullify.is_empty() {
+                warnings.push(format!(
+                    "归档将置空 {} 条动态记录的会员关联字段（onDelete: nullify）",
+                    link_impact.nullify.len()
+                ));
+            }
+            if !link_impact.cascade_archive.is_empty() {
+                warnings.push(format!(
+                    "归档将级联归档 {} 条动态记录（onDelete: cascade_archive）",
+                    link_impact.cascade_archive.len()
+                ));
+            }
             Ok(BuiltCommandPlan {
                 base_risk: RiskTier::R2,
                 effective_risk: RiskTier::R2,
@@ -2552,7 +2979,7 @@ fn build_command_plan(
                 before: before.clone(),
                 after: after.clone(),
                 diff: json!({ "before": before, "after": after }),
-                warnings: vec!["归档为无损软删除，历史预约与审计记录将完整保留".into()],
+                warnings,
                 collisions: vec![],
                 spoken_summary: format!("即将归档会员「{}」，请人工确认。", existing.name),
                 canonical_plan: json!({
@@ -2952,6 +3379,562 @@ fn build_command_plan(
                 preview_data: None,
             })
         }
+        "definition.get" => {
+            let def_id = opt_str(input, "definitionId")
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| DEFAULT_DEFINITION_ID.into());
+            let (rev, doc) = def_schema::load_definition(conn, &def_id)?;
+            let data = json!({
+                "definitionId": def_id,
+                "definitionRevision": rev,
+                "definition": doc,
+            });
+            Ok(BuiltCommandPlan {
+                base_risk: RiskTier::R0,
+                effective_risk: RiskTier::R0,
+                escalated_by_salami: false,
+                salami_target_key: None,
+                affected_count: 0,
+                before: json!(null),
+                after: json!(null),
+                diff: json!({}),
+                warnings: vec![],
+                collisions: vec![],
+                spoken_summary: format!("读取业务定义 {def_id}（当前版本 r{rev}）。"),
+                canonical_plan: json!({ "commandId": command_id, "definitionId": def_id }),
+                base_state_spec: default_spec(vec![]),
+                preview_data: Some(data),
+            })
+        }
+        "definition.plan" => {
+            let computed = def_plan::plan_definition_patch(conn, actor, input, now)?;
+            Ok(BuiltCommandPlan {
+                base_risk: RiskTier::R0,
+                effective_risk: RiskTier::R0,
+                escalated_by_salami: false,
+                salami_target_key: None,
+                affected_count: computed.affected_count,
+                before: serde_json::to_value(&computed.before_doc).unwrap_or_else(|_| json!({})),
+                after: serde_json::to_value(&computed.after_doc).unwrap_or_else(|_| json!({})),
+                diff: computed.preview_data["diff"].clone(),
+                warnings: computed.warnings,
+                collisions: vec![],
+                spoken_summary: format!(
+                    "定义变更只读计划完成（r{} -> r{}），影响 {} 项，可无损回滚。",
+                    computed.base_revision, computed.next_revision, computed.affected_count
+                ),
+                canonical_plan: computed.canonical_plan,
+                base_state_spec: BaseStateSpec {
+                    targets: vec![StateTargetRef {
+                        kind: "business_definition".into(),
+                        id: computed.definition_id,
+                    }],
+                    definition_id: DEFAULT_DEFINITION_ID.into(),
+                    actor_user_id: actor.user_id.clone(),
+                },
+                preview_data: Some(computed.preview_data),
+            })
+        }
+        "definition.apply" => {
+            let computed = def_plan::plan_definition_patch(conn, actor, input, now)?;
+            let space_id = computed.after_doc.effective_space_id().to_owned();
+            let mut targets = vec![StateTargetRef {
+                kind: "business_definition".into(),
+                id: computed.definition_id.clone(),
+            }];
+            for scan in &computed.type_scans {
+                targets.push(StateTargetRef {
+                    kind: "business_object_records".into(),
+                    id: format!("{space_id}|{}", scan.object_id),
+                });
+            }
+            Ok(BuiltCommandPlan {
+                base_risk: RiskTier::R2,
+                effective_risk: RiskTier::R2,
+                escalated_by_salami: false,
+                salami_target_key: None,
+                affected_count: computed.affected_count,
+                before: serde_json::to_value(&computed.before_doc).unwrap_or_else(|_| json!({})),
+                after: serde_json::to_value(&computed.after_doc).unwrap_or_else(|_| json!({})),
+                diff: computed.preview_data["diff"].clone(),
+                warnings: computed.warnings,
+                collisions: vec![],
+                spoken_summary: format!(
+                    "即将应用业务定义变更（r{} -> r{}：{}），支持无损回滚，请人工确认。",
+                    computed.base_revision, computed.next_revision, computed.summary
+                ),
+                canonical_plan: computed.canonical_plan,
+                base_state_spec: BaseStateSpec {
+                    targets,
+                    definition_id: computed.definition_id,
+                    actor_user_id: actor.user_id.clone(),
+                },
+                preview_data: Some(computed.preview_data),
+            })
+        }
+        "definition.rollback_plan" => {
+            let computed = def_plan::plan_definition_rollback(conn, input, now)?;
+            Ok(BuiltCommandPlan {
+                base_risk: RiskTier::R0,
+                effective_risk: RiskTier::R0,
+                escalated_by_salami: false,
+                salami_target_key: None,
+                affected_count: computed.affected_count,
+                before: serde_json::to_value(&computed.current_doc).unwrap_or_else(|_| json!({})),
+                after: serde_json::to_value(&computed.target_doc).unwrap_or_else(|_| json!({})),
+                diff: computed.preview_data.clone(),
+                warnings: computed.warnings,
+                collisions: vec![],
+                spoken_summary: format!(
+                    "回滚计划预览完成：将从 r{} 无损回滚至 r{}。",
+                    computed.base_revision, computed.target_revision
+                ),
+                canonical_plan: computed.canonical_plan,
+                base_state_spec: default_spec(vec![StateTargetRef {
+                    kind: "business_definition".into(),
+                    id: computed.definition_id,
+                }]),
+                preview_data: Some(computed.preview_data),
+            })
+        }
+        "definition.rollback" => {
+            let computed = def_plan::plan_definition_rollback(conn, input, now)?;
+            Ok(BuiltCommandPlan {
+                base_risk: RiskTier::R2,
+                effective_risk: RiskTier::R2,
+                escalated_by_salami: false,
+                salami_target_key: None,
+                affected_count: computed.affected_count,
+                before: serde_json::to_value(&computed.current_doc).unwrap_or_else(|_| json!({})),
+                after: serde_json::to_value(&computed.target_doc).unwrap_or_else(|_| json!({})),
+                diff: computed.preview_data.clone(),
+                warnings: computed.warnings,
+                collisions: vec![],
+                spoken_summary: format!(
+                    "即将把业务定义从 r{} 无损回滚至 r{} 并恢复 _raw_history，请人工确认。",
+                    computed.base_revision, computed.target_revision
+                ),
+                canonical_plan: computed.canonical_plan,
+                base_state_spec: BaseStateSpec {
+                    targets: vec![StateTargetRef {
+                        kind: "business_definition".into(),
+                        id: computed.definition_id.clone(),
+                    }],
+                    definition_id: computed.definition_id,
+                    actor_user_id: actor.user_id.clone(),
+                },
+                preview_data: Some(computed.preview_data),
+            })
+        }
+        "definition.hard_purge" => {
+            let (canonical_plan, preview, warnings) = def_plan::plan_hard_purge(conn, input)?;
+            let def_id = canonical_plan["definitionId"]
+                .as_str()
+                .unwrap_or(DEFAULT_DEFINITION_ID)
+                .to_owned();
+            let obj_id = canonical_plan["objectId"].as_str().unwrap_or("").to_owned();
+            Ok(BuiltCommandPlan {
+                base_risk: RiskTier::R3,
+                effective_risk: RiskTier::R3,
+                escalated_by_salami: false,
+                salami_target_key: None,
+                affected_count: 1,
+                before: preview.clone(),
+                after: json!({ "purged": true, "objectId": obj_id }),
+                diff: preview.clone(),
+                warnings,
+                collisions: vec![],
+                spoken_summary: format!(
+                    "R3 不可逆操作：即将永久清理已归档定义「{obj_id}」，需 P-256 密码学签名确认。"
+                ),
+                canonical_plan,
+                base_state_spec: BaseStateSpec {
+                    targets: vec![StateTargetRef {
+                        kind: "business_definition".into(),
+                        id: def_id.clone(),
+                    }],
+                    definition_id: def_id,
+                    actor_user_id: actor.user_id.clone(),
+                },
+                preview_data: Some(preview),
+            })
+        }
+        "template.upgrade_plan" => {
+            let computed = def_plan::plan_template_upgrade(conn, input)?;
+            let collisions: Vec<Value> = computed
+                .conflicts
+                .iter()
+                .map(|c| serde_json::to_value(c).unwrap_or(Value::Null))
+                .collect();
+            Ok(BuiltCommandPlan {
+                base_risk: RiskTier::R0,
+                effective_risk: RiskTier::R0,
+                escalated_by_salami: false,
+                salami_target_key: None,
+                affected_count: computed.decisions.len(),
+                before: computed.preview_data["before"].clone(),
+                after: computed.preview_data["after"].clone(),
+                diff: computed.preview_data.clone(),
+                warnings: computed.warnings,
+                collisions,
+                spoken_summary: format!(
+                    "模板三方合并预览完成：{} 项变更，{} 项冲突，{} 项转为企业自定义。",
+                    computed.decisions.len(),
+                    computed.conflicts.len(),
+                    computed.detached_to_custom.len()
+                ),
+                canonical_plan: computed.canonical_plan,
+                base_state_spec: default_spec(vec![StateTargetRef {
+                    kind: "business_definition".into(),
+                    id: computed.definition_id,
+                }]),
+                preview_data: Some(computed.preview_data),
+            })
+        }
+        "template.upgrade_apply" => {
+            let computed = def_plan::plan_template_upgrade(conn, input)?;
+            let collisions: Vec<Value> = computed
+                .conflicts
+                .iter()
+                .map(|c| serde_json::to_value(c).unwrap_or(Value::Null))
+                .collect();
+            Ok(BuiltCommandPlan {
+                base_risk: RiskTier::R2,
+                effective_risk: RiskTier::R2,
+                escalated_by_salami: false,
+                salami_target_key: None,
+                affected_count: computed.decisions.len().max(1),
+                before: computed.preview_data["before"].clone(),
+                after: computed.preview_data["after"].clone(),
+                diff: computed.preview_data.clone(),
+                warnings: computed.warnings,
+                collisions,
+                spoken_summary: format!(
+                    "即将应用模板三方升级（{} 项冲突已按决议保留企业值，{} 项含数据字段转为自定义），请人工确认。",
+                    computed.conflicts.len(),
+                    computed.detached_to_custom.len()
+                ),
+                canonical_plan: computed.canonical_plan,
+                base_state_spec: BaseStateSpec {
+                    targets: vec![StateTargetRef {
+                        kind: "business_definition".into(),
+                        id: computed.definition_id.clone(),
+                    }],
+                    definition_id: computed.definition_id,
+                    actor_user_id: actor.user_id.clone(),
+                },
+                preview_data: Some(computed.preview_data),
+            })
+        }
+        "template.export" => {
+            let exported = def_plan::export_pure_template(conn, input, now)?;
+            Ok(BuiltCommandPlan {
+                base_risk: RiskTier::R0,
+                effective_risk: RiskTier::R0,
+                escalated_by_salami: false,
+                salami_target_key: None,
+                affected_count: 0,
+                before: json!(null),
+                after: json!(null),
+                diff: json!({}),
+                warnings: vec![],
+                collisions: vec![],
+                spoken_summary: "已导出不含业务数据与账号信息的纯净模板定义。".into(),
+                canonical_plan: json!({ "commandId": command_id }),
+                base_state_spec: default_spec(vec![]),
+                preview_data: Some(exported),
+            })
+        }
+        "record.create" => {
+            let prep = projections::prepare_record_create(conn, actor, input)?;
+            let target_key = format!("record:{}:{}", prep.object_id, prep.record_id);
+            let escalated = cscap::should_escalate_salami(
+                conn,
+                &actor.user_id,
+                &actor.principal,
+                &target_key,
+                now,
+            )?;
+            let effective_risk = if escalated { RiskTier::R2 } else { RiskTier::R1 };
+            let after = json!({
+                "objectId": prep.object_id,
+                "recordId": prep.record_id,
+                "spaceId": prep.space_id,
+                "subjectId": prep.subject_id,
+                "body": prep.body,
+            });
+            let mut warnings = Vec::new();
+            if escalated {
+                warnings.push("5 分钟内批量写入触发防切片保护，已自动升级为 R2 人工确认".into());
+            }
+            Ok(BuiltCommandPlan {
+                base_risk: RiskTier::R1,
+                effective_risk,
+                escalated_by_salami: escalated,
+                salami_target_key: Some(target_key),
+                affected_count: 1,
+                before: json!(null),
+                after: after.clone(),
+                diff: json!({ "create": after }),
+                warnings,
+                collisions: vec![],
+                spoken_summary: format!("新建动态记录 {}:{}.", prep.object_id, prep.record_id),
+                canonical_plan: prep.canonical_plan,
+                base_state_spec: BaseStateSpec {
+                    targets: vec![StateTargetRef {
+                        kind: "dynamic_record".into(),
+                        id: format!("{}|{}|{}", prep.space_id, prep.object_id, prep.record_id),
+                    }],
+                    definition_id: prep.definition_id,
+                    actor_user_id: actor.user_id.clone(),
+                },
+                preview_data: None,
+            })
+        }
+        "record.update" => {
+            let prep = projections::prepare_record_update(conn, actor, input, expected_revision)?;
+            let target_key = format!("record:{}:{}", prep.object_id, prep.record_id);
+            let escalated = cscap::should_escalate_salami(
+                conn,
+                &actor.user_id,
+                &actor.principal,
+                &target_key,
+                now,
+            )?;
+            let effective_risk = if escalated { RiskTier::R2 } else { RiskTier::R1 };
+            let mut warnings = Vec::new();
+            if escalated {
+                warnings.push("5 分钟内批量写入触发防切片保护，已自动升级为 R2 人工确认".into());
+            }
+            Ok(BuiltCommandPlan {
+                base_risk: RiskTier::R1,
+                effective_risk,
+                escalated_by_salami: escalated,
+                salami_target_key: Some(target_key),
+                affected_count: 1,
+                before: prep.before_body.clone(),
+                after: prep.after_body.clone(),
+                diff: json!({ "before": prep.before_body, "after": prep.after_body }),
+                warnings,
+                collisions: vec![],
+                spoken_summary: format!("更新动态记录 {}:{}.", prep.object_id, prep.record_id),
+                canonical_plan: prep.canonical_plan,
+                base_state_spec: BaseStateSpec {
+                    targets: vec![StateTargetRef {
+                        kind: "dynamic_record".into(),
+                        id: format!("{}|{}|{}", prep.space_id, prep.object_id, prep.record_id),
+                    }],
+                    definition_id: prep.definition_id,
+                    actor_user_id: actor.user_id.clone(),
+                },
+                preview_data: None,
+            })
+        }
+        "record.get" => {
+            let rec = projections::get_dynamic_record(conn, actor, input)?;
+            let data = json!({ "record": rec });
+            Ok(BuiltCommandPlan {
+                base_risk: RiskTier::R0,
+                effective_risk: RiskTier::R0,
+                escalated_by_salami: false,
+                salami_target_key: None,
+                affected_count: 0,
+                before: json!(null),
+                after: json!(null),
+                diff: json!({}),
+                warnings: vec![],
+                collisions: vec![],
+                spoken_summary: "只读读取单条动态业务记录。".into(),
+                canonical_plan: json!({ "commandId": command_id, "input": input }),
+                base_state_spec: default_spec(vec![]),
+                preview_data: Some(data),
+            })
+        }
+        "record.query" => {
+            let data = projections::query_dynamic_records(conn, actor, input)?;
+            let total = data["total"].as_u64().unwrap_or(0);
+            Ok(BuiltCommandPlan {
+                base_risk: RiskTier::R0,
+                effective_risk: RiskTier::R0,
+                escalated_by_salami: false,
+                salami_target_key: None,
+                affected_count: 0,
+                before: json!(null),
+                after: json!(null),
+                diff: json!({}),
+                warnings: vec![],
+                collisions: vec![],
+                spoken_summary: format!("只读查询动态业务记录，共 {total} 条。"),
+                canonical_plan: json!({ "commandId": command_id, "input": input }),
+                base_state_spec: default_spec(vec![]),
+                preview_data: Some(data),
+            })
+        }
+        "record.archive" => {
+            let prep = projections::prepare_record_archive(conn, actor, input)?;
+            let after = json!({
+                "objectId": prep.object_id,
+                "recordId": prep.record_id,
+                "archived": true,
+            });
+            Ok(BuiltCommandPlan {
+                base_risk: RiskTier::R2,
+                effective_risk: RiskTier::R2,
+                escalated_by_salami: false,
+                salami_target_key: None,
+                affected_count: 1,
+                before: prep.before.clone(),
+                after: after.clone(),
+                diff: json!({ "before": prep.before, "after": after }),
+                warnings: prep.warnings,
+                collisions: vec![],
+                spoken_summary: format!(
+                    "即将归档动态记录 {}:{}，请人工确认。",
+                    prep.object_id, prep.record_id
+                ),
+                canonical_plan: prep.canonical_plan,
+                base_state_spec: default_spec(vec![StateTargetRef {
+                    kind: "dynamic_record".into(),
+                    id: format!("{}|{}|{}", prep.space_id, prep.object_id, prep.record_id),
+                }]),
+                preview_data: None,
+            })
+        }
+        "rule.list" => {
+            let list = rules::list_rules(conn, input)?;
+            let data = json!({ "rules": list, "total": list.len() });
+            Ok(BuiltCommandPlan {
+                base_risk: RiskTier::R0,
+                effective_risk: RiskTier::R0,
+                escalated_by_salami: false,
+                salami_target_key: None,
+                affected_count: 0,
+                before: json!(null),
+                after: json!(null),
+                diff: json!({}),
+                warnings: vec![],
+                collisions: vec![],
+                spoken_summary: format!("只读查询业务规则，共 {} 条。", list.len()),
+                canonical_plan: json!({ "commandId": command_id, "input": input }),
+                base_state_spec: default_spec(vec![]),
+                preview_data: Some(data),
+            })
+        }
+        "rule.create" => {
+            let canonical_plan = rules::prepare_rule_create(conn, input)?;
+            let rule_id = canonical_plan["ruleId"].as_str().unwrap_or("").to_owned();
+            let name = canonical_plan["name"].as_str().unwrap_or("").to_owned();
+            Ok(BuiltCommandPlan {
+                base_risk: RiskTier::R1,
+                effective_risk: RiskTier::R1,
+                escalated_by_salami: false,
+                salami_target_key: None,
+                affected_count: 1,
+                before: json!(null),
+                after: canonical_plan.clone(),
+                diff: json!({ "create": canonical_plan }),
+                warnings: vec!["规则默认处于禁用状态（enabled=false），需通过 rule.enable 经 CSCAP 确认启用".into()],
+                collisions: vec![],
+                spoken_summary: format!("新建业务规则「{name}」（默认禁用）。"),
+                canonical_plan,
+                base_state_spec: default_spec(vec![StateTargetRef {
+                    kind: "business_rule".into(),
+                    id: rule_id,
+                }]),
+                preview_data: None,
+            })
+        }
+        "rule.enable" => {
+            let prep = rules::prepare_rule_enable(conn, input, now)?;
+            let before = serde_json::to_value(&prep.rule).unwrap_or_else(|_| json!({}));
+            let after = json!({
+                "ruleId": prep.rule.rule_id,
+                "name": prep.rule.name,
+                "enabled": true,
+                "revision": prep.rule.revision + 1,
+                "dryRunTotalScanned": prep.dry_run_total_scanned,
+                "dryRunMatchedCount": prep.dry_run_matched_count,
+                "sampleMatchedRecordIds": prep.sample_matched_record_ids,
+            });
+            Ok(BuiltCommandPlan {
+                base_risk: RiskTier::R2,
+                effective_risk: RiskTier::R2,
+                escalated_by_salami: false,
+                salami_target_key: None,
+                affected_count: prep.dry_run_matched_count.max(1),
+                before: before.clone(),
+                after: after.clone(),
+                diff: json!({ "before": before, "after": after, "dryRun": prep.preview_data }),
+                warnings: prep.warnings,
+                collisions: vec![],
+                spoken_summary: format!(
+                    "即将启用业务规则「{}」，当前历史记录 dry-run 命中 {} 条，请人工确认。",
+                    prep.rule.name, prep.dry_run_matched_count
+                ),
+                canonical_plan: prep.canonical_plan,
+                base_state_spec: default_spec(vec![StateTargetRef {
+                    kind: "business_rule".into(),
+                    id: prep.rule.rule_id,
+                }]),
+                preview_data: Some(prep.preview_data),
+            })
+        }
+        "rule.disable" => {
+            let rule_id = req_str(input, "ruleId")?;
+            let existing = rules::load_rule(conn, &rule_id)?
+                .ok_or_else(|| BusinessError::not_found("rule_not_found", "未找到对应业务规则"))?;
+            let reason = opt_str(input, "reason").unwrap_or_else(|| "disabled_by_user".into());
+            let before = serde_json::to_value(&existing).unwrap_or_else(|_| json!({}));
+            let after = json!({
+                "ruleId": rule_id,
+                "enabled": false,
+                "revision": existing.revision + 1,
+                "pausedReason": reason,
+            });
+            Ok(BuiltCommandPlan {
+                base_risk: RiskTier::R1,
+                effective_risk: RiskTier::R1,
+                escalated_by_salami: false,
+                salami_target_key: None,
+                affected_count: 1,
+                before: before.clone(),
+                after: after.clone(),
+                diff: json!({ "before": before, "after": after }),
+                warnings: vec![],
+                collisions: vec![],
+                spoken_summary: format!("停用业务规则「{}」。", existing.name),
+                canonical_plan: json!({
+                    "commandId": command_id,
+                    "ruleId": rule_id,
+                    "reason": reason,
+                }),
+                base_state_spec: default_spec(vec![StateTargetRef {
+                    kind: "business_rule".into(),
+                    id: rule_id,
+                }]),
+                preview_data: None,
+            })
+        }
+        "rule.runs" => {
+            let runs = rules::list_rule_runs(conn, input)?;
+            let data = json!({ "runs": runs, "total": runs.len() });
+            Ok(BuiltCommandPlan {
+                base_risk: RiskTier::R0,
+                effective_risk: RiskTier::R0,
+                escalated_by_salami: false,
+                salami_target_key: None,
+                affected_count: 0,
+                before: json!(null),
+                after: json!(null),
+                diff: json!({}),
+                warnings: vec![],
+                collisions: vec![],
+                spoken_summary: format!("只读查询规则运行记录，共 {} 条。", runs.len()),
+                canonical_plan: json!({ "commandId": command_id, "input": input }),
+                base_state_spec: default_spec(vec![]),
+                preview_data: Some(data),
+            })
+        }
         _ => Err(BusinessError::not_found(
             "unknown_business_command",
             format!("未注册的业务命令: {command_id}"),
@@ -2965,6 +3948,17 @@ pub(crate) fn execute_canonical_plan(
     actor: &VerifiedActor,
     command_id: &str,
     plan: &Value,
+    now: i64,
+) -> BusinessResult<PlanExecutionOutput> {
+    execute_canonical_plan_with_depth(tx, actor, command_id, plan, 0, now)
+}
+
+pub(crate) fn execute_canonical_plan_with_depth(
+    tx: &Transaction<'_>,
+    actor: &VerifiedActor,
+    command_id: &str,
+    plan: &Value,
+    causal_depth: i64,
     now: i64,
 ) -> BusinessResult<PlanExecutionOutput> {
     match command_id {
@@ -3087,6 +4081,14 @@ pub(crate) fn execute_canonical_plan(
         }
         "employee.archive" => {
             let employee_id = req_str(plan, "employeeId")?;
+            let link_impact = projections::enforce_inbound_links_on_delete(
+                tx,
+                def_schema::BUSINESS_WORKSPACE_SPACE_ID,
+                "business_employees",
+                &employee_id,
+                &actor.user_id,
+                now,
+            )?;
             let updated = tx.execute(
                 "UPDATE business_employees
                  SET status='archived', revision=revision+1, updated_at=?1
@@ -3101,11 +4103,11 @@ pub(crate) fn execute_canonical_plan(
             }
             let record = load_employee(tx, &employee_id)?.ok_or_else(BusinessError::internal)?;
             Ok(PlanExecutionOutput {
-                data: json!({ "employee": record }),
+                data: json!({ "employee": record, "linkImpact": link_impact }),
                 target_kind: "employee".into(),
                 target_id: employee_id,
                 summary: format!("归档员工 {}", record.name),
-                diff: json!({ "status": "archived" }),
+                diff: json!({ "status": "archived", "linkImpact": link_impact }),
             })
         }
         "member.create" => {
@@ -3276,6 +4278,14 @@ pub(crate) fn execute_canonical_plan(
         }
         "member.archive" => {
             let member_id = req_str(plan, "memberId")?;
+            let link_impact = projections::enforce_inbound_links_on_delete(
+                tx,
+                def_schema::BUSINESS_WORKSPACE_SPACE_ID,
+                "business_members",
+                &member_id,
+                &actor.user_id,
+                now,
+            )?;
             let updated = tx.execute(
                 "UPDATE business_members
                  SET status='archived', revision=revision+1, updated_at=?1
@@ -3290,11 +4300,11 @@ pub(crate) fn execute_canonical_plan(
             }
             let record = load_member(tx, &member_id)?.ok_or_else(BusinessError::internal)?;
             Ok(PlanExecutionOutput {
-                data: json!({ "member": record }),
+                data: json!({ "member": record, "linkImpact": link_impact }),
                 target_kind: "member".into(),
                 target_id: member_id,
                 summary: format!("归档会员 {}", record.name),
-                diff: json!({ "status": "archived" }),
+                diff: json!({ "status": "archived", "linkImpact": link_impact }),
             })
         }
         "member.import_csv" => {
@@ -3543,11 +4553,239 @@ pub(crate) fn execute_canonical_plan(
                 diff: json!({ "status": "completed" }),
             })
         }
+        "definition.apply" => {
+            let res = def_plan::execute_definition_apply(tx, actor, plan, now)?;
+            let def_id = res["definitionId"]
+                .as_str()
+                .unwrap_or(DEFAULT_DEFINITION_ID)
+                .to_owned();
+            let rev = res["definitionRevision"].as_i64().unwrap_or(0);
+            Ok(PlanExecutionOutput {
+                data: res.clone(),
+                target_kind: "business_definition".into(),
+                target_id: def_id,
+                summary: format!("应用业务定义变更至 r{rev}"),
+                diff: json!({ "definitionRevision": rev, "convertedRecords": res["convertedRecords"] }),
+            })
+        }
+        "definition.rollback" => {
+            let res = def_plan::execute_definition_rollback(tx, actor, plan, now)?;
+            let def_id = res["definitionId"]
+                .as_str()
+                .unwrap_or(DEFAULT_DEFINITION_ID)
+                .to_owned();
+            let target_rev = res["rolledBackToRevision"].as_i64().unwrap_or(0);
+            Ok(PlanExecutionOutput {
+                data: res.clone(),
+                target_kind: "business_definition".into(),
+                target_id: def_id,
+                summary: format!("无损回滚业务定义至 r{target_rev}"),
+                diff: json!({
+                    "definitionRevision": res["definitionRevision"],
+                    "rolledBackToRevision": target_rev,
+                    "restoredRecords": res["restoredRecords"],
+                }),
+            })
+        }
+        "definition.hard_purge" => {
+            let res = def_plan::execute_hard_purge(tx, actor, plan, now)?;
+            let obj_id = res["purgedObjectId"].as_str().unwrap_or("").to_owned();
+            Ok(PlanExecutionOutput {
+                data: res.clone(),
+                target_kind: "business_definition".into(),
+                target_id: obj_id.clone(),
+                summary: format!("R3 硬清理已归档定义 {obj_id}"),
+                diff: res,
+            })
+        }
+        "template.upgrade_apply" => {
+            let res = def_plan::execute_template_upgrade(tx, actor, plan, now)?;
+            let tpl_id = res["templateId"].as_str().unwrap_or("").to_owned();
+            let tpl_ver = res["templateVersion"].as_str().unwrap_or("").to_owned();
+            Ok(PlanExecutionOutput {
+                data: res.clone(),
+                target_kind: "template".into(),
+                target_id: tpl_id.clone(),
+                summary: format!("完成模板三方升级 {tpl_id} v{tpl_ver}"),
+                diff: json!({
+                    "templateId": tpl_id,
+                    "templateVersion": tpl_ver,
+                    "definitionRevision": res["definitionRevision"],
+                }),
+            })
+        }
+        "record.create" => {
+            let (rec, enqueued_jobs) =
+                projections::execute_record_create(tx, actor, plan, causal_depth, now)?;
+            let target_id = format!("{}:{}", rec.object_id, rec.record_id);
+            Ok(PlanExecutionOutput {
+                data: json!({ "record": rec, "enqueuedRuleJobs": enqueued_jobs }),
+                target_kind: "dynamic_record".into(),
+                target_id,
+                summary: format!("新建动态记录 {}:{}", rec.object_id, rec.record_id),
+                diff: json!({ "after": rec }),
+            })
+        }
+        "record.update" => {
+            let (rec, enqueued_jobs) =
+                projections::execute_record_update(tx, actor, plan, causal_depth, now)?;
+            let target_id = format!("{}:{}", rec.object_id, rec.record_id);
+            Ok(PlanExecutionOutput {
+                data: json!({ "record": rec, "enqueuedRuleJobs": enqueued_jobs }),
+                target_kind: "dynamic_record".into(),
+                target_id,
+                summary: format!("更新动态记录 {}:{}", rec.object_id, rec.record_id),
+                diff: json!({ "after": rec }),
+            })
+        }
+        "record.archive" => {
+            let (res, enqueued_jobs) =
+                projections::execute_record_archive(tx, actor, plan, causal_depth, now)?;
+            let obj_id = res["objectId"].as_str().unwrap_or("");
+            let rec_id = res["recordId"].as_str().unwrap_or("");
+            Ok(PlanExecutionOutput {
+                data: json!({ "archived": res, "enqueuedRuleJobs": enqueued_jobs }),
+                target_kind: "dynamic_record".into(),
+                target_id: format!("{obj_id}:{rec_id}"),
+                summary: format!("归档动态记录 {obj_id}:{rec_id}"),
+                diff: res,
+            })
+        }
+        "rule.create" => {
+            let rule = rules::execute_rule_create(tx, actor, plan, now)?;
+            Ok(PlanExecutionOutput {
+                data: json!({ "rule": rule }),
+                target_kind: "business_rule".into(),
+                target_id: rule.rule_id.clone(),
+                summary: format!("新建业务规则 {}（默认禁用）", rule.name),
+                diff: json!({ "after": rule }),
+            })
+        }
+        "rule.enable" => {
+            let rule = rules::execute_rule_enable(tx, plan, now)?;
+            Ok(PlanExecutionOutput {
+                data: json!({ "rule": rule }),
+                target_kind: "business_rule".into(),
+                target_id: rule.rule_id.clone(),
+                summary: format!("启用业务规则 {}", rule.name),
+                diff: json!({ "enabled": true, "revision": rule.revision }),
+            })
+        }
+        "rule.disable" => {
+            let rule = rules::execute_rule_disable(tx, plan, now)?;
+            Ok(PlanExecutionOutput {
+                data: json!({ "rule": rule }),
+                target_kind: "business_rule".into(),
+                target_id: rule.rule_id.clone(),
+                summary: format!("停用业务规则 {}", rule.name),
+                diff: json!({ "enabled": false, "revision": rule.revision }),
+            })
+        }
         other => Err(BusinessError::not_found(
             "unknown_business_command",
             format!("不支持执行命令: {other}"),
         )),
     }
+}
+
+/// Executes an allowlisted rule action inside `business.rule_execute`'s `BEGIN IMMEDIATE` tx:
+/// - R0/R1 commands execute atomically (propagating `causal_depth` for cycle detection).
+/// - R2/R3 commands NEVER bypass CSCAP — they automatically create a pending `ApprovalIntent`!
+pub(crate) fn execute_rule_action_in_tx(
+    tx: &Transaction<'_>,
+    actor: &VerifiedActor,
+    command_id: &str,
+    input: &Value,
+    run_key: &str,
+    causal_depth: i64,
+    now: i64,
+) -> BusinessResult<RuleActionOutcome> {
+    if !rules::is_allowed_rule_action(command_id) {
+        return Err(BusinessError::forbidden(
+            "disallowed_rule_action",
+            format!("规则动作「{command_id}」不在允许白名单内"),
+        ));
+    }
+    let plan = build_command_plan(tx, actor, command_id, input, None, now)?;
+    let input_hash = sha256_hex(canonical_json(input).as_bytes());
+
+    if matches!(plan.effective_risk, RiskTier::R2 | RiskTier::R3) {
+        let preview_payload = json!({
+            "affectedCount": plan.affected_count,
+            "before": plan.before,
+            "after": plan.after,
+            "diff": plan.diff,
+            "warnings": plan.warnings,
+            "collisions": plan.collisions,
+            "triggeredByRuleRunKey": run_key,
+        });
+        let created = cscap::create_approval_intent(
+            tx,
+            actor,
+            command_id,
+            plan.effective_risk.as_str(),
+            "rule",
+            Some(run_key),
+            &input_hash,
+            &plan.canonical_plan,
+            &plan.base_state_spec,
+            &preview_payload,
+            &plan.spoken_summary,
+            now,
+        )?;
+        return Ok(RuleActionOutcome {
+            risk_tier: plan.effective_risk,
+            approval_id: Some(created.approval_id.clone()),
+            receipt_id: None,
+            target_kind: "approval".into(),
+            target_id: created.approval_id.clone(),
+            summary: format!("规则触发 R2 动作，已创建待确认审批单 {}", created.approval_id),
+            diff: json!({ "approvalId": created.approval_id, "planDigest": created.plan_digest }),
+            data: json!({
+                "status": "needs_confirmation",
+                "approvalId": created.approval_id,
+                "digest": created.plan_digest,
+                "expiresAt": created.expires_at,
+            }),
+        });
+    }
+
+    let exec = execute_canonical_plan_with_depth(
+        tx,
+        actor,
+        command_id,
+        &plan.canonical_plan,
+        causal_depth,
+        now,
+    )?;
+    let receipt_id = format!("rcpt_{}", Uuid::new_v4().simple());
+    let result_json = serde_json::to_string(&exec.data).unwrap_or_else(|_| "{}".into());
+    tx.execute(
+        "INSERT OR IGNORE INTO command_receipts(
+            receipt_id, actor_user_id, command_id, idempotency_key,
+            payload_hash, approval_id, status, result_json, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'executed', ?6, ?7)",
+        params![
+            &receipt_id,
+            &actor.user_id,
+            command_id,
+            run_key,
+            &input_hash,
+            &result_json,
+            now,
+        ],
+    )?;
+
+    Ok(RuleActionOutcome {
+        risk_tier: plan.effective_risk,
+        approval_id: None,
+        receipt_id: Some(receipt_id),
+        target_kind: exec.target_kind,
+        target_id: exec.target_id,
+        summary: exec.summary,
+        diff: exec.diff,
+        data: exec.data,
+    })
 }
 
 // --- HTTP Handlers: Unified Business Command Gateway ---
@@ -3608,10 +4846,12 @@ pub(crate) async fn preview_command(
 pub(crate) async fn execute_command(
     State(state): State<Snapshot>,
     principal: RequestPrincipal,
+    scheduler: Option<Extension<Arc<JobScheduler>>>,
     Path(command_id): Path<String>,
     Json(req): Json<CommandExecuteRequest>,
 ) -> BusinessResult<Json<CommandExecuteResponse>> {
-    spawn_blocking(move || {
+    let sched = scheduler.map(|Extension(s)| s);
+    let response = spawn_blocking(move || {
         let desc = find_descriptor(&command_id)?;
         let source = req
             .source
@@ -3840,7 +5080,11 @@ pub(crate) async fn execute_command(
         }))
     })
     .await
-    .map_err(|_| BusinessError::internal())?
+    .map_err(|_| BusinessError::internal())??;
+    if let Some(s) = sched {
+        s.notify();
+    }
+    Ok(response)
 }
 
 // --- Thin Ergonomic Read-Only REST Wrappers (delegating to the exact same R0 query functions) ---

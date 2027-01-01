@@ -9,11 +9,12 @@ mod tests;
 
 use std::{
     collections::{BTreeMap, HashSet},
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::FromRequestParts,
     http::{StatusCode, request::Parts},
     response::{IntoResponse, Response},
@@ -26,7 +27,12 @@ use uuid::Uuid;
 
 use crate::{
     ApiError, AuthSession, PrincipalKind, Snapshot, UNAUTHORIZED, VerifiedIdentity, check_expected,
+    jobs::JobScheduler,
 };
+
+pub(crate) fn router_with_scheduler(scheduler: Arc<JobScheduler>) -> Router<Snapshot> {
+    router().layer(Extension(scheduler))
+}
 
 pub(crate) fn router() -> Router<Snapshot> {
     Router::new()
@@ -341,6 +347,22 @@ pub(crate) fn verify_live_principal(
         .optional()?
     {
         business_roles.insert(emp_role);
+    }
+    let has_bound_member: bool = conn
+        .prepare_cached(
+            "SELECT 1 FROM business_members WHERE account_id=?1 AND status<>'archived' LIMIT 1",
+        )?
+        .exists([&req.session.user_id])?;
+    if has_bound_member {
+        business_roles.insert("member".to_owned());
+    }
+    let has_space_member: bool = conn
+        .prepare_cached(
+            "SELECT 1 FROM data_space_members WHERE user_id=?1 AND revoked_at IS NULL LIMIT 1",
+        )?
+        .exists([&req.session.user_id])?;
+    if has_space_member {
+        business_roles.insert("space_member".to_owned());
     }
 
     Ok(VerifiedActor {

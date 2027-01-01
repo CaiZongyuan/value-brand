@@ -1,5 +1,6 @@
 mod auth;
 pub mod business;
+pub mod business_definition;
 pub mod community;
 pub mod dataspace;
 mod db;

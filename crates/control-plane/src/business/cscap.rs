@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, RawQuery, State},
 };
 use base64::{
@@ -29,6 +29,7 @@ use crate::{
         BaseStateSpec, CancelApprovalRequest, ConfirmApprovalRequest, ConfirmApprovalResponse,
         CreateAgentTokenRequest, CreateAgentTokenResponse, RegisterApprovalKeyRequest,
     },
+    jobs::JobScheduler,
 };
 
 pub const R2_APPROVAL_TTL_MS: i64 = 120_000;
@@ -235,6 +236,77 @@ pub fn compute_base_state_hash(conn: &Connection, spec: &BaseStateSpec) -> Busin
                 [&t.id],
                 |r| Ok(format!("n{}:at{}", r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
             )?,
+            "business_definition" => conn
+                .prepare_cached(
+                    "SELECT current_revision, length(definition_json), updated_at
+                     FROM business_definitions WHERE definition_id=?1",
+                )?
+                .query_row([&t.id], |r| {
+                    Ok(format!(
+                        "r{}:len{}:u{}",
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?
+                    ))
+                })
+                .optional()?
+                .unwrap_or_else(|| "MISSING".into()),
+            "business_rule" => conn
+                .prepare_cached(
+                    "SELECT revision, enabled, updated_at FROM business_rules WHERE rule_id=?1",
+                )?
+                .query_row([&t.id], |r| {
+                    Ok(format!(
+                        "r{}:en{}:u{}",
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?
+                    ))
+                })
+                .optional()?
+                .unwrap_or_else(|| "MISSING".into()),
+            "dynamic_record" => {
+                let mut split = t.id.splitn(3, '|');
+                if let (Some(sp), Some(obj), Some(rec)) = (split.next(), split.next(), split.next()) {
+                    conn.prepare_cached(
+                        "SELECT revision, coalesce(deleted_at, 0), updated_at
+                         FROM app_records
+                         WHERE space_id=?1 AND collection=?2 AND record_id=?3",
+                    )?
+                    .query_row(params![sp, obj, rec], |r| {
+                        Ok(format!(
+                            "r{}:d{}:u{}",
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, i64>(2)?
+                        ))
+                    })
+                    .optional()?
+                    .unwrap_or_else(|| "MISSING".into())
+                } else {
+                    "INVALID_REF".into()
+                }
+            }
+            "business_object_records" => {
+                if let Some((sp, obj)) = t.id.split_once('|') {
+                    conn.query_row(
+                        "SELECT count(*), coalesce(sum(revision), 0), coalesce(max(updated_at), 0)
+                         FROM app_records
+                         WHERE space_id=?1 AND collection=?2 AND deleted_at IS NULL",
+                        params![sp, obj],
+                        |r| {
+                            Ok(format!(
+                                "n{}:sr{}:u{}",
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, i64>(1)?,
+                                r.get::<_, i64>(2)?
+                            ))
+                        },
+                    )?
+                } else {
+                    "INVALID_REF".into()
+                }
+            }
             other => format!("UNKNOWN:{other}"),
         };
         parts.push(format!("{}:{}:{}", t.kind, t.id, state));
@@ -1141,10 +1213,12 @@ pub(crate) async fn get_approval_challenge(
 pub(crate) async fn confirm_approval(
     State(state): State<Snapshot>,
     principal: RequestPrincipal,
+    scheduler: Option<Extension<Arc<JobScheduler>>>,
     Path(approval_id): Path<String>,
     Json(req): Json<ConfirmApprovalRequest>,
 ) -> BusinessResult<Json<ConfirmApprovalResponse>> {
-    spawn_blocking(move || {
+    let sched = scheduler.map(|Extension(s)| s);
+    let response = spawn_blocking(move || {
         let mut conn = state.write_connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
@@ -1452,5 +1526,9 @@ pub(crate) async fn confirm_approval(
         }))
     })
     .await
-    .map_err(|_| BusinessError::internal())?
+    .map_err(|_| BusinessError::internal())??;
+    if let Some(s) = sched {
+        s.notify();
+    }
+    Ok(response)
 }

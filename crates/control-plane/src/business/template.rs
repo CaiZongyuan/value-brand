@@ -4,6 +4,10 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{BusinessError, BusinessResult, canonical_json, sha256_hex};
+use crate::business_definition::schema::{
+    BUSINESS_WORKSPACE_SPACE_ID, DefinitionOrigin, DefinitionStatus, FieldDef, FieldType,
+    LocalizedLabel, ObjectDef, ObjectStorage, SubjectScope, ViewDef, ViewKind, ViewScope,
+};
 
 pub const DEFAULT_DEFINITION_ID: &str = "workspace";
 
@@ -77,6 +81,10 @@ pub struct TemplateManifest {
     pub roles: Vec<String>,
     pub member_tiers: Vec<String>,
     pub zero_fake_members: bool,
+    #[serde(default)]
+    pub objects: Vec<ObjectDef>,
+    #[serde(default)]
+    pub views: Vec<ViewDef>,
 }
 
 pub fn build_manifest(kind: TemplateKind) -> TemplateManifest {
@@ -190,6 +198,72 @@ pub fn build_manifest(kind: TemplateKind) -> TemplateManifest {
                 "black".into(),
             ],
             zero_fake_members: true,
+            objects: vec![ObjectDef {
+                universal_id: "vivian.object.member_intake".into(),
+                id: "member_intake".into(),
+                label: LocalizedLabel {
+                    zh_cn: "会员建档问卷".into(),
+                    en: "Member Intake".into(),
+                },
+                storage: ObjectStorage::DataspaceCollection,
+                subject_scope: SubjectScope::Member,
+                origin: DefinitionOrigin::Template,
+                status: DefinitionStatus::Active,
+                archived_at: None,
+                fields: vec![
+                    FieldDef {
+                        universal_id: "vivian.field.member_intake.goal".into(),
+                        id: "goal".into(),
+                        label: LocalizedLabel {
+                            zh_cn: "核心目标".into(),
+                            en: "Primary Goal".into(),
+                        },
+                        field_type: FieldType::String,
+                        required: false,
+                        indexed: true,
+                        options: None,
+                        target_object: None,
+                        on_delete: None,
+                        origin: DefinitionOrigin::Template,
+                        status: DefinitionStatus::Active,
+                        archived_at: None,
+                    },
+                    FieldDef {
+                        universal_id: "vivian.field.member_intake.allergies".into(),
+                        id: "allergies".into(),
+                        label: LocalizedLabel {
+                            zh_cn: "过敏与注意事项".into(),
+                            en: "Allergies & Notes".into(),
+                        },
+                        field_type: FieldType::Text,
+                        required: false,
+                        indexed: false,
+                        options: None,
+                        target_object: None,
+                        on_delete: None,
+                        origin: DefinitionOrigin::Template,
+                        status: DefinitionStatus::Active,
+                        archived_at: None,
+                    },
+                ],
+            }],
+            views: vec![ViewDef {
+                universal_id: Some("vivian.view.member_intake.default".into()),
+                id: "member_intake_table".into(),
+                object_id: "member_intake".into(),
+                label: Some(LocalizedLabel {
+                    zh_cn: "建档列表".into(),
+                    en: "Intake Table".into(),
+                }),
+                kind: ViewKind::Table,
+                columns: vec!["recordId".into(), "subjectId".into(), "goal".into()],
+                default_filters: json!({}),
+                default_sort: None,
+                scope: ViewScope::Enterprise,
+                owner_user_id: None,
+                origin: DefinitionOrigin::Template,
+                status: DefinitionStatus::Active,
+            }],
         },
         TemplateKind::Blank => TemplateManifest {
             template_id: kind.id().into(),
@@ -204,6 +278,8 @@ pub fn build_manifest(kind: TemplateKind) -> TemplateManifest {
             roles: vec!["owner".into(), "manager".into(), "staff".into()],
             member_tiers: vec!["standard".into(), "vip".into()],
             zero_fake_members: true,
+            objects: vec![],
+            views: vec![],
         },
     }
 }
@@ -339,6 +415,9 @@ pub fn apply_install(
         "memberTiers": manifest.member_tiers,
         "serviceIds": manifest.services.iter().map(|s| s.service_id.as_str()).collect::<Vec<_>>(),
         "teamIds": manifest.teams.iter().map(|t| t.team_id.as_str()).collect::<Vec<_>>(),
+        "spaceId": BUSINESS_WORKSPACE_SPACE_ID,
+        "objects": manifest.objects,
+        "views": manifest.views,
     });
     let def_canonical = canonical_json(&def_val);
     let def_digest = sha256_hex(def_canonical.as_bytes());
