@@ -11,6 +11,7 @@ import {
   exportToSafeCsv,
   exportToSelectablePdf,
   exportToStaticHtml,
+  exportToXlsx,
   formatAsOfWatermark,
   formatSourceCitation,
   triggerArtifactDownload,
@@ -446,6 +447,20 @@ export function ChartReportView({
         if (onExport) onExport('pdf', pdfBytes, filename)
         else triggerArtifactDownload(pdfBytes, filename, 'application/pdf')
         setStatusMessage(t(`已导出可搜索 PDF：${filename}`, `Exported selectable PDF: ${filename}`))
+        return
+      }
+      if (format === 'xlsx') {
+        const xlsxBytes = await exportToXlsx(spec, columns, rows)
+        const filename = sanitizeFilename(spec.title, 'xlsx')
+        if (onExport) onExport('xlsx', xlsxBytes, filename)
+        else {
+          triggerArtifactDownload(
+            xlsxBytes,
+            filename,
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          )
+        }
+        setStatusMessage(t(`已导出 Excel：${filename}`, `Exported Excel: ${filename}`))
       }
     } catch (err) {
       const error = err instanceof Error ? err : new Error(String(err))
@@ -514,7 +529,7 @@ export function ChartReportView({
 
           <Menu
             onAction={(value) => {
-              if (value === 'csv' || value === 'html' || value === 'png' || value === 'pdf') {
+              if (value === 'csv' || value === 'html' || value === 'png' || value === 'pdf' || value === 'xlsx') {
                 void handleExport(value)
               }
             }}
@@ -531,6 +546,9 @@ export function ChartReportView({
             <MenuContent className="as-menu-content" align="end" sideOffset={6}>
               <MenuItem className="as-menu-item" value="csv">
                 {t('导出 CSV（防公式注入）', 'Export CSV (formula-safe)')}
+              </MenuItem>
+              <MenuItem className="as-menu-item" value="xlsx">
+                {t('导出 Excel (.xlsx)', 'Export Excel (.xlsx)')}
               </MenuItem>
               <MenuItem className="as-menu-item" value="html">
                 {t('导出静态 HTML（零脚本）', 'Export Static HTML (zero-script)')}

@@ -1,6 +1,6 @@
 import { defineConfig, type Plugin } from 'vite'
 import tailwind from '@tailwindcss/vite'
-import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
+import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { iconSetPath, product, webIconPath, webIdentity } from '../../products/config.ts'
@@ -78,6 +78,43 @@ function duckdbAssets(): Plugin {
   }
 }
 
+function pdfjsCmapsAssets(): Plugin {
+  const cmapsDir = join(repoRoot, 'node_modules/pdfjs-dist/cmaps')
+  const workerPath = join(repoRoot, 'node_modules/pdfjs-dist/build/pdf.worker.min.mjs')
+  const files = new Map<string, string>()
+
+  if (existsSync(cmapsDir)) {
+    for (const name of readdirSync(cmapsDir)) {
+      if (!name.endsWith('.bcmap')) continue
+      files.set('assets/pdfjs/cmaps/' + name, join(cmapsDir, name))
+    }
+  }
+  if (existsSync(workerPath)) {
+    files.set('assets/pdfjs/pdf.worker.min.mjs', workerPath)
+  }
+
+  return {
+    name: 'pdfjs-cmaps-assets',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const pathname = (req.url?.split('?')[0] ?? '').replace(/^\/+/, '')
+        const abs = files.get(pathname)
+        if (!abs || req.method !== 'GET') return next()
+        res.setHeader(
+          'Content-Type',
+          pathname.endsWith('.mjs') ? 'text/javascript; charset=utf-8' : 'application/octet-stream',
+        )
+        createReadStream(abs).on('error', next).pipe(res)
+      })
+    },
+    generateBundle() {
+      for (const [fileName, abs] of files) {
+        this.emitFile({ type: 'asset', fileName, source: readFileSync(abs) })
+      }
+    },
+  }
+}
+
 const { name, wordmark, assistantName, defaultServerUrl, iconSet } = product
 const runtime = process.env.VALUE_BRAND_SPEECH_RUNTIME
 const icon = product.webIcon || product.icon
@@ -112,7 +149,7 @@ export default defineConfig({
   base: './',
   define: { __VB_PRODUCT__: JSON.stringify({ name, wordmark, assistantName, defaultServerUrl, icon, iconSet }) },
   worker: { plugins: () => [projectAssets()] },
-  plugins: [tailwind(), projectAssets(), duckdbAssets(), process.env.VITE_NATIVE_CHAT === '1' && nativeGardenAssets(), runtime ? speechAssets(runtime) : undefined, {
+  plugins: [tailwind(), projectAssets(), duckdbAssets(), pdfjsCmapsAssets(), process.env.VITE_NATIVE_CHAT === '1' && nativeGardenAssets(), runtime ? speechAssets(runtime) : undefined, {
     name: 'client-product',
     transformIndexHtml: html => ({
       html: html.replace('%PRODUCT_NAME%', name),
