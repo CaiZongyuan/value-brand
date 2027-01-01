@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { createAgent } from '@ui-sdk/react/agent'
 import { Button } from '@ui-sdk/react/button'
 import {
@@ -59,6 +59,7 @@ import { FiolyDataTable, stableRowLabel, type FiolyColumn } from '../../packages
 import { getLocale, t, useLocale } from '../../packages/ui/i18n'
 import {
   Bell,
+  BookOpen,
   CalendarDays,
   CalendarPlus,
   Check,
@@ -82,12 +83,22 @@ import { BusinessCsvImport } from './BusinessCsvImport'
 import { errorMessage } from './ui'
 import './business-console.css'
 
+const LazyConnectedAnalyticsStudio = lazy(async () => ({
+  default: (await import('./BusinessExtensions')).ConnectedAnalyticsStudio,
+}))
+
+const LazyConnectedKnowledgeCenter = lazy(async () => ({
+  default: (await import('./BusinessExtensions')).ConnectedKnowledgeCenter,
+}))
+
 type SectionId =
   | 'overview'
   | 'employees'
   | 'members'
   | 'services'
   | 'tasks'
+  | 'analytics'
+  | 'knowledge'
   | 'approvals'
   | 'audit'
   | 'settings'
@@ -980,6 +991,8 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
     { id: 'members', label: t('会员', 'Members'), Icon: UsersRound },
     { id: 'services', label: t('服务与预约', 'Services & Appointments'), Icon: CalendarDays },
     { id: 'tasks', label: t('任务', 'Tasks'), Icon: ListChecks },
+    { id: 'analytics', label: t('分析', 'Analytics'), Icon: Sparkles },
+    { id: 'knowledge', label: t('知识库', 'Knowledge'), Icon: BookOpen },
     { id: 'approvals', label: t('待审批', 'Approvals'), Icon: Bell, badge: pendingApprovals.length },
     { id: 'audit', label: t('审计日志', 'Audit History'), Icon: Clock3 },
     { id: 'settings', label: t('设置与模板', 'Settings & Template'), Icon: Settings2 },
@@ -1005,6 +1018,14 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
     tasks: {
       title: t('业务任务', 'Tasks'),
       subtitle: t('跟踪团队跟进事项与会员服务待办。', 'Track operational follow-ups and service tasks.'),
+    },
+    analytics: {
+      title: t('端侧分析与经营报告', 'Local SQL & Analytics'),
+      subtitle: t('永久锁定 DuckDB-Wasm 本机执行 Arrow IPC 授权快照，支持 CSV / 静态 HTML / 可检索中文 PDF 导出。', 'Boot-locked local DuckDB-Wasm over authorized Arrow IPC snapshots with multi-format exports.'),
+    },
+    knowledge: {
+      title: t('企业知识库', 'Enterprise Knowledge Base'),
+      subtitle: t('SQLite FTS5 中英文精准引文检索、草稿隔离、原子发布与即时撤回。', 'SQLite FTS5 CJK citation search with draft isolation, atomic publish, and instant withdraw.'),
     },
     approvals: {
       title: t('CSCAP 待审批队列', 'CSCAP Approvals'),
@@ -1671,6 +1692,48 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                 )}
               </div>
             </div>
+          </TabsPanel>
+
+          <TabsPanel value="analytics" className="bc-panel">
+            {section === 'analytics' && (
+              <Suspense
+                fallback={
+                  <div className="bc-card" style={{ padding: '24px', color: 'var(--bc-ink-2)' }}>
+                    {t('正在按需加载端侧分析工作台…', 'Loading local analytics studio…')}
+                  </div>
+                }
+              >
+                <LazyConnectedAnalyticsStudio
+                  api={view.api}
+                  onToast={view.toast}
+                  onProposeFollowUp={(proposal) => {
+                    void runCommand(
+                      'task.create',
+                      {
+                        title: proposal.title,
+                        description: `${proposal.rationale} (${proposal.sourceReportTitle} · ${proposal.sourceResultDigest.slice(0, 12)})`,
+                        priority: 'normal',
+                      },
+                      { successText: t('已按分析建议通过命令网关创建跟进任务。', 'Follow-up task proposed via CommandGateway.') },
+                    ).catch((reason) => view.toast(errorMessage(reason)))
+                  }}
+                />
+              </Suspense>
+            )}
+          </TabsPanel>
+
+          <TabsPanel value="knowledge" className="bc-panel">
+            {section === 'knowledge' && (
+              <Suspense
+                fallback={
+                  <div className="bc-card" style={{ padding: '24px', color: 'var(--bc-ink-2)' }}>
+                    {t('正在加载企业知识库…', 'Loading enterprise knowledge base…')}
+                  </div>
+                }
+              >
+                <LazyConnectedKnowledgeCenter api={view.api} onToast={view.toast} />
+              </Suspense>
+            )}
           </TabsPanel>
         </section>
 
