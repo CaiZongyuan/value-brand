@@ -12,6 +12,9 @@
   padding: var(--s6) var(--s8);
   gap: var(--s8);
 }
+[data-desktop-platform='darwin'] .vb-login-main {
+  padding-top: calc(var(--s6) + var(--desktop-titlebar-height));
+}
 .vb-login header { display: flex; align-items: center; justify-content: space-between; gap: var(--s2) }
 .vb-login .vb-preferences { color: var(--muted); padding-inline: var(--s2) }
 .vb-login-photo {
@@ -87,4 +90,6 @@
 @media (max-height: 580px) and (max-width: 800px) {
   .vb-login-photo { display: none }
   .vb-login-main { margin: 0; padding-top: calc(var(--s3) + env(safe-area-inset-top)) }
+  [data-desktop-wco] .vb-login-main > header { padding-inline-end: var(--desktop-titlebar-right) }
+  [data-desktop-platform='darwin'] .vb-login-main > header { padding-inline-start: var(--desktop-titlebar-left) }
 }

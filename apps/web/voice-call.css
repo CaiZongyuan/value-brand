@@ -7,7 +7,7 @@
   display: grid;
   grid-template: auto minmax(180px, 1fr) minmax(60px, 21dvh) auto / minmax(0, 1fr);
   justify-items: center;
-  padding: calc(var(--s4) + env(safe-area-inset-top)) var(--gutter) calc(var(--s6) + env(safe-area-inset-bottom));
+  padding: calc(var(--s4) + env(safe-area-inset-top) + var(--desktop-titlebar-height)) var(--gutter) calc(var(--s6) + env(safe-area-inset-bottom));
   border-radius: 0;
   isolation: isolate;
   background: radial-gradient(ellipse at 50% 42%, var(--wash), transparent 65%), var(--bg);

@@ -11,27 +11,13 @@ import { Check, RefreshCw } from '../../packages/ui/icons'
 import { getLocale, t } from '../../packages/ui/i18n'
 import { flowers, gardens, layerNames, sceneForDay, sceneForWeather, sceneView, selectedViews, shuffleScene,
   skies, viewOrder, views, weatherEffects, type GardenLayers, type GardenView, type GardenWeather, type Scene } from './gardenScenes'
+import { Scenery } from './GardenScenery'
 import './garden-picker.css'
 import './garden-weather.css'
 
-const weatherIcons = { fair: Sun, mist: CloudFog, rain: CloudRain, snow: CloudSnow }
+export { Scenery }
 
-export const Scenery = memo(function Scenery({ layers }: { layers: GardenLayers }) {
-  const { sky, view, left, right } = layers
-  const landscape = selectedViews(view)
-  const bokeh = flowers[left] || flowers[right]
-  return <>
-    {skies[sky] && <img alt="" className="garden-clouds" src={skies[sky]} />}
-    {sky === 'stars' && <div className="garden-stars" />}
-    {landscape.length > 0 && <div className="garden-distance" data-layered={landscape.length > 1 || undefined}>
-      {landscape.map(id => <img key={id} alt="" className="garden-horizon" data-view={id} src={views[id]} decoding="async" />)}
-    </div>}
-    {flowers[left] && <img alt="" className="garden-cosmos" data-flower={left} src={flowers[left]} />}
-    {flowers[right] && <img alt="" className="garden-flax" data-flower={right} src={flowers[right]} />}
-    {bokeh && <img alt="" className="garden-bokeh" src={bokeh} />}
-    {layers.weather !== 'fair' && <div className="garden-atmosphere" data-weather={layers.weather} />}
-  </>
-})
+const weatherIcons = { fair: Sun, mist: CloudFog, rain: CloudRain, snow: CloudSnow }
 
 function LandscapeChoices({ view, select }: { view: GardenLayers['view']; select(view: GardenLayers['view']): void }) {
   const names = layerNames()

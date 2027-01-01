@@ -9,6 +9,7 @@ import { jsonPost, type User } from '../../packages/contracts'
 import { Bloom, errorMessage } from './ui'
 import { Preferences } from './Preferences'
 import { JoinMember } from './JoinMember'
+import { LoginGarden } from './LoginGarden'
 import { LoginRegistration } from './LoginRegistration'
 import { brandName } from '../../products/client'
 import './registration.css'
@@ -299,7 +300,7 @@ export function Login({
         </form>
         )}
       </div>
-      <div className="vb-login-photo" aria-hidden="true" />
+      <LoginGarden />
     </main>
   )
 }

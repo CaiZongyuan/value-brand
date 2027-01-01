@@ -16,8 +16,39 @@ const icons = product.iconSet && desktopIcons(app.isPackaged ? path.join(process
   : path.resolve(__dirname, '../../products', product.iconSet, 'desktop'))
 const hasSpeech = existsSync(path.join(web, 'speech-runtime/browser.mjs'))
 const notices = new Map()
+const TITLEBAR_COLOR = '#01000000' // #00000000 does not render transparently on Linux
+const WINDOWS_TITLEBAR_HEIGHT = 44
+const LINUX_TITLEBAR_HEIGHT = 52
+const TITLEBAR_LIGHT_SYMBOL = '#1b2130'
+const TITLEBAR_DARK_SYMBOL = '#f2f3fa'
+const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i
 let mainWindow
 let currentIcon
+
+function initialBackgroundColor(dark) {
+  return dark ? '#121834' : '#f9fbfd'
+}
+
+function titleBarOverlayOptions(dark) {
+  return {
+    color: TITLEBAR_COLOR,
+    height: process.platform === 'win32' ? WINDOWS_TITLEBAR_HEIGHT : LINUX_TITLEBAR_HEIGHT,
+    symbolColor: dark ? TITLEBAR_DARK_SYMBOL : TITLEBAR_LIGHT_SYMBOL,
+  }
+}
+
+function windowChromeOptions(dark) {
+  if (process.platform === 'darwin') {
+    return {
+      titleBarStyle: 'hiddenInset',
+      trafficLightPosition: { x: 16, y: 18 },
+    }
+  }
+  return {
+    titleBarStyle: 'hidden',
+    titleBarOverlay: titleBarOverlayOptions(dark),
+  }
+}
 
 const suffix = app.isPackaged ? '' : ' Development'
 app.setName(product.name + suffix)
@@ -55,12 +86,14 @@ async function loadAsset(request) {
 }
 
 function createWindow() {
+  const dark = nativeTheme.shouldUseDarkColors
   const icon = product.webIcon || product.icon
   currentIcon = icon ? path.join(web, icon) : undefined
-  if (icons) currentIcon = nativeTheme.shouldUseDarkColors ? icons.dark : icons.light
+  if (icons) currentIcon = dark ? icons.dark : icons.light
   mainWindow = new BrowserWindow({
     width: 1220, height: 820, minWidth: 640, minHeight: 500,
-    title: product.name, backgroundColor: '#faf9f6', autoHideMenuBar: true,
+    title: product.name, backgroundColor: initialBackgroundColor(dark), autoHideMenuBar: true,
+    ...windowChromeOptions(dark),
     icon: currentIcon,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'), sandbox: true,
@@ -151,6 +184,16 @@ function installBridge() {
     if (app.dock) app.dock.setIcon(next)
     else mainWindow.setIcon(next)
     currentIcon = next
+  })
+  ipcMain.on('host:appearance', (event, appearance) => {
+    if (!trusted(event) || !mainWindow || mainWindow.isDestroyed()) return
+    if (!appearance || typeof appearance !== 'object' || typeof appearance.dark !== 'boolean') return
+    if (typeof appearance.background === 'string' && HEX_COLOR.test(appearance.background.trim())) {
+      mainWindow.setBackgroundColor(appearance.background.trim())
+    }
+    if (process.platform !== 'darwin') {
+      mainWindow.setTitleBarOverlay(titleBarOverlayOptions(appearance.dark))
+    }
   })
   function handle(channel, operation) {
     ipcMain.handle(channel, (event, value) => {

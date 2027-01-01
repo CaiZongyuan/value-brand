@@ -65,7 +65,7 @@
   height: min(100dvh, 820px);
   max-height: 100dvh;
   margin: auto;
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  padding: calc(env(safe-area-inset-top) + var(--desktop-titlebar-height)) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   color: var(--fg);
   background: var(--bg);
   animation: none;
@@ -193,6 +193,7 @@
 @media (min-width: 1080px) {
   .vb-stage { --assistant-width: clamp(352px, 30vw, 432px) }
   .vb-stage:has(.assistant-panel[data-open]) { margin-inline-end: var(--assistant-width) }
+  .vb-stage:has(.assistant-panel[data-open]) .vb-topbar { padding-inline-end: var(--s5) }
   .assistant-panel[data-slot='dialog-content'] {
     width: var(--assistant-width);
     height: 100dvh;

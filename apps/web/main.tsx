@@ -10,7 +10,10 @@ import { Bloom, BrandIcon } from './ui'
 import { usePreferences } from './Preferences'
 import { t } from '../../packages/ui/i18n'
 import { UpdateProvider } from '../../packages/updates/status'
+import { syncDesktopChrome } from './desktopChrome'
 import './styles.css'
+
+syncDesktopChrome()
 
 const loadWorkspace = () => import('./Workspace')
 const Workspace = lazy(async () => ({ default: (await loadWorkspace()).Workspace }))

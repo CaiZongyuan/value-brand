@@ -7,6 +7,7 @@ import test from 'node:test'
 import { MacUpdater } from 'electron-updater'
 import { findFile, parseUpdateInfo, resolveFiles } from 'electron-updater/out/providers/Provider.js'
 import { apkName, assemble, checksum, desktopTargets, yaml } from './artifacts.mjs'
+import { verifyPngBuffer, verifyWindowsIcoBuffer } from './icon-check.mjs'
 import { releaseContext, releaseMatrix, releaseVersion, requireSigning } from './version.mjs'
 import { selectProduct, validateProduct, verifyWebBuild, webIdentity } from '../../products/config.ts'
 
@@ -221,4 +222,24 @@ test('an incomplete matrix, tampering or a wrong architecture cannot produce a v
     await assert.rejects(assemble(workspace, context, fullMatrix))
     assert(!existsSync(join(workspace, 'verified')))
   }
+})
+
+test('all shipped product PNG and Windows ICO icons have valid headers and non-zero pHYs metadata', () => {
+  const productsRoot = join(import.meta.dirname, '../../products')
+  let checked = 0
+  function walk(dir) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else if (entry.name.endsWith('.png')) {
+        verifyPngBuffer(readFileSync(full), full)
+        checked++
+      } else if (entry.name.endsWith('.ico')) {
+        verifyWindowsIcoBuffer(readFileSync(full), full)
+        checked++
+      }
+    }
+  }
+  walk(productsRoot)
+  assert(checked >= 10, 'Expected product PNG and ICO icon assets to be checked')
 })

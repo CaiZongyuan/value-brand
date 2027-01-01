@@ -7,7 +7,9 @@ import { registerPush, type PushOptions } from './push'
 type OpenRoom = (roomId: string) => void
 interface DesktopHost {
   defaultServerUrl: string
+  platform?: string
   setDarkIcon?(dark: boolean): void
+  updateAppearance?(options: { dark: boolean; background: string }): void
   readSession(): Promise<string | null>
   saveSession(value: string | null): Promise<void>
   showNotification(roomId: string, locale: string): Promise<boolean>
@@ -44,6 +46,7 @@ export const defaultServerUrl: string = import.meta.env?.VITE_SERVER_URL || desk
   (platform === 'web' ? '' : clientProduct.defaultServerUrl)
 
 export function updateAppearance(dark: boolean, background: string, bottom?: string) {
+  if (desktop) desktop.updateAppearance?.({ dark, background })
   if (isMobile) void mobile.updateAppearance({ dark, background, bottom }).catch(() => {})
 }
 

@@ -10,6 +10,7 @@ import manifest from '../../package.json' with { type: 'json' }
 import { iconPath, iconSetPath, product, verifyWebBuild } from '../../products/config.ts'
 import { desktopIcons } from '../../apps/desktop/icons.cjs'
 import { desktopTargets, output, yaml } from './artifacts.mjs'
+import { verifyPngBuffer, verifyWindowsExecutableIcon, verifyWindowsIcoBuffer } from './icon-check.mjs'
 import { releaseContext, repository, requireSigning } from './version.mjs'
 import { desktopPublicKey } from './desktop-key.mjs'
 
@@ -86,8 +87,17 @@ async function verifyBinary(binary, arch, test) {
   }
   if (process.platform === 'win32') {
     assert.equal(header.readUInt16LE(header.readUInt32LE(0x3c) + 4), 0x8664, 'Expected x64 PE')
+    if (icons?.light) verifyWindowsExecutableIcon(binary, icons.light)
   } else {
     assert.equal(header.readUInt16LE(18), 62, 'Expected x64 ELF')
+  }
+}
+
+function verifyDesktopIcons() {
+  for (const file of Object.values(icons ?? {})) {
+    const data = readFileSync(file)
+    if (file.endsWith('.ico')) verifyWindowsIcoBuffer(data, file)
+    else if (file.endsWith('.png')) verifyPngBuffer(data, file)
   }
 }
 
@@ -105,6 +115,7 @@ async function buildDesktop(arch) {
     requireSigning(['CSC_LINK', 'CSC_KEY_PASSWORD', 'APPLE_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID'])
   }
 
+  verifyDesktopIcons()
   const work = join(output, key)
   const projectDir = join(work, 'stage')
   const dist = join(work, 'dist')
@@ -132,6 +143,19 @@ async function buildDesktop(arch) {
       allowMissingDependencies: false,
       publish: { provider: 'github', owner, repo, channel: context.channel },
       forceCodeSigning: authenticode || (!context.test && mac),
+      win: {
+        icon: icons?.light || iconPath || undefined,
+        // Embed product icons and executable metadata even when Authenticode signing is disabled.
+        signAndEditExecutable: true,
+      },
+      nsis: {
+        installerIcon: icons?.light || undefined,
+        uninstallerIcon: icons?.light || undefined,
+        installerHeaderIcon: icons?.light || undefined,
+        createDesktopShortcut: true,
+        createStartMenuShortcut: true,
+        shortcutName: installed.name,
+      },
       mac: context.test ? { identity: '-', hardenedRuntime: false, notarize: false } : { type: 'distribution', notarize: true },
       linux: { category: 'Utility', executableName },
       afterPack: async ({ appOutDir, packager }) => {
@@ -143,6 +167,9 @@ async function buildDesktop(arch) {
   verifyApp(resources, join(work, 'check'))
   const binary = mac ? installed.name + '.app' : windows ? installed.name + '.exe' : executableName
   await verifyBinary(join(unpacked, binary), arch, context.test)
+  if (windows && icons?.light) {
+    verifyWindowsExecutableIcon(join(dist, target.base + '.exe'), icons.light)
+  }
   const part = join(output, 'parts', 'client-' + key)
   rmSync(part, { recursive: true, force: true })
   mkdirSync(part, { recursive: true })
