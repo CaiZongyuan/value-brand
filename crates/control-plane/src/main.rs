@@ -4,7 +4,7 @@ use std::{
     env,
     error::Error,
     io::{self, BufRead, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use axum::{
@@ -14,7 +14,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tower::ServiceExt;
-use value_brand_control::{VerifiedIdentity, router, run_space_writer, server};
+use value_brand_control::{VerifiedIdentity, migrations, router, run_space_writer, server};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,11 +46,41 @@ impl Replay {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    if args.len() == 1 && args[0] == "--healthcheck" {
-        if !server::healthcheck().await {
-            std::process::exit(1);
+    match args.as_slice() {
+        [flag] if flag == "--version" || flag == "-V" => {
+            println!("value-brand-control {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
         }
-        return Ok(());
+        [flag] if flag == "--healthcheck" => {
+            if !server::healthcheck().await {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        [flag] if flag == "--bootstrap" => {
+            let dir = env::var_os("DATA_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/data"));
+            let instance_id = migrations::bootstrap(&dir.join("app.sqlite"))?;
+            println!("{}", json!({"ok": true, "instanceId": instance_id}));
+            return Ok(());
+        }
+        [flag, path] if flag == "--bootstrap" => {
+            let instance_id = migrations::bootstrap(Path::new(path))?;
+            println!("{}", json!({"ok": true, "instanceId": instance_id}));
+            return Ok(());
+        }
+        [flag, src, dest] if flag == "--backup" => {
+            let dest_path = Path::new(dest);
+            let bytes = migrations::backup_sqlite(Path::new(src), dest_path)?;
+            println!(
+                "{}",
+                json!({"ok": true, "bytes": bytes, "path": dest_path.display().to_string()})
+            );
+            return Ok(());
+        }
+        _ => {}
     }
     let dev = args.iter().any(|arg| arg == "--dev");
     let filtered: Vec<_> = args.iter().filter(|arg| *arg != "--dev").collect();
@@ -64,11 +94,27 @@ async fn main() -> Result<(), Box<dyn Error>> {
             return server::serve_with_dev(Path::new(path), Some(address), dev).await;
         }
         [flag, path] if *flag == "--space-writer" => return run_space_writer(Path::new(path)),
-        [path] if !dev => (*path, false),
+        [path]
+            if !dev
+                && !matches!(
+                    path.to_str(),
+                    Some(
+                        "--bootstrap"
+                            | "--backup"
+                            | "--serve"
+                            | "--space-writer"
+                            | "--healthcheck"
+                            | "--version"
+                            | "-V"
+                    )
+                ) =>
+        {
+            (*path, false)
+        }
         [path, flag] if !dev && *flag == "--community" => (*path, true),
         _ => {
             return Err(
-                "usage: value-brand-control SNAPSHOT [--community] | --space-writer APP_DB | --serve APP_DB [IP:PORT] [--dev] | --instance [--dev] | --healthcheck".into(),
+                "usage: value-brand-control SNAPSHOT [--community] | --space-writer APP_DB | --serve APP_DB [IP:PORT] [--dev] | --instance [--dev] | --bootstrap [APP_DB] | --backup APP_DB DEST_DB | --healthcheck | --version".into(),
             );
         }
     };

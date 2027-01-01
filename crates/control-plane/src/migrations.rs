@@ -3,7 +3,7 @@ use std::{
     collections::HashSet,
     env,
     error::Error,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -93,6 +93,145 @@ pub fn initialize_with_options(
 
     seed_accounts(&mut db, &options)?;
     Ok(instance_id)
+}
+
+/// Run zero-Node schema bootstrap/migration and verify the `instance` row exists.
+pub fn bootstrap(path: &Path) -> Result<String, Box<dyn Error>> {
+    let instance_id = initialize_with_options(path, InitOptions::from_env(false))?;
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.execute_batch("PRAGMA busy_timeout = 5000;")?;
+    let verified: Option<String> = db
+        .query_row(
+            "SELECT id FROM instance WHERE id = ?1",
+            [&instance_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match verified {
+        Some(id) if !id.is_empty() => Ok(id),
+        _ => Err(format!("instance row missing after bootstrap: {}", path.display()).into()),
+    }
+}
+
+struct TempBackupGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempBackupGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempBackupGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let _ = fs::remove_file(&self.path);
+        for suffix in ["-journal", "-wal", "-shm"] {
+            let mut sidecar = self.path.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            let _ = fs::remove_file(PathBuf::from(sidecar));
+        }
+    }
+}
+
+fn publish_new_file(tmp: &Path, dest: &Path) -> io::Result<()> {
+    match fs::hard_link(tmp, dest) {
+        Ok(()) => {
+            let _ = fs::remove_file(tmp);
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("backup destination already exists: {}", dest.display()),
+        )),
+        Err(_) => {
+            if fs::symlink_metadata(dest).is_ok() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("backup destination already exists: {}", dest.display()),
+                ));
+            }
+            fs::rename(tmp, dest)
+        }
+    }
+}
+
+/// Perform a consistent, WAL-safe online SQLite backup to a new destination file.
+///
+/// Uses SQLite's built-in `VACUUM INTO` (atomic MVCC read snapshot, including all
+/// committed uncheckpointed WAL frames), verifies `PRAGMA integrity_check = ok` on
+/// the staged file, fsyncs it, and atomically publishes it without overwriting an
+/// existing destination. Returns the final backup size in bytes.
+pub fn backup_sqlite(src: &Path, dest: &Path) -> Result<u64, Box<dyn Error>> {
+    let src_meta =
+        fs::metadata(src).map_err(|_| format!("source database not found: {}", src.display()))?;
+    if !src_meta.is_file() {
+        return Err(format!("source database is not a file: {}", src.display()).into());
+    }
+    let file_name = dest
+        .file_name()
+        .ok_or_else(|| format!("invalid backup destination path: {}", dest.display()))?;
+    if fs::symlink_metadata(dest).is_ok() {
+        return Err(format!("backup destination already exists: {}", dest.display()).into());
+    }
+    let parent = dest.parent().unwrap_or_else(|| Path::new(""));
+    if !parent.as_os_str().is_empty() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let mut tmp_name = file_name.to_os_string();
+    tmp_name.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        Uuid::new_v4().simple()
+    ));
+    let tmp_path = if parent.as_os_str().is_empty() {
+        PathBuf::from(tmp_name)
+    } else {
+        parent.join(tmp_name)
+    };
+    let tmp_str = tmp_path
+        .to_str()
+        .ok_or("backup destination path must be valid UTF-8")?;
+    let mut guard = TempBackupGuard::new(tmp_path.clone());
+
+    {
+        let src_conn = Connection::open_with_flags(src, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .or_else(|_| Connection::open_with_flags(src, OpenFlags::SQLITE_OPEN_READ_ONLY))?;
+        src_conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
+        src_conn.execute("VACUUM INTO ?1", [tmp_str])?;
+    }
+
+    {
+        let verify = Connection::open_with_flags(&tmp_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        verify.execute_batch("PRAGMA busy_timeout = 5000;")?;
+        let mut stmt = verify.prepare("PRAGMA integrity_check")?;
+        let checks: Vec<String> = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if checks.len() != 1 || checks[0] != "ok" {
+            return Err(format!("backup integrity_check failed: {}", checks.join("; ")).into());
+        }
+    }
+
+    {
+        let file = fs::OpenOptions::new().write(true).open(&tmp_path)?;
+        file.sync_all()?;
+    }
+
+    publish_new_file(&tmp_path, dest)?;
+    guard.disarm();
+
+    let bytes = fs::metadata(dest)?.len();
+    Ok(bytes)
 }
 
 fn has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite::Result<bool> {
