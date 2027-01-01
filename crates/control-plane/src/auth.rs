@@ -284,8 +284,7 @@ pub(super) fn mount(
     state: &Snapshot,
     secure: bool,
     authenticated: Router,
-    standby: Router,
-) -> Result<(Router, Router), Box<dyn Error>> {
+) -> Result<Router, Box<dyn Error>> {
     let auth = Arc::new(Auth::load(state, secure)?);
     let public = Router::new()
         .route("/api/login", post(login))
@@ -296,8 +295,5 @@ pub(super) fn mount(
         .layer(DefaultBodyLimit::max(8192))
         .with_state(auth.clone());
     let guard = middleware::from_fn_with_state(auth, authenticate);
-    Ok((
-        public.merge(authenticated.route_layer(guard.clone())),
-        standby.route_layer(guard),
-    ))
+    Ok(public.merge(authenticated.route_layer(guard)))
 }

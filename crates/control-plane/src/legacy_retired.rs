@@ -1,18 +1,15 @@
-//! Batch F retired plugin/function compatibility routes, legacy Centrifugo token, and tools status.
+//! Batch F retired plugin compatibility routes, legacy Centrifugo token, and tools status.
 //! Exact parity with:
 //! - `packages/light-apps/widgets/plugin-routes.ts`
-//! - `packages/light-apps/projects/function-routes.ts` & `tests/project-functions.jsonl`
 //! - `packages/auth/sync.ts` (`/api/realtime/token`)
 //! - `packages/files/index.ts` (`/api/tools/status`)
-use std::{
-    env,
-    time::{SystemTime, UNIX_EPOCH},
-};
+//!
+//! Note: `/api/light-apps/functions/*` is mounted once by `crate::legacy_apps::project_sync`.
+use std::env;
 
 use axum::{
     Extension, Json, Router,
-    body::Bytes,
-    extract::{DefaultBodyLimit, Path, RawQuery, State},
+    extract::State,
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -20,22 +17,14 @@ use axum::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, KeyInit, Mac};
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
-use serde::Deserialize;
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use tokio::task::spawn_blocking;
+use serde_json::json;
+use sha2::Sha256;
 use uuid::Uuid;
 
 use crate::{ApiError, AuthSession, INTERNAL_ERROR, Snapshot, UNAUTHORIZED, User};
 
 const PLUGIN_RETIRED_MSG: &str =
     "实例已停用外部插件。请更新客户端，在「应用 → 本机插件」使用网页或重新连接 MCP。";
-const FUNCTION_RETIRED_MSG: &str =
-    "服务器函数已停用，请升级客户端并在管理应用中核对旧数据";
-const FUNCTION_CONFLICT_MSG: &str = "函数数据或请求已变更，请核对后重试";
-const FUNCTION_BODY_LIMIT: usize = 896 * 1024;
-const MAX_SOURCE_BYTES: usize = 128 * 1024;
 const CENTRIFUGO_TOKEN_LIFETIME_SECS: i64 = 60;
 
 #[derive(Clone, Default)]
@@ -44,72 +33,12 @@ pub struct LegacyConfig {
     pub centrifugo_secret: Option<String>,
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
-
-fn valid_project_id(id: &str) -> bool {
-    (1..=160).contains(&id.len())
-        && id != "."
-        && id != ".."
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'.' | b'-'))
-}
-
-fn valid_function_name(name: &str) -> bool {
-    let units = name.encode_utf16().count();
-    (1..=128).contains(&units) && !name.chars().any(|c| c.is_whitespace() || c.is_control())
-}
-
 fn require_expected_user(headers: &HeaderMap, user_id: &str) -> Result<(), ApiError> {
     let expected = headers
         .get("x-expected-user")
         .and_then(|v| v.to_str().ok());
     if expected != Some(user_id) {
         return Err(UNAUTHORIZED);
-    }
-    Ok(())
-}
-
-fn parse_query_param(query: Option<&str>, target: &str) -> Option<String> {
-    form_urlencoded::parse(query.unwrap_or_default().as_bytes())
-        .find(|(k, _)| k == target)
-        .map(|(_, v)| v.into_owned())
-}
-
-fn verify_function_access(
-    tx: &Transaction<'_>,
-    state: &Snapshot,
-    session: &AuthSession,
-    user: &User,
-    headers: &HeaderMap,
-    query: Option<&str>,
-    legacy: bool,
-) -> Result<(), ApiError> {
-    if state.instance_id != session.instance_id || user.id != session.user_id {
-        return Err(UNAUTHORIZED);
-    }
-    require_expected_user(headers, &user.id)?;
-    let live = tx
-        .prepare_cached(
-            "SELECT 1 FROM auth_session WHERE id=? AND userId=? AND julianday(expiresAt)>julianday('now')",
-        )?
-        .exists([&session.session_id, &user.id])?;
-    if !live {
-        return Err(UNAUTHORIZED);
-    }
-    let q_instance = parse_query_param(query, "instance");
-    if (!legacy || q_instance.is_some()) && q_instance.as_deref() != Some(state.instance_id.as_str())
-    {
-        return Err(ApiError(StatusCode::CONFLICT, "实例已变更，请重新登录"));
     }
     Ok(())
 }
@@ -131,280 +60,6 @@ async fn retired_plugin(user: User, headers: HeaderMap) -> Response {
         Json(json!({ "error": PLUGIN_RETIRED_MSG })),
     )
         .into_response()
-}
-
-// ---------- Retired Project Functions ----------
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct FunctionRunInput {
-    project_id: String,
-    name: String,
-    source: String,
-    input: Value,
-    request_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StoredReceipt {
-    request_id: String,
-    digest: String,
-    result: Value,
-}
-
-fn read_inventory(
-    tx: &Transaction<'_>,
-    owner: &str,
-    project_id: &str,
-) -> Result<(String, Vec<Value>), ApiError> {
-    let job_expires: Option<i64> = tx
-        .query_row(
-            "SELECT expiresAt FROM light_project_function_job WHERE ownerId=? AND projectId=?",
-            params![owner, project_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if let Some(exp) = job_expires {
-        if exp > now_ms() {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "旧版函数仍在执行，请稍后核对回执",
-            ));
-        }
-        tx.execute(
-            "DELETE FROM light_project_function_job WHERE ownerId=? AND projectId=?",
-            params![owner, project_id],
-        )?;
-    }
-    let mut stmt = tx.prepare(
-        "SELECT name, revision, state, receipts FROM light_project_functions
-         WHERE ownerId=? AND projectId=? ORDER BY name",
-    )?;
-    let raw_rows: Vec<(String, String, String, String)> = stmt
-        .query_map(params![owner, project_id], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-
-    let hash_rows: Vec<Value> = raw_rows
-        .iter()
-        .map(|(name, revision, state, receipts)| {
-            json!({
-                "name": name,
-                "revision": revision,
-                "state": state,
-                "receipts": receipts,
-            })
-        })
-        .collect();
-    let version = sha256_hex(
-        serde_json::to_string(&hash_rows)
-            .map_err(|_| INTERNAL_ERROR)?
-            .as_bytes(),
-    );
-    let functions: Vec<Value> = raw_rows
-        .into_iter()
-        .map(|(name, _, state, receipts)| {
-            Ok(json!({
-                "name": name,
-                "state": serde_json::from_str::<Value>(&state).unwrap_or(Value::Null),
-                "receipts": serde_json::from_str::<Value>(&receipts).unwrap_or(json!([])),
-            }))
-        })
-        .collect::<Result<_, ApiError>>()?;
-    Ok((version, functions))
-}
-
-async fn run_function(
-    State(state): State<Snapshot>,
-    user: User,
-    session: Option<Extension<AuthSession>>,
-    headers: HeaderMap,
-    RawQuery(query): RawQuery,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let Extension(session) = session.ok_or(UNAUTHORIZED)?;
-    // Check access before parsing body so missing X-Expected-User returns 401 first
-    // (matching `tests/project-functions.jsonl` step 6).
-    let state_pre = state.clone();
-    let session_pre = session.clone();
-    let user_pre = user.clone();
-    let headers_pre = headers.clone();
-    let query_pre = query.clone();
-    spawn_blocking(move || -> Result<(), ApiError> {
-        let mut db = state_pre.read_connection()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Deferred)?;
-        verify_function_access(
-            &tx,
-            &state_pre,
-            &session_pre,
-            &user_pre,
-            &headers_pre,
-            query_pre.as_deref(),
-            true,
-        )?;
-        Ok(())
-    })
-    .await
-    .map_err(|_| INTERNAL_ERROR)??;
-
-    const BAD: ApiError = ApiError(StatusCode::BAD_REQUEST, "请检查函数请求参数");
-    let parsed: FunctionRunInput = serde_json::from_slice(&body).map_err(|_| BAD)?;
-    if !valid_project_id(&parsed.project_id)
-        || !valid_function_name(&parsed.name)
-        || Uuid::parse_str(&parsed.request_id).is_err()
-        || parsed.request_id != parsed.request_id.to_ascii_lowercase()
-    {
-        return Err(BAD);
-    }
-    if parsed.source.len() > MAX_SOURCE_BYTES {
-        return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, "函数源码超过 128 KiB"));
-    }
-    if parsed.source.trim().is_empty() || parsed.source.contains('\0') {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "函数源码无效"));
-    }
-    let input_text = serde_json::to_string(&json!({ "input": parsed.input }))
-        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "函数参数无效"))?;
-    let digest = sha256_hex(
-        serde_json::to_string(&json!([parsed.source, input_text]))
-            .map_err(|_| INTERNAL_ERROR)?
-            .as_bytes(),
-    );
-
-    let result = spawn_blocking(move || -> Result<Value, ApiError> {
-        let mut db = state.write_connection()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        verify_function_access(
-            &tx,
-            &state,
-            &session,
-            &user,
-            &headers,
-            query.as_deref(),
-            true,
-        )?;
-        let receipts_raw: Option<String> = tx
-            .query_row(
-                "SELECT receipts FROM light_project_functions WHERE ownerId=? AND projectId=? AND name=?",
-                params![&user.id, &parsed.project_id, &parsed.name],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let receipts: Vec<StoredReceipt> = receipts_raw
-            .as_deref()
-            .and_then(|s| serde_json::from_str(s).ok())
-            .unwrap_or_default();
-        let Some(prior) = receipts
-            .into_iter()
-            .find(|r| r.request_id == parsed.request_id)
-        else {
-            return Err(ApiError(StatusCode::GONE, FUNCTION_RETIRED_MSG));
-        };
-        if prior.digest != digest {
-            return Err(ApiError(StatusCode::CONFLICT, FUNCTION_CONFLICT_MSG));
-        }
-        tx.commit()?;
-        Ok(prior.result)
-    })
-    .await
-    .map_err(|_| INTERNAL_ERROR)??;
-
-    Ok((
-        StatusCode::OK,
-        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
-        Json(json!({ "result": result })),
-    )
-        .into_response())
-}
-
-async fn get_function_inventory(
-    State(state): State<Snapshot>,
-    user: User,
-    session: Option<Extension<AuthSession>>,
-    headers: HeaderMap,
-    Path(project_id): Path<String>,
-    RawQuery(query): RawQuery,
-) -> Result<Response, ApiError> {
-    let Extension(session) = session.ok_or(UNAUTHORIZED)?;
-    if !valid_project_id(&project_id) {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "工程编号无效"));
-    }
-    let (version, functions) = spawn_blocking(move || -> Result<(String, Vec<Value>), ApiError> {
-        let mut db = state.write_connection()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        verify_function_access(
-            &tx,
-            &state,
-            &session,
-            &user,
-            &headers,
-            query.as_deref(),
-            false,
-        )?;
-        let inv = read_inventory(&tx, &user.id, &project_id)?;
-        tx.commit()?;
-        Ok(inv)
-    })
-    .await
-    .map_err(|_| INTERNAL_ERROR)??;
-
-    Ok((
-        StatusCode::OK,
-        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
-        Json(json!({ "version": version, "functions": functions })),
-    )
-        .into_response())
-}
-
-async fn delete_function_inventory(
-    State(state): State<Snapshot>,
-    user: User,
-    session: Option<Extension<AuthSession>>,
-    headers: HeaderMap,
-    Path(project_id): Path<String>,
-    RawQuery(query): RawQuery,
-) -> Result<Response, ApiError> {
-    let Extension(session) = session.ok_or(UNAUTHORIZED)?;
-    if !valid_project_id(&project_id) {
-        return Err(ApiError(StatusCode::BAD_REQUEST, "工程编号无效"));
-    }
-    spawn_blocking(move || -> Result<(), ApiError> {
-        let mut db = state.write_connection()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        verify_function_access(
-            &tx,
-            &state,
-            &session,
-            &user,
-            &headers,
-            query.as_deref(),
-            true,
-        )?;
-        let (version, functions) = read_inventory(&tx, &user.id, &project_id)?;
-        let expected = parse_query_param(query.as_deref(), "version");
-        let has_instance = parse_query_param(query.as_deref(), "instance").is_some();
-        if (expected.is_some() || has_instance)
-            && !functions.is_empty()
-            && expected.as_deref() != Some(version.as_str())
-        {
-            return Err(ApiError(StatusCode::CONFLICT, FUNCTION_CONFLICT_MSG));
-        }
-        tx.execute(
-            "DELETE FROM light_project_functions WHERE ownerId=? AND projectId=?",
-            params![&user.id, &project_id],
-        )?;
-        tx.commit()?;
-        Ok(())
-    })
-    .await
-    .map_err(|_| INTERNAL_ERROR)??;
-
-    Ok((
-        StatusCode::NO_CONTENT,
-        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
-    )
-        .into_response())
 }
 
 // ---------- Legacy Centrifugo Realtime Token (HS256 JWT) ----------
@@ -509,14 +164,6 @@ pub fn router_with_config(config: LegacyConfig) -> Router<Snapshot> {
         .route("/api/light-apps/plugins/mcp", get(retired_plugin))
         .route("/api/light-apps/plugins/approve", post(retired_plugin))
         .route("/api/light-apps/plugins/run", post(retired_plugin))
-        .route(
-            "/api/light-apps/functions/run",
-            post(run_function).layer(DefaultBodyLimit::max(FUNCTION_BODY_LIMIT)),
-        )
-        .route(
-            "/api/light-apps/functions/{projectId}",
-            get(get_function_inventory).delete(delete_function_inventory),
-        )
         .route("/api/realtime/token", get(realtime_token))
         .route("/api/tools/status", get(tools_status))
         .layer(Extension(config))
@@ -590,7 +237,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retired_plugins_and_functions_match_project_functions_jsonl_contract() {
+    async fn retired_plugins_match_contract() {
         let (snap, instance_id) = setup();
         let app = router_with_config(LegacyConfig::default()).with_state(snap);
 
@@ -633,116 +280,6 @@ mod tests {
             let body: Value =
                 serde_json::from_slice(&to_bytes(resp.into_body(), 4096).await.unwrap()).unwrap();
             assert!(body["error"].as_str().unwrap().contains("实例已停用外部插件"));
-        }
-
-        // Functions run: missing X-Expected-User -> 401 (project-functions.jsonl line 6)
-        let fn_body = json!({
-            "projectId": "trip",
-            "name": "count",
-            "source": "function handle(input, db) { return 1 }",
-            "input": null,
-            "requestId": "a96e0b04-f756-4ab9-a207-10c12a6d0a01"
-        });
-        let f_401 = app
-            .clone()
-            .oneshot(
-                with_auth(
-                    Request::post("/api/light-apps/functions/run")
-                        .header(header::CONTENT_TYPE, "application/json"),
-                    &instance_id,
-                    "u1",
-                    "s1",
-                )
-                .body(Body::from(fn_body.to_string()))
-                .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(f_401.status(), StatusCode::UNAUTHORIZED);
-
-        // Functions run: extra unknown field ownerId -> 400 (project-functions.jsonl line 7)
-        let mut bad_body = fn_body.clone();
-        bad_body["ownerId"] = json!("other");
-        let f_400 = app
-            .clone()
-            .oneshot(
-                with_auth(
-                    Request::post("/api/light-apps/functions/run")
-                        .header("X-Expected-User", "u1")
-                        .header(header::CONTENT_TYPE, "application/json"),
-                    &instance_id,
-                    "u1",
-                    "s1",
-                )
-                .body(Body::from(bad_body.to_string()))
-                .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(f_400.status(), StatusCode::BAD_REQUEST);
-
-        // Functions run: valid request -> 410 Gone (project-functions.jsonl line 8)
-        let f_410 = app
-            .clone()
-            .oneshot(
-                with_auth(
-                    Request::post("/api/light-apps/functions/run")
-                        .header("X-Expected-User", "u1")
-                        .header(header::CONTENT_TYPE, "application/json"),
-                    &instance_id,
-                    "u1",
-                    "s1",
-                )
-                .body(Body::from(fn_body.to_string()))
-                .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(f_410.status(), StatusCode::GONE);
-        let err_json: Value =
-            serde_json::from_slice(&to_bytes(f_410.into_body(), 4096).await.unwrap()).unwrap();
-        assert!(err_json["error"].as_str().unwrap().contains("服务器函数已停用"));
-
-        // GET /api/light-apps/functions/trip?instance=... -> 200 (project-functions.jsonl line 9)
-        let inv = app
-            .clone()
-            .oneshot(
-                with_auth(
-                    Request::get(format!("/api/light-apps/functions/trip?instance={instance_id}"))
-                        .header("X-Expected-User", "u1"),
-                    &instance_id,
-                    "u1",
-                    "s1",
-                )
-                .body(Body::empty())
-                .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(inv.status(), StatusCode::OK);
-        let inv_json: Value =
-            serde_json::from_slice(&to_bytes(inv.into_body(), 4096).await.unwrap()).unwrap();
-        assert_eq!(inv_json["functions"], json!([]));
-        assert_eq!(inv_json["version"].as_str().unwrap().len(), 64);
-
-        // DELETE /api/light-apps/functions/trip -> 204 idempotent (lines 26-27)
-        for _ in 0..2 {
-            let del = app
-                .clone()
-                .oneshot(
-                    with_auth(
-                        Request::delete("/api/light-apps/functions/trip")
-                            .header("X-Expected-User", "u2"),
-                        &instance_id,
-                        "u2",
-                        "s2",
-                    )
-                    .body(Body::empty())
-                    .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(del.status(), StatusCode::NO_CONTENT);
         }
     }
 

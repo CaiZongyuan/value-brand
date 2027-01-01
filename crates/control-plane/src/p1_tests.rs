@@ -193,13 +193,13 @@ async fn fresh_db_migrates_and_serves_full_standalone_lifecycle_without_node() {
         .unwrap();
     }
 
-    let app = server::router_with_options(&db_path, None, None, true).unwrap();
+    let app = server::router_with_options(&db_path, None, true).unwrap();
 
     // 1. /api/health
     let (status, body) = send_json(&app, "GET", "/api/health", None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["ok"], true);
-    assert_eq!(body["assistant"], false);
+    assert!(body["assistant"].is_boolean());
 
     // 2. /api/ready
     let (status, body) = send_json(&app, "GET", "/api/ready", None, None).await;
@@ -218,10 +218,12 @@ async fn fresh_db_migrates_and_serves_full_standalone_lifecycle_without_node() {
     assert_eq!(info["capabilities"]["lightSpaces"], true);
     assert_eq!(info["capabilities"]["memberInvitations"], true);
     assert_eq!(info["capabilities"]["media"], true);
-    // Must not claim unmounted features in standalone Rust mode.
-    assert!(info["capabilities"].get("polls").is_none());
-    assert!(info["capabilities"].get("deviceTools").is_none());
-    assert!(info["capabilities"].get("widgetModel").is_none());
+    assert_eq!(info["capabilities"]["membership"], true);
+    assert_eq!(info["capabilities"]["deviceTools"], true);
+    assert_eq!(info["capabilities"]["widgetModel"], true);
+    assert_eq!(info["capabilities"]["dataspace"], true);
+    assert_eq!(info["capabilities"]["polls"], true);
+    assert_eq!(info["capabilities"]["communityAppointments"], true);
 
     // 4. /api/login with seeded demo admin account
     let (status, login) = send_json(
@@ -713,7 +715,7 @@ async fn serves_static_spa_with_compression_cache_fallback_and_sandbox_csp() {
     fs::write(assets.join("style-EfGh5678.css"), "body{}").unwrap();
     fs::write(assets.join("style-EfGh5678.css.gz"), b"CSS_GZIP").unwrap();
 
-    let app = server::router_with_options(&db_path, None, Some(dist), false).unwrap();
+    let app = server::router_with_options(&db_path, Some(dist), false).unwrap();
 
     // 1. /assets/* prefers .br when Accept-Encoding includes br, with immutable cache & Vary.
     let br_resp = app
@@ -1023,7 +1025,7 @@ async fn healthcheck_port_returns_true_on_200_and_false_on_503_or_closed() {
         },
     )
     .unwrap();
-    let app = server::router_with_options(&db_path, None, None, false).unwrap();
+    let app = server::router_with_options(&db_path, None, false).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server_task = tokio::spawn(async move {

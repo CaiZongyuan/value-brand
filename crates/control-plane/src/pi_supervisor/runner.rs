@@ -28,7 +28,10 @@ use uuid::Uuid;
 use crate::{
     ApiError, INTERNAL_ERROR, Snapshot,
     community::reports::attendance_report,
-    devices::{DeviceCall, DeviceOutcome, DeviceTurn, ModelTurnExecutor, ModelTurnRequest},
+    devices::{
+        DeviceBroker, DeviceCall, DeviceOutcome, DeviceToolSpec, DeviceTurn, DispatchRun,
+        JournaledDeviceSession, ModelTurnExecutor, ModelTurnRequest,
+    },
     models::{
         ModelRuntime,
         metering::{
@@ -1008,6 +1011,7 @@ struct ClaimedChatRun {
     audience_version: i64,
     history: Vec<Value>,
     subject: BillingSubject,
+    device: Option<(String, bool)>,
 }
 
 pub struct ChatRunPump {
@@ -1015,6 +1019,7 @@ pub struct ChatRunPump {
     models: Arc<ModelRuntime>,
     supervisor: PiSupervisor,
     agent_dir: Option<PathBuf>,
+    device_broker: Option<Arc<DeviceBroker>>,
     in_flight: Arc<StdMutex<HashMap<String, watch::Sender<bool>>>>,
 }
 
@@ -1031,6 +1036,25 @@ impl ChatRunPump {
             models,
             supervisor,
             agent_dir,
+            device_broker: None,
+            in_flight: Arc::new(StdMutex::new(HashMap::new())),
+        })
+    }
+
+    #[allow(private_interfaces)]
+    pub fn new_with_device_broker(
+        state: Snapshot,
+        models: Arc<ModelRuntime>,
+        supervisor: PiSupervisor,
+        agent_dir: Option<PathBuf>,
+        device_broker: Arc<DeviceBroker>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            state,
+            models,
+            supervisor,
+            agent_dir,
+            device_broker: Some(device_broker),
             in_flight: Arc::new(StdMutex::new(HashMap::new())),
         })
     }
@@ -1092,18 +1116,19 @@ impl ChatRunPump {
             let Ok(tx) = db.transaction_with_behavior(TransactionBehavior::Immediate) else {
                 return Vec::new();
             };
-            // Reset crashed `running` server runs back to `queued` (device runs stay with device broker).
+            // Reset crashed `running` runs back to `queued` so both server & device runs recover.
             let _ = tx.execute(
-                "UPDATE chat_runs SET status='queued', claim=NULL
-                 WHERE status='running'
-                   AND NOT EXISTS (SELECT 1 FROM device_dispatch d WHERE d.runId=chat_runs.id)",
+                "UPDATE chat_runs SET status='queued', claim=NULL WHERE status='running'",
                 [],
             );
             let ids: Vec<String> = tx
                 .prepare(
                     "SELECT r.id FROM chat_runs r
                      WHERE r.status='queued'
-                       AND NOT EXISTS (SELECT 1 FROM device_dispatch d WHERE d.runId=r.id)
+                       AND NOT EXISTS (
+                         SELECT 1 FROM community_device_jobs j
+                         WHERE j.runId=r.id AND j.remaining IS NULL
+                       )
                        AND NOT EXISTS (
                          SELECT 1 FROM chat_collaborations c
                          JOIN chat_runs root ON root.id=c.rootId
@@ -1134,13 +1159,31 @@ impl ChatRunPump {
         });
     }
 
-    fn claim_chat_run(db: &mut Connection, run_id: &str) -> Result<Option<ClaimedChatRun>, ApiError> {
+    fn claim_chat_run(
+        db: &mut Connection,
+        run_id: &str,
+        has_device_broker: bool,
+    ) -> Result<Option<ClaimedChatRun>, ApiError> {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // Skip device-dispatched runs (handled by DeviceBroker).
-        let is_device: bool = tx
-            .prepare_cached("SELECT 1 FROM device_dispatch WHERE runId=?1")?
+        // Wait for community device ticket check if pending.
+        let waiting_community: bool = tx
+            .prepare_cached(
+                "SELECT 1 FROM community_device_jobs WHERE runId=?1 AND remaining IS NULL",
+            )?
             .exists([run_id])?;
-        if is_device {
+        if waiting_community {
+            tx.commit()?;
+            return Ok(None);
+        }
+        // Check if this run is bound to a personal execution device (ADR 0023).
+        let device_row: Option<String> = tx
+            .query_row(
+                "SELECT deviceId FROM device_dispatch WHERE runId=?1",
+                [run_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if device_row.is_some() && !has_device_broker {
             tx.commit()?;
             return Ok(None);
         }
@@ -1220,11 +1263,45 @@ impl ChatRunPump {
             return Ok(None);
         }
 
-        let (source_text, source_seq): (String, i64) = tx.query_row(
+        let (mut source_text, source_seq): (String, i64) = tx.query_row(
             "SELECT text, seq FROM chat_messages WHERE id=?1",
             [&source_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+
+        // Inject completed community device ticket receipt if present.
+        let ticket_row: Option<(String, i64, Option<i64>)> = tx
+            .query_row(
+                "SELECT title, remaining, receivedAt FROM community_device_jobs
+                 WHERE runId=?1 AND remaining IS NOT NULL",
+                [run_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        if let Some((title, remaining, received_at)) = ticket_row {
+            let receipt_json = json!({
+                "title": title,
+                "remaining": remaining,
+                "checkedAt": received_at,
+            });
+            source_text = format!(
+                "社群票务查票回执（只读，未预约）{receipt_json}\n请按回执回答余票问题。\n{source_text}"
+            );
+        }
+
+        let device = if let Some(dev_id) = device_row {
+            let allow_handoff: i64 = tx
+                .query_row(
+                    "SELECT allowHandoff FROM chat_execution WHERE sourceId=?1",
+                    [&source_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0);
+            Some((dev_id, allow_handoff != 0))
+        } else {
+            None
+        };
 
         // Compute visible history boundary (max startSeq across active room members + chat_context.afterSeq).
         let shared_from: i64 = tx
@@ -1289,6 +1366,7 @@ impl ChatRunPump {
             audience_version: run_av,
             history,
             subject,
+            device,
         }))
     }
 
@@ -1502,9 +1580,10 @@ impl ChatRunPump {
         let started_at = now_ms();
         let st_claim = self.state.clone();
         let rid_claim = run_id.clone();
+        let has_broker = self.device_broker.is_some();
         let claimed = match spawn_blocking(move || {
             let mut db = st_claim.write_connection()?;
-            Self::claim_chat_run(&mut db, &rid_claim)
+            Self::claim_chat_run(&mut db, &rid_claim, has_broker)
         })
         .await
         {
@@ -1518,15 +1597,228 @@ impl ChatRunPump {
             .unwrap()
             .insert(run_id.clone(), cancel_tx);
 
-        let result_next = self
-            .run_claimed_inner(&claimed, started_at, cancel_rx)
-            .await;
+        let result_next = if let (Some((device_id, allow_handoff)), Some(broker)) =
+            (claimed.device.clone(), self.device_broker.clone())
+        {
+            self.run_device_claimed(&claimed, device_id, allow_handoff, broker, started_at, cancel_rx)
+                .await;
+            None
+        } else {
+            self.run_claimed_inner(&claimed, started_at, cancel_rx)
+                .await
+        };
 
         self.in_flight.lock().unwrap().remove(&run_id);
 
         if let Some(summary_id) = result_next {
             // Trigger queued collaboration summary run.
             Box::pin(self.execute_run(summary_id)).await;
+        }
+    }
+
+    async fn run_device_claimed(
+        &self,
+        run: &ClaimedChatRun,
+        device_id: String,
+        allow_handoff: bool,
+        broker: Arc<DeviceBroker>,
+        started_at: i64,
+        cancel_rx: watch::Receiver<bool>,
+    ) {
+        let model_id = self
+            .models
+            .catalog()
+            .ok()
+            .and_then(|c| c.models.first().map(|m| m.id.clone()))
+            .unwrap_or_else(|| "faux-1".into());
+        let binding = sha256_hex(
+            serde_json::to_string(&json!([
+                &run.requester_id,
+                &run.room_id,
+                &run.agent_id,
+                run.audience_version,
+                &run.source_id
+            ]))
+            .unwrap_or_default()
+            .as_bytes(),
+        );
+        let material = sha256_hex(
+            serde_json::to_string(&json!([&device_id, &run.source_text]))
+                .unwrap_or_default()
+                .as_bytes(),
+        );
+
+        let st_init = self.state.clone();
+        let dev_id_init = device_id.clone();
+        let run_id_init = run.id.clone();
+        let req_id_init = run.requester_id.clone();
+        let subj_id_init = run.subject.id.clone();
+        let binding_init = binding.clone();
+        let model_id_init = model_id.clone();
+        let source_len = run.source_text.len();
+        let hist_len = run.history.len();
+        let tools_res = spawn_blocking(move || -> Result<Vec<DeviceToolSpec>, ApiError> {
+            let db = st_init.write_connection()?;
+            let tools_raw: String = db
+                .query_row(
+                    "SELECT tools FROM device_registrations WHERE id=?1",
+                    [&dev_id_init],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or_else(|| "[]".into());
+            let names: Vec<String> = serde_json::from_str(&tools_raw).unwrap_or_default();
+            let specs: Vec<DeviceToolSpec> = names
+                .into_iter()
+                .map(|name| DeviceToolSpec {
+                    description: format!("Local device tool: {name}"),
+                    parameters: json!({
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": true
+                    }),
+                    name,
+                    local: Some(true),
+                })
+                .collect();
+            let initial_progress = json!({
+                "runId": run_id_init,
+                "runtime": "device",
+                "model": model_id_init,
+                "reasoning": "off",
+                "status": "running",
+                "contextWindow": 128_000,
+                "context": { "instructions": 0, "history": hist_len, "input": source_len, "tools": specs.len() },
+                "inputTokens": 0,
+                "outputTokens": 0,
+                "totalTokens": 0,
+                "durationMs": 0,
+                "firstTokenMs": null,
+                "steps": {},
+                "rounds": [],
+                "summary": "正在设备上执行",
+            });
+            let _ = db.execute(
+                "INSERT OR REPLACE INTO agent_runs(runId, requester, subject, mode, startedAt, binding, progress)
+                 VALUES (?1, ?2, ?3, 'device', ?4, ?5, ?6)",
+                params![
+                    &run_id_init,
+                    &req_id_init,
+                    &subj_id_init,
+                    started_at,
+                    &binding_init,
+                    initial_progress.to_string(),
+                ],
+            );
+            Ok(specs)
+        })
+        .await;
+
+        let Ok(Ok(tools)) = tools_res else {
+            if let Ok(mut db) = self.state.write_connection() {
+                Self::commit_failure(&mut db, run, None, true, false);
+            }
+            return;
+        };
+
+        let executor = Arc::new(PiModelTurnExecutor::new(
+            self.state.clone(),
+            self.models.clone(),
+            self.supervisor.clone(),
+        ));
+        let Ok(session) = JournaledDeviceSession::open(
+            self.state.clone(),
+            run.id.clone(),
+            run.room_id.clone(),
+            run.requester_id.clone(),
+            run.source_text.clone(),
+            binding,
+            material,
+            allow_handoff,
+            tools,
+            executor,
+        ) else {
+            if let Ok(mut db) = self.state.write_connection() {
+                Self::commit_failure(&mut db, run, None, true, false);
+            }
+            return;
+        };
+
+        let dispatch_run = DispatchRun {
+            run_id: run.id.clone(),
+            room_id: run.room_id.clone(),
+            user_id: run.requester_id.clone(),
+            device_id,
+            prompt: run.source_text.clone(),
+            allow_handoff,
+        };
+
+        match broker
+            .dispatch(self.state.clone(), dispatch_run, Arc::new(session), cancel_rx)
+            .await
+        {
+            Ok(answer) => {
+                let st_fin = self.state.clone();
+                let run_id = run.id.clone();
+                let room_id = run.room_id.clone();
+                let reply_id = run.reply_id.clone();
+                let _ = spawn_blocking(move || {
+                    let Ok(mut db) = st_fin.write_connection() else {
+                        return;
+                    };
+                    let Ok(tx) = db.transaction_with_behavior(TransactionBehavior::Immediate) else {
+                        return;
+                    };
+                    let now = now_ms();
+                    let _ = tx.execute(
+                        "UPDATE chat_messages SET text=?1, status='sent', version=version+1
+                         WHERE id=?2 AND conversationId=?3 AND status<>'sent'",
+                        params![&answer, &reply_id, &room_id],
+                    );
+                    let _ = tx.execute(
+                        "UPDATE chat_runs SET status='done' WHERE id=?1 AND status IN ('queued','running')",
+                        [&run_id],
+                    );
+                    let _ = tx.execute(
+                        "UPDATE chat_rooms SET updatedAt=?1 WHERE id=?2",
+                        params![now, &room_id],
+                    );
+                    let _ = tx.execute(
+                        "UPDATE agent_runs
+                         SET progress = json_set(
+                             progress,
+                             '$.status', 'succeeded',
+                             '$.runtime', 'device',
+                             '$.durationMs', max(0, ?1 - startedAt),
+                             '$.summary', '回复已完成'
+                         )
+                         WHERE runId=?2",
+                        params![now, &run_id],
+                    );
+                    if let Ok(mut stmt) = tx.prepare(
+                        "SELECT participantId FROM chat_members
+                         WHERE roomId=?1 AND kind='human' AND endSeq IS NULL",
+                    ) && let Ok(rows) = stmt.query_map([&room_id], |r| r.get::<_, String>(0))
+                    {
+                        for uid in rows.flatten() {
+                            let _ = notify_change(&tx, &uid, "conversation", &room_id);
+                        }
+                    }
+                    let _ = tx.commit();
+                })
+                .await;
+            }
+            Err(_) => {
+                if let Ok(mut db) = self.state.write_connection() {
+                    let _ = db.execute(
+                        "UPDATE agent_runs
+                         SET progress = json_set(progress, '$.status', 'failed', '$.runtime', 'device')
+                         WHERE runId=?1",
+                        [&run.id],
+                    );
+                    Self::commit_failure(&mut db, run, None, false, false);
+                }
+            }
         }
     }
 
@@ -1697,6 +1989,7 @@ impl ChatRunPump {
             audience_version: run.audience_version,
             history: Vec::new(),
             subject: run.subject.clone(),
+            device: None,
         };
         let sup_delta = self.supervisor.clone();
         let delta_task = tokio::spawn(async move {
@@ -1718,6 +2011,7 @@ impl ChatRunPump {
                             audience_version: run_delta.audience_version,
                             history: Vec::new(),
                             subject: run_delta.subject.clone(),
+                            device: None,
                         };
                         move || {
                             let Ok(mut db) = st.write_connection() else {
@@ -1752,6 +2046,7 @@ impl ChatRunPump {
             audience_version: run.audience_version,
             history: Vec::new(),
             subject: run.subject.clone(),
+            device: None,
         };
         let (done_tx, mut done_rx) = watch::channel(false);
         let monitor_task = tokio::spawn(async move {

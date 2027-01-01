@@ -1064,7 +1064,45 @@ impl SocialDb<'_> {
                 options.retry_of,
                 policy_json,
             ])?;
-        if options.parent_reply_id.is_none() {
+
+        // Community ticket availability lookup (ADR 0024): enqueue into `community_device_jobs`
+        // atomically inside the same transaction so `POST /api/community-device/claim` sees it
+        // immediately with zero race condition.
+        let mut waiting_community_device = false;
+        if options.parent_reply_id.is_none()
+            && self.community
+            && agent_id == crate::devices::community::TICKET_AGENT_ID
+            && room.kind == "group"
+            && !self.instance_id.is_empty()
+            && self.db.table_exists(None, "community_device_jobs")?
+        {
+            let (source_text, source_created_at): (String, i64) = self
+                .db
+                .prepare_cached("SELECT text, createdAt FROM chat_messages WHERE id=?1")?
+                .query_row([source_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let queue = crate::devices::community::CommunityQueue::default();
+            if queue
+                .start_job(
+                    self.db,
+                    self.instance_id,
+                    &run_id,
+                    &source_text,
+                    source_created_at,
+                )
+                .map_err(DomainError::from)?
+            {
+                let still_queued: bool = self
+                    .db
+                    .prepare_cached("SELECT 1 FROM chat_runs WHERE id=?1 AND status='queued'")?
+                    .exists([&run_id])?;
+                if still_queued {
+                    self.revise_message(&room.id, &reply_id, "streaming", Some("等待设备…"))?;
+                }
+                waiting_community_device = true;
+            }
+        }
+
+        if options.parent_reply_id.is_none() && !waiting_community_device {
             self.push_wakeup(RunWakeup {
                 run_id: run_id.clone(),
                 room_id: room.id.clone(),

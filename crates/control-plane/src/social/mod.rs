@@ -177,6 +177,7 @@ impl Account {
                 db: &tx,
                 user: &user,
                 session_id: &self.session.session_id,
+                instance_id: &self.state.instance_id,
                 community: self.state.community,
                 wakeups: RefCell::new(Vec::new()),
             };
@@ -203,6 +204,7 @@ impl Account {
                 db: &tx,
                 user: &user,
                 session_id: &self.session.session_id,
+                instance_id: &self.state.instance_id,
                 community: self.state.community,
                 wakeups: RefCell::new(Vec::new()),
             };
@@ -272,6 +274,7 @@ pub(crate) struct SocialDb<'a> {
     pub db: &'a Connection,
     pub user: &'a User,
     pub session_id: &'a str,
+    pub instance_id: &'a str,
     pub community: bool,
     pub wakeups: RefCell<Vec<RunWakeup>>,
 }
@@ -635,6 +638,7 @@ pub(crate) fn post_trusted(
         db,
         user: &dummy_user,
         session_id: "",
+        instance_id: "",
         community,
         wakeups: RefCell::new(Vec::new()),
     };
@@ -704,6 +708,7 @@ pub(crate) fn send_direct_message(
         db,
         user,
         session_id,
+        instance_id: "",
         community,
         wakeups: RefCell::new(Vec::new()),
     };
@@ -722,6 +727,7 @@ pub(crate) fn ensure_main_room(
         db,
         user,
         session_id: "",
+        instance_id: "",
         community,
         wakeups: RefCell::new(Vec::new()),
     };
