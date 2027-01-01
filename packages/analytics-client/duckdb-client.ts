@@ -325,7 +325,13 @@ export class BootLockedDuckDbClient {
         throw new SqlQueryAbortedError('Worker was terminated during boot.')
       }
 
-      const statements = buildBootLockdownStatements(this.options.extensionRepoUrl)
+      const repoUrl =
+        this.options.extensionRepoUrl.startsWith('/') &&
+        typeof globalThis.location?.origin === 'string' &&
+        globalThis.location.origin.startsWith('http')
+          ? `${globalThis.location.origin}${this.options.extensionRepoUrl}`
+          : this.options.extensionRepoUrl
+      const statements = buildBootLockdownStatements(repoUrl)
       for (const stmt of statements) {
         await handle.conn.query(stmt)
       }
