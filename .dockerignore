@@ -15,6 +15,7 @@
 !scripts/precompress.mjs
 !scripts/build-worker.mjs
 !modules/**
+!deploy/**
 **/node_modules
 **/dist
 **/out
