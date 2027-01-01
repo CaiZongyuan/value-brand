@@ -61,6 +61,7 @@ import {
   ChevronRight,
   Clock3,
   FileText,
+  Headphones,
   LoaderCircle,
   Petals,
   Search,
@@ -72,6 +73,14 @@ import {
 } from '../../packages/ui/icons'
 import { listen } from './localTranscription'
 import { isStopPhrase } from './VoiceChat'
+import {
+  applyVoiceDisambiguation,
+  disambiguateVoiceIntent,
+  speakPrivacySummaryLocally,
+  stopPrivacySpeechLocally,
+  type VoiceDisambiguationEntity,
+  type VoiceDisambiguationResult,
+} from './voice-disambiguation'
 import { errorMessage } from './ui'
 import './business-assistant.css'
 
@@ -684,6 +693,20 @@ export function BusinessAssistantRail({
   const dictationAbortRef = useRef<AbortController | null>(null)
   const dictationStopFnRef = useRef<(() => void) | null>(null)
 
+  const [privacySpeechEnabled, setPrivacySpeechEnabled] = useState(false)
+  const privacySpeechRef = useRef(false)
+  useEffect(() => {
+    privacySpeechRef.current = privacySpeechEnabled
+    if (!privacySpeechEnabled) stopPrivacySpeechLocally()
+  }, [privacySpeechEnabled])
+
+  const [pendingDisambiguation, setPendingDisambiguation] = useState<{
+    result: VoiceDisambiguationResult
+    baseMentions: AssistantMention[]
+    selectedEntities: Record<string, VoiceDisambiguationEntity>
+    selectedDates: Record<string, string>
+  } | null>(null)
+
   const [dryRunCommand, setDryRunCommand] = useState<BusinessCommandId>('member.search')
   const [dryRunInput, setDryRunInput] = useState('{}')
   const [dryRunPreview, setDryRunPreview] = useState<BusinessCommandPreviewResponse | null>(null)
@@ -713,6 +736,7 @@ export function BusinessAssistantRail({
     return () => {
       streamAbortRef.current?.abort()
       dictationAbortRef.current?.abort()
+      stopPrivacySpeechLocally()
     }
   }, [])
 
@@ -782,11 +806,37 @@ export function BusinessAssistantRail({
   }, [activeRunId, client])
 
   const sendPrompt = useCallback(
-    async (textOverride?: string, mentionsOverride?: AssistantMention[]) => {
+    async (
+      textOverride?: string,
+      mentionsOverride?: AssistantMention[],
+      options?: { skipDisambiguation?: boolean },
+    ) => {
       const content = (textOverride ?? draft).trim()
       const activeMentions = mentionsOverride ?? mentions
       if (!content || streaming) return
 
+      if (!options?.skipDisambiguation) {
+        const disambiguation = disambiguateVoiceIntent(content, { members, employees, services })
+        const unresolvedEntities = disambiguation.entityDisambiguations.filter(
+          (item) => !activeMentions.some((m) => m.name === item.query),
+        )
+        if (unresolvedEntities.length > 0 || disambiguation.dateDisambiguations.length > 0) {
+          setRailTab('assistant')
+          setPendingDisambiguation({
+            result: {
+              ...disambiguation,
+              ambiguous: true,
+              entityDisambiguations: unresolvedEntities,
+            },
+            baseMentions: activeMentions,
+            selectedEntities: {},
+            selectedDates: {},
+          })
+          return
+        }
+      }
+
+      setPendingDisambiguation(null)
       setRailTab('assistant')
       setStreamError('')
       setMentionPickerOpen(false)
@@ -918,6 +968,9 @@ export function BusinessAssistantRail({
               if (done.proposals.some((item) => item.kind === 'refresh')) {
                 onRefreshWorkspace()
               }
+              if (privacySpeechRef.current && done.text) {
+                speakPrivacySummaryLocally(done.text, zh ? 'zh-CN' : 'en-US')
+              }
               updateAssistant((msg) => ({
                 ...msg,
                 messageId: done.messageId || msg.messageId,
@@ -956,13 +1009,17 @@ export function BusinessAssistantRail({
       activeSessionId,
       client,
       draft,
+      employees,
+      members,
       mentions,
       onRefreshWorkspace,
       refreshSessions,
       runtimeMode,
       runtimeModel,
       selectedEntity,
+      services,
       streaming,
+      zh,
     ],
   )
 
@@ -993,6 +1050,7 @@ export function BusinessAssistantRail({
           const combined = [stable, provisional].filter(Boolean).join(zh ? '' : ' ').trim()
           if (isStopPhrase(provisional) || isStopPhrase(stable)) {
             stopDictation()
+            stopPrivacySpeechLocally()
             if (streaming) handleStopStream()
             onToast(t('检测到停止口令，已立即中止语音输入。', 'Stop phrase detected; dictation aborted.'))
             return
@@ -1006,6 +1064,15 @@ export function BusinessAssistantRail({
           setDictationPreview('')
           if (!cleaned || isStopPhrase(cleaned)) return
           setDraft((prev) => (prev.trim() ? `${prev.trim()} ${cleaned}` : cleaned))
+          const disambiguation = disambiguateVoiceIntent(cleaned, { members, employees, services })
+          if (disambiguation.ambiguous) {
+            setPendingDisambiguation({
+              result: disambiguation,
+              baseMentions: mentions,
+              selectedEntities: {},
+              selectedDates: {},
+            })
+          }
         },
         fail() {
           if (controller.signal.aborted) return
@@ -1024,7 +1091,36 @@ export function BusinessAssistantRail({
       setDictating(false)
       setDictationPreview('')
     }
-  }, [dictating, handleStopStream, onToast, stopDictation, streaming, zh])
+  }, [dictating, employees, handleStopStream, members, mentions, onToast, services, stopDictation, streaming, zh])
+
+  const disambiguationReady = useMemo(() => {
+    if (!pendingDisambiguation) return false
+    const entitiesOk = pendingDisambiguation.result.entityDisambiguations.every((item) =>
+      Boolean(pendingDisambiguation.selectedEntities[item.query]),
+    )
+    const datesOk = pendingDisambiguation.result.dateDisambiguations.every((item) =>
+      Boolean(pendingDisambiguation.selectedDates[item.phrase]),
+    )
+    return entitiesOk && datesOk
+  }, [pendingDisambiguation])
+
+  function confirmDisambiguationAndSend() {
+    if (!pendingDisambiguation || !disambiguationReady) return
+    const applied = applyVoiceDisambiguation(pendingDisambiguation.result.transcript, {
+      entities: pendingDisambiguation.selectedEntities,
+      dates: pendingDisambiguation.selectedDates,
+    })
+    const mergedMentions: AssistantMention[] = [...pendingDisambiguation.baseMentions]
+    for (const chosen of applied.selectedEntities) {
+      if (!mergedMentions.some((m) => m.kind === chosen.kind && m.id === chosen.id)) {
+        mergedMentions.push({ kind: chosen.kind, id: chosen.id, name: chosen.name })
+      }
+    }
+    setPendingDisambiguation(null)
+    setDraft('')
+    setMentions([])
+    void sendPrompt(applied.text, mergedMentions, { skipDisambiguation: true })
+  }
 
   const allMentionCandidates = useMemo<AssistantMention[]>(() => {
     const list: AssistantMention[] = []
@@ -1452,6 +1548,26 @@ export function BusinessAssistantRail({
               <Button
                 type="button"
                 className="ba-icon-btn"
+                data-active={privacySpeechEnabled ? 'true' : undefined}
+                aria-pressed={privacySpeechEnabled}
+                aria-label={
+                  privacySpeechEnabled
+                    ? t('隐私播报已开启，点击静音', 'Privacy readout on; click to mute')
+                    : t('隐私播报已静音，点击开启', 'Privacy readout muted; click to enable')
+                }
+                title={
+                  privacySpeechEnabled
+                    ? t('隐私播报（仅本机脱敏朗读）', 'Privacy TTS active (on-device redacted)')
+                    : t('静音（隐私播报默认关闭）', 'Muted (privacy TTS off by default)')
+                }
+                onClick={() => setPrivacySpeechEnabled((prev) => !prev)}
+              >
+                <Headphones size={15} aria-hidden="true" />
+              </Button>
+
+              <Button
+                type="button"
+                className="ba-icon-btn"
                 aria-label={t('新对话', 'New conversation')}
                 title={t('新对话', 'New conversation')}
                 onClick={handleNewConversation}
@@ -1645,6 +1761,140 @@ export function BusinessAssistantRail({
           </div>
 
           <div className="ba-composer-seat">
+            {pendingDisambiguation && (
+              <div
+                className="bc-card"
+                role="region"
+                aria-label={t('语音消歧确认卡', 'Voice disambiguation confirmation card')}
+                data-testid="ba-disambiguation-card"
+                style={{ padding: '12px 14px', display: 'grid', gap: '10px', borderRadius: '18px' }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                  <div style={{ display: 'grid', gap: '2px' }}>
+                    <strong style={{ fontSize: '13.5px', fontWeight: 500 }}>
+                      {t('语音消歧确认卡', 'Voice Disambiguation')}
+                    </strong>
+                    <span style={{ fontSize: '12px', color: 'var(--bc-ink-2)' }}>
+                      {t('检测到同音对象或模糊时段，请点选精确目标后再发送', 'Confirm exact entity or time slot before sending')}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    className="ba-icon-btn"
+                    aria-label={t('关闭语音消歧确认卡', 'Dismiss voice disambiguation card')}
+                    onClick={() => setPendingDisambiguation(null)}
+                  >
+                    <X size={14} aria-hidden="true" />
+                  </Button>
+                </div>
+
+                {pendingDisambiguation.result.entityDisambiguations.map((group) => (
+                  <div key={group.query} style={{ display: 'grid', gap: '6px' }}>
+                    <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--bc-ink-2)' }}>
+                      {t(`「${group.query}」指哪一位？`, `Which match for "${group.query}"?`)}
+                    </span>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                      {group.candidates.map((cand) => {
+                        const selected =
+                          pendingDisambiguation.selectedEntities[group.query]?.id === cand.id &&
+                          pendingDisambiguation.selectedEntities[group.query]?.kind === cand.kind
+                        return (
+                          <Button
+                            key={`${cand.kind}:${cand.id}`}
+                            type="button"
+                            className={selected ? 'bc-btn-primary' : 'bc-btn-petal'}
+                            style={{ minHeight: '32px', padding: '0 12px', fontSize: '12.5px' }}
+                            aria-pressed={selected}
+                            aria-label={`${t('选择候选', 'Select candidate')} ${cand.name} (${cand.id})`}
+                            onClick={() =>
+                              setPendingDisambiguation((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      selectedEntities: {
+                                        ...prev.selectedEntities,
+                                        [group.query]: cand,
+                                      },
+                                    }
+                                  : null,
+                              )
+                            }
+                          >
+                            <span>{cand.name}</span>
+                            <span className="bc-pill" data-tone={cand.matchReason === 'exact' ? 'leaf' : 'pollen'}>
+                              {cand.matchReason === 'exact'
+                                ? t('精确', 'Exact')
+                                : cand.matchReason === 'homophone'
+                                  ? t('同音', 'Homophone')
+                                  : t('相近', 'Fuzzy')}
+                            </span>
+                          </Button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                ))}
+
+                {pendingDisambiguation.result.dateDisambiguations.map((group) => (
+                  <div key={group.phrase} style={{ display: 'grid', gap: '6px' }}>
+                    <span style={{ fontSize: '12px', fontWeight: 500, color: 'var(--bc-ink-2)' }}>
+                      {t(`「${group.phrase}」请选择具体时段：`, `Pick exact slot for "${group.phrase}":`)}
+                    </span>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                      {group.slots.map((slot) => {
+                        const selected = pendingDisambiguation.selectedDates[group.phrase] === slot
+                        return (
+                          <Button
+                            key={slot}
+                            type="button"
+                            className={selected ? 'bc-btn-primary' : 'bc-btn-petal'}
+                            style={{ minHeight: '32px', padding: '0 12px', fontSize: '12.5px' }}
+                            aria-pressed={selected}
+                            aria-label={`${t('选择时段', 'Select slot')} ${slot}`}
+                            onClick={() =>
+                              setPendingDisambiguation((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      selectedDates: {
+                                        ...prev.selectedDates,
+                                        [group.phrase]: slot,
+                                      },
+                                    }
+                                  : null,
+                              )
+                            }
+                          >
+                            {slot}
+                          </Button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                ))}
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                  <Button
+                    type="button"
+                    className="bc-btn-ghost"
+                    style={{ minHeight: '32px', padding: '0 12px', fontSize: '12.5px' }}
+                    onClick={() => setPendingDisambiguation(null)}
+                  >
+                    {t('取消发送', 'Cancel')}
+                  </Button>
+                  <Button
+                    type="button"
+                    className="bc-btn-primary"
+                    style={{ minHeight: '32px', padding: '0 14px', fontSize: '12.5px' }}
+                    disabled={!disambiguationReady}
+                    onClick={confirmDisambiguationAndSend}
+                  >
+                    {t('确认消歧并发送', 'Confirm & Send')}
+                  </Button>
+                </div>
+              </div>
+            )}
+
             {showMentionMenu && (
               <div className="ba-mention-menu ba-scroll" data-testid="ba-mention-menu">
                 <div className="ba-mention-menu-head">
