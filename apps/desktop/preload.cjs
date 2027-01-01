@@ -19,6 +19,7 @@ if (process.isMainFrame) {
     updateAppearance: appearance => ipcRenderer.send('host:appearance', appearance),
     readSession: () => ipcRenderer.invoke('host:read-session'),
     saveSession: value => ipcRenderer.invoke('host:save-session', value),
+    delegateSql: request => ipcRenderer.invoke('device:delegate-sql', request),
     showNotification: (roomId, locale) => ipcRenderer.invoke('host:notify', { roomId, locale }),
     onNotification: openRoom => {
       const listener = (_event, roomId) => openRoom(roomId)
@@ -68,5 +69,13 @@ if (process.isMainFrame) {
   })
   contextBridge.exposeInMainWorld('fiolyAppBuilder', {
     build: request => ipcRenderer.invoke('app-builder:build', request),
+  })
+  contextBridge.exposeInMainWorld('fiolyApproval', {
+    getPublicKey: () => ipcRenderer.invoke('approval:get-public-key'),
+    confirmIsolated: request => ipcRenderer.invoke('approval:confirm-isolated', request),
+  })
+  contextBridge.exposeInMainWorld('fiolySpeech', {
+    status: () => ipcRenderer.invoke('speech:status'),
+    synthesizeLocal: request => ipcRenderer.invoke('speech:synthesize-local', request),
   })
 }
