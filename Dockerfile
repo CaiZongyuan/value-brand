@@ -21,16 +21,21 @@ RUN node_modules/.bin/vite build apps/web --logLevel error
 RUN node scripts/precompress.mjs
 RUN node scripts/build-worker.mjs
 
-FROM node:24-bookworm-slim
+FROM debian:bookworm-slim
 WORKDIR /app
 ARG VALUE_BRAND_PRODUCT=vivian
 ENV VALUE_BRAND_PRODUCT=$VALUE_BRAND_PRODUCT
+RUN groupadd --gid 1000 node \
+  && useradd --uid 1000 --gid node --shell /bin/bash --create-home node \
+  && mkdir /data && chown node:node /data
+# Carry only the Node 24 binary for on-demand pi-worker.min.mjs (strip npm/npx/corepack/yarn/headers).
+COPY --from=frontend /usr/local/bin/node /usr/local/bin/node
 COPY package.json ./
-COPY products/ ./products/
+COPY products/blank.json products/vivian.json ./products/
+COPY deploy/ ./deploy/
 COPY --from=frontend /app/apps/web/dist/ ./apps/web/dist/
 COPY --from=frontend /app/dist/pi-worker.min.mjs ./dist/pi-worker.min.mjs
 COPY --from=control /build/target/release/value-brand-control /usr/local/bin/value-brand-control
-RUN mkdir /data && chown node:node /data
 USER node
 ENV NODE_ENV=production DATA_DIR=/data PORT=4310 HOST=0.0.0.0 WEB_DIST_DIR=/app/apps/web/dist PI_WORKER_PATH=/app/dist/pi-worker.min.mjs
 EXPOSE 4310
