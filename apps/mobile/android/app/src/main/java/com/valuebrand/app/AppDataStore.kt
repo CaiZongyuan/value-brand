@@ -7,14 +7,26 @@ import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
 import java.security.MessageDigest
+import java.text.Normalizer
+import java.util.Base64
 import java.util.UUID
 
 internal const val APP_PERSONAL_PARTITION = "personal"
 internal const val APP_MAX_KEY_CHARS = 512
 internal const val APP_MAX_BUNDLE_BYTES = 2 * 1024 * 1024
 internal const val APP_MAX_RECORD_BYTES = 2 * 1024 * 1024
+internal const val APP_MAX_FILE_BYTES = 8 * 1024 * 1024
+internal const val APP_MAX_INSTALLATION_FILE_BYTES = 64L * 1024L * 1024L
+internal const val APP_FILE_STREAM_CHUNK_BYTES = 64 * 1024
+internal const val APP_MAX_FILE_PATH_CHARS = 512
+internal const val APP_MAX_FILE_PATH_DEPTH = 16
 internal const val APP_MAX_BATCH_OPS = 256
 internal const val APP_MAX_SAFE_REVISION = 9_007_199_254_740_991L
 
@@ -128,18 +140,134 @@ internal object AppDataSchema {
             FOREIGN KEY (partition_key) REFERENCES app_partitions(partition_key) ON DELETE CASCADE
         )""",
         "CREATE INDEX IF NOT EXISTS idx_app_outbox_partition_status ON app_outbox (partition_key, status, outbox_id)",
+        """CREATE TABLE IF NOT EXISTS app_files (
+            partition_key TEXT NOT NULL,
+            installation_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            mime TEXT NOT NULL DEFAULT 'application/octet-stream',
+            size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+            sha256 TEXT NOT NULL,
+            content_path TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (partition_key, installation_id, path),
+            FOREIGN KEY (partition_key, installation_id) REFERENCES app_installations(partition_key, installation_id) ON DELETE CASCADE
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_app_files_installation ON app_files (partition_key, installation_id, path)",
     )
+}
+
+private val OPAQUE_BLOB_NAME_REGEX = Regex("^[a-f0-9-]{36}\\.blob$", RegexOption.IGNORE_CASE)
+private val WINDOWS_RESERVED_NAME_REGEX = Regex("^(con|prn|aux|nul|com\\d|lpt\\d)(\\.|$)", RegexOption.IGNORE_CASE)
+private val FORBIDDEN_PATH_CHAR_SET = setOf('\\', ':', '*', '?', '"', '<', '>', '|', '%', '#')
+private val MIME_BY_EXTENSION = mapOf(
+    "txt" to "text/plain; charset=utf-8",
+    "md" to "text/markdown; charset=utf-8",
+    "csv" to "text/csv; charset=utf-8",
+    "json" to "application/json; charset=utf-8",
+    "html" to "text/html; charset=utf-8",
+    "css" to "text/css; charset=utf-8",
+    "js" to "text/javascript; charset=utf-8",
+    "svg" to "image/svg+xml",
+    "pdf" to "application/pdf",
+    "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "parquet" to "application/vnd.apache.parquet",
+    "png" to "image/png",
+    "jpg" to "image/jpeg",
+    "jpeg" to "image/jpeg",
+    "webp" to "image/webp",
+    "wav" to "audio/wav",
+    "mp3" to "audio/mpeg",
+    "webm" to "audio/webm",
+    "m4a" to "audio/mp4",
+)
+
+private fun bytesToHex(bytes: ByteArray): String = buildString(bytes.size * 2) {
+    for (byte in bytes) {
+        val v = byte.toInt() and 0xff
+        append("0123456789abcdef"[v ushr 4])
+        append("0123456789abcdef"[v and 0x0f])
+    }
 }
 
 internal fun sha256Hex(text: String): String {
     val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
-    return buildString(digest.size * 2) {
-        for (byte in digest) {
-            val v = byte.toInt() and 0xff
-            append("0123456789abcdef"[v ushr 4])
-            append("0123456789abcdef"[v and 0x0f])
+    return bytesToHex(digest)
+}
+
+private fun hasForbiddenPathChars(value: String): Boolean {
+    for (ch in value) {
+        if (ch == '\u0000' || ch in FORBIDDEN_PATH_CHAR_SET) return true
+        val type = Character.getType(ch)
+        if (type == Character.CONTROL.toInt() || type == Character.FORMAT.toInt()) return true
+    }
+    return false
+}
+
+internal fun requireRelativeFilePath(value: Any?, field: String = "path"): String {
+    val raw = value as? String ?: throw AppStoreException("INVALID_ARGUMENT", "Invalid $field")
+    if (raw.isEmpty() || raw.length > APP_MAX_FILE_PATH_CHARS || hasForbiddenPathChars(raw)) {
+        throw AppStoreException("INVALID_ARGUMENT", "Invalid $field")
+    }
+    val normalized = Normalizer.normalize(raw, Normalizer.Form.NFKC)
+    if (
+        normalized.isEmpty() ||
+        normalized.length > APP_MAX_FILE_PATH_CHARS ||
+        normalized.startsWith('/') ||
+        normalized.endsWith('/') ||
+        hasForbiddenPathChars(normalized)
+    ) {
+        throw AppStoreException("INVALID_ARGUMENT", "Invalid $field")
+    }
+    val rawParts = raw.split('/')
+    val normParts = normalized.split('/')
+    if (rawParts.size != normParts.size || rawParts.isEmpty() || rawParts.size > APP_MAX_FILE_PATH_DEPTH) {
+        throw AppStoreException("INVALID_ARGUMENT", "Invalid $field")
+    }
+    for (index in rawParts.indices) {
+        val rawSeg = rawParts[index]
+        val normSeg = normParts[index]
+        if (
+            rawSeg.isEmpty() ||
+            normSeg.isEmpty() ||
+            rawSeg != rawSeg.trim() ||
+            normSeg != normSeg.trim() ||
+            normSeg == "." ||
+            normSeg == ".." ||
+            normSeg.startsWith('.') ||
+            normSeg.endsWith('.') ||
+            WINDOWS_RESERVED_NAME_REGEX.containsMatchIn(normSeg) ||
+            normSeg.lowercase().endsWith(".asar")
+        ) {
+            throw AppStoreException("INVALID_ARGUMENT", "Invalid $field")
         }
     }
+    return raw
+}
+
+private fun inferMimeForPath(path: String, fallback: String = "application/octet-stream"): String {
+    val dot = path.lastIndexOf('.')
+    if (dot <= 0 || dot == path.length - 1) return fallback
+    return MIME_BY_EXTENSION[path.substring(dot + 1).lowercase()] ?: fallback
+}
+
+private fun resolveMime(rawMime: Any?, path: String, fallback: String): String {
+    if (rawMime == null || rawMime === JSONObject.NULL) return inferMimeForPath(path, fallback)
+    val str = rawMime as? String ?: throw AppStoreException("INVALID_ARGUMENT", "Invalid mime")
+    val trimmed = str.trim()
+    if (trimmed.isEmpty()) return inferMimeForPath(path, fallback)
+    if (trimmed.length > 255 || trimmed.any { it.code < 0x20 || it.code == 0x7f }) {
+        throw AppStoreException("INVALID_ARGUMENT", "Invalid mime")
+    }
+    return trimmed
+}
+
+private fun optionalPrefix(prefix: String?): String? {
+    if (prefix.isNullOrEmpty()) return null
+    if (prefix.length > APP_MAX_FILE_PATH_CHARS || prefix.contains('\u0000') || prefix.contains('\\')) {
+        throw AppStoreException("INVALID_ARGUMENT", "Invalid prefix")
+    }
+    return prefix
 }
 
 internal fun accountPartitionKey(server: String, serverId: String, userId: String): String {
@@ -218,10 +346,16 @@ private fun nonNegativeLong(raw: Any?, field: String, max: Long = APP_MAX_SAFE_R
 internal class AppDataEngine(
     private val db: AppSqlBackend,
     private val now: () -> Long = System::currentTimeMillis,
+    private val filesDir: File? = null,
+    private val maxFileBytes: Int = APP_MAX_FILE_BYTES,
+    private val maxInstallationFileBytes: Long = APP_MAX_INSTALLATION_FILE_BYTES,
 ) {
+    private val memoryBlobs = HashMap<String, ByteArray>()
+
     fun initialize() {
         for (pragma in AppDataSchema.pragmas) db.exec(pragma)
         for (statement in AppDataSchema.statements) db.exec(statement)
+        filesDir?.mkdirs()
     }
 
     private fun formatPartition(row: SqlRow): JSONObject = JSONObject()
@@ -352,7 +486,12 @@ internal class AppDataEngine(
     // C12: 401 deleted — permanently purge all local data for the deleted account partition.
     fun wipeDeleted(partitionKey: String): JSONObject {
         val key = requireId(partitionKey, "partitionKey")
-        return db.inImmediateTransaction {
+        val blobPaths = ArrayList<String>()
+        val result = db.inImmediateTransaction {
+            for (row in db.query("SELECT content_path FROM app_files WHERE partition_key = ?", listOf(key))) {
+                blobPaths.add(row.string("content_path"))
+            }
+            val deletedFiles = db.update("DELETE FROM app_files WHERE partition_key = ?", listOf(key))
             val deletedOutbox = db.update("DELETE FROM app_outbox WHERE partition_key = ?", listOf(key))
             val deletedChanges = db.update("DELETE FROM app_changes WHERE partition_key = ?", listOf(key))
             val deletedRecords = db.update("DELETE FROM app_records WHERE partition_key = ?", listOf(key))
@@ -370,11 +509,16 @@ internal class AppDataEngine(
                 .put("deletedPartition", deletedPartition)
                 .put("deletedInstallations", deletedInstallations)
                 .put("deletedRecords", deletedRecords)
+                .put("deletedFiles", deletedFiles)
                 .put("deletedChanges", deletedChanges)
                 .put("deletedOutbox", deletedOutbox)
                 .put("prunedReleases", prunedReleases)
         }
+        deleteOpaqueBlobs(blobPaths)
+        return result
     }
+
+    fun clearPartition(partitionKey: String): JSONObject = wipeDeleted(partitionKey)
 
     fun putRelease(request: JSONObject): JSONObject {
         val releaseId = requireId(request.opt("releaseId"), "releaseId")
@@ -550,8 +694,15 @@ internal class AppDataEngine(
     fun deleteInstallation(partitionKey: String, installationId: String): JSONObject {
         val pKey = requireId(partitionKey, "partitionKey")
         val instId = requireId(installationId, "installationId")
-        return db.inImmediateTransaction {
+        val blobPaths = ArrayList<String>()
+        val result = db.inImmediateTransaction {
             assertNotStashed(pKey)
+            for (row in db.query(
+                "SELECT content_path FROM app_files WHERE partition_key = ? AND installation_id = ?",
+                listOf(pKey, instId),
+            )) {
+                blobPaths.add(row.string("content_path"))
+            }
             db.update(
                 "DELETE FROM app_outbox WHERE partition_key = ? AND installation_id = ?",
                 listOf(pKey, instId),
@@ -562,6 +713,373 @@ internal class AppDataEngine(
             )
             JSONObject().put("deleted", deleted > 0)
         }
+        deleteOpaqueBlobs(blobPaths)
+        return result
+    }
+
+    private fun resolveOpaqueFile(opaqueName: String): File {
+        if (!OPAQUE_BLOB_NAME_REGEX.matches(opaqueName)) {
+            throw AppStoreException("CORRUPT_FILE", "Invalid opaque file reference")
+        }
+        val dir = filesDir ?: throw AppStoreException("UNAVAILABLE", "File storage directory is unavailable")
+        val canonicalDir = dir.canonicalFile
+        val target = File(canonicalDir, opaqueName).canonicalFile
+        if (target.parentFile != canonicalDir) {
+            throw AppStoreException("CORRUPT_FILE", "Opaque file reference escaped sandbox directory")
+        }
+        return target
+    }
+
+    private fun writeOpaqueStream(stream: InputStream): Triple<String, Long, String> {
+        val opaqueName = "${UUID.randomUUID()}.blob"
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(APP_FILE_STREAM_CHUNK_BYTES)
+        var totalBytes = 0L
+
+        val dir = filesDir
+        if (dir == null) {
+            val out = ByteArrayOutputStream()
+            while (true) {
+                val read = stream.read(buffer)
+                if (read <= 0) break
+                totalBytes += read.toLong()
+                if (totalBytes > maxFileBytes.toLong()) {
+                    throw AppStoreException("TOO_LARGE", "File exceeds $maxFileBytes byte limit")
+                }
+                digest.update(buffer, 0, read)
+                out.write(buffer, 0, read)
+            }
+            memoryBlobs[opaqueName] = out.toByteArray()
+            return Triple(opaqueName, totalBytes, bytesToHex(digest.digest()))
+        }
+
+        if (!dir.exists()) dir.mkdirs()
+        val tmpFile = File(dir, ".tmp-${UUID.randomUUID()}")
+        val targetFile = resolveOpaqueFile(opaqueName)
+        try {
+            FileOutputStream(tmpFile).use { fos ->
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read <= 0) break
+                    totalBytes += read.toLong()
+                    if (totalBytes > maxFileBytes.toLong()) {
+                        throw AppStoreException("TOO_LARGE", "File exceeds $maxFileBytes byte limit")
+                    }
+                    digest.update(buffer, 0, read)
+                    fos.write(buffer, 0, read)
+                }
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
+            if (!tmpFile.renameTo(targetFile)) {
+                tmpFile.copyTo(targetFile, overwrite = true)
+                tmpFile.delete()
+            }
+            return Triple(opaqueName, totalBytes, bytesToHex(digest.digest()))
+        } catch (error: Throwable) {
+            runCatching { tmpFile.delete() }
+            runCatching { targetFile.delete() }
+            throw error
+        }
+    }
+
+    private fun readOpaqueBytes(opaqueName: String, expectedSize: Long, expectedSha256: String): ByteArray {
+        if (!OPAQUE_BLOB_NAME_REGEX.matches(opaqueName)) {
+            throw AppStoreException("CORRUPT_FILE", "Invalid opaque file reference")
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        val dir = filesDir
+        val bytes = if (dir == null) {
+            val raw = memoryBlobs[opaqueName]
+                ?: throw AppStoreException("CORRUPT_FILE", "Missing opaque file blob")
+            if (raw.size.toLong() > maxFileBytes.toLong()) {
+                throw AppStoreException("TOO_LARGE", "File exceeds $maxFileBytes byte limit")
+            }
+            digest.update(raw)
+            raw
+        } else {
+            val target = resolveOpaqueFile(opaqueName)
+            if (!target.isFile) throw AppStoreException("CORRUPT_FILE", "Missing opaque file blob")
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(APP_FILE_STREAM_CHUNK_BYTES)
+            var totalBytes = 0L
+            FileInputStream(target).use { fis ->
+                while (true) {
+                    val read = fis.read(buffer)
+                    if (read <= 0) break
+                    totalBytes += read.toLong()
+                    if (totalBytes > maxFileBytes.toLong()) {
+                        throw AppStoreException("TOO_LARGE", "File exceeds $maxFileBytes byte limit")
+                    }
+                    digest.update(buffer, 0, read)
+                    out.write(buffer, 0, read)
+                }
+            }
+            out.toByteArray()
+        }
+        if (bytes.size.toLong() != expectedSize || bytesToHex(digest.digest()) != expectedSha256) {
+            throw AppStoreException("CORRUPT_FILE", "File failed SHA-256 integrity verification")
+        }
+        return bytes
+    }
+
+    private fun deleteOpaqueBlobs(names: List<String>) {
+        for (opaqueName in names) {
+            if (!OPAQUE_BLOB_NAME_REGEX.matches(opaqueName)) continue
+            if (filesDir == null) {
+                memoryBlobs.remove(opaqueName)
+            } else {
+                runCatching { resolveOpaqueFile(opaqueName).delete() }
+            }
+        }
+    }
+
+    private fun formatFileMeta(row: SqlRow): JSONObject = JSONObject()
+        .put("partitionKey", row.string("partition_key"))
+        .put("installationId", row.string("installation_id"))
+        .put("path", row.string("path"))
+        .put("mime", row.string("mime"))
+        .put("sizeBytes", row.long("size_bytes"))
+        .put("sha256", row.string("sha256"))
+        .put("updatedAt", row.long("updated_at"))
+
+    fun filesList(
+        partitionKey: String,
+        installationId: String,
+        prefix: String? = null,
+        limit: Int = 500,
+        offset: Int = 0,
+    ): JSONArray {
+        val pKey = requireId(partitionKey, "partitionKey")
+        val instId = requireId(installationId, "installationId")
+        val pref = optionalPrefix(prefix)
+        val lim = positiveLong(limit, "limit", 2000)
+        val off = nonNegativeLong(offset, "offset")
+        assertNotStashed(pKey)
+        val rows = if (pref != null) {
+            db.query(
+                """SELECT partition_key, installation_id, path, mime, size_bytes, sha256, updated_at
+                   FROM app_files
+                   WHERE partition_key = ? AND installation_id = ? AND substr(path, 1, ?) = ?
+                   ORDER BY path ASC LIMIT ? OFFSET ?""",
+                listOf(pKey, instId, pref.codePointCount(0, pref.length).toLong(), pref, lim, off),
+            )
+        } else {
+            db.query(
+                """SELECT partition_key, installation_id, path, mime, size_bytes, sha256, updated_at
+                   FROM app_files
+                   WHERE partition_key = ? AND installation_id = ?
+                   ORDER BY path ASC LIMIT ? OFFSET ?""",
+                listOf(pKey, instId, lim, off),
+            )
+        }
+        return JSONArray().apply { for (row in rows) put(formatFileMeta(row)) }
+    }
+
+    fun filesStat(partitionKey: String, installationId: String, path: String): JSONObject? {
+        val pKey = requireId(partitionKey, "partitionKey")
+        val instId = requireId(installationId, "installationId")
+        val relPath = requireRelativeFilePath(path, "path")
+        assertNotStashed(pKey)
+        return db.query(
+            """SELECT partition_key, installation_id, path, mime, size_bytes, sha256, updated_at
+               FROM app_files
+               WHERE partition_key = ? AND installation_id = ? AND path = ?""",
+            listOf(pKey, instId, relPath),
+        ).firstOrNull()?.let(::formatFileMeta)
+    }
+
+    fun filesWriteStream(
+        partitionKey: String,
+        installationId: String,
+        path: String,
+        stream: InputStream,
+        mime: String? = null,
+        fallbackMime: String = "application/octet-stream",
+    ): JSONObject {
+        val pKey = requireId(partitionKey, "partitionKey")
+        val instId = requireId(installationId, "installationId")
+        val relPath = requireRelativeFilePath(path, "path")
+        val resolvedMime = resolveMime(mime, relPath, fallbackMime)
+        assertNotStashed(pKey)
+        assertInstallationExists(pKey, instId)
+
+        var newBlobName: String? = null
+        var oldBlobName: String? = null
+        try {
+            val (opaqueName, sizeBytes, digestHex) = writeOpaqueStream(stream)
+            newBlobName = opaqueName
+
+            val result = db.inImmediateTransaction {
+                assertNotStashed(pKey)
+                assertInstallationExists(pKey, instId)
+                val existing = db.query(
+                    """SELECT content_path, size_bytes FROM app_files
+                       WHERE partition_key = ? AND installation_id = ? AND path = ?""",
+                    listOf(pKey, instId, relPath),
+                ).firstOrNull()
+                val currentTotal = db.query(
+                    """SELECT COALESCE(SUM(size_bytes), 0) AS total FROM app_files
+                       WHERE partition_key = ? AND installation_id = ?""",
+                    listOf(pKey, instId),
+                ).first().long("total")
+                val existingSize = existing?.long("size_bytes") ?: 0L
+                val projected = currentTotal - existingSize + sizeBytes
+                if (projected > maxInstallationFileBytes) {
+                    throw AppStoreException(
+                        "QUOTA_EXCEEDED",
+                        "Installation file quota exceeded ($projected > $maxInstallationFileBytes bytes)",
+                    )
+                }
+
+                val timestamp = now()
+                if (existing != null) {
+                    oldBlobName = existing.string("content_path")
+                    db.update(
+                        """UPDATE app_files
+                           SET mime = ?, size_bytes = ?, sha256 = ?, content_path = ?, updated_at = ?
+                           WHERE partition_key = ? AND installation_id = ? AND path = ?""",
+                        listOf(resolvedMime, sizeBytes, digestHex, opaqueName, timestamp, pKey, instId, relPath),
+                    )
+                } else {
+                    db.insert(
+                        """INSERT INTO app_files
+                           (partition_key, installation_id, path, mime, size_bytes, sha256, content_path, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                        listOf(pKey, instId, relPath, resolvedMime, sizeBytes, digestHex, opaqueName, timestamp),
+                    )
+                }
+
+                JSONObject()
+                    .put("partitionKey", pKey)
+                    .put("installationId", instId)
+                    .put("path", relPath)
+                    .put("mime", resolvedMime)
+                    .put("sizeBytes", sizeBytes)
+                    .put("sha256", digestHex)
+                    .put("updatedAt", timestamp)
+            }
+            oldBlobName?.let { deleteOpaqueBlobs(listOf(it)) }
+            return result
+        } catch (error: Throwable) {
+            newBlobName?.let { deleteOpaqueBlobs(listOf(it)) }
+            throw error
+        }
+    }
+
+    fun filesWrite(request: JSONObject): JSONObject {
+        val pKey = requireId(request.opt("partitionKey"), "partitionKey")
+        val instId = requireId(request.opt("installationId"), "installationId")
+        val relPath = requireRelativeFilePath(request.opt("path"), "path")
+        val content = request.opt("content") as? String
+            ?: throw AppStoreException("INVALID_ARGUMENT", "File content must be a string")
+        val encoding = if (request.has("encoding") && !request.isNull("encoding")) {
+            request.optString("encoding")
+        } else "utf8"
+        val rawMime = if (request.has("mime") && !request.isNull("mime")) request.optString("mime") else null
+
+        val bytes: ByteArray
+        val fallbackMime: String
+        when (encoding) {
+            "utf8" -> {
+                fallbackMime = "text/plain; charset=utf-8"
+                bytes = content.toByteArray(Charsets.UTF_8)
+                if (bytes.size > maxFileBytes) {
+                    throw AppStoreException("TOO_LARGE", "File exceeds $maxFileBytes byte limit")
+                }
+            }
+            "base64" -> {
+                fallbackMime = "application/octet-stream"
+                val cleaned = content.filterNot { it.isWhitespace() }
+                if ((cleaned.length * 3) / 4 > maxFileBytes + 3) {
+                    throw AppStoreException("TOO_LARGE", "File exceeds $maxFileBytes byte limit")
+                }
+                bytes = try {
+                    Base64.getDecoder().decode(cleaned)
+                } catch (_: IllegalArgumentException) {
+                    throw AppStoreException("INVALID_ARGUMENT", "Invalid base64 content")
+                }
+                if (bytes.size > maxFileBytes) {
+                    throw AppStoreException("TOO_LARGE", "File exceeds $maxFileBytes byte limit")
+                }
+            }
+            else -> throw AppStoreException("INVALID_ARGUMENT", "Unsupported file encoding")
+        }
+        return ByteArrayInputStream(bytes).use { stream ->
+            filesWriteStream(pKey, instId, relPath, stream, rawMime, fallbackMime)
+        }
+    }
+
+    fun filesRead(
+        partitionKey: String,
+        installationId: String,
+        path: String,
+        encoding: String = "utf8",
+    ): JSONObject? {
+        val pKey = requireId(partitionKey, "partitionKey")
+        val instId = requireId(installationId, "installationId")
+        val relPath = requireRelativeFilePath(path, "path")
+        if (encoding != "utf8" && encoding != "base64") {
+            throw AppStoreException("INVALID_ARGUMENT", "Unsupported file encoding")
+        }
+        assertNotStashed(pKey)
+        val row = db.query(
+            """SELECT partition_key, installation_id, path, mime, size_bytes, sha256, content_path, updated_at
+               FROM app_files
+               WHERE partition_key = ? AND installation_id = ? AND path = ?""",
+            listOf(pKey, instId, relPath),
+        ).firstOrNull() ?: return null
+        val bytes = readOpaqueBytes(row.string("content_path"), row.long("size_bytes"), row.string("sha256"))
+        val encodedContent = if (encoding == "base64") {
+            Base64.getEncoder().encodeToString(bytes)
+        } else {
+            String(bytes, Charsets.UTF_8)
+        }
+        return formatFileMeta(row)
+            .put("encoding", encoding)
+            .put("content", encodedContent)
+    }
+
+    fun openFileStream(partitionKey: String, installationId: String, path: String): InputStream? {
+        val pKey = requireId(partitionKey, "partitionKey")
+        val instId = requireId(installationId, "installationId")
+        val relPath = requireRelativeFilePath(path, "path")
+        assertNotStashed(pKey)
+        val row = db.query(
+            """SELECT content_path FROM app_files
+               WHERE partition_key = ? AND installation_id = ? AND path = ?""",
+            listOf(pKey, instId, relPath),
+        ).firstOrNull() ?: return null
+        val opaqueName = row.string("content_path")
+        return if (filesDir == null) {
+            memoryBlobs[opaqueName]?.let(::ByteArrayInputStream)
+        } else {
+            val file = resolveOpaqueFile(opaqueName)
+            if (file.isFile) FileInputStream(file) else null
+        }
+    }
+
+    fun filesRemove(partitionKey: String, installationId: String, path: String): JSONObject {
+        val pKey = requireId(partitionKey, "partitionKey")
+        val instId = requireId(installationId, "installationId")
+        val relPath = requireRelativeFilePath(path, "path")
+        var removedBlob: String? = null
+        val removed = db.inImmediateTransaction {
+            assertNotStashed(pKey)
+            val existing = db.query(
+                """SELECT content_path FROM app_files
+                   WHERE partition_key = ? AND installation_id = ? AND path = ?""",
+                listOf(pKey, instId, relPath),
+            ).firstOrNull() ?: return@inImmediateTransaction false
+            db.update(
+                "DELETE FROM app_files WHERE partition_key = ? AND installation_id = ? AND path = ?",
+                listOf(pKey, instId, relPath),
+            )
+            removedBlob = existing.string("content_path")
+            true
+        }
+        removedBlob?.let { deleteOpaqueBlobs(listOf(it)) }
+        return JSONObject().put("removed", removed)
     }
 
     private fun formatRecord(row: SqlRow): JSONObject = JSONObject()
@@ -994,8 +1512,10 @@ internal class AppDataStore(context: Context) : SQLiteOpenHelper(
     context,
     File(context.noBackupFilesDir, "fioly-apps.db").absolutePath,
     null,
-    1,
+    2,
 ) {
+    private val appFilesDir: File = File(context.filesDir, "app-files").apply { mkdirs() }
+
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.enableWriteAheadLogging()
@@ -1015,9 +1535,9 @@ internal class AppDataStore(context: Context) : SQLiteOpenHelper(
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion == 1 && newVersion == 1)
+        for (statement in AppDataSchema.statements) db.execSQL(statement)
     }
 
     val engine: AppDataEngine
-        get() = AppDataEngine(AndroidSqliteBackend(writableDatabase))
+        get() = AppDataEngine(AndroidSqliteBackend(writableDatabase), filesDir = appFilesDir)
 }

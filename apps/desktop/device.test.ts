@@ -10,11 +10,13 @@ import { chooseFolder, deviceFetch, forgetFolder, listFolder, readFile, runDeskt
 const require = createRequire(import.meta.url)
 const { installDeviceBridge, clearDeviceSession } = require('./device.cjs')
 const { exposeDeviceBridge } = require('./device-preload.cjs')
+const deviceFiles = require('./device-files.cjs')
 const job: DeviceJob = {
   runId: 'run', roomId: 'room', deviceId: 'host', lease: 'credential', prompt: 'hello', tools: [], allowHandoff: false,
 }
 
 afterEach(() => {
+  deviceFiles.revokeAllLeases()
   clearDeviceSession()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -188,7 +190,7 @@ it.each(Object.keys(interruptions))(
   },
 )
 
-it('lists only readable relative text paths and rechecks content, links and the selected directory on each read', async () => {
+it('lists metadata-validated text paths without reading file contents and enforces full DLP, links and directory rechecks on each read', async () => {
   using tmp = mkdtempDisposableSync(join(realpathSync(tmpdir()), 'vivian-'))
   const root = join(tmp.path, 'Notes')
   mkdirSync(join(root, 'work'), { recursive: true })
@@ -205,7 +207,14 @@ it('lists only readable relative text paths and rechecks content, links and the 
   const { showOpenDialog } = bridge()
   showOpenDialog.mockResolvedValue({ filePaths: [root] })
   expect(await chooseFolder()).toBe('Notes')
-  expect(await listFolder()).toEqual(['ok.csv', 'work/会议.md'])
+
+  // Prove listFolder() NEVER opens/reads any file contents (stat/name/link/size validation only!).
+  const fsPromises: typeof import('node:fs/promises') = require('node:fs/promises')
+  const openSpy = vi.spyOn(fsPromises, 'open')
+  expect(await listFolder()).toEqual(['binary.txt', 'data.json', 'invalid.md', 'ok.csv', 'work/会议.md'])
+  expect(openSpy).not.toHaveBeenCalled()
+  openSpy.mockRestore()
+
   expect(await readFile('work/会议.md')).toBe('计划\r\n')
   const paths = ['../outside.txt', 'work/../ok.csv', 'work\\会议.md', 'ok.csv:ads.txt', join(root, 'ok.csv'),
     'linked/outside.txt', 'copy.txt', ...Object.keys(blocked)]
@@ -216,6 +225,95 @@ it('lists only readable relative text paths and rechecks content, links and the 
   mkdirSync(root)
   writeFileSync(join(root, 'ok.csv'), 'swapped')
   await expect(readFile('ok.csv')).rejects.toThrow('无法读取')
+})
+
+it('enforces multi-directory TTL workspace leases, revocation, expiry rechecks, and bounded binary metadata/streams', async () => {
+  using tmp = mkdtempDisposableSync(join(realpathSync(tmpdir()), 'vivian-lease-'))
+  const dirA = join(tmp.path, 'Reports')
+  const dirB = join(tmp.path, 'Assets')
+  mkdirSync(dirA, { recursive: true })
+  mkdirSync(dirB, { recursive: true })
+
+  writeFileSync(join(dirA, 'summary.md'), '# Q1 Summary\nOK')
+  writeFileSync(join(dirA, 'config.json'), '{"password":"leaked"}')
+  const pdfBytes = Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.alloc(128 * 1024, 0x41)])
+  writeFileSync(join(dirA, 'quarterly.pdf'), pdfBytes)
+  writeFileSync(join(dirA, 'chart.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]))
+  writeFileSync(join(dirA, 'voice.m4a'), Buffer.from([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70]))
+  writeFileSync(join(dirA, 'table.parquet'), Buffer.from('PAR1dataPAR1'))
+  writeFileSync(join(dirA, 'script.js'), 'console.log(1)')
+  writeFileSync(join(dirB, 'photo.webp'), Buffer.from('RIFF\x00\x00\x00\x00WEBP'))
+
+  let clock = 10_000
+  const leaseA = await deviceFiles.createWorkspaceLease({
+    rootDir: dirA,
+    ttlMs: 5_000,
+    maxBytes: 256 * 1024,
+    allowBinaryMeta: true,
+    now: () => clock,
+  })
+  const leaseB = await deviceFiles.createWorkspaceLease({
+    rootDir: dirB,
+    ttlMs: 10_000,
+    maxBytes: 256 * 1024,
+    allowBinaryMeta: true,
+    now: () => clock,
+  })
+
+  // listMeta() reports both text and business binary handles with kind + sizeBytes, with ZERO fs.open calls!
+  const fsPromises: typeof import('node:fs/promises') = require('node:fs/promises')
+  const openSpy = vi.spyOn(fsPromises, 'open')
+  const metas = await leaseA.listMeta()
+  expect(openSpy).not.toHaveBeenCalled()
+  openSpy.mockRestore()
+
+  expect(metas.map((m: { path: string; kind: string }) => [m.path, m.kind])).toEqual([
+    ['chart.png', 'binary'],
+    ['config.json', 'text'],
+    ['quarterly.pdf', 'binary'],
+    ['summary.md', 'text'],
+    ['table.parquet', 'binary'],
+    ['voice.m4a', 'binary'],
+  ])
+  expect(await leaseA.stat('quarterly.pdf')).toMatchObject({
+    path: 'quarterly.pdf',
+    kind: 'binary',
+    mime: 'application/pdf',
+    sizeBytes: pdfBytes.byteLength,
+  })
+  expect(await leaseA.stat('summary.md')).toMatchObject({
+    path: 'summary.md',
+    kind: 'text',
+    mime: 'text/markdown; charset=utf-8',
+  })
+
+  // readText() enforces DLP and rejects binary handles; openStream() streams binary handles with size cap.
+  expect(await leaseA.readText('summary.md')).toBe('# Q1 Summary\nOK')
+  await expect(leaseA.readText('config.json')).rejects.toThrow('无法读取')
+  await expect(leaseA.readText('quarterly.pdf')).rejects.toThrow('无法读取')
+
+  const { stream, meta } = await leaseA.openStream('quarterly.pdf')
+  expect(meta.sizeBytes).toBe(pdfBytes.byteLength)
+  const chunks: Buffer[] = []
+  for await (const chunk of stream) chunks.push(Buffer.from(chunk))
+  expect(Buffer.concat(chunks)).toEqual(pdfBytes)
+
+  // Lease A expires at clock = 15_000 -> every list/stat/read/openStream immediately fails with LEASE_EXPIRED!
+  clock = 15_000
+  expect(leaseA.isActive()).toBe(false)
+  await expect(leaseA.list()).rejects.toMatchObject({ code: 'LEASE_EXPIRED' })
+  await expect(leaseA.stat('summary.md')).rejects.toMatchObject({ code: 'LEASE_EXPIRED' })
+  await expect(leaseA.readText('summary.md')).rejects.toMatchObject({ code: 'LEASE_EXPIRED' })
+  await expect(leaseA.openStream('quarterly.pdf')).rejects.toMatchObject({ code: 'LEASE_EXPIRED' })
+
+  // Lease B is still active until revoked explicitly!
+  expect(leaseB.isActive()).toBe(true)
+  expect(await leaseB.list()).toEqual(['photo.webp'])
+  expect(deviceFiles.revokeLease(leaseB.leaseId)).toBe(true)
+  expect(deviceFiles.revokeLease(leaseB.leaseId)).toBe(false)
+  expect(leaseB.isActive()).toBe(false)
+  await expect(leaseB.list()).rejects.toMatchObject({ code: 'LEASE_REVOKED' })
+  await expect(leaseB.stat('photo.webp')).rejects.toMatchObject({ code: 'LEASE_REVOKED' })
 })
 
 it('binds the dialog, in-flight file reads and grants to the trusted foreground session', async () => {

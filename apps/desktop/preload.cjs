@@ -56,6 +56,15 @@ if (process.isMainFrame) {
     stashRevoked: (partitionKey, reason) => ipcRenderer.invoke('app-data:stash-revoked', { partitionKey, reason }),
     restorePartition: partitionKey => ipcRenderer.invoke('app-data:restore-partition', { partitionKey }),
     wipeDeleted: partitionKey => ipcRenderer.invoke('app-data:wipe-deleted', { partitionKey }),
+    filesList: (partitionKey, installationId, options) =>
+      ipcRenderer.invoke('app-data:files-list', { partitionKey, installationId, ...options }),
+    filesRead: (partitionKey, installationId, path, options) =>
+      ipcRenderer.invoke('app-data:files-read', { partitionKey, installationId, path, ...options }),
+    filesWrite: payload => ipcRenderer.invoke('app-data:files-write', payload),
+    filesRemove: (partitionKey, installationId, path) =>
+      ipcRenderer.invoke('app-data:files-remove', { partitionKey, installationId, path }),
+    filesStat: (partitionKey, installationId, path) =>
+      ipcRenderer.invoke('app-data:files-stat', { partitionKey, installationId, path }),
   })
   contextBridge.exposeInMainWorld('fiolyAppBuilder', {
     build: request => ipcRenderer.invoke('app-builder:build', request),
