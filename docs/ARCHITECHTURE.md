@@ -1,48 +1,46 @@
 # Value Brand 技术架构
 
-**目标版本为 M4–M5。** [PRODUCT.md](PRODUCT.md)定义产品行为与验收，本文件规定实现这些行为所需的模块接口、数据归属和恢复语义。接口名称是各工作树对齐用的设计目标。已完成的实验见[跨端验证](client-feasibility.md)和[认证与通信验证](connection-and-auth.md)。
+**目标架构为 v1.0-Verified（单 Axum 控制面 + Web-first 应用平台 + 统一数据空间）。** [PRODUCT.md](PRODUCT.md)定义产品行为与验收，本文件规定实现这些行为所需的模块接口、数据归属和恢复语义。接口名称是各工作树对齐用的设计目标。已完成的实验见[跨端验证](client-feasibility.md)和[认证与通信验证](connection-and-auth.md)。
 
 ## A1 运行拓扑
 
-**下一阶段目标。** Rust/Axum 模块化单体逐项接手实例的身份认证、业务授权、共享数据、计量、调度和投递。实例内置 SSE，默认使用 SQLite 和本地文件。执行设备按需启动 Pi 工具循环，向实例申请模型轮次。实例侧的 Pi 适配器负责模型协议，工具调用交给客户端。所有 Pi Worker 退出后，实例仍能独立处理登录、人与人之间的消息、同步、账号管理和普通应用操作。服务就绪和助手执行能力分别报告。[控制面决策](adr/0019-axum-control-plane.md) · [独立部署](adr/0021-independent-instance.md) · [客户端工具](adr/0023-client-tools.md)
+**收敛架构（v1.0-Verified）。** 服务实例收敛为**单一 Rust/Axum 控制面**（无 Hono 业务层、无常驻 Node 工作进程），统一承载公网 HTTP 入口、身份认证、业务授权、共享数据空间、模型渠道与计量、单唤醒调度、本地/S3 附件、Web 静态资源托管与内置 SSE。依据已采纳的 [ADR 0025](adr/0025-optional-postgresql.md)，继续以同机 SQLite WAL 作为唯一业务数据库，SQLite 表结构迁移与启动迁移锁唯一由 Rust 控制面负责。
 
-**现有部署。**
+- **多线程 Tokio 上的 1 专职 Writer Actor + N 只读 WAL 池**。所有业务写事务通过 **1 个专职 SQLite Writer Actor** 串行提交，固定配置 `journal_mode=WAL`、`synchronous=NORMAL` 与 `wal_autocheckpoint=0`，由独立后台任务按页阈值与空闲窗口执行异步 `PASSIVE` 检查点，避免多连接写锁抖动与检查点阻塞请求线程。所有只读查询通过 **N 连接只读 WAL 连接池**（`query_only=ON`）并发服务，读写互不阻塞。
+- **按需临时 Pi Worker（`apps/runtime-worker`）**。仅在需要服务端模型轮次适配或纯服务端编排时由 Axum 按需拉起，**空闲 60 秒自动缩容归零（scale-to-zero）**。控制面与 Worker 之间采用 **stdio 上的 4 字节大端长度前缀帧化 JSON-RPC** 通信。默认使用 Node 24 执行 esbuild 压缩单文件产物 `dist/pi-worker.min.mjs`，并通过 `PI_WORKER_RUNTIME=node|bun|binary` 保持可插拔运行时（Bun 与单文件二进制须经独立评估门禁后再切换默认）。Pi Worker **零业务库访问权（zero business DB access）**，不得直接打开 `app.sqlite`，所有身份校验、上下文裁剪、额度预留与落库均由 Axum 控制面完成。
+- **外部工具执行归属不变**。客户端设备与社群执行设备仍是唯一的外部工具执行方（[ADR 0023](adr/0023-client-tools.md) · [ADR 0024](adr/0024-community-execution.md)），服务端 Pi Worker 不代跑网页抓取、本地文件、外部 MCP 或日历写入等外部工具。所有 Pi Worker 退出后，Axum 控制面仍独立处理登录、人与人消息、同步、数据空间读写、普通应用操作与管理面板。服务就绪与助手模型能力分别报告。[控制面决策](adr/0019-axum-control-plane.md) · [独立部署](adr/0021-independent-instance.md) · [统一数据空间](adr/0026-unified-dataspace-and-runtime-lifecycle.md)
 
-M3 在同账号的终端中增加 Pi 执行器。Web 与 Capacitor 采用 Worker 和 IndexedDB，Electron 采用 Utility Process 与 SQLite。支持本机运行的客户端默认将私人对话交给当前设备。通过 [设备协议](../packages/contracts/device.ts) 与现有 Hono 实例逐轮交互，Server 负责授权、调用模型、计量和投递，设备驱动工具循环。设备凭证留在宿主，独立执行进程只收到当次工作和获准的调用结果。下图为服务端执行路径。
-
-模型服务支持开发模拟、直连与可选 New API 网关。网关独立运行，管理令牌和调用密钥仅存在于服务端。[网关约定](adr/0012-model-access.md)
-
-通道配置通过 Hono 的管理员接口调用服务端固定的 New API 源。独立控制台使用单独的 HTTPS 域名。控制台链接和内部网关地址分别配置。同步器将当前可用聊天模型映射为实例模型目录，持久化上次成功快照与同步偏好，原子更新选择与授权查询，按账号发送设置变更提示。仅在配置渠道权限时开放渠道管理操作。渠道写入与用户、额度管理使用独立的限权令牌。
-
-应用镜像以 `value-brand-control --instance` 启动。Rust 进程负责公网 HTTP 入口、登录、邀请、注册、同步、消息回执、SSE、本地附件与协作空间。在启动时先让 Node 工作进程完成数据库初始化，取得随机回环端口后才监听公网端口。完整聊天、社群、模型、计划、对象存储和 Web 静态资源仍由该进程服务。旧版客户端的 Centrifugo 连接按部署配置启用。[入口](../crates/control-plane/src/server.rs) · [生命周期](../crates/control-plane/src/worker.rs)
+**过渡基线与兼容说明。** M3–M4 过渡阶段中，客户端通过 [设备协议](../packages/contracts/device.ts) 在本地驱动工具循环，应用镜像以 `value-brand-control --instance` 启动并按业务逐项接收原 Hono 路由与写入权，完成后退役 `apps/server` 常驻进程。[入口](../crates/control-plane/src/server.rs) · [生命周期](../crates/control-plane/src/worker.rs) 模型服务支持开发模拟、多渠道直连与可选 New API 网关；网关独立运行，管理令牌与调用密钥仅存在于服务端，目录同步器原子更新实例模型目录与授权查询，通道写入与用户/额度管理使用独立限权令牌。[网关约定](adr/0012-model-access.md) 旧版客户端的 Centrifugo 连接在兼容期内按部署配置启用。
 
 ~~~mermaid
 flowchart TB
-    Web[Web] --> Client[React 应用与共享客户端]
-    Desktop[Electron] --> Client
-    Mobile[Capacitor Android 与 iOS] --> Client
-    Mobile --- Device[Kotlin 与 Swift 设备工具]
-    Client -->|HTTPS 命令与同步| Core
-    Client --> Tools[本机工具与隔离沙箱]
-    Tools --> External[网页、查价和只读 MCP]
-    Core -->|SSE 变更序号| Client
-    Legacy -->|旧版 WSS| Client
-    subgraph Instance[独立 Server]
-        Core[Rust 与 Axum] --> DB[(SQLite 业务数据)]
-        Core -->|本机回环| Hono[Hono 业务模块]
-        Hono --> DB
-        DB --> Dispatch[待发事件与调度]
-        Dispatch --> Legacy[可选 Centrifugo]
-        Dispatch --> Runner[Pi Durable]
-        Runner --> State[(SQLite 执行状态)]
-        Runner -->|业务授权与结果| Hono
+    Web["Web"] --> Client["客户端宿主与沙箱 (Web / Electron)"]
+    Desktop["Electron"] --> Client
+    Mobile["原生 Android (Compose) & iOS (SwiftUI)"] --> MiniApp["隔离原生 WebView (Web-first 应用)"]
+    Mobile --- Device["Kotlin / Swift 原生设备工具"]
+    Client --> Tools["客户端工具与社群执行设备 (ADR 0023/0024)"]
+    Device --> Tools
+    Tools --> External["网页、查价与只读 MCP"]
+    Client -->|HTTPS 命令、数据空间与同步| Axum
+    Mobile -->|HTTPS 命令、数据空间与同步| Axum
+    Axum -->|内置 SSE 变更序号| Client
+    Axum -->|内置 SSE 变更序号| Mobile
+    subgraph Instance["单一 Rust / Axum 控制面 (No-Hono)"]
+        Axum["Axum HTTP / 认证 / ACL / 静态资源 / SSE"]
+        Axum -->|写事务队列| Writer["1 专职 SQLite Writer Actor (WAL + NORMAL + wal_autocheckpoint=0)"]
+        Axum -->|并发查询| RoPool["N 连接只读 WAL 池"]
+        Writer --> DB[("SQLite WAL 唯一业务库")]
+        RoPool -.->|只读| DB
+        Ckpt["异步 PASSIVE 检查点任务"] -.-> DB
+        Sched["单唤醒持久调度器 (durable_jobs + lease_epoch)"] --> Writer
+        Axum <-->|"4 字节长度前缀帧化 JSON-RPC (stdio, 零 DB 权限)"| Pi["按需临时 Pi Worker (apps/runtime-worker, 60s 缩容归零)"]
     end
-    Runner -->|Pi AI| Model[外部模型]
+    Pi -->|Pi AI 模型协议| Model["外部模型 / 可选 New API"]
 ~~~
 
-- **部署**。pnpm workspace 管理 TypeScript 工程。应用镜像包含 Node.js 24 和 Rust 可执行文件。持久卷保存实例标识、数据库和附件。新装默认使用内置 SSE。旧版兼容模式把 `/connection/websocket` 指向 Centrifugo，发布接口只给 Server 使用。[启动与回切](self-hosting.md#协作写入与回切)
-- **配置**。每一套实例独立持有 Better Auth、实时连接签名、发布及模型凭据。公开配置只有实例标识、展示名、协议版本、登录方式和品牌。客户端使用固定或手填地址连接，Web 默认同源。切换实例时停止旧订阅并撤下旧视图。
-- **恢复**。应用启动先执行数据库迁移，再恢复待发事件、未结束的执行和到期计划，最后开放就绪检查。停机前停止领取新任务并关闭 Harness。备份时协调业务库、执行库和附件的同一恢复点。重启后的跨库一致性依赖稳定请求 ID 与对账。
+- **部署**。单实例默认运行 `value-brand-control` 单一控制面，按需拉起 `apps/runtime-worker`（默认 Node 24 执行 `dist/pi-worker.min.mjs`，可通过 `PI_WORKER_RUNTIME=node|bun|binary` 切换）。持久卷保存实例标识、`app.sqlite`（WAL）和本地附件（或接私有 S3 兼容存储）。新装默认使用内置 SSE；旧版兼容模式按需保留 `/connection/websocket` 指向 Centrifugo。[启动与回切](self-hosting.md#协作写入与回切)
+- **配置**。每一套实例独立持有认证签名密钥、模型渠道凭据与实时连接配置。公开配置只有实例标识、展示名、协议版本、登录方式和品牌。客户端使用固定或手填地址连接，Web 默认同源。切换实例时停止旧订阅并撤下旧视图。
+- **恢复**。控制面启动时由 Rust 持有独占迁移锁并执行权威 SQLite 迁移，随后重算 `durable_jobs` 最早到期唤醒点、恢复未结束执行与未决费用记录，最后开放就绪检查。停机前停止领取新任务、排空 Writer Actor 队列并优雅关闭存活的 Pi Worker。备份协调业务库与附件的同一恢复点，重启后依赖稳定 `requestId` / `op_id` 与围栏令牌 `lease_epoch` 对账。
 
 ## A2 模块分工
 
@@ -54,21 +52,22 @@ flowchart TB
 
 协作实验优先验证带版本的投票声明、宿主渲染、受限操作和个人同步游标。业务写入与待发通知一并提交。成员资格、可见区间、截止时间和重试由服务端判定。共享页面只读取授权投影。实验依据、资源数据和最终实现见[交付计划](m4-m6-plan.md)。
 
-[模型与运行信息](../packages/contracts/agent.ts) 和 [网关适配](../packages/contracts/gateway.ts) 是共享契约。客户端通过 Hono 读取设置、本人运行信息和管理员可见的脱敏汇总。宠物与图表按需载入。原生能力由 Capacitor 桥接，健康数据仅经本人确认才能进入聊天。
+[模型与运行信息](../packages/contracts/agent.ts) 和 [网关适配](../packages/contracts/gateway.ts) 是共享契约。客户端通过控制面接口读取设置、本人运行信息和管理员可见的脱敏汇总。宠物与图表按需载入。手机原生能力由 Kotlin / Swift 原生层与设备适配器接入，健康数据仅经本人确认才能进入聊天。
 
 目录按首个使用场景逐步建立。客户端只能通过共享契约与 Server 交换数据。领域模块的装配位置在应用入口，核心代码只依赖公开接口。
 
 | 建议位置 | 对外接口与约束 |
 | --- | --- |
-| `apps/web`、`apps/desktop`、`apps/mobile` | 启动同一 React 应用，提供各宿主的安全存储、网络、文件、通知与设备操作适配器 |
+| `apps/web`、`apps/desktop`、`apps/mobile` | Web 与桌面启动共享 React 宿主；移动端以 Compose（Android）和 SwiftUI（iOS）承担主框架、对话、花园、语音、导航、原生清单与确认卡，并以隔离原生 WebView 承载 Web-first 应用 |
 | `packages/ui`、`apps/web` | UI SDK、共享样式组件、Kubai Line、Tailwind CSS 4。共享会话、群、任务和管理面板。窄屏与桌面改变导航布局 |
 | `packages/contracts` | 定义运行时可验证的请求、事件、返回值与错误类型。各端从此处消费协议，协议变更附兼容性用例 |
 | `packages/client-runtime` | 连接、登录态、草稿、待发队列、变更游标、重连和本机缓存。页面调用界面行为，连接状态统一维护 |
-| `apps/server` | Hono 入口、Better Auth 挂载、模块装配、SQLite 迁移、生命周期与健康检查 |
-| `crates/control-plane` | `--instance` 为完整实例入口，`--serve` 在已初始化的数据库上独立运行核心服务。保留只读对照及 `--space-writer` 私有管道模式 |
+| `crates/control-plane` | 单一 Rust/Axum 控制面与权威 SQLite 迁移持有者；承载认证、消息、群聊、统一数据空间、模型渠道与计量、单唤醒 `durable_jobs` 调度、附件、Web 静态资源与内置 SSE（1 Writer Actor + N 只读 WAL 池） |
+| `apps/runtime-worker` | 按需临时 Pi Worker（esbuild 单文件 `dist/pi-worker.min.mjs`，默认 Node 24，支持 `PI_WORKER_RUNTIME=node|bun|binary`），经 4 字节长度前缀帧化 JSON-RPC over stdio 提供模型轮次适配与纯服务端编排，无业务库权限，空闲 60 秒缩容归零 |
+| `apps/server` | 过渡期 Hono 兼容入口，随 No-Hono 移交验收完成后退役（[控制面决策](adr/0019-axum-control-plane.md)） |
 | `packages/messaging` | 接收消息、确认成员资格、记录变更、解析唤醒目标、取得可见历史和投递结果 |
-| `packages/agent` | 组织获准上下文、模型准入和运行记录。迁移时将现有服务端工具分派移交给执行设备 |
-| `packages/device-runtime`、`packages/device-client` | 在客户端驱动 Pi 循环，按设备权限调用工具、请求本人确认并提交回执 |
+| `packages/agent` | 组织获准上下文、模型准入和运行记录。外部工具由执行设备完成 |
+| `packages/device-runtime`、`packages/device-client` | 在客户端及社群执行设备驱动 Pi 工具循环，按设备权限调用工具、请求本人确认并提交回执 |
 | `packages/memory`、`packages/skills` | 记忆召回、纠正、撤回、技能版本与授权。所有读写都携带应用提供的作用域 |
 | `modules/community` | 管理顾问、用户分组、权益、活动、报名、服务请求和只读指标。公开页面、工具、知识和迁移注册项 |
 
@@ -76,7 +75,20 @@ flowchart TB
 
 ### 应用与插件（设计目标）
 
-**跨端契约。** 应用与插件共用 Value Brand 定义的版本、能力和操作契约。Web 与 Electron 使用 React，手机在现有原生页面接入 OpenUI 的共同组件。应用版本、数据空间的记录版本和临时界面状态分别管理。复杂交互内容通过隔离宿主申请已登记的操作，宿主与托管业务分别检查授权。[渲染决策](adr/0020-app-contract-and-renderers.md)
+**Web-first 应用平台与跨端契约。** 应用与插件共用 Value Brand 定义的统一扩展包、版本、能力、数据空间与操作契约（[应用平台决策](adr/0020-app-contract-and-renderers.md)）。宿主原生层（Android Compose、iOS SwiftUI 与 Web/Desktop 壳层）只负责主框架、聊天对话、时光花园、语音与通话、导航、原生任务清单及权限确认卡；轻应用与扩展包统一采用 **Web-first 渲染**：L1 默认零构建单页 HTML/CSS/JS，L2 按需升级为 React/TSX 工程并编译为静态发布包。OpenUI 原生组件目录已退役；存量 QuickJS 受限轻应用（[ADR 0017](adr/0017-widget-runtime.md)）仅保留只读与受限运行兼容。应用版本、数据空间记录版本和临时界面状态分别管理，所有特权操作经隔离宿主向本地或实例控制面申请并独立复核授权。
+
+**统一扩展包、`app.*` SDK、不可变发布缓存与外置 React。**
+- **不可变发布缓存（`dist/index.html`）**：每个发布版本生成按内容摘要寻址的不可变发布入口 `dist/index.html`（及内容寻址静态资源），本地与实例按摘要长期缓存，重开即刻加载，零运行时重编译。
+- **宿主外置 React（`__VB_REACT__`）**：L2 React/TSX 构建产物将 React 与 ReactDOM 外置到沙箱宿主注入的全局绑定 `__VB_REACT__`，应用发布包只包含业务代码与获准依赖，大幅压缩包体积并缩短冷启动时间。
+- **`app.*` SDK（`fioly.*` 别名）**：应用通过统一的 `app.*` SDK 访问数据空间读写（`app.data`）、命名业务操作（`app.actions`）、主题变量与宿主确认弹窗（`app.ui`）、助手协作（`app.agent`）及受控设备能力，并保留 `fioly.*` 兼容别名衔接存量轻应用与模板。
+- **强隔离沙箱**：Web 与 Electron 使用独立不透明来源（opaque origin）沙箱 `iframe` + 严格 CSP（禁顶层导航与未授权外联）+ 专用 `MessageChannel` 通道；Android 与 iOS 使用独立隔离的原生 WebView（无 Capacitor 桥、无宿主 Cookie/Token、受限本地资源加载器与严格消息白名单）。凭据、原生桥与网络权限始终留在宿主，每次外部能力调用由宿主核验来源、应用版本与权限后才弹出确认卡。
+
+**统一数据空间（DataSpace）Schema 与零空闲生命周期。** 应用数据遵循三大正交模式——**本机**、**个人同步**与**共享数据空间**（[ADR 0016](adr/0016-local-first-apps.md) · [ADR 0026](adr/0026-unified-dataspace-and-runtime-lifecycle.md)）。托管个人同步与共享数据空间统一落入以下四张核心业务表，由单 Axum Writer Actor 原子维护：
+- **`app_records`**：按 `(space_id, collection, record_id)` 组织结构化业务记录，包含乐观并发 `version`、软删除标记 `deleted_at`、可选 `subject_user_id`（实现主体级成员隔离：如教练/管理员可见全部成员记录，普通成员仅见归属自身的记录）与可选 `unique_key`（在 `(space_id, collection, unique_key)` 活跃行上建立部分唯一索引，由 SQLite 原子强制教练时段独占、单人单票等业务域不变量）。
+- **`app_changes`**：统一增量变更日志表。成员授权记录持有 `grant_id`、`joined_seq`、空间角色与主体范围；客户端拉取增量时，Axum 按当前账号有效空间授权构造**有界 `UNION ALL` 稀疏游标查询**，每个分支精确命中 `(space_id, seq)` 复合索引且限定 `seq >= joined_seq` 与主体过滤，外层归并截断，避免全表 `OR` 扫描与历史越权。
+- **`app_op_receipts`**：操作幂等回执表，按操作编号 `op_id` 与载荷指纹去重（同载荷返回原回执，不同载荷返回 `409`）。写冲突时结合客户端提交的 `baseValues` 执行字段级 3-way 合并：修改不相交字段自动合并并推进版本，修改同一字段冲突或遇到已删除记录则返回结构化冲突由用户核对，强一致字段（金额、名额、预约、投票）禁用自动合并并严格 CAS。
+- **`durable_jobs`**：托管提醒、条件监测与投递任务统一登记表，采用**单唤醒点（single-wakeup）**监听全局最早 `next_run_at`，每次领取或超期接管原子递增单调**围栏令牌（`lease_epoch`）**，所有回填与投递必须匹配当前 `lease_epoch`。
+- **零空闲休眠生命周期**：未打开或无到期任务的托管应用零常驻进程、零常驻连接与零轮询；客户端切离页面时保存未提交草稿并释放沙箱 iframe / 独立 WebView / 构建 Worker。
 
 **首批清单实现。** 助手返回普通 Markdown 任务列表，原始建议按所在对话的规则保存。客户端提取标题和条目，用内置组件呈现。勾选、草稿、增删和保存操作只写本机 IndexedDB，首次使用时缺少 IndexedDB 则使用本机存储回退。应用按实例、账号和来源区分，个人模式单独分区。已保存清单可独立于原消息打开。[提取](../packages/light-apps/seed.ts) · [存储](../packages/light-apps/store.ts) · [清单界面](../packages/light-apps/view.tsx)
 
@@ -90,17 +102,17 @@ flowchart TB
 
 **更新与恢复。** 日常操作只推进数据版本。新增功能时用开发副本生成候选版本，按项目版本关联源码、依赖锁和测试结果。自动检查使用模拟数据，与用户真实试用输入分开。用户确认后复核当前发布版和最新数据，验证迁移再切换。检查失败或旧结果迟到时保留现有版本与数据。旧版单页 HTML 可以沿原路径读取和恢复。[项目契约](../packages/light-apps/projects/contract.ts) · [版本存储](../packages/light-apps/widgets/store.ts)
 
-**数据空间。** 应用版本定义数据结构、关系和可用操作。SDK 默认在本机读写。为协作创建空间时复制选中记录，协作者随后使用同一个托管空间。开启个人同步时为选中范围建立实例副本，服务器确认首份快照后才启用增量同步。各端本地保存个人草稿，启用草稿同步时按本人隔离。开发副本和正式版本使用各自的数据，发布前验证迁移和恢复。
+**数据空间。** 应用版本定义数据结构、关系、主体可见策略和可用操作。`app.*` SDK 默认在本机读写。为协作创建共享数据空间时预览并复制选中记录，协作者随后使用同一个托管空间；若空间集合配置了主体级隔离，教练或空间管理员查看全员记录，普通成员只见归属本人的记录。开启个人同步时为选中范围建立实例副本，服务器确认首份快照后才启用基于 `app_changes` 的增量同步。各端本地保存个人草稿，启用草稿同步时按本人隔离。开发副本和正式版本使用各自的数据，发布前验证迁移和恢复。
 
-**Web 轻应用。** 轻应用优先使用包含 CSS 和 JavaScript 的单页 HTML，直接在本机预览。React 与 TSX 经构建后交付浏览器资源包。客户端按版本保存资源，应用状态独立持久化。个人模式在本机保存源码、资源和状态，使用独立于实例的存储范围。实例内容按 A3 复核权限，缓存命中也要检查可用范围。
+**Web 轻应用。** 轻应用默认采用 L1 零构建单页 HTML/CSS/JS，直接在本机沙箱预览与运行；复杂交互与多文件工程采用 L2 React/TSX，经本机或授权设备构建为不可变静态入口 `dist/index.html`（外置宿主 `__VB_REACT__`）交付。客户端按不可变内容摘要缓存资源，应用状态独立持久化。个人模式在本机保存源码、资源和状态，使用独立于实例的存储范围。实例内容按 A3 复核权限，缓存命中也要检查可用范围。
 
 **应用组件。** 复用客户端设计变量、语言和 UI SDK 的操作语义，提供基础控件、表格与图表、日历与时间轴、内容与附件、协作、助手、确认卡、设备选择和响应式布局。标准组件和自定义 React 组件都提供可检查的名称、状态和操作。应用主题与自定义 CSS 限定在应用内。
 
-**依赖。** 运行环境提供 React、应用 SDK 和标准组件。平台缓存验证过的依赖，按需加载或打包。自定义 npm 包与 GitHub 项目在隔离环境中安装和构建。每个版本保存依赖来源、解析后的版本或提交以及锁定信息，供复测与恢复。
+**依赖。** 宿主沙箱外置提供 React / ReactDOM（`__VB_REACT__`）、`app.*` SDK（含 `fioly.*` 别名）和基础设计令牌。平台缓存验证过的依赖，按需加载或打包。自定义 npm 包与 GitHub 项目在隔离环境中安装和构建。每个版本保存依赖来源、解析后的版本或提交以及锁定信息，供复测与恢复。
 
-**应用对话。** 主对话、个人模式和本机应用话题共用消息流、气泡、输入与发送组件。客户端识别创建、使用、提问和改版意图，创建时根据计时、绘图、组件和插件等需求选择运行环境。本机用来源消息标识和版本绑定应用，后续操作沿用同一个应用标识。实例会话只向消息接口提交文字和本机应用标记。请求回执恢复时由本人确认继续生成，打开已完成的预览仅执行本机检查。自动检查与真实试用分开。首次发布将同版草稿的试用数据和版本原子写入，后续版本沿用正式数据。[意图](../packages/light-apps/guidance.ts) · [能力选择](../packages/light-apps/projects/protocol.ts) · [交付](../packages/light-apps/widgets/inline.tsx) · [本机话题](../packages/light-apps/projects/session.ts)
+**应用对话。** 主对话、个人模式和本机应用话题共用消息流、气泡、输入与发送组件。客户端识别创建、使用、提问和改版意图，创建时根据计时、绘图、组件和插件等需求在 L1 HTML/CSS/JS 与 L2 React/TSX 间选择运行形态。本机用来源消息标识和版本绑定应用，后续操作沿用同一个应用标识。实例会话只向消息接口提交文字和本机应用标记。请求回执恢复时由本人确认继续生成，打开已完成的预览仅执行本机检查。自动检查与真实试用分开。首次发布将同版草稿的试用数据和版本原子写入，后续版本沿用正式数据。[意图](../packages/light-apps/guidance.ts) · [能力选择](../packages/light-apps/projects/protocol.ts) · [交付](../packages/light-apps/widgets/inline.tsx) · [本机话题](../packages/light-apps/projects/session.ts)
 
-**运行隔离。** 第二批采用受限 HTML 和隔离的 JavaScript 运行时。客户端按需加载 Worker，使用 parse5 提取页面和单个内联脚本。每次交互在新的 QuickJS WASM 上下文里执行同步 update(state,event) 和可选的 render(state)。宿主按允许的标签、字段、样式和控件将结果渲染为 React 与 UI SDK 组件。旧版文本绑定里的排版标签只提取可读文字与换行。脚本只接触 JSON 状态和事件。原生桥、网络与登录态留在宿主。[协议](../packages/light-apps/widgets/protocol.ts) · [执行器](../packages/light-apps/widgets/engine.worker.ts) · [界面](../packages/light-apps/widgets/Surface.tsx)
+**历史兼容运行时（Legacy QuickJS 兼容）。** 既有第二批保存的受限 HTML 轻应用保留读取与受限运行兼容（已由 Web-first 应用平台取代，不再作为新应用默认路径，见 [ADR 0017](adr/0017-widget-runtime.md)）。客户端按需加载 Worker，使用 parse5 提取页面和单个内联脚本，在 QuickJS WASM 上下文执行同步 `update(state,event)` 与可选 `render(state)`，宿主按允许的标签与控件渲染，原生桥、网络与登录态留在宿主。[协议](../packages/light-apps/widgets/protocol.ts) · [执行器](../packages/light-apps/widgets/engine.worker.ts) · [界面](../packages/light-apps/widgets/Surface.tsx)
 
 单份源码 128 KiB、状态 64 KiB、脚本堆 8 MiB、栈 256 KiB。脚本限时 200 ms，Worker 任务含载入和解析限时 5 秒，空闲 30 秒释放。测试用独立状态执行启动、最多六个输入控件、最多四种本机操作和再次启动。发布前另用当前数据检查兼容性。[检查流程](../packages/light-apps/widgets/development.ts) · [版本存储](../packages/light-apps/widgets/store.ts)
 
@@ -130,7 +142,7 @@ Web 和 React 工程通过独立 Worker 按需加载 esbuild WASM。构建器只
 
 #### 服务器资源预算
 
-实例沿用 Hono、SQLite 和现有通知通道。模板和结果快照提供静态资源。协作和公开提交走内置事务，托管程序的界面仍在访问端运行。所有应用共用表、连接和调度器。单个应用没有常驻进程、容器、数据库连接、轮询器或专用 WebSocket。索引只取最近的到期时间，使用一个可重排的唤醒点，按批领取到期任务。访问时分页读取，用完释放。
+实例由单一 Rust/Axum 控制面、SQLite WAL（1 专职 Writer Actor + N 只读 WAL 池）、单唤醒 `durable_jobs` 调度器和内置 SSE 统一承载；按需临时 Pi Worker 空闲 60 秒自动缩容归零，不构成休眠应用常驻开销。模板、不可变发布包（`dist/index.html`）和结果快照按内容摘要作为静态资源服务。协作与公开提交走内置事务，托管应用的界面仍在访问端沙箱运行。所有应用共用表、连接和调度器，单个应用没有常驻进程、容器、数据库连接、轮询器或专用 WebSocket。调度索引只取最近到期时间，使用一个可重排唤醒点，按批领取到期任务；访问时分页读取，用完释放。
 
 以下为轻量部署的初始工程预算，按 [P9](PRODUCT.md#p9-验收时还要试什么) 在实际部署环境复测。基线采用同一实例、相同用户与连接数。[测量方法和结果](mobile-app-research.md#轻量托管实验)
 
@@ -147,7 +159,7 @@ Web 和 React 工程通过独立 Worker 按需加载 esbuild WASM。构建器只
 
 ### 客户端适配
 
-**双端原生预览。** Android 使用 Compose，iOS 使用 SwiftUI 与 UIKit。宿主按能力启用原生主对话、话题、真人私聊、群聊、花园、清单、听写与通话。花园只收到当页可见的问候、场景键和控件状态。构建时生成包内图片索引，原生按实际显示尺寸读取。消息目录、应用、服务和设置使用原生底栏，页面按实测高度预留空间。当宿主拒绝挂载、出现模态界面或键盘时，原生底栏让出位置。每次页面挂载使用独立页面编号和操作序号，切换登录后旧操作失效。同步与草稿写入分别按登录代次和版本核对。设备执行继续遵循 A7，轻应用沿用独立脚本环境。[对话与花园](../packages/contracts/native-chat.ts) · [导航](../packages/contracts/native-navigation.ts) · [双端实施计划](native-mobile-plan.md) · [架构决策](adr/0018-native-mobile.md)
+**双端原生预览。** Android 使用 Compose，iOS 使用 SwiftUI 与 UIKit。原生层承担宿主核心界面：主框架与底栏导航、主对话、话题、真人私聊、群聊、时光花园、听写与实时语音通话、原生任务清单与权限确认卡；轻应用与扩展包运行在无 Capacitor 桥的独立隔离原生 WebView 中，通过受限通道消费 `app.*` SDK。花园只收到当页可见的问候、场景键和控件状态。构建时生成包内图片索引，原生按实际显示尺寸读取。消息目录、应用、服务和设置使用原生底栏，页面按实测高度预留空间。当宿主拒绝挂载、出现模态界面或键盘时，原生底栏让出位置。每次页面挂载使用独立页面编号和操作序号，切换登录后旧操作失效。同步与草稿写入分别按登录代次和版本核对。设备执行继续遵循 A7，存量 QuickJS 轻应用沿用独立脚本兼容环境。[对话与花园](../packages/contracts/native-chat.ts) · [导航](../packages/contracts/native-navigation.ts) · [双端实施计划](native-mobile-plan.md) · [架构决策](adr/0018-native-mobile.md)
 
 三端的视觉契约由 [tokens.css](../packages/ui/tokens.css) 定义。组件从 [controls.tsx](../packages/ui/controls.tsx) 和 [Kubai Line 图标](../packages/ui/icons.tsx) 取用，业务模块只定义场景布局与组合。以 4px 为间距单位，嵌套圆角取外层半径减内缩距离，下限 4px。连续圆角按渲染引擎能力启用，胶囊和圆形保持圆弧。界面文案通过 [语言入口](../packages/ui/i18n.ts) 在渲染时选择，时间和数字复用同一地区设置。
 
@@ -201,7 +213,9 @@ Web、Electron 和 Capacitor 共用语音会话。构建时可指定 Speech Runt
 
 ## A4 客户端通信
 
-**应用同步。** 本机应用只在原设备解析来源关联。用户选择同步或发布后，按应用、范围、目标实例和操作编号提交版本清单，再传缺少的资源和授权数据。服务端确认内容完整并复核权限后原子启用，失败可按原编号续传。修改按记录版本和操作编号提交，复用账号变更游标。撤销时先拒绝旧链接、租约和待发写入，再停用订阅、清理失权缓存并按引用回收资源。停止个人同步时先核对最新版本及本机持久化结果。
+**应用同步与数据空间协议。** 本机应用只在原设备解析来源关联。用户显式开启个人同步、创建共享数据空间或发布版本时，按应用、范围、目标实例与操作编号 `op_id` 提交版本清单，再上传缺失的不可变发布资源（含 `dist/index.html`）与授权数据；服务端确认内容完整并复核权限后由 Writer Actor 原子启用，失败可按原 `op_id` 续传。托管记录读写统一落入 `app_records`、`app_changes` 与 `app_op_receipts`：每次提交携带 `op_id`、`grant_id`、预期版本及客户端编辑前字段快照 `baseValues`；增量拉取使用有界 `UNION ALL` 稀疏游标，按 `seq >= joined_seq` 与 `subject_user_id` 强制过滤可见范围；写冲突按 `baseValues` 做字段级 3-way 合并，强一致业务字段严格 CAS 并由 `unique_key` 部分唯一索引兜底。撤销成员资格立即失效旧 `grant_id`、拒绝旧链接与待发写入并通知清理失权缓存。停止个人同步前核对最新版本与本机持久化结果。[统一数据空间决策](adr/0026-unified-dataspace-and-runtime-lifecycle.md)
+
+**会话撤销（`401`）与账号清理。** 任意同步或 SSE 请求收到 `401` 时，客户端立即断开实时流、暂停待发同步队列、清除或隐藏该实例的共享数据空间远程缓存与受保护预览，并锁定当前实例账号分区待重新认证；**本机私人应用原件与未提交草稿予以保留**，重登核验同一账号后可对账恢复或导出。单端退出仅锁定本机分区；账号删除时吊销服务端同步与共享空间成员资格，清理远程缓存并向用户明示本机私人应用的导出或确认清理选项。
 
 **个人设备。** 注册绑定实例内账号和登录会话，设备 ID 用作路由。退出该登录即撤销对应设备登记。现有私聊协议允许旧客户端省略目标。迁移后由新能力声明区分能处理的工具，省略目标或旧版指定服务器时，缺少授权执行设备的工具步骤进入等待。
 
@@ -216,10 +230,11 @@ Web、Electron 和 Capacitor 共用语音会话。构建时可指定 Speech Runt
 | 接口 | 契约 |
 | --- | --- |
 | `GET /api/health`、`GET /api/server-info` | 检查就绪状态与公开配置。明确提示不可达、实例变化和协议版本不兼容 |
-| `/api/auth/*`、`GET /api/me` | Axum 和兼容模式使用同一套账号与会话。登录、续签与单设备撤销按当前实例核验 |
+| `/api/auth/*`、`GET /api/me` | 单一 Axum 控制面维护账号与会话（迁移期与兼容模式共用表与签名规则）。登录、续签与单设备撤销按当前实例核验 |
 | `GET /api/realtime/events` | Cookie 或 Bearer 鉴权，核对 `X-Expected-User`。首帧和后续变更仅含本账号 `{seq}`，空账号从 0 开始。约 15 秒一次心跳，撤销会话时关闭相应连接 |
 | `GET /api/realtime/token` | 兼容旧客户端。校验登录后签发短期连接 JWT。`sub` 取本实例的用户 ID，响应禁止缓存 |
 | `POST /api/light-apps/spaces/:id/items` | 提交 `requestId`、空间 `version`、`itemGrant` 和一次 `change`，支持 `add`、`check`、`rename`、`remove`。只读成员返回 403，失去访问权返回 404，版本或授权编号冲突返回 409 |
+| 统一数据空间读写与游标接口（`app_records` / `app_changes` / `app_op_receipts`） | 写入携带 `op_id`、`grant_id`、`expectedVersion` 与 `baseValues`，服务端核验角色、主体范围（`subject_user_id`）及 `unique_key` 唯一约束并执行 3-way 合并或返回冲突 `409`；增量拉取按有效 `grant_id` 与 `joined_seq` 执行有界 `UNION ALL` 稀疏游标分页，撤权返回 `403`/`404` |
 | `POST /api/speech` | 启用 NeuTTS 后，提交单段 `{text, speaker?}`，最多 320 个 UTF-16 码元。音色为 katy、rick 或本账号的自建音色 ID。每账号同时合成一段，返回禁止缓存的 WAV |
 | `GET / POST /api/speech/voices` | 列出本账号的自建音色 ID 和名称。创建用 multipart 提交 id、name、transcript、reference，同 ID 同内容重试返回原记录 |
 | `DELETE /api/speech/voices/:id` | 按账号与音色 ID 删除自建音色、录音与原文，返回 204 |
@@ -233,30 +248,38 @@ Web、Electron 和 Capacitor 共用语音会话。构建时可指定 Speech Runt
 ~~~mermaid
 sequenceDiagram
     participant C as 客户端
-    participant H as 实例业务入口
-    participant B as 业务库
-    participant Q as 后台调度
-    participant N as 实例通知分发器
-    participant P as Pi Durable
-    C->>H: 发送消息与客户端消息 ID
-    H->>B: 校验并原子写入消息、变更、待发事件和唤醒记录
-    H-->>C: 已接收与服务端 ID
-    Q->>B: 领取已提交的工作
-    Q->>N: 向获准接收的账号发布变更提示
-    N-->>C: 通知有新版本
-    opt 目标助手已被唤醒
-        Q->>P: 使用稳定请求 ID 提交任务
-        P-->>Q: 回复片段、等待或终态
-        Q->>B: 复核权限并更新回复及待发事件
-        Q->>N: 合并高频提示后发布
-        N-->>C: 通知有新版本
+    participant A as Axum 控制面
+    participant W as Writer Actor / SQLite WAL
+    participant Q as 单唤醒调度器 (durable_jobs)
+    participant S as 内置 SSE
+    participant P as 按需 Pi Worker (stdio RPC, 无 DB)
+    participant D as 执行设备 (客户端 / 社群设备)
+    C->>A: 发送消息或数据空间变更 (clientMessageId / op_id)
+    A->>W: 核验身份、权限与版本，原子写入业务、变更与唤醒记录
+    W-->>A: 已提交序号与回执
+    A-->>C: 已接收与服务端 ID
+    A->>S: 推送受影响账号最新变更序号
+    S-->>C: 通知有新版本
+    opt 目标助手已被唤醒或任务到期
+        Q->>W: 按单唤醒点领取任务并递增 lease_epoch
+        Q->>P: 帧化 JSON-RPC 提交受限上下文与稳定 requestId
+        opt 模型请求外部工具
+            P-->>Q: 返回工具调用请求
+            Q->>D: 分派给已授权执行设备 (ADR 0023 / 0024)
+            D-->>A: 提交确认后的工具回执
+            A->>P: 续跑下一模型轮次
+        end
+        P-->>Q: 流式回复或终态
+        Q->>W: 核验当前权限与 lease_epoch 后写入正式结果与变更
+        W->>S: 合并高频提示后发布
+        S-->>C: 通知有新版本
     end
-    C->>H: 按游标补拉
-    H-->>C: 可见变更与下一游标
+    C->>A: 按账号或数据空间有界游标补拉 (RO WAL 池)
+    A-->>C: 可见变更与下一游标
 ~~~
 
-- **发送**。唯一键为会话、发送参与者和 `clientMessageId`。相同请求返回原记录，主动重新生成创建新执行并关联旧回复。业务提交完成即可确认，实时组件故障时保留待发记录，重试时重查收件人。
-- **通知**。Axum 汇总本地写入计数和 SQLite `data_version` 的变化，按会话复核有效期并读取 `auth_changes` 中当前账号的最新序号。慢读者只保留最新提示。Node 分发器消费 `auth_outbox` 并兼顾旧版个人频道 `personal:#<userId>`，旧通道重试期间 SSE 继续工作。单独运行 Hono 时由同一分发器负责内置流。[Axum 事件流](../crates/control-plane/src/events.rs) · [兼容分发器](../packages/auth/outbox.ts) · [客户端](../packages/client-runtime/events.ts)
+- **发送**。唯一键为会话、发送参与者和 `clientMessageId`（数据空间操作为 `op_id`）。相同请求返回原记录，主动重新生成创建新执行并关联旧回复。业务提交完成即可确认，实时组件故障时保留待发记录，重试时重查收件人。
+- **通知**。Axum Writer Actor 提交后直接唤醒内置 SSE 广播器，按会话复核有效期并读取当前账号最新序号；慢读者只保留最新提示。过渡期兼容旧版 Centrifugo 频道 `personal:#<userId>` 时，旧通道重试不影响内置 SSE。[Axum 事件流](../crates/control-plane/src/events.rs) · [兼容分发器](../packages/auth/outbox.ts) · [客户端](../packages/client-runtime/events.ts)
 - **恢复**。订阅建立后立即补拉，补拉期间继续合并新提示。按消息 ID 和版本去重，在本机写入整页结果后才前移游标。重连、切回前台、发现序号缺口和流式回复长时间无进展时执行对账。短暂丢失最后一条提示时，通过低频前台对账找回。删除和撤权用清理事件同步。
 - **退出**。撤销业务会话，停止签发连接令牌，断开对应设备的连接。每次补拉独立验权。过期通知不能换取正文。移动端进入后台后允许连接被回收。
 
@@ -325,7 +348,7 @@ sequenceDiagram
 ### 调度和检查点
 
 - 计划按创建者确认的本地时区展示，持久化时保留时区名称与下次 UTC 时刻。夏令时重复的本地时间只触发一次，缺失的本地时间顺延到下一可用时刻。用户修改时区后重新计算下一次。
-- 业务库持有下次触发时间。宿主按业务计划和 Pi `onWake` 报告的最早时间设定唤醒，在启动和时钟变化时重算。到期后在事务内创建唯一执行、记录领取版本和有效期、推进计划，再按稳定 ID 提交。回收超时执行时递增领取版本，旧执行者提交结果时必须匹配当前版本。
+- 业务库持有 `durable_jobs` 的下次触发时间（`next_run_at`）。Axum 单唤醒调度器按全局最早到期时间设定单一可重排唤醒点，在启动、写入新计划与时钟变化时重算。到期后在 Writer Actor 事务内创建唯一执行、原子递增单调**围栏令牌（`lease_epoch`）**并记录租约有效期、推进计划，再按稳定 ID 派发。回收超时执行时递增 `lease_epoch`，旧执行者或迟到回执提交结果时必须匹配当前 `lease_epoch`，不匹配则拒绝写入。[统一数据空间与调度围栏](adr/0026-unified-dataspace-and-runtime-lifecycle.md)
 - 提醒直接生成到期通知。需要工具时，实例按计划登记到期执行，指定客户端领取并在本机检查。领取前核对技能版本和可用能力，必需技能失效或授权缩小时先暂停并给出原因。条件监测分别记录上次实际检查和通知时间，区分等待设备、检查失败、等待用户、未变化和已满足。相同条件的连续命中合并，手机恢复后可读取其他设备已提交的结果。
 - 暂停计划阻止后续领取。用户显式停止时，向当前执行和子任务传播取消。永久失败或预算耗尽时进入可见失败态，保留可操作的原因。需要确认或设备回执时，使用 Pi 休眠、信号与截止时间保存等待点，重启后恢复。到期后拒绝迟到确认。
 - 结果持久化后再投递。业务消息可以按原消息 ID 重试。外部接收方已接收但本地缺回执时标记为「结果待核对」，先查询远端记录或请用户核实。只有确认未送达或目标支持幂等请求时才自动重发。
@@ -338,7 +361,7 @@ sequenceDiagram
 
 客户端的 Pi Code Mode 按需启动 QuickJS WASM Worker，按用途控制模型工具和允许的业务接口。宿主限制内存、总时长、最大轮次、并发、工具次数和输出。技能只引用注册能力，载入时和运行时分别校验。模型编写的脚本通过受控工具读取文件或网页。
 
-**可选 Linux 环境。** 分别记录发行包支持、用户启用和工具实际可用状态。Shell、Python 与依赖安装按本机探测结果单独声明。环境只挂载本次获准的工作目录，应用正式数据保存在独立分区，系统能力和外部操作继续由宿主复核。中断先核对回执，停用后撤回能力并释放进程。安装失败、重置和卸载都要验证日常应用可独立打开。[平台验证](agent-platform-plan.md#手机上的可选-linux-环境)
+**可选 Linux 环境（P6 高级可选能力）。** Android PRoot 与 iOS iSH 属于 P6 高级可选扩展，默认不包含在应用商店发行版中，也不作为 MVP 交付前置条件。具备发行条件的可选安装包才分别记录发行包支持、用户启用和工具实际可用状态；Shell、Python 与依赖安装按本机探测结果单独声明。环境只挂载本次获准的工作目录，应用正式数据保存在独立分区，系统能力和外部操作继续由宿主复核。中断先核对回执，停用后撤回能力并释放进程。安装失败、重置和卸载都要验证日常应用可独立打开。[客户端工具决策](adr/0023-client-tools.md) · [平台验证](agent-platform-plan.md#手机上的可选-linux-环境)
 
 有外部影响的调用先保存操作意图。确认记录绑定发起账号、操作对象、最终参数版本和过期时间。恢复时重新检查权限、工具可用性与参数，过期或不匹配则终止或重新申请。仅对可安全重放的操作启用 Pi 的自动重试。设备端持久化操作 ID 与日历事件引用。若设备写入后在保存回执前崩溃，先查询目标，状态不明时要求用户核对。
 
