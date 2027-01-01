@@ -157,3 +157,24 @@ _避免使用_：会话、聊天窗口
 **服务请求** 是用户交给**社群运营人员**处理的一项具体需求，可以通过多条**消息**沟通和跟进。
 
 **转交内容** 是用户确认可以随**服务请求**交给**社群运营人员**的信息，例如需求摘要或用户选中的**消息**。
+
+## 业务核心、安全审批与文件分析
+
+**CommandGateway（统一业务命令网关）** 是控制面集中托管全部业务读（R0）、轻写（R1）与高风险变更（R2/R3）的统一执行入口（`/api/business/commands/{commandId}/{preview,execute}`）。手动表单、右侧业务助手、CLI 与 MCP 共用同一套校验、幂等回执、权限检查与审计日志。
+
+**CSCAP（Capability-Separated Cryptographic Approval Protocol，能力隔离密码学审批协议）** 是防止 Agent、CLI/MCP 或页面脚本伪造高风险操作确认的安全协议。它通过硬隔离 `HumanInteractive` 与 `AgentDelegated`（`vba_*`）/ `PiServerRun` 主体令牌，并对不可变固化计划、实时状态基线与一次性服务端随机数执行 ECDSA P-256 硬件/Passkey 签名校验，确保 R2/R3 变更必须经过真人确认。
+
+**ApprovalIntent（审批意图单）** 是发起 R2/R3 高风险业务命令（或触发防切片升级的 R1 写操作）时在服务端持久化的待确认记录，固化不可变 `canonical_plan_json`、`plan_digest`、`base_state_hash`、脱敏 `spoken_summary` 与严格 TTL（R2 120 秒 / R3 60 秒），并在确认时以单事务原子消费。
+
+**SalamiBucket（防切片限流桶）** 是按 `(actor_id, origin_class, 5分钟窗口)` 原子累计 R1 轻写次数与受影响不同实体数量的滑动计数结构（`salami_rate_buckets`）。一旦短时间内连续多次修改超出阈值，自动单调升级为 R2 `ApprovalIntent`，阻止通过拆分批处理绕过人工审批。
+
+**BusinessDefinition（零 DDL 业务定义）** 是描述企业业务对象、字段类型、校验约束、关联完整性与视图配置的版本化声明模型。变更经 `definition.plan` / `definition.apply` 无损演化，无需执行 SQLite `ALTER TABLE`，并由二级投影表 `business_field_index`、`business_record_links` 与 `_raw_history` 保障查询性能与可回滚性。
+
+**StoragePort（统一存储端口）** 是控制面内置的文件对象流式存储抽象接口，统一封装默认本地文件系统（Local FS）与 S3 兼容对象存储（支持流式 64 KiB 读写、Range、Multipart 与预签名），使两种后端共用同一套鉴权、MIME 嗅探、增量 SHA-256 校验与后台回收调度。
+
+**FileRef（统一文件引用）** 是跨聊天附件、业务记录、知识库文档与本机工作区共享的强类型文件指针，显式绑定 `fileId`、不可变 `versionId`（或跟随策略 `followPolicy`）、MIME、字节大小与 SHA-256 摘要，并附带 `FileDerivative` 提取缓存溯源。
+
+**KnowledgeSpace（企业知识空间）** 是企业知识库按可见范围（`member_published`、`staff_published`、`owner_private`）与目录树组织文档的逻辑容器。检索时由纯 Rust SQLite FTS5 CJK-Bigram 引擎在 `LIMIT` 之前强制执行角色可见性连接过滤，并将命中段落封装在防注入 `<kb_data trust="untrusted_document_data">` 围栏中返回精确行号引文。
+
+**DatasetManifest（授权分析数据集清单）** 是控制面通过 5,000 行键集分页与纯 Rust `arrow-ipc` + Gzip 导出的只读业务分析快照元数据，记录 `datasetId`、受权表与列结构、PII 脱敏级别、行数与截断标记、SHA-256 摘要、`grant_epoch` 与有效期，供端侧 Boot-Locked DuckDB-Wasm Worker 注入查询。
+

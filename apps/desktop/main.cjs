@@ -4,6 +4,8 @@ const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { installDeviceBridge, clearDeviceSession } = require('./device.cjs')
 const { installAppHostBridge } = require('./app-store.cjs')
+const { installCscapBridge } = require('./cscap-approval.cjs')
+const { installSpeechBridge } = require('./neutts-local.cjs')
 const { installUpdates } = require('./update.cjs')
 const { desktopIcons } = require('./icons.cjs')
 
@@ -176,6 +178,15 @@ function installBridge() {
   }
   installDeviceBridge(trusted, require('electron'), text => !!instanceToken && text.includes(instanceToken))
   installAppHostBridge(trusted, require('electron'))
+  installCscapBridge(trusted, require('electron'), {
+    getMainWindow: () => mainWindow,
+    userDataDir: app.getPath('userData'),
+    productName: product.name,
+  })
+  installSpeechBridge(trusted, require('electron'), {
+    userDataDir: app.getPath('userData'),
+    resourcesPath: process.resourcesPath,
+  })
   ipcMain.on('host:config', event => {
     event.returnValue = !trusted(event) || !allowLoopback ? '' : process.env.VITE_SERVER_URL || 'http://127.0.0.1:4310'
   })
