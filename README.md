@@ -11,7 +11,7 @@
 
 <p align="center">
   A self-hosted AI assistant, human + agent messenger, and local-first mini-app platform built on the <strong>Value Brand</strong> white-label template.<br />
-  <strong>Standalone Rust/Axum control plane (zero Hono) · On-demand Pi IPC worker · Embedded SQLite WAL · Built-in SSE · Zero-Docker <code>systemd</code> &amp; slim Docker · Web, Desktop, Android &amp; iOS</strong>
+  <strong>Standalone Rust/Axum control plane · On-demand Pi IPC worker · Embedded SQLite WAL · Built-in SSE · Native <code>systemd</code> &amp; Docker · Web, Desktop, Android &amp; iOS</strong>
 </p>
 
 <p align="center">
@@ -41,9 +41,9 @@ Most self-hosted AI wrappers are either fragile single-tab chat UIs or sprawling
 
 | Benefit | What you actually get |
 | --- | --- |
-| **~13.5 MiB live idle RSS — zero Docker, zero external DB or broker** | A single **17 MB** statically linked Rust/Axum musl binary directly serves the Web SPA, auth, messaging, DataSpace, files, SSE, billing, and jobs on embedded **SQLite WAL** (1 Writer Actor + 6-conn RO pool). Production idle RSS dropped from **199.2 MiB** (`v0.6.2`) → **17.8 MiB** (`v0.9.0` Docker) → **13.45 MiB** (`v0.9.1` native `systemd`, **0 running Node processes**). |
-| **On-demand AI worker scales to zero** | Hono and always-on Node are completely gone (`pnpm run audit:no-hono`). Only active LLM turns spawn the single-file `1.13 MiB` `pi-worker.min.mjs` over framed JSON-RPC stdio and reclaim it after idle timeout; core sign-in, chat, sync, and apps stay up even if models are disabled. |
-| **26.3 MB native upgrades & zero-downtime WAL backups** | Deploy bare-metal Linux with `systemd` + [`deploy/fioly.sh`](deploy/fioly.sh): `sudo fioly update` downloads a **26.3 MB** SHA-256 verified tarball, runs online WAL-safe SQLite backup (`value-brand-control --backup`), atomically flips symlinks, self-updates the CLI, and auto-rolls back on failure. Tier-1 slim Docker (`98.3 MB` compressed on GHCR) is maintained in parallel. |
+| **~13.5 MiB live idle RSS — single binary, no external DB or broker** | A single **17 MB** statically linked Rust/Axum musl binary directly serves the Web SPA, auth, messaging, DataSpace, files, SSE, billing, and jobs on embedded **SQLite WAL** (1 Writer Actor + 6-conn RO pool). On a 4C4G Linux host behind Caddy, idle RSS is **13.45 MiB** with **0 idle Node processes**. |
+| **On-demand AI worker scales to zero** | Only active LLM turns spawn the single-file `1.13 MiB` `pi-worker.min.mjs` over framed JSON-RPC stdio and reclaim it after idle timeout; core sign-in, chat, sync, and apps stay up even if models are disabled. |
+| **26.3 MB native upgrades & zero-downtime WAL backups** | Deploy directly on Linux with `systemd` + [`deploy/fioly.sh`](deploy/fioly.sh): `sudo fioly update` downloads a **26.3 MB** SHA-256 verified tarball, runs online WAL-safe SQLite backup (`value-brand-control --backup`), atomically flips symlinks, self-updates the CLI, and auto-rolls back on failure. Slim Docker (`98.3 MB` compressed on GHCR) is maintained in parallel. |
 | **Unified Web-first App Platform & offline-first DataSpace** | Generate checklists, travel ledgers, or multi-file React/TSX mini-apps inline in chat (`window.app.*` + `window.fioly.*`), run them in strict HTTP-CSP sandboxes (`sandbox allow-scripts; frame-ancestors 'self'`) on Web, Electron, Android, and iOS, and use them **offline at zero cloud cost** with opt-in 7-day links, real-time collaborative DataSpace (3-way merge), or selective personal sync. |
 | **Multi-device execution with local privacy approvals** | Web search, read-only MCP servers (tokens kept in memory only), device calendar, desktop files, and health previews run on **your authorized device** — never forcing personal credentials or private files onto a third-party cloud. |
 | **Human + AI group chat with strict boundaries** | Assistants stay quiet during human conversation and wake only on structured `@mention` or direct reply. Membership-epoch visibility prevents leaked history across joins/leaves, while personal, community, and operations model budgets remain strictly separated. |
@@ -89,7 +89,7 @@ flowchart LR
 
 | Layer | Technology | Owns | Fault & Isolation Boundary |
 | --- | --- | --- | --- |
-| **Standalone Control Plane** ([`crates/control-plane`](crates/control-plane/)) | Rust 2024, Axum 0.8, Tokio, bundled `rusqlite` | Precompressed Web SPA & `/fioly-sandbox.html` S2 CSP, Auth (scrypt), Sync, Built-in SSE (`/api/realtime/events`), Human & Mixed Chat, Unified DataSpace (subject-scoped ACL + CAS + 3-way merge), Multi-channel Direct & New API Gateway + Metering, Single-wakeup Durable Jobs, Local/S3 Files, APNs/FCM Push, Ops CLIs (`--instance`, `--bootstrap`, `--backup`, `--healthcheck`, `--version`) | Single static musl binary with zero Hono dependencies (`pnpm run audit:no-hono`). Continues serving all core messaging, auth, sync, and DataSpace operations even if models are disabled or `pi-worker` is absent. |
+| **Standalone Control Plane** ([`crates/control-plane`](crates/control-plane/)) | Rust 2024, Axum 0.8, Tokio, bundled `rusqlite` | Precompressed Web SPA & `/fioly-sandbox.html` S2 CSP, Auth (scrypt), Sync, Built-in SSE (`/api/realtime/events`), Human & Mixed Chat, Unified DataSpace (subject-scoped ACL + CAS + 3-way merge), Multi-channel Direct & New API Gateway + Metering, Single-wakeup Durable Jobs, Local/S3 Files, APNs/FCM Push, Ops CLIs (`--instance`, `--bootstrap`, `--backup`, `--healthcheck`, `--version`) | Single static musl binary. Continues serving all core messaging, auth, sync, and DataSpace operations even if models are disabled or `pi-worker` is absent. |
 | **On-Demand Pi Worker** ([`apps/runtime-worker`](apps/runtime-worker/)) | Single-file `dist/pi-worker.min.mjs` (`1.13 MiB`) on private Node 24 | Active Pi AI / LLM turn streaming (`turn.stream`, `run.start`, `run.cancel`, `catalog.models`, bidirectional `host.tool_call`) | Spawned strictly on demand by `PiSupervisor` over 4-byte BE length-prefixed JSON-RPC 2.0 stdio; automatically reaped after idle timeout (**0 idle processes**). |
 | **Storage** ([ADR 0025](docs/adr/0025-optional-postgresql.md)) | **SQLite WAL** (default) + optional S3/RustFS | Single-file ACID persistence (91 tables, 20 triggers), 1 Writer Actor (`wal_autocheckpoint=0` + async `PASSIVE` checkpoint) + 6-conn RO WAL pool, online `VACUUM INTO` backups (`--backup`) | Deliberately retains SQLite WAL for single-box reliability and zero external database ops; verified live upgrade path from `v0.6.2` 56-table schemas preserving 100% of data. |
 | **Realtime Push** ([ADR 0021](docs/adr/0021-independent-instance.md)) | **Built-in SSE** (default) | Minimal `{seq}` change hints with ~15 s heartbeats; clients fetch authorized deltas via cursor (`GET /api/sync?after=...`) | Zero-connection idle stops sampling; legacy Centrifugo WebSocket supported only for older Docker images (`v0.7.0`) or explicit `VIVIAN_REALTIME=centrifugo`. |
@@ -102,17 +102,17 @@ Deep dives: [Full Architecture Specification](docs/ARCHITECHTURE.md) · [Unified
 
 ## Performance Benchmarks
 
-### 1. Live Production Evolution (`v0.6.2` → `v0.9.0` → `v0.9.1`)
+### 1. Server Footprint Evolution (`v0.6.2` → `v0.9.0` → `v0.9.1`)
 
-Measured on a real Tencent Cloud 4 vCPU / 4 GiB Ubuntu 24.04 production host (`https://vivian.nayoukeji.site`, `MODULES=community`, `FILE_STORAGE=local`, behind Caddy):
+Measured on a 4C4G Ubuntu 24.04 Linux host (`MODULES=community`, `FILE_STORAGE=local`, behind Caddy):
 
-| Metric | `v0.6.2` (Node/Hono + Docker + Centrifugo) | `v0.9.0` (Standalone Axum + Docker) | **`v0.9.1` (Standalone Axum + Native `systemd`)** |
+| Metric | `v0.6.2` (Legacy Node + Centrifugo) | `v0.9.0` (Standalone Axum + Docker) | **`v0.9.1` (Standalone Axum + Native `systemd`)** |
 | --- | ---: | ---: | ---: |
 | **Live Idle RSS (`VmRSS`)** | `199.2 MiB` | `17.8 MiB` | **`13.45 MiB` (`13,776 kB`)** |
 | **Idle Node.js Processes** | `1` (always-on) | `0` (on-demand) | **`0` (on-demand)** |
 | **Server Upgrade Download** | `879 MB` Docker image | `442 MB` Docker image | **`26.3 MB` static musl tarball** (`98.3 MB` compressed slim Docker) |
 | **Rust Control-Plane Binary** | — | `27 MB` (unstripped glibc) | **`17 MB` (`strip + thin LTO`, static musl)** |
-| **SQLite Schema & Integrity** | 56 tables / 2 triggers | 91 tables / 20 triggers | **91 tables / 20 triggers (`--backup` online `VACUUM INTO` verified)** |
+| **SQLite Schema & Backup** | 56 tables / 2 triggers | 91 tables / 20 triggers | **91 tables / 20 triggers (`--backup` online `VACUUM INTO`)** |
 
 ### 2. Historical Paired Stack Benchmark (Audit-4 Baseline)
 
@@ -278,7 +278,7 @@ Android releases bundle on-device **Q8 NeuTTS Mini 1** synthesis (`VALUE_BRAND_A
 
 Fioly ships **two first-class Linux amd64 server distributions** — both listen on `127.0.0.1:4310` behind your HTTPS reverse proxy ([Caddyfile](deploy/Caddyfile)):
 
-### Option 1: Zero-Docker Native `systemd` + `fioly` CLI (Recommended)
+### Option 1: Native Linux `systemd` + `fioly` CLI (Recommended)
 
 ~~~sh
 curl -fsSL https://github.com/CaiZongyuan/value-brand/releases/latest/download/fioly.sh -o /tmp/fioly.sh
@@ -353,9 +353,8 @@ For a remote instance, set `VIVIAN_SERVER` and `VIVIAN_TOKEN`. [CLI skill](.agen
 ## Verify changes
 
 ~~~sh
-# TypeScript, zero-Hono audit, Pi worker bundle, Web SPA, and Vitest suite
+# TypeScript, Pi worker bundle, Web SPA, and Vitest suite
 pnpm typecheck
-pnpm run audit:no-hono
 pnpm run build:worker
 pnpm build
 pnpm test

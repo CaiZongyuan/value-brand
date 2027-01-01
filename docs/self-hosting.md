@@ -93,7 +93,7 @@ sudo fioly update
 sudo bash deploy/fioly.sh migrate-from-docker
 ~~~
 
-脚本默认自动查找 `$VIVIAN_HOME`、`/home/caii-cloud/.local/share/vivian` 或 `$HOME/.local/share/vivian`（也可显式传入路径参数），依次执行：
+脚本默认自动查找 `$VIVIAN_HOME`、`$SUDO_USER` 的 `~/.local/share/vivian` 或 `$HOME/.local/share/vivian`（也可显式传入路径参数），依次执行：
 
 1. 在停服前先拉取并准备好裸机发行包与私有 Node 24，将停服窗口压到数秒内。
 2. 对原 Docker `app` 数据卷与 `current/{app.env,instance.env,release.env,volume.env}` 制作带 `SHA256SUMS` 校验的迁移前安全备份。

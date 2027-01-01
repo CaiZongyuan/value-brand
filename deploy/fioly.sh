@@ -1350,10 +1350,14 @@ cmd_migrate_from_docker() {
   done
 
   if [[ -z $vivian_home ]]; then
+    local sudo_home=''
+    if [[ -n ${SUDO_USER:-} ]]; then
+      sudo_home=$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)
+    fi
     if [[ -n ${VIVIAN_HOME:-} && -d "$VIVIAN_HOME/current" ]]; then
       vivian_home=$VIVIAN_HOME
-    elif [[ -d "/home/caii-cloud/.local/share/vivian/current" ]]; then
-      vivian_home="/home/caii-cloud/.local/share/vivian"
+    elif [[ -n $sudo_home && -d "$sudo_home/.local/share/vivian/current" ]]; then
+      vivian_home="$sudo_home/.local/share/vivian"
     else
       vivian_home="$HOME/.local/share/vivian"
     fi

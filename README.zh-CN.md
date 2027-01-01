@@ -11,7 +11,7 @@
 
 <p align="center">
   基于 <strong>Value Brand</strong> 白标模板构建的自托管 AI 助手、人机混合群聊与本地优先轻应用平台。<br />
-  <strong>独立纯 Rust/Axum 控制面（零 Hono）· 按需拉起 Pi IPC Worker · 内嵌 SQLite WAL · 内置 SSE · 零 Docker <code>systemd</code> 与瘦身 Docker · 覆盖 Web / 桌面 / Android / iOS</strong>
+  <strong>独立 Rust/Axum 控制面 · 按需拉起 Pi IPC Worker · 内嵌 SQLite WAL · 内置 SSE · 原生 <code>systemd</code> 与 Docker · 覆盖 Web / 桌面 / Android / iOS</strong>
 </p>
 
 <p align="center">
@@ -41,9 +41,9 @@
 
 | 核心优势 | 你能直接获得什么 |
 | --- | --- |
-| **生产空闲仅 ~13.5 MiB RSS，零 Docker、零外部数据库与消息中间件** | 单一 **17 MB** 静态 musl Rust/Axum 二进制直接托管 Web SPA、认证、消息、协作数据空间、附件、SSE、计费与后台任务，底层为内嵌 **SQLite WAL**（1 写 Actor + 6 只读连接池）。生产空闲内存从 `199.2 MiB`（`v0.6.2`）→ `17.8 MiB`（`v0.9.0` Docker）→ **`13.45 MiB`**（`v0.9.1` 原生 `systemd`，**空闲 0 个 Node 进程**）。 |
-| **按需拉起 AI Worker，空闲缩容到 0** | 已彻底移除 Hono 与常驻 Node 服务（`pnpm run audit:no-hono`）。仅在发生真实 LLM 助手回合时通过 4 字节帧定界 JSON-RPC stdio 按需拉起单文件 `1.13 MiB` `pi-worker.min.mjs`，空闲超时自动回收；即使停用模型，登录、聊天、同步与协作应用照常运行。 |
-| **26.3 MB 极速原生升级与在线 WAL 备份** | 支持裸机 Linux `systemd` + [`deploy/fioly.sh`](deploy/fioly.sh)：`sudo fioly update` 每次仅拉取 **26.3 MB** 校验包，零停机执行 WAL 安全在线备份（`value-brand-control --backup`）、2 秒原子切链、自更新 CLI，启动失败自动回滚版本与数据；同时保留瘦身 Docker 镜像（GHCR 压缩仅 **98.3 MB**）。 |
+| **空闲仅 ~13.5 MiB RSS，单二进制无外部数据库与中间件** | 单一 **17 MB** 静态 musl Rust/Axum 二进制直接托管 Web SPA、认证、消息、协作数据空间、附件、SSE、计费与后台任务，底层为内嵌 **SQLite WAL**（1 写 Actor + 6 只读连接池）。4C4G Linux 主机（含 Caddy 反代）空闲内存仅 **`13.45 MiB`**，**空闲 0 个 Node 进程**。 |
+| **按需拉起 AI Worker，空闲缩容到 0** | 仅在发生真实 LLM 助手回合时通过 4 字节帧定界 JSON-RPC stdio 按需拉起单文件 `1.13 MiB` `pi-worker.min.mjs`，空闲超时自动回收；即使停用模型，登录、聊天、同步与协作应用照常运行。 |
+| **26.3 MB 极速原生升级与在线 WAL 备份** | 支持 Linux 裸机 `systemd` + [`deploy/fioly.sh`](deploy/fioly.sh)：`sudo fioly update` 每次仅拉取 **26.3 MB** 校验包，零停机执行 WAL 安全在线备份（`value-brand-control --backup`）、2 秒原子切链、自更新 CLI，启动失败自动回滚版本与数据；同时保留瘦身 Docker 镜像（GHCR 压缩约 **98.3 MB**）。 |
 | **Web-first 统一轻应用平台与本地优先数据空间** | 在对话里生成清单、记账本或完整的多文件 React/TSX 轻应用（`window.app.*` 兼容器 `window.fioly.*`），四端均运行在严格 HTTP CSP 沙箱（`sandbox allow-scripts; frame-ancestors 'self'`）内，**完全离线零云端成本**；按需开启 7 天链接分享、实时协作 DataSpace（三路合并）或个人多端同步。 |
 | **跨设备执行与本机隐私审批** | 网页搜索、只读 MCP（令牌仅存本机内存）、设备日历、电脑本地文件与健康摘要均在**获准的用户设备**上执行，无需把个人密钥和私有资料交给第三方云端。 |
 | **人机同群，权限与预算边界清晰** | 助手在真人日常聊天中保持静默，仅在结构化 `@提及` 或直接回复时唤醒；成员进出群严格按可见窗口隔离历史；个人、社群公共与运营模型预算分账管理。 |
@@ -89,7 +89,7 @@ flowchart LR
 
 | 层级 | 技术栈 | 核心职责 | 容错与隔离边界 |
 | --- | --- | --- | --- |
-| **独立 Rust 控制面**（[`crates/control-plane`](crates/control-plane/)） | Rust 2024、Axum 0.8、Tokio、内置 `rusqlite` | 预压缩 Web SPA 与 `/fioly-sandbox.html` S2 CSP、认证（scrypt）、同步、内置 SSE（`/api/realtime/events`）、真人与人机群聊、统一 DataSpace（主体隔离 ACL + CAS + 三路合并）、多渠道直连与 New API 网关及计量、单唤醒持久任务调度、本地/S3 附件、APNs/FCM 推送、运维子命令（`--instance` / `--bootstrap` / `--backup` / `--healthcheck` / `--version`） | 单一静态 musl 二进制，零 Hono 依赖（`pnpm run audit:no-hono`）；即使停用模型或缺少 `pi-worker`，登录、消息、同步与协作空间仍完整可用。 |
+| **独立 Rust 控制面**（[`crates/control-plane`](crates/control-plane/)） | Rust 2024、Axum 0.8、Tokio、内置 `rusqlite` | 预压缩 Web SPA 与 `/fioly-sandbox.html` S2 CSP、认证（scrypt）、同步、内置 SSE（`/api/realtime/events`）、真人与人机群聊、统一 DataSpace（主体隔离 ACL + CAS + 三路合并）、多渠道直连与 New API 网关及计量、单唤醒持久任务调度、本地/S3 附件、APNs/FCM 推送、运维子命令（`--instance` / `--bootstrap` / `--backup` / `--healthcheck` / `--version`） | 单一静态 musl 二进制；即使停用模型或缺少 `pi-worker`，登录、消息、同步与协作空间仍完整可用。 |
 | **按需 Pi Worker**（[`apps/runtime-worker`](apps/runtime-worker/)） | 单文件 `dist/pi-worker.min.mjs`（`1.13 MiB`）+ 私有 Node 24 | 承载真实 LLM Agent 回合流式执行（`turn.stream` / `run.start` / `run.cancel` / `catalog.models` / 双向 `host.tool_call`） | 由 `PiSupervisor` 通过 4 字节大端长度前缀 JSON-RPC 2.0 stdio 按需拉起，空闲超时自动回收（**空闲 0 进程**）。 |
 | **数据存储**（[ADR 0025](docs/adr/0025-optional-postgresql.md)） | **SQLite WAL**（默认）+ 可选 S3/RustFS | 单文件 ACID 事务（91 张表、20 个触发器）、1 写 Actor（`wal_autocheckpoint=0` + 异步 `PASSIVE` checkpoint）+ 6 只读连接池、原生在线 `VACUUM INTO` 备份（`--backup`） | 明确坚持 SQLite WAL 单机零外部数据库运维方案；实测 `v0.6.2` 56 表旧库平滑升级至 91 表 100% 零数据丢失。 |
 | **实时推送**（[ADR 0021](docs/adr/0021-independent-instance.md)） | **内置 SSE**（默认） | 仅推送极简 `{seq}` 变更提示与 ~15 秒心跳，客户端凭游标按权限增量拉取（`GET /api/sync?after=...`） | 无活跃连接时自动停采；仅旧 Docker 镜像（如 `v0.7.0`）或显式 `VIVIAN_REALTIME=centrifugo` 时启用兼容 WebSocket 通道。 |
@@ -102,17 +102,17 @@ flowchart LR
 
 ## 性能测试
 
-### 1. 生产实例演进实测（`v0.6.2` → `v0.9.0` → `v0.9.1`）
+### 1. 服务端资源演进实测（`v0.6.2` → `v0.9.0` → `v0.9.1`）
 
-以下为腾讯云 4C4G Ubuntu 24.04 真实生产主机（`https://vivian.nayoukeji.site`，`MODULES=community`、`FILE_STORAGE=local`、Caddy 反代）连续演进实测数据：
+在 4C4G Ubuntu 24.04 主机（`MODULES=community`、`FILE_STORAGE=local`、Caddy 反代）上的实测对比：
 
-| 指标 | `v0.6.2`（Node/Hono + Docker + Centrifugo） | `v0.9.0`（独立 Axum + Docker） | **`v0.9.1`（独立 Axum + 原生 `systemd`）** |
+| 指标 | `v0.6.2`（旧版 Node + Centrifugo） | `v0.9.0`（独立 Axum + Docker） | **`v0.9.1`（独立 Axum + 原生 `systemd`）** |
 | --- | ---: | ---: | ---: |
 | **实时空闲内存（`VmRSS`）** | `199.2 MiB` | `17.8 MiB` | **`13.45 MiB`（`13,776 kB`）** |
 | **空闲常驻 Node 进程数** | `1`（常驻） | `0`（按需） | **`0`（按需）** |
 | **服务端升级下载体积** | `879 MB` Docker 镜像 | `442 MB` Docker 镜像 | **`26.3 MB` 静态 musl 包**（瘦身 Docker 压缩 `98.3 MB`） |
 | **Rust 控制面二进制体积** | — | `27 MB`（未 strip glibc） | **`17 MB`（`strip + thin LTO` 静态 musl）** |
-| **SQLite 结构与热备** | 56 表 / 2 触发器 | 91 表 / 20 触发器 | **91 表 / 20 触发器（`--backup` 在线 `VACUUM INTO` 实测通过）** |
+| **SQLite 结构与热备** | 56 表 / 2 触发器 | 91 表 / 20 触发器 | **91 表 / 20 触发器（`--backup` 在线 `VACUUM INTO`）** |
 
 ### 2. 历史同机配对基准（Audit-4 基线）
 
@@ -278,7 +278,7 @@ Android 正式版支持内置端侧 **Q8 NeuTTS Mini 1**（`VALUE_BRAND_ANDROID_
 
 Fioly 为 Linux amd64 主机提供**两种一等生产部署形态**，均监听回环端口 `127.0.0.1:4310` 并共用同一套 [Caddy 站点配置](deploy/Caddyfile)：
 
-### 方案一：零 Docker 裸机 `systemd` + `fioly` CLI（推荐）
+### 方案一：Linux 原生 `systemd` + `fioly` CLI（推荐）
 
 ~~~sh
 curl -fsSL https://github.com/CaiZongyuan/value-brand/releases/latest/download/fioly.sh -o /tmp/fioly.sh
@@ -353,9 +353,8 @@ pnpm fioly search "Node.js 官方文档" --demo user1
 ## 工程验证
 
 ~~~sh
-# TypeScript、零 Hono 审计、Pi Worker 构建、Web 产物与 Vitest 单元测试
+# TypeScript、Pi Worker 构建、Web 产物与 Vitest 单元测试
 pnpm typecheck
-pnpm run audit:no-hono
 pnpm run build:worker
 pnpm build
 pnpm test
