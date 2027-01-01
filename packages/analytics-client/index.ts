@@ -1,0 +1,31 @@
+export {
+  DEFAULT_MAX_AST_DEPTH,
+  DEFAULT_MAX_CTES,
+  DEFAULT_SAFE_SQL_FUNCTIONS,
+  SQL_GATE_SERIALIZE_QUERY,
+  formatSqlGateQuery,
+  prepareSelectWithLimit,
+  validateSerializedDuckDbAst,
+  type SqlGatePolicy,
+  type SqlGateResult,
+  type SqlGateViolationCode,
+} from './sql-gate'
+
+export {
+  BootLockedDuckDbClient,
+  SqlGateBlockedError,
+  SqlQueryAbortedError,
+  SqlQueryTimeoutError,
+  assertValidTableName,
+  buildBootLockdownStatements,
+  createBootLockedDuckDbClient,
+  type ArrowFieldLike,
+  type ArrowTableLike,
+  type BootLockedDuckDbOptions,
+  type DuckDbConnectionLike,
+  type DuckDbPreparedLike,
+  type DuckDbWorkerHandle,
+  type LocalSqlColumn,
+  type LocalSqlQueryResult,
+  type RunQueryOptions,
+} from './duckdb-client'
