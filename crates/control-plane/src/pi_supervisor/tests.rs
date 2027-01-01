@@ -907,3 +907,164 @@ async fn chat_run_pump_aborts_commit_when_group_audience_changes_and_rejects_una
     assert_eq!(run_status, "stopped");
     assert_eq!(msg_status, "stopped");
 }
+
+#[tokio::test]
+async fn dataspace_records_upsert_tool_enforces_receipts_cas_unique_key_and_notifier() {
+    use crate::dataspace::SpaceNotifier;
+
+    let (dir, state) = test_db();
+    let _keep = dir;
+    let u1: String = state
+        .read_connection()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM auth_user WHERE email='user1@example.test'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let room_id = format!("room-ds-{}", Uuid::new_v4().simple());
+    let space_id = format!("sp-tool-{}", Uuid::new_v4().simple());
+    let now = 1_770_000_000_000i64;
+    {
+        let db = state.write_connection().unwrap();
+        db.execute(
+            "INSERT INTO chat_rooms(id, kind, title, ownerId, updatedAt, audienceVersion, lastSeq, closed)
+             VALUES (?1, 'main', '主对话', ?2, ?3, 1, 0, 0)",
+            params![&room_id, &u1, now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO chat_members(roomId, participantId, kind, startSeq, readSeq)
+             VALUES (?1, ?2, 'human', 0, 0), (?1, ?3, 'agent', 0, 0)",
+            params![&room_id, &u1, format!("agent:{u1}")],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO data_spaces(space_id, app_id, owner_id, mode, title, created_at, updated_at)
+             VALUES (?1, 'pilates', ?2, 'shared', 'Tool Space', ?3, ?3)",
+            params![&space_id, &u1, now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO data_space_members(space_id, user_id, role, grant_id, created_at)
+             VALUES (?1, ?2, 'owner', 'grant-u1', ?3)",
+            params![&space_id, &u1, now],
+        )
+        .unwrap();
+    }
+
+    let scope = ToolRunScope {
+        run_id: "run-tool-ds".into(),
+        room_id,
+        room_kind: "main".into(),
+        requester_id: u1.clone(),
+        requester_role: "user".into(),
+        agent_id: format!("agent:{u1}"),
+        audience_version: 1,
+        allowed_tools: vec!["dataspace_records_upsert".into()],
+    };
+
+    let mut rx = SpaceNotifier::shared().subscribe();
+
+    // 1. Insert with opId + uniqueKey succeeds, writes app_op_receipts, and emits SpaceHint.
+    let insert_args = json!({
+        "spaceId": &space_id,
+        "collection": "slots",
+        "recordId": "slot-1",
+        "opId": "op-insert-1",
+        "uniqueKey": "coach-lin-2027-01-02T10:00",
+        "body": { "coach": "Lin Xin", "member": "M-101" }
+    });
+    let res1 = super::runner::execute_domain_tool(
+        &state,
+        &scope,
+        "dataspace_records_upsert",
+        &insert_args,
+    );
+    assert!(res1.ok, "unexpected error: {:?}", res1.error);
+    let parsed1: Value = serde_json::from_str(res1.content.as_deref().unwrap()).unwrap();
+    assert_eq!(parsed1["result"]["revision"], 1);
+    assert_eq!(parsed1["result"]["replayed"], false);
+
+    // Confirm SpaceHint was emitted for our space
+    let mut saw_hint = false;
+    while let Ok(h) = rx.try_recv() {
+        if h.space_id == space_id && h.head_seq == 1 {
+            saw_hint = true;
+            break;
+        }
+    }
+    assert!(saw_hint, "expected SpaceNotifier broadcast from tool_dataspace_upsert");
+
+    // 2. Idempotent replay with identical opId + payload returns replayed=true without advancing revision.
+    let replay = super::runner::execute_domain_tool(
+        &state,
+        &scope,
+        "dataspace_records_upsert",
+        &insert_args,
+    );
+    assert!(replay.ok, "replay failed: {:?}", replay.error);
+    let parsed_replay: Value = serde_json::from_str(replay.content.as_deref().unwrap()).unwrap();
+    assert_eq!(parsed_replay["result"]["revision"], 1);
+    assert_eq!(parsed_replay["result"]["replayed"], true);
+
+    // 3. Duplicate uniqueKey on a second record MUST fail with unique_key_conflict.
+    let dup_uk = super::runner::execute_domain_tool(
+        &state,
+        &scope,
+        "dataspace_records_upsert",
+        &json!({
+            "spaceId": &space_id,
+            "collection": "slots",
+            "recordId": "slot-2",
+            "opId": "op-insert-2",
+            "uniqueKey": "coach-lin-2027-01-02T10:00",
+            "body": { "coach": "Lin Xin", "member": "M-102" }
+        }),
+    );
+    assert!(!dup_uk.ok);
+    assert!(
+        dup_uk.error.as_deref().unwrap_or("").contains("unique_key_conflict"),
+        "expected unique_key_conflict, got {:?}",
+        dup_uk.error
+    );
+
+    // 4. Stale baseRevision CAS update MUST fail with revision_conflict; valid baseRevision=1 succeeds.
+    let stale_upd = super::runner::execute_domain_tool(
+        &state,
+        &scope,
+        "dataspace_records_upsert",
+        &json!({
+            "spaceId": &space_id,
+            "collection": "slots",
+            "recordId": "slot-1",
+            "opId": "op-upd-stale",
+            "baseRevision": 99,
+            "body": { "coach": "Lin Xin", "member": "M-101", "note": "stale" }
+        }),
+    );
+    assert!(!stale_upd.ok);
+    assert!(
+        stale_upd.error.as_deref().unwrap_or("").contains("version_conflict"),
+        "expected version_conflict, got {:?}",
+        stale_upd.error
+    );
+
+    let ok_upd = super::runner::execute_domain_tool(
+        &state,
+        &scope,
+        "dataspace_records_upsert",
+        &json!({
+            "spaceId": &space_id,
+            "collection": "slots",
+            "recordId": "slot-1",
+            "opId": "op-upd-ok",
+            "baseRevision": 1,
+            "body": { "coach": "Lin Xin", "member": "M-101", "note": "confirmed" }
+        }),
+    );
+    assert!(ok_upd.ok, "valid CAS update failed: {:?}", ok_upd.error);
+    let parsed_upd: Value = serde_json::from_str(ok_upd.content.as_deref().unwrap()).unwrap();
+    assert_eq!(parsed_upd["result"]["revision"], 2);
+}

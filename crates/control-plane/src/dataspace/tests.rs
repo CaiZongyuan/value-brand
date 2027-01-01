@@ -1496,3 +1496,167 @@ async fn idempotency_3way_merge_unique_key_actions_grant_rotation_revocation_and
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(err["code"], "personal_space_no_invites");
 }
+
+#[tokio::test]
+async fn snapshot_keyset_pagination_collection_filter_fields_projection_and_subject_acl() {
+    let env = TestEnv::new();
+    let (status, created) = env
+        .call(
+            &env.coach_id,
+            "POST",
+            "/api/spaces",
+            Some(json!({ "appId": "pilates", "mode": "shared", "title": "Vivian Club" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let space_id = created["spaceId"].as_str().unwrap().to_owned();
+    let coach_grant = created["grantId"].as_str().unwrap().to_owned();
+
+    // Invite trainee1 scoped strictly to subject "m-1"
+    let (status, inv) = env
+        .call(
+            &env.coach_id,
+            "POST",
+            &format!("/api/spaces/{space_id}/invites"),
+            Some(json!({ "role": "viewer", "subjectId": "m-1" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let inv_id = inv["inviteId"].as_str().unwrap();
+    let (status, _) = env
+        .call(
+            &env.trainee1_id,
+            "POST",
+            &format!("/api/spaces/invites/{inv_id}/accept"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Seed 7 records across 2 collections and 2 subjects + 1 space-wide record
+    let ops = json!({
+        "grantId": coach_grant,
+        "ops": [
+            { "opId": "s1", "op": "insert", "collection": "members", "recordId": "r1", "subjectId": "m-1", "body": { "name": "Alice", "tier": "vip", "secret": "x1" } },
+            { "opId": "s2", "op": "insert", "collection": "members", "recordId": "r2", "subjectId": "m-2", "body": { "name": "Bob", "tier": "gold", "secret": "x2" } },
+            { "opId": "s3", "op": "insert", "collection": "members", "recordId": "r3", "subjectId": "m-1", "body": { "name": "Claire", "tier": "vip", "secret": "x3" } },
+            { "opId": "s4", "op": "insert", "collection": "sessions", "recordId": "p1", "subjectId": "m-1", "body": { "level": "beginner", "score": 10 } },
+            { "opId": "s5", "op": "insert", "collection": "sessions", "recordId": "p2", "subjectId": "m-2", "body": { "level": "advanced", "score": 20 } },
+            { "opId": "s6", "op": "insert", "collection": "sessions", "recordId": "p3", "subjectId": null, "body": { "level": "open", "score": 30 } },
+            { "opId": "s7", "op": "insert", "collection": "sessions", "recordId": "p4", "subjectId": "m-1", "body": { "level": "intermediate", "score": 40 } }
+        ]
+    });
+    let (status, _) = env
+        .call(
+            &env.coach_id,
+            "POST",
+            &format!("/api/spaces/{space_id}/ops"),
+            Some(ops),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 1. Coach paginates all 7 records with limit=3 -> 3 pages (3 + 3 + 1), zero duplicates/gaps.
+    let mut collected = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        pages += 1;
+        let uri = match &cursor {
+            Some(c) => format!("/api/spaces/{space_id}/snapshot?limit=3&cursor={c}"),
+            None => format!("/api/spaces/{space_id}/snapshot?limit=3"),
+        };
+        let (status, page) = env.call(&env.coach_id, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        for rec in page["records"].as_array().unwrap() {
+            collected.push((
+                rec["collection"].as_str().unwrap().to_owned(),
+                rec["recordId"].as_str().unwrap().to_owned(),
+            ));
+        }
+        if page["hasMore"].as_bool().unwrap() {
+            cursor = page["nextCursor"].as_str().map(ToOwned::to_owned);
+            assert!(cursor.is_some());
+        } else {
+            assert!(page["nextCursor"].is_null());
+            break;
+        }
+    }
+    assert_eq!(pages, 3);
+    assert_eq!(
+        collected,
+        vec![
+            ("members".into(), "r1".into()),
+            ("members".into(), "r2".into()),
+            ("members".into(), "r3".into()),
+            ("sessions".into(), "p1".into()),
+            ("sessions".into(), "p2".into()),
+            ("sessions".into(), "p3".into()),
+            ("sessions".into(), "p4".into()),
+        ]
+    );
+
+    // 2. Collection filter + fields projection strips unrequested fields ("secret")
+    let (status, filtered) = env
+        .call(
+            &env.coach_id,
+            "GET",
+            &format!("/api/spaces/{space_id}/snapshot?collection=members&fields=name,tier"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let recs = filtered["records"].as_array().unwrap();
+    assert_eq!(recs.len(), 3);
+    assert_eq!(filtered["hasMore"], false);
+    for rec in recs {
+        let obj = rec["body"].as_object().unwrap();
+        assert!(obj.contains_key("name"));
+        assert!(obj.contains_key("tier"));
+        assert!(!obj.contains_key("secret"));
+    }
+
+    // 3. Subject-scoped trainee1 paginating with limit=2 only sees m-1 & null records (5 total)
+    let mut t1_ids = Vec::new();
+    let mut t1_cursor: Option<String> = None;
+    loop {
+        let uri = match &t1_cursor {
+            Some(c) => format!("/api/spaces/{space_id}/snapshot?limit=2&cursor={c}"),
+            None => format!("/api/spaces/{space_id}/snapshot?limit=2"),
+        };
+        let (status, page) = env.call(&env.trainee1_id, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        for rec in page["records"].as_array().unwrap() {
+            t1_ids.push(rec["recordId"].as_str().unwrap().to_owned());
+        }
+        if page["hasMore"].as_bool().unwrap() {
+            t1_cursor = page["nextCursor"].as_str().map(ToOwned::to_owned);
+        } else {
+            break;
+        }
+    }
+    assert_eq!(t1_ids, vec!["r1", "r3", "p1", "p3", "p4"]);
+
+    // 4. Invalid limit & malformed cursor rejected with 400
+    let (status, err) = env
+        .call(
+            &env.coach_id,
+            "GET",
+            &format!("/api/spaces/{space_id}/snapshot?limit=5000"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(err["code"], "invalid_query");
+
+    let (status, err) = env
+        .call(
+            &env.coach_id,
+            "GET",
+            &format!("/api/spaces/{space_id}/snapshot?cursor=not-valid-base64!!!"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(err["code"], "invalid_query");
+}

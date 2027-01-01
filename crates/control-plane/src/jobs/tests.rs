@@ -581,3 +581,135 @@ async fn uncertain_never_retried_idempotent_dedup_and_acl_routes() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(list["jobs"].as_array().unwrap().len(), 2);
 }
+
+// ============================================================================
+// 8. Production BusinessJobExecutor: Fenced Execution, Revocation & Unknown Actions
+// ============================================================================
+
+#[tokio::test]
+async fn business_job_executor_enforces_fencing_acl_and_rejects_unknown_actions() {
+    use super::BusinessJobExecutor;
+    use crate::dataspace::SpaceNotifier;
+
+    let (_dir, state) = test_db();
+    let (u1, _) = create_session(&state, "user1@example.test");
+    let (u2, _) = create_session(&state, "user2@example.test");
+    seed_space(&state, "space-exec", &u1, &[(&u2, "viewer")]);
+
+    let notifier = Arc::new(SpaceNotifier::new(32));
+    let mut rx = notifier.subscribe();
+    let executor = BusinessJobExecutor::new(state.clone(), notifier.clone());
+    let scheduler = JobScheduler::new(JobSchedulerConfig::default());
+
+    // 1. Valid fenced `dataspace.upsert` writes app_records + app_changes and publishes SpaceHint.
+    let now = now_ms();
+    let (job, claimed) = {
+        let mut db = state.write_connection().unwrap();
+        let job = scheduler
+            .enqueue(
+                &mut db,
+                &u1,
+                &EnqueueJobInput {
+                    space_id: "space-exec".into(),
+                    action: "dataspace.upsert".into(),
+                    payload: json!({
+                        "collection": "tasks",
+                        "recordId": "t-1",
+                        "body": { "title": "Follow up VIP", "done": false }
+                    }),
+                    trigger_kind: "once".into(),
+                    due_at: Some(now - 10),
+                    deadline_at: None,
+                    max_attempts: Some(3),
+                    idempotency_key: "exec-upsert-1".into(),
+                    quota_reservation_id: None,
+                },
+                now,
+            )
+            .unwrap();
+        let claimed = scheduler.claim_batch(&mut db, now).unwrap();
+        (job, claimed)
+    };
+    assert_eq!(claimed.len(), 1);
+    let outcome = executor.execute(claimed[0].clone()).await;
+    assert!(matches!(outcome, JobOutcome::Succeeded(_)));
+    let hint = rx.try_recv().expect("expected SpaceHint broadcast");
+    assert_eq!(hint.space_id, "space-exec");
+    assert_eq!(hint.head_seq, 1);
+
+    // 2. Stale fencing token MUST fail permanently without modifying DB.
+    let mut stale_job = claimed[0].clone();
+    stale_job.fencing_token = 999;
+    stale_job.payload = json!({
+        "collection": "tasks",
+        "recordId": "t-stale",
+        "body": { "title": "Must not write" }
+    });
+    let stale_outcome = executor.execute(stale_job).await;
+    assert!(matches!(
+        stale_outcome,
+        JobOutcome::PermanentError(ref msg) if msg == "stale_fencing_token"
+    ));
+    let stale_exists: bool = state
+        .read_connection()
+        .unwrap()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM app_records WHERE space_id='space-exec' AND record_id='t-stale')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!stale_exists);
+
+    // 3. Unknown action MUST fail permanently (never silently succeed like legacy DefaultJobExecutor).
+    let mut unk_job = job;
+    unk_job.action = "nonexistent.action".into();
+    let unk_outcome = executor.execute(unk_job).await;
+    assert!(matches!(
+        unk_outcome,
+        JobOutcome::PermanentError(ref msg) if msg.starts_with("unsupported_job_action:")
+    ));
+
+    // 4. Revoking member before execution rejects `dataspace.upsert` permanently.
+    let now2 = now_ms();
+    let target = {
+        let mut db = state.write_connection().unwrap();
+        let revoked_job = scheduler
+            .enqueue(
+                &mut db,
+                &u1,
+                &EnqueueJobInput {
+                    space_id: "space-exec".into(),
+                    action: "dataspace.upsert".into(),
+                    payload: json!({
+                        "collection": "tasks",
+                        "recordId": "t-after-revoke",
+                        "body": { "title": "Should be blocked" }
+                    }),
+                    trigger_kind: "once".into(),
+                    due_at: Some(now2 - 10),
+                    deadline_at: None,
+                    max_attempts: Some(3),
+                    idempotency_key: "exec-upsert-revoke".into(),
+                    quota_reservation_id: None,
+                },
+                now2,
+            )
+            .unwrap();
+        let claimed2 = scheduler.claim_batch(&mut db, now2).unwrap();
+        db.execute(
+            "UPDATE data_space_members SET revoked_at = ?1 WHERE space_id = 'space-exec' AND user_id = ?2",
+            params![now2, &u1],
+        )
+        .unwrap();
+        claimed2
+            .into_iter()
+            .find(|j| j.job_id == revoked_job.job_id)
+            .unwrap()
+    };
+    let rev_outcome = executor.execute(target).await;
+    assert!(matches!(
+        rev_outcome,
+        JobOutcome::PermanentError(ref msg) if msg == "member_revoked_or_space_deleted"
+    ));
+}

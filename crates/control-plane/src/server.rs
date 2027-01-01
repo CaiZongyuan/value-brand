@@ -3,10 +3,8 @@
 use std::{
     env,
     error::Error,
-    future::Future,
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
-    pin::Pin,
     sync::{Arc, LazyLock},
     time::Duration,
 };
@@ -34,13 +32,14 @@ use tower::ServiceExt;
 use tower_http::cors::CorsLayer;
 
 use crate::{
-    ApiError, Snapshot, auth, community, dataspace,
+    ApiError, Snapshot, auth, community,
+    dataspace::{self, SpaceNotifier},
     devices::{
         self, DeviceBroker,
         community::{CommunityQueue, CommunityRunHooks},
     },
     events, files,
-    jobs::{self, DurableJob, JobExecutor, JobOutcome, JobScheduler},
+    jobs::{self, BusinessJobExecutor, JobScheduler},
     legacy_apps, legacy_retired, membership,
     migrations::{self, InitOptions},
     models::{self, ModelRuntime},
@@ -243,20 +242,6 @@ impl CommunityRunHooks for PumpCommunityHooks {
                 pump.recover_pending_runs().await;
             });
         }
-    }
-}
-
-struct DefaultJobExecutor;
-
-impl JobExecutor for DefaultJobExecutor {
-    fn execute(&self, job: DurableJob) -> Pin<Box<dyn Future<Output = JobOutcome> + Send>> {
-        Box::pin(async move {
-            JobOutcome::Succeeded(json!({
-                "jobId": job.job_id,
-                "action": job.action,
-                "ok": true,
-            }))
-        })
     }
 }
 
@@ -536,7 +521,10 @@ fn build_app(
         tasks.push(chat_pump.spawn(shutdown_rx.clone()));
         tasks.push(job_scheduler.spawn(
             state.clone(),
-            Arc::new(DefaultJobExecutor),
+            Arc::new(BusinessJobExecutor::new(
+                state.clone(),
+                SpaceNotifier::shared(),
+            )),
             shutdown_rx.clone(),
         ));
         if !push_channels.is_empty() {

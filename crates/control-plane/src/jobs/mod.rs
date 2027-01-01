@@ -5,8 +5,11 @@
 //! - `assert_fencing_token(tx, job_id, fencing_token)` for downstream DataSpace mutations
 //! - `uncertain` terminal protection (NEVER blindly retried by lease sweeper or resume)
 //! - ACL-enforced HTTP routes: `GET /api/jobs`, `POST /api/jobs`, `POST /api/jobs/{jobId}/{cancel,pause,resume}`.
+pub mod executor;
 #[cfg(test)]
 mod tests;
+
+pub use executor::BusinessJobExecutor;
 
 use std::{
     future::Future,

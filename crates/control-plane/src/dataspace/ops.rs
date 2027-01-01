@@ -11,7 +11,7 @@ use axum::{
     http::StatusCode,
     routing::post,
 };
-use rusqlite::{ErrorCode, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -1189,6 +1189,71 @@ fn finish_mutations(
     }
 
     Ok(hints)
+}
+
+/// Execute a single validated DataSpace mutation inside an atomic `BEGIN IMMEDIATE`
+/// transaction for an in-process caller (e.g., Pi domain tools or Business Command Gateway).
+///
+/// Enforces the exact same invariants as `POST /api/spaces/{spaceId}/ops`: live non-revoked
+/// `grant_id`, `owner`/`editor` ACL, subject scope, `app_op_receipts` idempotency, CAS
+/// `baseRevision`, `unique_key` conflict mapping, 3-way `mergeable_fields`, `app_changes`,
+/// and `SpaceHint` emission.
+pub(crate) fn apply_tool_op(
+    db: &mut Connection,
+    space_id: &str,
+    actor_id: &str,
+    op: &SpaceOpInput,
+) -> Result<(Value, Vec<SpaceHint>), DataSpaceError> {
+    if !is_safe_id(space_id) {
+        return Err(DataSpaceError::not_found(
+            "space_not_found",
+            "数据空间不存在或无权访问",
+        ));
+    }
+    validate_op_input(op)?;
+
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let grant_id: Option<String> = tx
+        .prepare_cached(
+            "SELECT m.grant_id
+             FROM data_space_members m
+             JOIN data_spaces s ON s.space_id = m.space_id
+             WHERE m.space_id = ?1 AND m.user_id = ?2
+               AND m.revoked_at IS NULL AND s.deleted_at IS NULL",
+        )?
+        .query_row(params![space_id, actor_id], |r| r.get(0))
+        .optional()?;
+    let Some(grant_id) = grant_id else {
+        return Err(DataSpaceError::not_found(
+            "space_not_found",
+            "数据空间不存在或无权访问",
+        ));
+    };
+
+    let now = now_ms()?;
+    let (mut space, member) = load_space_and_member(&tx, space_id, actor_id, &grant_id)?;
+    let mut tracker = NotificationTracker::new();
+    let result = apply_single_op(
+        &tx,
+        space_id,
+        actor_id,
+        &member,
+        &mut space,
+        op,
+        now,
+        &mut tracker,
+        true,
+    )?;
+    let hints = finish_mutations(&tx, space_id, actor_id, &grant_id, &space, now, &tracker)?;
+    let response = json!({
+        "ok": true,
+        "spaceId": space_id,
+        "grantId": grant_id,
+        "headSeq": space.head_seq,
+        "result": result,
+    });
+    tx.commit()?;
+    Ok((response, hints))
 }
 
 async fn submit_ops(

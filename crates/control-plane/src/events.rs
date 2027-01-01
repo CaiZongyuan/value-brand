@@ -12,24 +12,33 @@ use axum::{
 use futures_util::stream;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use tokio::{
-    sync::{Mutex, watch},
+    sync::{Mutex, broadcast, watch},
     task::spawn_blocking,
     time::{self, Instant},
 };
 
-use crate::{ApiError, AuthSession, INTERNAL_ERROR, Snapshot, UNAUTHORIZED};
+use crate::{
+    ApiError, AuthSession, INTERNAL_ERROR, Snapshot, UNAUTHORIZED,
+    dataspace::{SpaceHint, SpaceNotifier},
+};
 
 const HEARTBEAT: Duration = Duration::from_secs(15);
 
 struct Events {
     state: Snapshot,
     changed: watch::Sender<()>,
+    notifier: Arc<SpaceNotifier>,
 }
 
 pub(crate) fn routes(state: &Snapshot) -> Router {
+    routes_with_notifier(state, SpaceNotifier::shared())
+}
+
+pub(crate) fn routes_with_notifier(state: &Snapshot, notifier: Arc<SpaceNotifier>) -> Router {
     let events = Events {
         state: state.clone(),
         changed: watch::Sender::new(()),
+        notifier,
     };
     Router::new()
         .route("/api/realtime/events", get(open))
@@ -111,17 +120,70 @@ fn read_sequence(state: &Snapshot, session: &AuthSession) -> Result<(i64, Instan
     ))
 }
 
+fn check_space_hint(
+    state: &Snapshot,
+    session: &AuthSession,
+    hint: &SpaceHint,
+) -> Result<bool, ApiError> {
+    let db = state.read_connection()?;
+    // Verify the session is still live before forwarding any realtime space hint.
+    let session_valid: bool = db
+        .prepare_cached(
+            "SELECT 1 FROM auth_session s JOIN auth_user u ON s.userId=u.id
+             WHERE s.id=? AND s.userId=? AND julianday(s.expiresAt)>julianday('now')
+             AND (SELECT id FROM instance)=?",
+        )?
+        .exists(params![
+            session.session_id,
+            session.user_id,
+            session.instance_id
+        ])?;
+    if !session_valid {
+        return Err(UNAUTHORIZED);
+    }
+    // Minimal test schemas may not include DataSpace tables; treat missing table as not a member.
+    let mut stmt = match db.prepare_cached(
+        "SELECT m.subject_id
+         FROM data_space_members m
+         JOIN data_spaces s ON s.space_id = m.space_id
+         WHERE m.space_id = ?1 AND m.user_id = ?2
+           AND m.revoked_at IS NULL AND s.deleted_at IS NULL",
+    ) {
+        Ok(stmt) => stmt,
+        Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
+            if msg.contains("no such table") =>
+        {
+            return Ok(false);
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let member_subject: Option<Option<String>> = stmt
+        .query_row(params![hint.space_id, session.user_id], |row| row.get(0))
+        .optional()?;
+    let Some(member_subject) = member_subject else {
+        return Ok(false);
+    };
+    match (member_subject, &hint.subject_id) {
+        // Space-wide member sees all hints for this space.
+        (None, _) => Ok(true),
+        // Subject-scoped member sees space-wide hints and hints for their own subject only.
+        (Some(_), None) => Ok(true),
+        (Some(m_subj), Some(h_subj)) => Ok(&m_subj == h_subj),
+    }
+}
+
 impl Events {
-    fn subscribe(&mut self) -> watch::Receiver<()> {
+    fn subscribe(&mut self) -> (watch::Receiver<()>, broadcast::Receiver<SpaceHint>) {
+        let space_rx = self.notifier.subscribe();
         // Pin the channel before counting so the last other stream can safely drop.
         let receiver = self.changed.subscribe();
         if self.changed.receiver_count() > 1 {
-            return receiver;
+            return (receiver, space_rx);
         }
         let (changed, receiver) = watch::channel(());
         self.changed = changed.clone();
         tokio::spawn(sample(self.state.clone(), changed));
-        receiver
+        (receiver, space_rx)
     }
 }
 
@@ -130,6 +192,7 @@ struct Subscription {
     state: Snapshot,
     session: AuthSession,
     changed: watch::Receiver<()>,
+    space_rx: broadcast::Receiver<SpaceHint>,
     refresh: Instant,
 }
 
@@ -153,13 +216,28 @@ impl Subscription {
         self.refresh = refresh;
         Ok(seq)
     }
+
+    async fn authorize_space_hint(&self, hint: SpaceHint) -> Result<bool, ApiError> {
+        let session = self.session.clone();
+        if self.state.db.path().is_some() {
+            let state = self.state.clone();
+            spawn_blocking(move || check_space_hint(&state, &session, &hint))
+                .await
+                .map_err(|_| INTERNAL_ERROR)?
+        } else {
+            let events = self.events.clone().lock_owned().await;
+            spawn_blocking(move || check_space_hint(&events.state, &session, &hint))
+                .await
+                .map_err(|_| INTERNAL_ERROR)?
+        }
+    }
 }
 
 async fn open(
     State(events): State<Arc<Mutex<Events>>>,
     Extension(session): Extension<AuthSession>,
 ) -> Result<Response, ApiError> {
-    let (changed, state) = {
+    let ((changed, space_rx), state) = {
         let mut guard = events.lock().await;
         (guard.subscribe(), guard.state.clone())
     };
@@ -168,6 +246,7 @@ async fn open(
         state,
         session,
         changed,
+        space_rx,
         refresh: Instant::now(),
     };
     let initial = subscriber.sequence().await?;
@@ -181,16 +260,49 @@ async fn open(
                 return Some((Ok::<_, Infallible>(event), (sub, None, seq)));
             }
             loop {
-                if let Ok(Err(_)) = time::timeout_at(sub.refresh, sub.changed.changed()).await {
-                    return None;
-                }
-                let seq = sub.sequence().await.ok()?;
-                if seq > last {
-                    last = seq;
-                    let event = Event::default()
-                        .json_data(serde_json::json!({ "seq": seq }))
-                        .ok()?;
-                    return Some((Ok::<_, Infallible>(event), (sub, None, last)));
+                tokio::select! {
+                    wake = time::timeout_at(sub.refresh, sub.changed.changed()) => {
+                        if let Ok(Err(_)) = wake {
+                            return None;
+                        }
+                        let seq = sub.sequence().await.ok()?;
+                        if seq > last {
+                            last = seq;
+                            let event = Event::default()
+                                .json_data(serde_json::json!({ "seq": seq }))
+                                .ok()?;
+                            return Some((Ok::<_, Infallible>(event), (sub, None, last)));
+                        }
+                    }
+                    hint = sub.space_rx.recv() => {
+                        match hint {
+                            Ok(hint) => match sub.authorize_space_hint(hint.clone()).await {
+                                Ok(true) => {
+                                    let event = Event::default()
+                                        .event("space")
+                                        .json_data(&hint)
+                                        .ok()?;
+                                    return Some((Ok::<_, Infallible>(event), (sub, None, last)));
+                                }
+                                Ok(false) => {}
+                                Err(_) => return None,
+                            },
+                            Err(broadcast::error::RecvError::Lagged(_)) => {
+                                if sub.sequence().await.is_err() {
+                                    return None;
+                                }
+                                let event = Event::default()
+                                    .event("space")
+                                    .json_data(serde_json::json!({ "kind": "resync" }))
+                                    .ok()?;
+                                return Some((Ok::<_, Infallible>(event), (sub, None, last)));
+                            }
+                            Err(broadcast::error::RecvError::Closed) => {
+                                // Detach a closed test notifier without terminating auth_changes.
+                                sub.space_rx = SpaceNotifier::new(16).subscribe();
+                            }
+                        }
+                    }
                 }
             }
         },

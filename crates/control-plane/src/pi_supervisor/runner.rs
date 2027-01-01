@@ -28,6 +28,10 @@ use uuid::Uuid;
 use crate::{
     ApiError, INTERNAL_ERROR, Snapshot,
     community::reports::attendance_report,
+    dataspace::{
+        SpaceNotifier, canonical_json,
+        ops::{SpaceOpInput, apply_tool_op},
+    },
     devices::{
         DeviceBroker, DeviceCall, DeviceOutcome, DeviceToolSpec, DeviceTurn, DispatchRun,
         JournaledDeviceSession, ModelTurnExecutor, ModelTurnRequest,
@@ -84,7 +88,7 @@ pub fn execute_domain_tool(
         };
     }
 
-    let db = match state.write_connection() {
+    let mut db = match state.write_connection() {
         Ok(db) => db,
         Err(_) => {
             return HostToolCallResult {
@@ -120,7 +124,7 @@ pub fn execute_domain_tool(
             tool_community_report(&db, state.community, scope, arguments)
         }
         "dataspace_records_list" => tool_dataspace_list(&db, scope, arguments),
-        "dataspace_records_upsert" => tool_dataspace_upsert(&db, scope, arguments),
+        "dataspace_records_upsert" => tool_dataspace_upsert(&mut db, scope, arguments),
         _ => Err(format!("不支持的服务端工具：{name}")),
     };
 
@@ -421,7 +425,7 @@ fn tool_dataspace_list(
 }
 
 fn tool_dataspace_upsert(
-    db: &Connection,
+    db: &mut Connection,
     scope: &ToolRunScope,
     arguments: &Value,
 ) -> Result<String, String> {
@@ -440,106 +444,69 @@ fn tool_dataspace_upsert(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "缺少 recordId".to_owned())?;
-    let body = arguments
-        .get("body")
-        .ok_or_else(|| "缺少 body".to_owned())?;
 
-    let member: Option<(String, Option<String>)> = db
-        .query_row(
-            "SELECT m.role, m.subject_id FROM data_space_members m
-             JOIN data_spaces s ON s.space_id=m.space_id AND s.deleted_at IS NULL
-             WHERE m.space_id=?1 AND m.user_id=?2 AND m.revoked_at IS NULL",
-            params![space_id, &scope.requester_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(|_| "数据空间权限校验失败".to_owned())?;
-    let Some((role, subject_scope)) = member else {
-        return Err("无权访问该数据空间。".into());
-    };
-    if !matches!(role.as_str(), "owner" | "editor") {
-        return Err("只读成员无权写入数据空间。".into());
-    }
-    let body_json = serde_json::to_string(body).map_err(|_| "记录序列化失败".to_owned())?;
-    let now = now_ms();
-    let existing: Option<(Option<String>, i64)> = db
-        .query_row(
-            "SELECT subject_id, revision FROM app_records
-             WHERE space_id=?1 AND collection=?2 AND record_id=?3",
-            params![space_id, collection, record_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(|_| "读取记录失败".to_owned())?;
-    let (next_rev, op_kind, eff_subject) = match existing {
-        Some((existing_subj, rev)) => {
-            if let Some(ref sc) = subject_scope
-                && existing_subj.as_deref() != Some(sc.as_str())
-            {
-                return Err("无权修改其他主体的记录。".into());
+    let base_revision = arguments.get("baseRevision").and_then(Value::as_i64);
+    let op = match arguments.get("op").and_then(Value::as_str) {
+        Some(explicit) => {
+            if !matches!(explicit, "insert" | "update" | "patch" | "delete") {
+                return Err("不支持的数据空间操作类型".into());
             }
-            let nr = rev + 1;
-            db.execute(
-                "UPDATE app_records SET revision=?1, body_json=?2, updated_by=?3, updated_at=?4, deleted_at=NULL
-                 WHERE space_id=?5 AND collection=?6 AND record_id=?7",
-                params![nr, &body_json, &scope.requester_id, now, space_id, collection, record_id],
-            )
-            .map_err(|_| "更新记录失败".to_owned())?;
-            (nr, "update", existing_subj)
+            explicit.to_owned()
         }
+        None if arguments.get("patch").is_some() => "patch".to_owned(),
+        None if base_revision.is_some() => "update".to_owned(),
+        None => "insert".to_owned(),
+    };
+
+    let op_id = match arguments
+        .get("opId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        Some(id) => id.to_owned(),
         None => {
-            db.execute(
-                "INSERT INTO app_records(space_id, collection, record_id, subject_id, unique_key,
-                 revision, body_json, updated_by, updated_at, deleted_at)
-                 VALUES (?1, ?2, ?3, ?4, NULL, 1, ?5, ?6, ?7, NULL)",
-                params![
-                    space_id,
-                    collection,
-                    record_id,
-                    &subject_scope,
-                    &body_json,
-                    &scope.requester_id,
-                    now
-                ],
-            )
-            .map_err(|_| "写入记录失败".to_owned())?;
-            (1, "insert", subject_scope)
+            let digest = sha256_hex(canonical_json(arguments).as_bytes());
+            let run_prefix: String = scope
+                .run_id
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .take(36)
+                .collect();
+            format!("tool-{run_prefix}-{}", &digest[..24])
         }
     };
-    let head_seq: i64 = db
-        .query_row(
-            "UPDATE data_spaces SET head_seq=head_seq+1, updated_at=?1
-             WHERE space_id=?2 RETURNING head_seq",
-            params![now, space_id],
-            |r| r.get(0),
-        )
-        .map_err(|_| "推进空间游标失败".to_owned())?;
-    db.execute(
-        "INSERT INTO app_changes(space_id, seq, collection, record_id, subject_id, op, revision, actor_id, body_json, created_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-        params![
-            space_id,
-            head_seq,
-            collection,
-            record_id,
-            eff_subject,
-            op_kind,
-            next_rev,
-            &scope.requester_id,
-            &body_json,
-            now
-        ],
-    )
-    .map_err(|_| "写入变更日志失败".to_owned())?;
-    serde_json::to_string(&json!({
-        "ok": true,
-        "spaceId": space_id,
-        "collection": collection,
-        "recordId": record_id,
-        "revision": next_rev,
-        "seq": head_seq,
-    }))
-    .map_err(|_| "序列化失败".to_owned())
+
+    let subject_id = arguments
+        .get("subjectId")
+        .map(|v| v.as_str().map(ToOwned::to_owned));
+    let unique_key = arguments
+        .get("uniqueKey")
+        .map(|v| v.as_str().map(ToOwned::to_owned));
+
+    let op_input = SpaceOpInput {
+        op_id,
+        op,
+        collection: collection.to_owned(),
+        record_id: record_id.to_owned(),
+        subject_id,
+        unique_key,
+        base_revision,
+        body: arguments.get("body").cloned(),
+        patch: arguments.get("patch").cloned(),
+        base_values: arguments.get("baseValues").cloned(),
+    };
+
+    let (response, hints) =
+        apply_tool_op(db, space_id, &scope.requester_id, &op_input).map_err(|err| {
+            format!("{} ({})", err.message, err.code)
+        })?;
+
+    let notifier = SpaceNotifier::shared();
+    for hint in hints {
+        notifier.publish(hint);
+    }
+
+    serde_json::to_string(&response).map_err(|_| "序列化失败".to_owned())
 }
 
 #[allow(private_interfaces)]
