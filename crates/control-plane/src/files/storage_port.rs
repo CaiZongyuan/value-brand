@@ -211,6 +211,7 @@ impl Stream for VerifyingStream {
 pub(crate) trait StoragePort: Send + Sync {
     fn storage_key(&self) -> &str;
     fn staging_dir(&self) -> &Path;
+    #[allow(dead_code)]
     fn capabilities(&self) -> StorageCapabilities;
 
     fn stat<'a>(
