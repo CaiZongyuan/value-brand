@@ -1,4 +1,5 @@
 mod auth;
+pub mod community;
 mod compat;
 pub mod dataspace;
 mod db;
@@ -7,9 +8,11 @@ mod files;
 pub mod legacy_apps;
 mod messaging;
 pub mod migrations;
+pub mod personal;
 mod receipt;
 mod registration;
 pub mod server;
+pub mod social;
 mod spaces;
 mod static_files;
 mod sync;
