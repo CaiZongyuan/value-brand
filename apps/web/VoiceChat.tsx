@@ -30,6 +30,14 @@ type Mode = 'dictate' | 'live'
 type Draft = ReturnType<typeof useChatDraft>
 type Selection = { before: string; after: string; draft: Draft['state'] }
 const empty = { stable: '', provisional: '', afterPause: false }
+const stopPhraseExact = /^(?:停止|先别做|取消|不要发|stop|cancel)$/i
+const stopPhraseTrailing = /(?:^|[\s,，。！？!?.、;；])(停止|先别做|取消|不要发|stop|cancel)$/i
+
+export function isStopPhrase(text: string) {
+  const cleaned = text.trim().replace(/[。！？!?,，、.…~～\s]+$/u, '').trim()
+  if (!cleaned) return false
+  return stopPhraseExact.test(cleaned) || stopPhraseTrailing.test(cleaned)
+}
 
 export function canDictate(state: Draft['state']) {
   return !state.pending && !state.uploading && !state.uploadError && !state.clientMessageId
@@ -61,6 +69,8 @@ export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, t
   const finishOnReady = useRef(false)
   const sendOnFinish = useRef(false)
   const ended = useRef<string>(null)
+  const pausedByApproval = useRef(false)
+  const lastStoppedToken = useRef('')
   const enabled = !!voice
   const modeChanged = voice?.modeChanged
   useLayoutEffect(() => {
@@ -68,6 +78,7 @@ export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, t
     return () => modeChanged?.(undefined)
   }, [mode, modeChanged])
   const live = mode === 'live'
+  const approvalPaused = live && !!voice?.approval
   const muted = phase === 'muted'
   const reply = source ? voice?.messages.find(row => row.replyTo === source && row.sender.kind === 'agent' && row.runId) : undefined
   const pending = result.stable.slice(submitted.length).trim()
@@ -82,11 +93,13 @@ export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, t
     finishOnReady.current = false
     sendOnFinish.current = false
     ended.current = null
+    lastStoppedToken.current = ''
     setResult(empty)
     setSubmitted('')
   }, [])
   const close = useCallback(() => {
     session.current++
+    pausedByApproval.current = false
     release()
     setMode(undefined)
     setSource(undefined)
@@ -99,11 +112,14 @@ export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, t
   }, [])
   useLayoutEffect(() => {
     if (!mode && (input || !enabled)) return
-    if (!enabled || voice?.approval) return close()
+    if (!enabled) return close()
+    // Dictation closes when an approval opens; live calls pause instead of tearing down the call.
+    if (voice?.approval && mode !== 'live') return close()
     function escape(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !event.defaultPrevented) close()
+      if (event.key === 'Escape' && !event.defaultPrevented && !voice?.approval) close()
     }
     function blur() {
+      if (voice?.approval && mode === 'live') return
       // A system microphone prompt can blur a visible WebView before getUserMedia settles.
       if (capture.current && !flush.current && !document.hidden) awaitingFocus.current = true
       else close()
@@ -235,9 +251,30 @@ export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, t
     }
   }
 
+  const resumeLive = useEffectEvent(() => {
+    void start('live')
+  })
+  useLayoutEffect(() => {
+    if (mode !== 'live') {
+      pausedByApproval.current = false
+      return
+    }
+    if (voice?.approval) {
+      if (capture.current || phase !== 'muted') {
+        pausedByApproval.current = true
+        release()
+        setPhase('muted')
+      }
+    } else if (pausedByApproval.current) {
+      pausedByApproval.current = false
+      resumeLive()
+    }
+  }, [mode, voice?.approval, phase, release])
+
   const submit = useEffectEvent(async (candidate: typeof result) => {
     const signal = capture.current?.signal
-    if (!voice || !signal || signal.aborted || candidate !== result || sending) return
+    if (!voice || voice.approval || !signal || signal.aborted || candidate !== result || sending) return
+    if (isStopPhrase(pending)) return
     const turn = session.current
     setSending(true)
     setSubmitted(result.stable)
@@ -253,22 +290,45 @@ export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, t
     setSource(sent.id)
     setSending(false)
   })
+  const stopCandidate = isStopPhrase(result.provisional)
+    ? result.provisional
+    : isStopPhrase(pending)
+      ? pending
+      : ''
   useEffect(() => {
-    if (!live || phase !== 'listening' || sending || result.provisional.trim() || !/[\p{L}\p{N}]/u.test(pending)) return
+    if (!live || phase !== 'listening' || !stopCandidate) return
+    const token = `${result.stable}\u0000${result.provisional}`
+    if (lastStoppedToken.current === token) return
+    lastStoppedToken.current = token
+    stopReading()
+    if (result.stable.length > submitted.length) setSubmitted(result.stable)
+    if (reply?.status === 'streaming') void voice?.stop(reply)
+    toast(t('已停止当前语音操作', 'Stopped current voice action'))
+  }, [live, phase, stopCandidate, result.stable, result.provisional, submitted.length, reply, voice, toast])
+  useEffect(() => {
+    if (!live || phase !== 'listening' || sending || voice?.approval || result.provisional.trim() || !/[\p{L}\p{N}]/u.test(pending)) return
+    if (isStopPhrase(pending)) return
     const timer = setTimeout(() => void submit(result), result.afterPause ? 80 : 550)
     return () => clearTimeout(timer)
-  }, [live, phase, result, pending, sending])
+  }, [live, phase, result, pending, sending, voice?.approval])
 
-  const status = phase === 'preparing' ? t('正在准备麦克风…', 'Preparing microphone…')
+  const status = approvalPaused ? t('已暂停收音，等待人工确认', 'Listening paused for manual confirmation')
+    : phase === 'preparing' ? t('正在准备麦克风…', 'Preparing microphone…')
     : phase === 'finishing' ? t('正在整理文字…', 'Finishing transcript…')
     : phase === 'ended' ? t('听写已结束', 'Dictation ended') : t('正在听', 'Listening')
   const range = selection.current
   const text = mode === 'dictate' && range && preview ? range.before + preview + range.after : draft.state.text
   const callProps = {
-    energy, preview, reply, muted, preparing: phase === 'preparing', sending,
-    sent: source ? voice?.messages.find(row => row.id === source)?.text : undefined,
+    energy, preview, reply, muted: muted || approvalPaused, preparing: phase === 'preparing', sending,
+    sent: approvalPaused
+      ? t('高风险操作需手动确认，语音收音已暂停', 'Manual confirmation required · voice listening paused')
+      : source ? voice?.messages.find(row => row.id === source)?.text : undefined,
     failed: () => fail(voiceError),
     toggleMute() {
+      if (approvalPaused) {
+        toast(t('请先手动完成或取消待确认操作。', 'Confirm or cancel the pending approval manually first.'))
+        return
+      }
       if (muted) void start('live')
       else {
         release()
@@ -276,12 +336,12 @@ export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, t
       }
     },
   }
-  return { mode, phase, status, text, start, writeDraft, close, callProps }
+  return { mode, phase, status, text, start, writeDraft, close, callProps, approvalPaused }
 }
 
 export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, input: RefObject<HTMLTextAreaElement | null>,
   toast: (text: string) => void, initialVoiceMode = false) {
-  const { mode, phase, status, text, start, writeDraft, close, callProps } = useVoiceSession(voice, draft, toast, input)
+  const { mode, phase, status, text, start, writeDraft, close, callProps, approvalPaused } = useVoiceSession(voice, draft, toast, input)
   const { energy, preview } = callProps
   const compact = usePhoneLayout()
   const enabled = !!voice
@@ -295,7 +355,17 @@ export function useVoiceChat(voice: VoiceOptions | undefined, draft: Draft, inpu
   })
   useLayoutEffect(() => { if (!mode) phone.reset() }, [mode, phone.reset])
   const recording = compact && phone.action && mode === 'dictate'
-  const controls = live && voice ? <VoiceCall {...callProps} assistant={voice.assistant} reduced={voice.reduced} close={close} />
+  const controls = live && voice
+    ? approvalPaused
+      ? <div className="vb-voice-row vb-voice-paused" data-voice-approval-paused="" data-reduced={voice.reduced || undefined}>
+          <span role="status">
+            {t('实时通话已暂停 · 请手动确认后自动恢复', 'Voice call paused · confirm manually to resume')}
+          </span>
+          <IconButton variant="danger" data-ui-round="" aria-label={t('结束对话', 'End conversation')} onClick={close}>
+            <X />
+          </IconButton>
+        </div>
+      : <VoiceCall {...callProps} assistant={voice.assistant} reduced={voice.reduced} close={close} />
     : mode === 'dictate' && !recording && <div className="vb-voice-row" data-reduced={voice?.reduced || undefined}>
       <IconButton data-ui-round="" aria-label={t('取消听写', 'Cancel dictation')} onClick={close}><X /></IconButton>
       <span role="status" className={phase === 'listening' ? 'vb-chat-sr' : undefined}>{status}</span>
