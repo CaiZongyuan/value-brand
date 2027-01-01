@@ -40,7 +40,7 @@ function readJson(value: JSValueHandle) {
   return JSON.parse(text)
 }
 
-export async function executeFunction(wasm: BufferSource, request: FunctionRequest): Promise<FunctionReply> {
+export async function executeFunction(wasm: BufferSource | WebAssembly.Module, request: FunctionRequest): Promise<FunctionReply> {
   let deadline = Infinity
   const vm = await QuickJS.create({
     wasm,

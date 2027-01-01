@@ -3,7 +3,7 @@ import { runInNewContext } from 'node:vm'
 import { Window } from 'happy-dom'
 import { build } from 'vite'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
-import { compileProject, type CompileReply, type CompileRequest, type PackageSource } from './compiler.ts'
+import { compileProject, disposeCompilerWorker, type CompileReply, type CompileRequest, type PackageSource } from './compiler.ts'
 import type { Project } from './contract.ts'
 
 // Build the actual client entry even when a host screen hasn't imported it yet.
@@ -34,26 +34,48 @@ beforeAll(async () => {
 
 const terminate = vi.fn()
 const fetch = vi.fn((url: string) => loadAsset(url))
+let workerInstantiations = 0
 class LocalWorker {
   terminate = terminate
   onmessage!: (event: { data: CompileReply }) => void
-  postMessage(data: CompileRequest) {
+  private readonly scope: {
+    location: URL
+    URL: typeof URL
+    WebAssembly: typeof WebAssembly
+    setTimeout: typeof setTimeout
+    clearTimeout: typeof clearTimeout
+    TextDecoder: typeof TextDecoder
+    TextEncoder: typeof TextEncoder
+    crypto: typeof crypto
+    Uint8Array: typeof Uint8Array
+    performance: typeof performance
+    fetch: typeof fetch
+    onmessage: (event: { data: CompileRequest }) => Promise<void>
+    postMessage: (reply: CompileReply) => void
+  }
+  constructor() {
+    workerInstantiations++
     const scope = {
       location, URL, WebAssembly, setTimeout, clearTimeout, TextDecoder, TextEncoder, crypto, Uint8Array, performance, fetch,
       onmessage: async (_event: { data: CompileRequest }) => {},
-      postMessage: (reply: CompileReply) => this.onmessage({ data: structuredClone(reply) }),
+      postMessage: (reply: CompileReply) => this.onmessage?.({ data: structuredClone(reply) }),
     }
+    this.scope = scope
     runInNewContext(workerCode, { ...scope, self: scope }, { contextCodeGeneration: { strings: false, wasm: true } })
-    void scope.onmessage({ data: structuredClone(data) })
+  }
+  postMessage(data: CompileRequest) {
+    void this.scope.onmessage({ data: structuredClone(data) })
   }
 }
 
 beforeEach(() => {
+  workerInstantiations = 0
   vi.clearAllMocks()
   vi.stubGlobal('Worker', LocalWorker)
 })
 
 afterEach(() => {
+  disposeCompilerWorker()
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
@@ -70,6 +92,7 @@ const signal = new AbortController().signal
 test('static HTML uses no WASM, and classic scripts share globals after local styles and scripts are inlined', async () => {
   await compileProject(project('web', { 'index.html': '<h1>离线</h1>' }), { signal })
   expect(fetch).not.toHaveBeenCalled()
+  expect(workerInstantiations).toBe(0)
   const { html } = await compileProject(project('web', {
     'index.html': `<!doctype html><link media="screen" href="./styles/app.css" rel="stylesheet">
       <style>output { padding: 5px }</style><script defer src="js/report.js"></script>
@@ -81,7 +104,8 @@ test('static HTML uses no WASM, and classic scripts share globals after local st
     'js/inert.js': 'throw Error("template")',
   }), { signal })
   expect(fetch).toHaveBeenCalledOnce()
-  expect(terminate).toHaveBeenCalledTimes(2)
+  expect(workerInstantiations).toBe(1)
+  expect(terminate).not.toHaveBeenCalled()
   expect(html).not.toMatch(/<link|\bsrc=|@import/i)
   expect(html).toContain('margin:0')
   expect(html).toContain('padding:5px')
@@ -185,6 +209,7 @@ test('repeated references respect the UTF-8 output limit even for a small projec
     'main.js': `window.label = "${'旅'.repeat(40_000)}"`,
   })
   await expect(compileProject(app, { signal })).rejects.toThrow(/过大/)
+  disposeCompilerWorker()
   expect(terminate).toHaveBeenCalledOnce()
 })
 
@@ -200,7 +225,6 @@ test.each([
   ['react', { 'src/main.tsx': 'import "./x.css"', 'src/x.css': 'p{background:url(//host/x)}' }, /src\/x.css:1/],
 ] as const)('rejects invalid or unavailable %s sources with a line number (%#)', async (kind, files, error) => {
   await expect(compileProject(project(kind, files), { signal })).rejects.toThrow(error)
-  expect(terminate).toHaveBeenCalledOnce()
 })
 
 test('pre-cancel, concurrent cancellation and timeout release only the affected workers', async () => {
@@ -214,7 +238,7 @@ test('pre-cancel, concurrent cancellation and timeout release only the affected 
   await expect(running).rejects.toMatchObject({ name: 'AbortError' })
   await expect(compileProject(app, controller)).rejects.toMatchObject({ name: 'AbortError' })
   expect(terminate).toHaveBeenCalledOnce()
-  vi.runAllTimers()
+  vi.advanceTimersByTime(20_000)
   await expect(stalled).rejects.toMatchObject({ name: 'TimeoutError' })
   expect(terminate).toHaveBeenCalledTimes(2)
 })

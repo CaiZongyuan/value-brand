@@ -1,4 +1,5 @@
 import * as z from 'zod/mini'
+import { applyRecordUpdate, LEGACY_LIST_MAX_BYTES, LEGACY_LIST_MAX_RECORDS } from '../../app-sdk/sdk.ts'
 import { checkKey, checkSize, encodeState, maxDepth, WidgetError } from '../widgets/engine.ts'
 import { projectLimits, type ProjectCall, type ProjectData } from './contract.ts'
 import { access, notifyData, ProjectConflict } from './storage.ts'
@@ -6,9 +7,25 @@ import { functionName, plainObject, relativePath, safeName } from './validate.ts
 
 const tooLarge = '工程数据超过大小限制。'
 const invalid = '工程数据必须是有效的 JSON。'
+const utf8Encoder = new TextEncoder()
 const name = z.string().check(z.maxLength(512), z.regex(/\S/), z.refine(safeName))
 const path = z.string().check(z.refine(relativePath))
 const state = z.custom<Record<string, unknown>>(plainObject)
+const listOptionsSchema = z.strictObject({
+  limit: z.optional(z.int().check(z.positive(), z.lte(LEGACY_LIST_MAX_RECORDS))),
+  cursor: z.optional(z.string().check(z.maxLength(512))),
+  prefix: z.optional(z.string().check(z.maxLength(512))),
+})
+const updateOptionsSchema = z.strictObject({
+  replace: z.optional(z.boolean()),
+  expectedVersion: z.optional(z.int().check(z.positive())),
+})
+const batchOpSchema = z.discriminatedUnion('op', [
+  z.strictObject({ op: z.literal('insert'), collection: name, id: z.optional(name), body: z.unknown() }),
+  z.strictObject({ op: z.literal('put'), collection: name, id: name, body: z.unknown() }),
+  z.strictObject({ op: z.literal('update'), collection: name, id: name, patch: z.unknown(), replace: z.optional(z.boolean()), expectedVersion: z.optional(z.int().check(z.positive())) }),
+  z.strictObject({ op: z.literal('delete'), collection: name, id: name }),
+])
 const dataSchema = z.strictObject({
   state,
   tables: z.record(name, z.record(name, z.unknown())),
@@ -85,7 +102,28 @@ const command = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('files.write'), args: z.tuple([path, z.string()]) }),
   z.strictObject({ op: z.literal('files.remove'), args: z.tuple([path]) }),
   z.strictObject({ op: z.literal('files.list'), args: z.tuple([]) }),
+  z.strictObject({ op: z.literal('app.db.get'), args: z.tuple([name, name]) }),
+  z.strictObject({ op: z.literal('app.db.list'), args: z.union([z.tuple([name]), z.tuple([name, listOptionsSchema])]) }),
+  z.strictObject({ op: z.literal('app.db.insert'), args: z.union([z.tuple([name, z.unknown()]), z.tuple([name, name, z.unknown()])]) }),
+  z.strictObject({ op: z.literal('app.db.put'), args: z.tuple([name, name, z.unknown()]) }),
+  z.strictObject({ op: z.literal('app.db.update'), args: z.union([z.tuple([name, name, z.unknown()]), z.tuple([name, name, z.unknown(), updateOptionsSchema])]) }),
+  z.strictObject({ op: z.literal('app.db.delete'), args: z.tuple([name, name]) }),
+  z.strictObject({ op: z.literal('app.db.batch'), args: z.tuple([z.array(batchOpSchema)]) }),
+  z.strictObject({ op: z.literal('app.files.list'), args: z.union([z.tuple([]), z.tuple([z.string().check(z.maxLength(512))])]) }),
+  z.strictObject({ op: z.literal('app.files.read'), args: z.tuple([path]) }),
+  z.strictObject({ op: z.literal('app.files.write'), args: z.tuple([path, z.string()]) }),
+  z.strictObject({ op: z.literal('app.files.remove'), args: z.tuple([path]) }),
 ])
+
+function toAppRecord(collection: string, id: string, body: unknown) {
+  const now = Date.now()
+  return { id, collection, body, version: 1, createdAt: now, updatedAt: now }
+}
+
+function generateRecordId() {
+  if (typeof globalThis.crypto?.randomUUID === 'function') return 'rec_' + globalThis.crypto.randomUUID()
+  return 'rec_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10)
+}
 
 function execute(data: ProjectData, { op, args }: z.infer<typeof command>) {
   switch (op) {
@@ -109,15 +147,137 @@ function execute(data: ProjectData, { op, args }: z.infer<typeof command>) {
       }
       break
     }
-    case 'db.list': return Object.entries(data.tables[args[0]] ?? {}).map(([key, value]) => ({ key, value }))
-    case 'files.read': return data.files[args[0]] ?? null
+    case 'db.list': {
+      const entries = Object.entries(data.tables[args[0]] ?? {})
+      const result: Array<{ key: string; value: unknown }> = []
+      let bytes = 2
+      for (const [key, value] of entries) {
+        if (result.length >= LEGACY_LIST_MAX_RECORDS) break
+        const row = { key, value }
+        const rowBytes = utf8Encoder.encode(JSON.stringify(row)).byteLength + (result.length ? 1 : 0)
+        if (bytes + rowBytes > LEGACY_LIST_MAX_BYTES) break
+        bytes += rowBytes
+        result.push(row)
+      }
+      return result
+    }
+    case 'app.db.get': {
+      const [collection, id] = args
+      const rows = data.tables[collection]
+      if (!rows || !Object.hasOwn(rows, id)) return null
+      return toAppRecord(collection, id, rows[id])
+    }
+    case 'app.db.list': {
+      const [collection, options] = args
+      const limit = Math.max(1, Math.min(options?.limit ?? 100, LEGACY_LIST_MAX_RECORDS))
+      const rows = Object.entries(data.tables[collection] ?? {})
+        .filter(([key]) => !options?.prefix || key.startsWith(options.prefix))
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      let start = 0
+      if (options?.cursor !== undefined) {
+        start = rows.findIndex(([key]) => key > options.cursor!)
+        if (start === -1) return { items: [], nextCursor: null, truncated: false }
+      }
+      const items = []
+      let bytes = 2
+      let idx = start
+      let hitCap = false
+      while (idx < rows.length && items.length < limit) {
+        const [id, body] = rows[idx]
+        const rec = toAppRecord(collection, id, body)
+        const recBytes = utf8Encoder.encode(JSON.stringify(rec)).byteLength + (items.length ? 1 : 0)
+        if (bytes + recBytes > LEGACY_LIST_MAX_BYTES) {
+          hitCap = true
+          break
+        }
+        bytes += recBytes
+        items.push(rec)
+        idx++
+      }
+      const hasMore = idx < rows.length
+      return { items, nextCursor: hasMore && items.length ? items[items.length - 1].id : null, truncated: hasMore || hitCap }
+    }
+    case 'app.db.insert': {
+      const collection = args[0]
+      const id = args.length === 3 ? args[1] : generateRecordId()
+      const body = args.length === 3 ? args[2] : args[1]
+      data.tables[collection] ??= {}
+      if (Object.hasOwn(data.tables[collection], id)) throw new WidgetError('记录已存在。')
+      data.tables[collection][id] = body
+      return toAppRecord(collection, id, body)
+    }
+    case 'app.db.put': {
+      const [collection, id, body] = args
+      data.tables[collection] ??= {}
+      data.tables[collection][id] = body
+      return toAppRecord(collection, id, body)
+    }
+    case 'app.db.update': {
+      const [collection, id, patch, options] = args
+      const rows = data.tables[collection]
+      if (!rows || !Object.hasOwn(rows, id)) throw new WidgetError('记录不存在。')
+      const next = applyRecordUpdate(rows[id], patch, options)
+      rows[id] = next
+      return toAppRecord(collection, id, next)
+    }
+    case 'app.db.delete': {
+      const [collection, id] = args
+      const rows = data.tables[collection]
+      if (!rows || !Object.hasOwn(rows, id)) return false
+      delete rows[id]
+      if (!Object.keys(rows).length) delete data.tables[collection]
+      return true
+    }
+    case 'app.db.batch': {
+      const [ops] = args
+      if (ops.length > 200) throw new WidgetError('批量操作数量超过限制。')
+      const results: Array<unknown> = []
+      for (const item of ops) {
+        if (item.op === 'insert') {
+          const id = item.id ?? generateRecordId()
+          data.tables[item.collection] ??= {}
+          if (Object.hasOwn(data.tables[item.collection], id)) throw new WidgetError('记录已存在。')
+          data.tables[item.collection][id] = item.body
+          results.push(toAppRecord(item.collection, id, item.body))
+        } else if (item.op === 'put') {
+          data.tables[item.collection] ??= {}
+          data.tables[item.collection][item.id] = item.body
+          results.push(toAppRecord(item.collection, item.id, item.body))
+        } else if (item.op === 'update') {
+          const rows = data.tables[item.collection]
+          if (!rows || !Object.hasOwn(rows, item.id)) throw new WidgetError('记录不存在。')
+          const next = applyRecordUpdate(rows[item.id], item.patch, { replace: item.replace, expectedVersion: item.expectedVersion })
+          rows[item.id] = next
+          results.push(toAppRecord(item.collection, item.id, next))
+        } else if (item.op === 'delete') {
+          const rows = data.tables[item.collection]
+          if (!rows || !Object.hasOwn(rows, item.id)) results.push(false)
+          else {
+            delete rows[item.id]
+            if (!Object.keys(rows).length) delete data.tables[item.collection]
+            results.push(true)
+          }
+        }
+      }
+      return { results }
+    }
+    case 'files.read':
+    case 'app.files.read':
+      return data.files[args[0]] ?? null
     case 'files.write':
+    case 'app.files.write':
       data.files[args[0]] = args[1]
       break
     case 'files.remove':
+    case 'app.files.remove':
       delete data.files[args[0]]
       break
     case 'files.list': return Object.keys(data.files)
+    case 'app.files.list': {
+      const prefix = args[0]
+      const names = Object.keys(data.files)
+      return prefix ? names.filter(file => file.startsWith(prefix)) : names
+    }
   }
   return null
 }
@@ -126,7 +286,11 @@ function parseCall(input: ProjectCall) {
   const parsed = command.safeParse(JSON.parse(encode(input)))
   if (!parsed.success) throw new Error('工程数据操作或参数无效。')
   const call = parsed.data
-  const writing = ['state.set', 'db.put', 'db.delete', 'files.write', 'files.remove'].includes(call.op)
+  const writing = [
+    'state.set', 'db.put', 'db.delete', 'files.write', 'files.remove',
+    'app.db.insert', 'app.db.put', 'app.db.update', 'app.db.delete', 'app.db.batch',
+    'app.files.write', 'app.files.remove',
+  ].includes(call.op)
   return { call, writing }
 }
 

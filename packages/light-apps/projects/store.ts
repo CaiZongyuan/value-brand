@@ -35,6 +35,8 @@ const positive = z.int().check(z.positive())
 const count = z.int().check(z.nonnegative())
 const timestamp = count.check(z.lte(8_640_000_000_000_000))
 const message = z.string().check(z.maxLength(16_384))
+const utf8Encoder = new TextEncoder()
+const fitsBundle = (text: string) => text.length <= projectLimits.bundleBytes && utf8Encoder.encode(text).byteLength <= projectLimits.bundleBytes
 const turn = z.strictObject({
   request: message,
   answer: z.optional(message),
@@ -51,6 +53,10 @@ const version = z.strictObject({
   createdAt: timestamp,
   project: projectSchema,
   lock: lockSchema,
+  compiledHtml: z.optional(z.string().check(z.refine(fitsBundle))),
+  contentDigest: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
+  sdkVersion: z.optional(positive),
+  reactRuntimeVersion: z.optional(z.string().check(z.maxLength(64))),
 }).check(z.refine(({ project, lock }) => {
   const dependencies = Object.entries(project.dependencies)
   return Object.keys(lock).length === dependencies.length &&

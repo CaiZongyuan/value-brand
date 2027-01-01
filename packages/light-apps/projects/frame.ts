@@ -1,12 +1,20 @@
-import { projectLimits, type AppFrame, type FrameOptions, type ProjectCall, type ProjectTest } from './contract'
-import { attachFrame } from './frameTransport'
+import {
+  classifyOp,
+  fitsUtf8Limit,
+  FrameRateLimiter,
+  MAX_BRIDGE_MESSAGE_BYTES,
+} from '../../app-runtime/rate-limit.ts'
+import {
+  createReactPreambleScript,
+  getHostReactRuntime,
+  needsHostReactRuntime,
+} from '../../app-runtime/react-runtime.ts'
+import { loadHostReactRuntime } from './compiler.ts'
+import { projectLimits, type AppFrame, type FrameOptions, type ProjectCall, type ProjectTest } from './contract.ts'
+import { attachFrame } from './frameTransport.ts'
 
-const maxMessage = projectLimits.dataBytes + 1024
+const maxMessage = MAX_BRIDGE_MESSAGE_BYTES
 const maxPending = 32
-const encoder = new TextEncoder()
-function fits(text: string, bytes: number) {
-  return text.length <= bytes && encoder.encode(text).byteLength <= bytes
-}
 
 function validCall({ op, args }: ProjectCall) {
   if (!Array.isArray(args)) return false
@@ -14,11 +22,28 @@ function validCall({ op, args }: ProjectCall) {
   switch (op) {
     case 'state.get': case 'files.list': return args.length === 0
     case 'state.set': return args.length === 1 && first !== null && typeof first === 'object' && !Array.isArray(first)
-    case 'db.list': case 'files.read': case 'files.remove': return args.length === 1 && typeof first === 'string'
-    case 'db.get': case 'db.delete': case 'files.write':
+    case 'db.list': case 'files.read': case 'files.remove': case 'app.files.read': case 'app.files.remove':
+      return args.length === 1 && typeof first === 'string'
+    case 'db.get': case 'db.delete': case 'files.write': case 'app.db.get': case 'app.db.delete': case 'app.files.write':
       return args.length === 2 && typeof first === 'string' && typeof second === 'string'
-    case 'db.put': return args.length === 3 && typeof first === 'string' && typeof second === 'string'
-    case 'plugin': case 'server': return args.length === 2 && typeof first === 'string'
+    case 'db.put': case 'app.db.put':
+      return args.length === 3 && typeof first === 'string' && typeof second === 'string'
+    case 'app.db.list':
+      return (args.length === 1 || (args.length === 2 && second !== null && typeof second === 'object' && !Array.isArray(second))) && typeof first === 'string'
+    case 'app.db.insert':
+      return (args.length === 2 && typeof first === 'string') || (args.length === 3 && typeof first === 'string' && typeof second === 'string')
+    case 'app.db.update':
+      return (args.length === 3 || args.length === 4) && typeof first === 'string' && typeof second === 'string'
+    case 'app.db.batch':
+      return args.length === 1 && Array.isArray(first)
+    case 'app.db.subscribe':
+      return args.length === 2 && typeof first === 'string' && Number.isSafeInteger(second)
+    case 'app.db.unsubscribe':
+      return args.length === 1 && Number.isSafeInteger(first)
+    case 'app.files.list':
+      return args.length === 0 || (args.length === 1 && typeof first === 'string')
+    case 'plugin': case 'server': case 'app.action.invoke': case 'app.plugin.invoke':
+      return args.length === 2 && typeof first === 'string'
     default: return false
   }
 }
@@ -36,7 +61,19 @@ type Request = {
 export async function mountFrame(container: HTMLElement, options: FrameOptions): Promise<AppFrame> {
   const { html, theme, preview, signal } = options
   signal.throwIfAborted()
-  if (!fits(html, projectLimits.bundleBytes) || !html.trim()) throw new Error('轻应用 HTML 为空或超过大小限制')
+  if (!fitsUtf8Limit(html, projectLimits.bundleBytes) || !html.trim()) throw new Error('轻应用 HTML 为空或超过大小限制')
+
+  // Automatically resolve host React 19 preamble for L2 externalized React bundles.
+  let reactRuntime = options.reactRuntime
+  if (!reactRuntime && needsHostReactRuntime(html)) {
+    const asset = getHostReactRuntime() ?? await loadHostReactRuntime(signal).catch(() => undefined)
+    signal.throwIfAborted()
+    if (asset) {
+      reactRuntime = createReactPreambleScript(asset.source, asset.version)
+    }
+  }
+
+  const limiter = new FrameRateLimiter(options.rateLimit)
   let closed = false
   let send: ((json: string) => void | Promise<void>) | undefined
   let detach: (() => void) | undefined
@@ -71,15 +108,23 @@ export async function mountFrame(container: HTMLElement, options: FrameOptions):
       fail(error)
     }
   }
-  async function call(id: number, call: ProjectCall) {
-    if (!validCall(call) || calls >= maxPending) {
+  async function call(id: number, req: ProjectCall) {
+    if (options.sessionGuard && !options.sessionGuard()) {
+      return post(JSON.stringify({ type: 'reply', id, error: '轻应用会话已暂停或失效' }))
+    }
+    if (!validCall(req) || calls >= maxPending) {
       return post(JSON.stringify({ type: 'reply', id, error: '无效或过多的轻应用请求' }))
+    }
+    // S7 Hardening: Per-frame token-bucket rate limiter (writes/reads/actions).
+    const decision = limiter.consume(classifyOp(req.op))
+    if (!decision.allowed) {
+      return post(JSON.stringify({ type: 'reply', id, error: '轻应用请求过于频繁，请稍后重试' }))
     }
     calls++
     try {
-      const value = await options.onCall(call)
+      const value = await options.onCall(req)
       const json = JSON.stringify({ type: 'reply', id, value })
-      if (!fits(json, maxMessage)) throw new Error('轻应用响应超过大小限制')
+      if (!fitsUtf8Limit(json, maxMessage)) throw new Error('轻应用响应超过大小限制')
       await post(json)
     } catch (error) {
       await post(JSON.stringify({ type: 'reply', id, error: message(error) }))
@@ -89,7 +134,7 @@ export async function mountFrame(container: HTMLElement, options: FrameOptions):
   }
   function receive(json: unknown) {
     if (!send || closed) return
-    if (typeof json !== 'string' || !fits(json, maxMessage)) return fail(new Error('轻应用消息无效或过大'))
+    if (typeof json !== 'string' || !fitsUtf8Limit(json, maxMessage)) return fail(new Error('轻应用消息无效或过大'))
     let data
     try {
       data = JSON.parse(json)
@@ -122,7 +167,7 @@ export async function mountFrame(container: HTMLElement, options: FrameOptions):
     if (pending.size >= maxPending) throw new Error('轻应用请求过多')
     const id = ++sequence
     const json = JSON.stringify({ type, id, step })
-    if (!fits(json, projectLimits.fileBytes)) throw new Error('轻应用操作超过大小限制')
+    if (!fitsUtf8Limit(json, projectLimits.fileBytes)) throw new Error('轻应用操作超过大小限制')
     const result = wait(id)
     void post(json)
     return result
@@ -136,7 +181,10 @@ export async function mountFrame(container: HTMLElement, options: FrameOptions):
       connect(transport) {
         if (closed) return
         send = transport
-        void post(JSON.stringify({ type: 'init', html, theme, preview }))
+        const initPayload: Record<string, unknown> = { type: 'init', html, theme, preview }
+        if (reactRuntime) initPayload.reactRuntime = reactRuntime
+        if (options.appInfo) initPayload.appInfo = options.appInfo
+        void post(JSON.stringify(initPayload))
       },
       receive, fail,
     })

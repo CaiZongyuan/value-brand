@@ -68,13 +68,15 @@ export function applicationCalls(host: WidgetHost, id: string, version: ProjectV
   }
   return async (call: ProjectCall) => {
     signal.throwIfAborted()
-    if (call.op !== 'server' && call.op !== 'plugin') return data(call)
+    const isServer = call.op === 'server' || call.op === 'app.action.invoke'
+    const isPlugin = call.op === 'plugin' || call.op === 'app.plugin.invoke'
+    if (!isServer && !isPlugin) return data(call)
     const [name, input = null] = call.args
     if (typeof name !== 'string' || !name.trim() || name.length > 160 || call.args.length > 2) throw new Error('Invalid request')
     const content = JSON.stringify(input, null, 2)
     if (typeof content !== 'string' || content.length > 65536) throw new Error(t('输入太长。', 'Input too long.'))
     await valid()
-    if (call.op === 'server') {
+    if (isServer) {
       const source = projectFunction(project, name)
       await review.approve({ title: t('运行本机函数？', 'Run a local function?'),
         detail: project.title + ' · v' + version.number + ' / ' + name +

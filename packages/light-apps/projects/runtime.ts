@@ -21,7 +21,13 @@ export function projectFunction(project: Project, name: string) {
   throw new Error(t('工程没有声明这个函数。', 'This function is not in the project manifest.'))
 }
 
-export async function buildProject(project: Project, lock: PackageLock | undefined, approve: Approve, signal: AbortSignal): Promise<BuildResult> {
+export async function buildProject(
+  project: Project,
+  lock: PackageLock | undefined,
+  approve: Approve,
+  signal: AbortSignal,
+  options?: { externalizeReact?: boolean },
+): Promise<BuildResult> {
   parseProject(project)
   signal.throwIfAborted()
   if (project.kind === 'plugin') return { html: '', lock: {} }
@@ -59,7 +65,8 @@ export async function buildProject(project: Project, lock: PackageLock | undefin
       }
     }
   }
-  const built = await compileProject(project, { signal, packages })
+  const externalizeReact = options?.externalizeReact ?? (project.kind === 'react')
+  const built = await compileProject(project, { signal, packages, externalizeReact })
   for (const [name, { version, integrity }] of Object.entries(packages)) built.lock[name] = { version, integrity }
   return built
 }
@@ -69,8 +76,8 @@ export function isolatedCalls(project: Project, signal: AbortSignal, onWrite?: (
   return async (call: ProjectCall) => {
     signal.throwIfAborted()
     const [name, input] = call.args
-    if (call.op === 'plugin') return t('预览模拟结果', 'Simulated preview result')
-    if (call.op !== 'server') return data.call(call)
+    if (call.op === 'plugin' || call.op === 'app.plugin.invoke') return t('预览模拟结果', 'Simulated preview result')
+    if (call.op !== 'server' && call.op !== 'app.action.invoke') return data.call(call)
     if (typeof name !== 'string') throw new Error('Invalid function name')
     const output = await runLocalFunction(projectFunction(project, name), input ?? null, data.functionState(name), signal)
     signal.throwIfAborted()

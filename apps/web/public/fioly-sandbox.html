@@ -14,16 +14,126 @@
 'use strict'
 
 // This function runs first in the opaque srcdoc, before even the application's head scripts.
-function install(theme, preview, maxMessage) {
-  const { port1, port2 } = new MessageChannel()
-  parent.postMessage('fioly:app', '*', [port2])
-  const post = port1.postMessage.bind(port1)
-  const encode = JSON.stringify
-  const decode = JSON.parse
-  const pending = new Map()
+// S1 Hardening: Capture ALL primordials before any guest script executes, construct outbound
+// wire envelopes with null prototype + toJSON-immune serializer, and freeze/lock window.app & window.fioly.
+function install(theme, preview, maxMessage, appNonce, rawAppInfo) {
+  const _create = Object.create
+  const _freeze = Object.freeze
+  const _defineProperty = Object.defineProperty
+  const _getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor
+  const _getPrototypeOf = Object.getPrototypeOf
+  const _keys = Object.keys
+  const _hasOwn = Object.hasOwn
+  const _ReflectApply = Reflect.apply
+  const _ReflectDefineProperty = Reflect.defineProperty
+  const _isArray = Array.isArray
+  const _arrayFrom = Array.from
+  const _Map = Map
+  const _mapGet = Map.prototype.get
+  const _mapSet = Map.prototype.set
+  const _mapDelete = Map.prototype.delete
+  const _mapSizeGet = _getOwnPropertyDescriptor(Map.prototype, 'size').get
+  const _JSONStringify = JSON.stringify
+  const _JSONParse = JSON.parse
+  const _TextEncoder = TextEncoder
+  const _encoder = new _TextEncoder()
+  const _encodeUtf8 = TextEncoder.prototype.encode
+  const _String = String
+  const _strSlice = String.prototype.slice
+  const _isFinite = Number.isFinite
+  const _Error = Error
+  const _Promise = Promise
+  const _MessageChannel = MessageChannel
+  const _setTimeout = setTimeout.bind(window)
+  const _clearTimeout = clearTimeout.bind(window)
+  const _DateNow = Date.now
+
+  const { port1, port2 } = new _MessageChannel()
+  const _portPost = port1.postMessage.bind(port1)
+  const handshake = _create(null)
+  handshake.type = 'fioly:app'
+  handshake.nonce = appNonce
+  parent.postMessage(handshake, '*', [port2])
+
+  const pending = new _Map()
+  const subscriptions = new _Map()
   let sequence = 0
-  const detail = reason => String(reason?.message || reason || '轻应用运行失败').slice(0, 512)
-  const report = reason => post(encode({ type: 'error', error: detail(reason) }))
+  let subSequence = 0
+
+  function mapGet(map, key) { return _ReflectApply(_mapGet, map, [key]) }
+  function mapSet(map, key, val) { return _ReflectApply(_mapSet, map, [key, val]) }
+  function mapDelete(map, key) { return _ReflectApply(_mapDelete, map, [key]) }
+  function mapSize(map) { return _ReflectApply(_mapSizeGet, map, []) }
+
+  // Immune to Object.prototype.toJSON, Array.prototype.toJSON, String.prototype.toJSON, and JSON.stringify tampering.
+  function escapeJsonString(str) {
+    let out = '"'
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i)
+      if (code === 0x22) out += '\\"'
+      else if (code === 0x5c) out += '\\\\'
+      else if (code === 0x08) out += '\\b'
+      else if (code === 0x0c) out += '\\f'
+      else if (code === 0x0a) out += '\\n'
+      else if (code === 0x0d) out += '\\r'
+      else if (code === 0x09) out += '\\t'
+      else if (code < 0x20) out += '\\u' + code.toString(16).padStart(4, '0')
+      else out += str[i]
+    }
+    return out + '"'
+  }
+
+  function safeStringify(value, depth) {
+    if (depth > 64) throw new _Error('轻应用数据结构层级过深')
+    if (value === null) return 'null'
+    const kind = typeof value
+    if (kind === 'boolean') return value ? 'true' : 'false'
+    if (kind === 'number') return _isFinite(value) ? _String(value) : 'null'
+    if (kind === 'string') return escapeJsonString(value)
+    if (kind !== 'object') return undefined
+    if (_isArray(value)) {
+      let out = '['
+      const len = value.length
+      for (let i = 0; i < len; i++) {
+        if (i > 0) out += ','
+        const desc = _getOwnPropertyDescriptor(value, i)
+        const item = desc && _hasOwn(desc, 'value') ? safeStringify(desc.value, depth + 1) : 'null'
+        out += item === undefined ? 'null' : item
+      }
+      return out + ']'
+    }
+    let out = '{'
+    let first = true
+    const ownKeys = _keys(value)
+    for (let i = 0; i < ownKeys.length; i++) {
+      const key = ownKeys[i]
+      const desc = _getOwnPropertyDescriptor(value, key)
+      if (!desc || !desc.enumerable || !_hasOwn(desc, 'value')) continue
+      const encoded = safeStringify(desc.value, depth + 1)
+      if (encoded === undefined) continue
+      if (!first) out += ','
+      first = false
+      out += escapeJsonString(key) + ':' + encoded
+    }
+    return out + '}'
+  }
+
+  function utf8Bytes(text) {
+    return _ReflectApply(_encodeUtf8, _encoder, [text]).byteLength
+  }
+
+  function sendEnvelope(envelope) {
+    _portPost(safeStringify(envelope, 0))
+  }
+
+  const detail = reason => _ReflectApply(_strSlice, _String((reason && reason.message) || reason || '轻应用运行失败'), [0, 512])
+  const report = reason => {
+    const msg = _create(null)
+    msg.type = 'error'
+    msg.error = detail(reason)
+    sendEnvelope(msg)
+  }
+
   window.addEventListener('error', event => {
     event.preventDefault()
     if (event.message) report(event.message)
@@ -36,18 +146,19 @@ function install(theme, preview, maxMessage) {
 
   // WebRTC and speech services can connect outside connect-src.
   function disable(target, names) {
-    for (const name of names) {
-      if (name in target) Reflect.defineProperty(target, name, { value: undefined, writable: false, configurable: false })
+    for (let i = 0; i < names.length; i++) {
+      const name = names[i]
+      if (name in target) _ReflectDefineProperty(target, name, { value: undefined, writable: false, configurable: false })
     }
   }
   disable(window, ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection', 'SpeechRecognition',
     'webkitSpeechRecognition', 'PaymentRequest', 'Notification', 'showOpenFilePicker', 'showDirectoryPicker', 'showSaveFilePicker'])
   disable(Navigator.prototype, ['geolocation', 'mediaDevices', 'clipboard', 'share', 'credentials', 'usb', 'serial', 'bluetooth', 'hid'])
-  const input = HTMLInputElement.prototype
-  const showPicker = input.showPicker
+  const inputProto = HTMLInputElement.prototype
+  const showPicker = inputProto.showPicker
   if (showPicker) {
-    Reflect.defineProperty(input, 'showPicker', { value() {
-      if (this.type !== 'file') return showPicker.call(this)
+    _ReflectDefineProperty(inputProto, 'showPicker', { value() {
+      if (this.type !== 'file') return _ReflectApply(showPicker, this, [])
     } })
   }
   window.addEventListener('click', event => {
@@ -63,7 +174,7 @@ function install(theme, preview, maxMessage) {
     form.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter }))
   }
   HTMLFormElement.prototype.requestSubmit = function (submitter) {
-    if (submitter && submitter.form !== this) throw new Error('无效的提交控件')
+    if (submitter && submitter.form !== this) throw new _Error('无效的提交控件')
     submit(this, submitter)
   }
   window.addEventListener('click', event => {
@@ -73,50 +184,140 @@ function install(theme, preview, maxMessage) {
     submit(button.form, button)
   })
   window.addEventListener('keydown', event => {
-    const input = event.target
-    if (event.key !== 'Enter' || event.isComposing || event.defaultPrevented || !(input instanceof HTMLInputElement) || !input.form) return
-    if (!['text', 'email', 'number', 'search', 'tel', 'url', 'password'].includes(input.type)) return
-    const controls = Array.from(input.form.elements)
+    const field = event.target
+    if (event.key !== 'Enter' || event.isComposing || event.defaultPrevented || !(field instanceof HTMLInputElement) || !field.form) return
+    if (!['text', 'email', 'number', 'search', 'tel', 'url', 'password'].includes(field.type)) return
+    const controls = _arrayFrom(field.form.elements)
     const button = controls.find(control => control.type === 'submit')
     event.preventDefault()
     if (button) button.click()
-    else if (controls.filter(control => control instanceof HTMLInputElement && control.type !== 'hidden').length === 1) submit(input.form)
+    else if (controls.filter(control => control instanceof HTMLInputElement && control.type !== 'hidden').length === 1) submit(field.form)
   })
 
-  async function call(op, ...args) {
-    if (pending.size >= 32) throw new Error('轻应用请求过多')
-    const id = ++sequence
-    const json = encode({ type: 'call', id, op, args })
-    if (json.length > maxMessage || new TextEncoder().encode(json).byteLength > maxMessage) throw new Error('轻应用请求过大')
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pending.delete(id)
-        reject(new Error('轻应用请求超时'))
+  function call(op) {
+    const args = []
+    for (let i = 1; i < arguments.length; i++) args[i - 1] = arguments[i]
+    return new _Promise((resolve, reject) => {
+      if (mapSize(pending) >= 32) {
+        reject(new _Error('轻应用请求过多'))
+        return
+      }
+      const id = ++sequence
+      const envelope = _create(null)
+      envelope.type = 'call'
+      envelope.id = id
+      envelope.op = op
+      envelope.args = args
+      let json
+      try {
+        json = safeStringify(envelope, 0)
+      } catch (err) {
+        reject(err)
+        return
+      }
+      if (json.length > maxMessage || utf8Bytes(json) > maxMessage) {
+        reject(new _Error('轻应用请求过大'))
+        return
+      }
+      const entry = _create(null)
+      entry.resolve = resolve
+      entry.reject = reject
+      entry.timer = _setTimeout(() => {
+        mapDelete(pending, id)
+        reject(new _Error('轻应用请求超时'))
       }, 60000)
-      pending.set(id, { resolve, reject, timer })
-      post(json)
+      mapSet(pending, id, entry)
+      _portPost(json)
     })
   }
+
   document.documentElement.dataset.theme = theme
   document.documentElement.style.colorScheme = theme
-  window.fioly = {
-    theme, preview,
-    state: { get: () => call('state.get'), set: value => call('state.set', value) },
-    db: {
+
+  const appInfo = _create(null)
+  appInfo.appId = (rawAppInfo && typeof rawAppInfo.appId === 'string') ? rawAppInfo.appId : 'local'
+  appInfo.releaseId = (rawAppInfo && typeof rawAppInfo.releaseId === 'string') ? rawAppInfo.releaseId : 'local-v1'
+  appInfo.version = (rawAppInfo && typeof rawAppInfo.version === 'number') ? rawAppInfo.version : 1
+  appInfo.sdkVersion = (rawAppInfo && typeof rawAppInfo.sdkVersion === 'number') ? rawAppInfo.sdkVersion : 1
+  appInfo.installationId = (rawAppInfo && typeof rawAppInfo.installationId === 'string') ? rawAppInfo.installationId : 'local-install'
+  if (rawAppInfo && typeof rawAppInfo.spaceId === 'string') appInfo.spaceId = rawAppInfo.spaceId
+  if (rawAppInfo && typeof rawAppInfo.draftId === 'string') appInfo.draftId = rawAppInfo.draftId
+  appInfo.theme = theme
+  appInfo.preview = preview
+  _freeze(appInfo)
+
+  const appDb = _freeze({
+    get: (collection, id) => call('app.db.get', collection, id),
+    list: (collection, options) => options === undefined ? call('app.db.list', collection) : call('app.db.list', collection, options),
+    insert(collection, idOrBody, body) {
+      return arguments.length >= 3 ? call('app.db.insert', collection, idOrBody, body) : call('app.db.insert', collection, idOrBody)
+    },
+    update: (collection, id, patch, options) => options === undefined ? call('app.db.update', collection, id, patch) : call('app.db.update', collection, id, patch, options),
+    delete: (collection, id) => call('app.db.delete', collection, id),
+    batch: ops => call('app.db.batch', ops),
+    subscribe(collection, listener) {
+      if (typeof listener !== 'function') throw new _Error('订阅回调必须是函数')
+      const subId = ++subSequence
+      const rec = _create(null)
+      rec.collection = collection
+      rec.listener = listener
+      mapSet(subscriptions, subId, rec)
+      call('app.db.subscribe', collection, subId).catch(() => {})
+      let active = true
+      return () => {
+        if (!active) return
+        active = false
+        mapDelete(subscriptions, subId)
+        call('app.db.unsubscribe', subId).catch(() => {})
+      }
+    },
+  })
+
+  const appFiles = _freeze({
+    list: prefix => prefix === undefined ? call('files.list') : call('app.files.list', prefix),
+    read: path => call('files.read', path),
+    write: (path, text) => call('files.write', path, text),
+    remove: path => call('files.remove', path),
+  })
+
+  const appAction = _freeze({
+    invoke: (name, input) => call('server', name, input === undefined ? null : input),
+  })
+
+  const appApi = _freeze({
+    info: appInfo,
+    db: appDb,
+    files: appFiles,
+    action: appAction,
+  })
+
+  const fiolyApi = _freeze({
+    theme,
+    preview,
+    state: _freeze({
+      get: () => call('state.get'),
+      set: value => call('state.set', value),
+    }),
+    db: _freeze({
       get: (table, key) => call('db.get', table, key),
       put: (table, key, value) => call('db.put', table, key, value),
       delete: (table, key) => call('db.delete', table, key),
+      remove: (table, key) => call('db.delete', table, key),
       list: table => call('db.list', table),
-    },
-    files: {
+    }),
+    files: _freeze({
       read: path => call('files.read', path),
       write: (path, text) => call('files.write', path, text),
       remove: path => call('files.remove', path),
       list: () => call('files.list'),
-    },
+    }),
     plugin: (name, input) => call('plugin', name, input),
     server: (name, input) => call('server', name, input),
-  }
+    app: appApi,
+  })
+
+  _defineProperty(window, 'app', { value: appApi, writable: false, configurable: false, enumerable: true })
+  _defineProperty(window, 'fioly', { value: fiolyApi, writable: false, configurable: false, enumerable: true })
 
   const privateContent = 'script, style, noscript, template, iframe, [hidden], [aria-hidden="true"], ' +
     '[data-agent-hidden], [data-agent-secret], input[type="file"], input[type="password"], [autocomplete="one-time-code"], [autocomplete*="cc-"]'
@@ -159,30 +360,30 @@ function install(theme, preview, maxMessage) {
 
   function fill(element, value) {
     if (typeof value !== 'string' || element.readOnly || element.matches('input[type="file"], input[type="checkbox"], input[type="radio"]')) {
-      throw new Error('无法填写此控件')
+      throw new _Error('无法填写此控件')
     }
     if (element.isContentEditable) element.textContent = value
     else {
-      if (!element.matches('input, textarea, select')) throw new Error('需要可填写的控件')
+      if (!element.matches('input, textarea, select')) throw new _Error('需要可填写的控件')
       // Use the native setter so React's value tracker also observes the input event.
-      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value').set
-      setter.call(element, value)
-      if (element.value !== value) throw new Error('控件无法接受此值')
+      const setter = _getOwnPropertyDescriptor(_getPrototypeOf(element), 'value').set
+      _ReflectApply(setter, element, [value])
+      if (element.value !== value) throw new _Error('控件无法接受此值')
     }
     element.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
     element.dispatchEvent(new Event('change', { bubbles: true }))
   }
 
   // requestAnimationFrame can be suspended in a hidden test container.
-  const tick = () => new Promise(resolve => setTimeout(resolve, 20))
+  const tick = () => new _Promise(resolve => _setTimeout(resolve, 20))
   async function settle() {
-    do { await tick() } while (pending.size)
+    do { await tick() } while (mapSize(pending))
   }
   async function target({ selector, action, value }) {
-    if (typeof selector !== 'string' || !selector.trim()) throw new Error('缺少控件选择器')
-    if (action === 'expectText' && typeof value !== 'string') throw new Error('缺少预期文本')
+    if (typeof selector !== 'string' || !selector.trim()) throw new _Error('缺少控件选择器')
+    if (action === 'expectText' && typeof value !== 'string') throw new _Error('缺少预期文本')
     const expected = action === 'expectText' ? value.replace(/\s+/g, ' ').trim() : undefined
-    const deadline = Date.now() + 1500
+    const deadline = _DateNow() + 1500
     do {
       const element = document.querySelector(selector)
       if (element && visible(element)) {
@@ -191,87 +392,158 @@ function install(theme, preview, maxMessage) {
         if (expected ? actual.includes(expected) : !actual) return element
       }
       await tick()
-    } while (Date.now() < deadline)
-    throw new Error((action === 'expectText' ? '未找到预期文本 ' : '未找到可见控件 ') + selector)
+    } while (_DateNow() < deadline)
+    throw new _Error((action === 'expectText' ? '未找到预期文本 ' : '未找到可见控件 ') + selector)
   }
   async function act(step) {
     const element = await target(step)
     if (step.action === 'expectText') return
     if (element.closest('[inert], [aria-disabled="true"], [data-agent-confirm]') || element.matches(':disabled')) {
-      throw new Error('控件不可用或需要本人确认')
+      throw new _Error('控件不可用或需要本人确认')
     }
     if (step.action === 'fill') fill(element, step.value)
     else if (step.action === 'click') {
       if (typeof element.click === 'function') element.click()
       else element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    } else throw new Error('未知的轻应用操作')
+    } else throw new _Error('未知的轻应用操作')
     await settle()
     if (step.action === 'fill' && element.isConnected && (element.isContentEditable ? element.textContent : element.value) !== step.value) {
-      throw new Error('控件未保留填写的值')
+      throw new _Error('控件未保留填写的值')
     }
   }
 
   port1.onmessage = async event => {
-    const { type, id, step, value, error } = decode(event.data)
+    const parsed = _JSONParse(event.data)
+    const { type, id, step, value, error, subId, payload } = parsed
     if (type === 'reply') {
-      const request = pending.get(id)
+      const request = mapGet(pending, id)
       if (!request) return
-      clearTimeout(request.timer)
-      pending.delete(id)
-      if (error) request.reject(new Error(error))
+      _clearTimeout(request.timer)
+      mapDelete(pending, id)
+      if (error) request.reject(new _Error(error))
       else request.resolve(value)
       return
     }
+    if (type === 'event') {
+      const sub = mapGet(subscriptions, subId)
+      if (sub) {
+        try { sub.listener(payload) } catch {}
+      }
+      return
+    }
+    const res = _create(null)
+    res.type = 'result'
+    res.id = id
     try {
       if (type === 'act') await act(step)
       const snapshot = type === 'inspect' && visible(document.body) ? text(document.body, true) : undefined
-      post(encode({ type: 'result', id, value: snapshot }))
+      if (snapshot !== undefined) res.value = snapshot
+      sendEnvelope(res)
     } catch (reason) {
-      post(encode({ type: 'result', id, error: detail(reason) }))
+      res.error = detail(reason)
+      sendEnvelope(res)
     }
   }
   window.addEventListener('load', async () => {
     await settle()
-    post(encode({ type: 'result', id: 0 }))
+    const ready = _create(null)
+    ready.type = 'result'
+    ready.id = 0
+    sendEnvelope(ready)
   }, { once: true })
 }
 
 // The trusted parent keeps the native port and constrains even self-navigation of the app via frame-src.
-const maxMessage = 2 * 1024 * 1024 + 1024
+const maxHtmlBytes = 2 * 1024 * 1024
+const maxMessage = maxHtmlBytes + 1024
+const relayEncoder = new TextEncoder()
+function utf8Fits(text, limit) {
+  if (typeof text !== 'string' || text.length > limit) return false
+  if (text.length * 3 <= limit) return true
+  return relayEncoder.encode(text).byteLength <= limit
+}
+function makeNonce() {
+  const buf = new Uint8Array(16)
+  if (globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(buf)
+  } else {
+    for (let i = 0; i < buf.length; i++) buf[i] = Math.floor(Math.random() * 256)
+  }
+  return Array.from(buf, b => b.toString(16).padStart(2, '0')).join('')
+}
+
+// S2 Hardening: Read cryptographic per-mount connect nonce from URL hash.
+const hashMatch = /^#nonce=([0-9a-f]{32,128})$/i.exec(location.hash || '')
+const expectedNonce = hashMatch ? hashMatch[1] : ''
 const hasHostBridge = window.Capacitor || window.androidBridge || window.webkit?.messageHandlers?.bridge
 let app
 let appPort
+let appNonce = ''
 let send
+
 function receive(json) {
   if (typeof json !== 'string') return
-  if (app) return appPort?.postMessage(json)
-  const init = JSON.parse(json)
-  if (init.type !== 'init' || typeof init.html !== 'string' || init.html.length > 2 * 1024 * 1024) return
+  if (app) {
+    if (utf8Fits(json, maxMessage)) appPort?.postMessage(json)
+    return
+  }
+  let init
+  try {
+    init = JSON.parse(json)
+  } catch {
+    return
+  }
+  if (!init || init.type !== 'init' || typeof init.html !== 'string' || !utf8Fits(init.html, maxHtmlBytes)) return
   const theme = init.theme === 'dark' ? 'dark' : 'light'
-  const script = '(' + install.toString() + ')(...' + JSON.stringify([theme, Boolean(init.preview), maxMessage]) + ')'
+  appNonce = makeNonce()
+  const appInfo = (init.appInfo && typeof init.appInfo === 'object' && !Array.isArray(init.appInfo)) ? init.appInfo : null
+  const script = '(' + install.toString() + ')(...' + JSON.stringify([theme, Boolean(init.preview), maxMessage, appNonce, appInfo]) + ')'
+  const reactScript = typeof init.reactRuntime === 'string' && init.reactRuntime.length > 0
+    ? '<script data-vb-react-runtime="1">' + init.reactRuntime.replace(/<\/(script)/gi, '<\\/$1') + '<\/script>'
+    : ''
   app = document.createElement('iframe')
   app.title = document.title
   app.style.colorScheme = theme
   app.setAttribute('sandbox', 'allow-scripts')
   app.referrerPolicy = 'no-referrer'
   app.srcdoc = '<!doctype html><meta name="referrer" content="no-referrer"><meta http-equiv="X-DNS-Prefetch-Control" content="off">' +
-    '<script>' + script + '<\/script>' + init.html
+    '<script>' + script + '<\/script>' + reactScript + init.html
   document.body.append(app)
 }
+
 window.addEventListener('message', event => {
-  const port = event.ports[0]
+  const port = event.ports && event.ports[0]
   if (!port || hasHostBridge) return
-  if (!send && window !== parent && event.source === parent && event.data === 'fioly:connect') {
+  if (!send && window !== parent) {
+    const validSource = event.source === parent
+    const validNonce = expectedNonce.length >= 32 &&
+      event.data && typeof event.data === 'object' &&
+      event.data.type === 'fioly:connect' && event.data.nonce === expectedNonce
+    if (!validSource || !validNonce) {
+      port.close()
+      return
+    }
     send = json => port.postMessage(json)
     port.onmessage = message => receive(message.data)
-    send('fioly:connected')
-  } else if (app && !appPort && event.source === app.contentWindow && event.data === 'fioly:app') {
+    send('fioly:connected:' + expectedNonce)
+  } else if (app && !appPort) {
+    const validSource = event.source === app.contentWindow
+    const validAppNonce = appNonce.length >= 32 &&
+      event.data && typeof event.data === 'object' &&
+      event.data.type === 'fioly:app' && event.data.nonce === appNonce
+    if (!validSource || !validAppNonce) {
+      port.close()
+      return
+    }
     appPort = port
     port.onmessage = ({ data }) => {
-      if (typeof data === 'string' && data.length <= maxMessage) send(data)
+      if (typeof data === 'string' && utf8Fits(data, maxMessage)) send(data)
     }
+  } else {
+    port.close()
   }
 })
+
 if (window === parent && !hasHostBridge) {
   const native = window.fiolyPort || window.webkit?.messageHandlers?.fiolyPort
   if (native) {

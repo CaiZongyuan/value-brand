@@ -2,25 +2,32 @@ import { readFileSync } from 'node:fs'
 import { afterEach, expect, test, vi } from 'vitest'
 import { prepareFunction, type FunctionRequest } from './function-data.ts'
 import { executeFunction } from './function-engine.ts'
-import { runLocalFunction } from './functions.ts'
+import { disposeFunctionWorker, FUNCTION_IDLE_TTL_MS, MAX_QUEUED_FUNCTIONS, runLocalFunction } from './functions.ts'
 
 const wasm = readFileSync(new URL(import.meta.resolve('quickjs-wasi/quickjs.wasm')))
 const counter = 'function handle(input, db) { db.count=(db.count||0)+1;return {count:db.count} }'
 const run = (source: string, input: unknown = null) => executeFunction(wasm, prepareFunction(source, input, {}))
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  disposeFunctionWorker()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
 
-test('runs the web worker with real WASM, takes a private snapshot and releases each worker', async () => {
+test('runs the web worker with cached WebAssembly.Module, takes a private snapshot and reuses warm worker until idle TTL', async () => {
   const scope = { onmessage: async (_: { data: FunctionRequest }) => {}, postMessage: (_: unknown) => {} }
   const terminate = vi.fn()
+  const fetchMock = vi.fn(async () => new Response(wasm))
+  let workerCount = 0
   vi.stubGlobal('self', scope)
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(wasm)))
+  vi.stubGlobal('fetch', fetchMock)
   await import('./function-web.worker.ts')
   vi.stubGlobal('Worker', class {
     terminate = terminate
     onmessage!: (event: { data: unknown }) => void
+    constructor() { workerCount++ }
     postMessage(data: FunctionRequest) {
-      scope.postMessage = reply => this.onmessage({ data: reply })
+      scope.postMessage = reply => this.onmessage?.({ data: reply })
       void scope.onmessage({ data })
     }
   })
@@ -33,30 +40,45 @@ test('runs the web worker with real WASM, takes a private snapshot and releases 
   expect(state).toEqual({ count: 0 })
   const first = await runLocalFunction(counter, null, state, signal)
   expect(await runLocalFunction(counter, null, first.db, signal)).toEqual({ result: { count: 2 }, db: { count: 2 } })
-  expect(terminate).toHaveBeenCalledTimes(3)
+  // Reuses single warm worker and compiled WASM module across all 3 invocations!
+  expect(workerCount).toBe(1)
+  expect(fetchMock).toHaveBeenCalledOnce()
+  expect(terminate).not.toHaveBeenCalled()
+  disposeFunctionWorker()
+  expect(terminate).toHaveBeenCalledOnce()
 })
 
-test('bounds local concurrency, handles abort before and during work, and kills a stuck worker', async () => {
+test('bounds local queue concurrency, expires warm worker after 30s idle TTL, handles abort and kills a stuck worker', async () => {
+  vi.useFakeTimers()
   const terminate = vi.fn()
-  vi.stubGlobal('Worker', class { terminate = terminate; postMessage() {} })
+  const workers: Array<{ onmessage?: (event: { data: unknown }) => void; terminate: ReturnType<typeof vi.fn> }> = []
+  vi.stubGlobal('Worker', class {
+    terminate = terminate
+    onmessage?: (event: { data: unknown }) => void
+    constructor() { workers.push(this) }
+    postMessage() {}
+  })
   const controller = new AbortController()
-  const run = () => runLocalFunction(counter, null, {}, controller.signal)
-  const pending = run()
-  await expect(run()).rejects.toThrow(/繁忙/)
+  const queued = Array.from({ length: MAX_QUEUED_FUNCTIONS }, () => runLocalFunction(counter, null, {}, controller.signal))
+  await expect(runLocalFunction(counter, null, {}, controller.signal)).rejects.toThrow(/繁忙/)
   controller.abort()
-  await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
-  await expect(run()).rejects.toMatchObject({ name: 'AbortError' })
-  const timeout = new AbortController()
-  const clock = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeout.signal)
-  try {
-    const stuck = runLocalFunction(counter, null, {}, new AbortController().signal)
-    expect(clock).toHaveBeenCalledWith(5000)
-    timeout.abort(new DOMException('stuck', 'TimeoutError'))
-    await expect(stuck).rejects.toMatchObject({ name: 'TimeoutError' })
-    expect(terminate).toHaveBeenCalledTimes(2)
-  } finally {
-    clock.mockRestore()
-  }
+  await Promise.all(queued.map(job => expect(job).rejects.toMatchObject({ name: 'AbortError' })))
+  await expect(runLocalFunction(counter, null, {}, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(terminate).toHaveBeenCalledOnce()
+
+  const stuck = runLocalFunction(counter, null, {}, new AbortController().signal)
+  vi.advanceTimersByTime(5_000)
+  await expect(stuck).rejects.toMatchObject({ name: 'TimeoutError' })
+  expect(terminate).toHaveBeenCalledTimes(2)
+
+  // Warm worker stays alive until 30s idle TTL elapses.
+  const ok = runLocalFunction(counter, null, {}, new AbortController().signal)
+  workers.at(-1)!.onmessage?.({ data: { result: { count: 1 }, db: { count: 1 } } })
+  await expect(ok).resolves.toEqual({ result: { count: 1 }, db: { count: 1 } })
+  vi.advanceTimersByTime(FUNCTION_IDLE_TTL_MS - 1)
+  expect(terminate).toHaveBeenCalledTimes(2)
+  vi.advanceTimersByTime(1)
+  expect(terminate).toHaveBeenCalledTimes(3)
 })
 
 test('bounds JSON before serialization and rejects non-data properties without reading them', () => {
