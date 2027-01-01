@@ -1,3 +1,4 @@
+pub mod analytics;
 mod auth;
 pub mod business;
 pub mod business_definition;
@@ -8,6 +9,7 @@ pub mod devices;
 mod events;
 mod files;
 pub mod jobs;
+pub mod knowledge;
 pub mod legacy_apps;
 pub mod legacy_retired;
 pub mod membership;

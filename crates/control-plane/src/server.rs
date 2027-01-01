@@ -32,7 +32,7 @@ use tower::ServiceExt;
 use tower_http::cors::CorsLayer;
 
 use crate::{
-    ApiError, Snapshot, auth, business, business_definition, community,
+    ApiError, Snapshot, analytics, auth, business, business_definition, community,
     dataspace::{self, SpaceNotifier},
     devices::{
         self, DeviceBroker,
@@ -40,7 +40,7 @@ use crate::{
     },
     events, files,
     jobs::{self, BusinessJobExecutor, JobScheduler},
-    legacy_apps, legacy_retired, membership,
+    knowledge, legacy_apps, legacy_retired, membership,
     migrations::{self, InitOptions},
     models::{self, ModelRuntime},
     no_store, personal,
@@ -312,6 +312,9 @@ fn build_app(
             axum::http::header::CONTENT_RANGE,
             axum::http::header::CONTENT_DISPOSITION,
             axum::http::header::RETRY_AFTER,
+            axum::http::HeaderName::from_static("x-dataset-digest"),
+            axum::http::HeaderName::from_static("x-dataset-row-count"),
+            axum::http::HeaderName::from_static("x-dataset-truncated"),
         ]);
 
     let product = PRODUCT.as_ref().map_err(|reason| *reason)?;
@@ -408,6 +411,8 @@ fn build_app(
     capabilities.insert("projectSync".into(), json!(true));
     capabilities.insert("widgetSync".into(), json!(true));
     capabilities.insert("dataspace".into(), json!(true));
+    capabilities.insert("knowledgeBase".into(), json!(true));
+    capabilities.insert("analyticsDatasets".into(), json!(true));
     if neu_tts {
         capabilities.insert("neuTts".into(), json!(true));
     }
@@ -436,6 +441,8 @@ fn build_app(
     };
     let mut authenticated_stateful = shared_reads()
         .merge(file_router)
+        .merge(knowledge::router())
+        .merge(analytics::router_with_dir(dir.clone()))
         .merge(spaces::routes())
         .merge(dataspace::router())
         .merge(business::router_with_scheduler(job_scheduler.clone()))
@@ -691,6 +698,11 @@ mod tests {
             ("GET", "/api/light-apps/project-sync"),
             ("POST", "/api/light-apps/model"),
             ("GET", "/api/tools/status"),
+            ("GET", "/api/knowledge/spaces"),
+            ("GET", "/api/knowledge/documents"),
+            ("GET", "/api/knowledge/search"),
+            ("GET", "/api/analytics/datasets/describe"),
+            ("GET", "/api/analytics/artifacts"),
         ] {
             let resp = app
                 .clone()

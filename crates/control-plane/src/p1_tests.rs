@@ -116,8 +116,9 @@ async fn fresh_db_migrates_and_serves_full_standalone_lifecycle_without_node() {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
-        // 80 existing tables + 11 DataSpace/Durable Jobs tables + 16 Business/CSCAP tables + 4 Zero-DDL/Rules tables = 111 tables.
-        assert_eq!(tables.len(), 111, "expected 111 tables, got {}", tables.len());
+        // 80 existing tables + 11 DataSpace/Durable Jobs + 16 Business/CSCAP + 4 Zero-DDL/Rules
+        // + 3 File Catalogue + 4 KB regular + 1 FTS5 virtual + 4 FTS5 shadow + 2 Analytics = 125 tables.
+        assert_eq!(tables.len(), 125, "expected 125 tables, got {}", tables.len());
         for required in [
             "instance",
             "auth_local",
@@ -165,6 +166,20 @@ async fn fresh_db_migrates_and_serves_full_standalone_lifecycle_without_node() {
             "business_record_links",
             "business_rules",
             "business_rule_runs",
+            "file_versions",
+            "file_links",
+            "file_derivatives",
+            "knowledge_spaces",
+            "knowledge_folders",
+            "knowledge_documents",
+            "kb_chunks",
+            "kb_chunks_fts",
+            "kb_chunks_fts_data",
+            "kb_chunks_fts_idx",
+            "kb_chunks_fts_docsize",
+            "kb_chunks_fts_config",
+            "analytics_datasets",
+            "analytics_artifacts",
         ] {
             assert!(tables.contains(required), "missing table: {required}");
         }
@@ -209,6 +224,13 @@ async fn fresh_db_migrates_and_serves_full_standalone_lifecycle_without_node() {
             "idx_bfi_lookup",
             "idx_bfi_num",
             "idx_brl_target",
+            "idx_file_versions_file",
+            "idx_file_links_file",
+            "idx_file_derivatives_version",
+            "idx_knowledge_documents_kb_status",
+            "idx_kb_chunks_doc_ver",
+            "idx_analytics_datasets_actor",
+            "idx_analytics_artifacts_actor",
         ] {
             assert!(
                 indexes.contains(required_idx),
@@ -622,7 +644,7 @@ fn upgrades_simulated_v0_6_2_56_table_database_preserving_all_rows() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(table_count, 111);
+    assert_eq!(table_count, 125);
 
     let trigger_count: i64 = conn
         .query_row(
