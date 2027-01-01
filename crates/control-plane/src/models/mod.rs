@@ -15,12 +15,13 @@ use crate::Snapshot;
 
 pub use channels::{DirectChannel, DirectChannelManager, DirectChannelModel, DirectSettings};
 pub use metering::{
-    AccountPolicyData, BillingSubject, Catalog, CatalogModel, LiveCatalogProvider, MemberFunding,
-    MeteringService, ModelCompat, ModelCost, ModelEnvConfig, ModelError, PendingModelCall,
-    PublicModelOption, RawUsage, Reservation, RunTotals, SubjectKind, WindowTotals, billed_micros,
-    charge_micros, check_model_access, check_model_recovery, load_catalog, logical_call,
-    logical_run, now_ms, pending_calls, period_utc, read_policy, reconcile_run_usage, reject_call,
-    reserve_call, review_call, run_totals, select_model, settle_call,
+    AccountPolicyData, BillingSubject, Catalog, CatalogModel, LiveCatalogProvider,
+    MODEL_INPUT_MODALITIES, MemberFunding, MeteringService, ModelCompat, ModelCost, ModelEnvConfig,
+    ModelError, PendingModelCall, PublicModelOption, RawUsage, Reservation, RunTotals, SubjectKind,
+    WindowTotals, billed_micros, charge_micros, check_model_access, check_model_recovery,
+    default_input_modalities, load_catalog, logical_call, logical_run, normalize_input_modalities,
+    now_ms, pending_calls, period_utc, read_policy, reconcile_run_usage, reject_call, reserve_call,
+    review_call, run_totals, select_model, settle_call,
 };
 pub use new_api::{
     GatewayCredentials, GatewayModel, NewApiChannel, NewApiChannelManager, NewApiGateway,

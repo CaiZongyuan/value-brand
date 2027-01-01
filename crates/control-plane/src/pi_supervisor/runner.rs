@@ -9,7 +9,9 @@
 //!      budget reservation, streaming delta persistence, settlement, and cancellation.
 use std::{
     collections::HashMap,
+    fs::{self, File},
     future::Future,
+    io::Read,
     path::PathBuf,
     pin::Pin,
     sync::{Arc, Mutex as StdMutex},
@@ -17,8 +19,11 @@ use std::{
 };
 
 use axum::http::StatusCode;
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STD};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::{
     sync::{mpsc, watch},
     task::{JoinHandle, spawn_blocking},
@@ -39,15 +44,17 @@ use crate::{
     models::{
         ModelRuntime,
         metering::{
-            BillingSubject, Catalog, CatalogModel, RawUsage, check_model_recovery, notify_change,
-            now_ms, reject_call, reserve_call, select_model, settle_call, sha256_hex,
+            BillingSubject, Catalog, CatalogModel, RawUsage, check_model_recovery,
+            normalize_input_modalities, notify_change, now_ms, reject_call, reserve_call,
+            select_model, settle_call, sha256_hex,
         },
     },
     pi_supervisor::{
         HostToolCallback, PiError, PiSupervisor,
         framing::{
-            HostToolCallParams, HostToolCallResult, RunStartParams, RunStreamEvent,
-            TurnStreamParams, UsageSummary, WorkerModelConfig, WorkerToolDefinition,
+            ContentBlock, HostToolCallParams, HostToolCallResult, RunInput, RunStartParams,
+            RunStreamEvent, TurnStreamParams, UsageSummary, WorkerModelConfig,
+            WorkerToolDefinition,
         },
     },
     social::subscribe_run_wakeups,
@@ -55,6 +62,118 @@ use crate::{
 
 const MAX_TOOL_OUTPUT_BYTES: usize = 24_000;
 const MAX_REPLY_BYTES: usize = 32_768;
+const MAX_ATTACHMENT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_IMAGE_READ_BYTES: usize = 4 * 1024 * 1024;
+const MAX_INLINE_IMAGES_PER_MESSAGE: usize = 4;
+const MAX_INLINE_IMAGE_TOTAL_BYTES: usize = 8 * 1024 * 1024;
+const DEFAULT_FILES_READ_MAX_BYTES: usize = 8_192;
+const HARD_FILES_READ_MAX_BYTES: usize = 16_384;
+const DEFAULT_FILES_READ_MAX_CHARS: usize = 8_000;
+const HARD_FILES_READ_MAX_CHARS: usize = 16_384;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct MessageAttachmentRef {
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+    pub size: i64,
+}
+
+fn parse_message_attachments(raw: &str) -> Vec<MessageAttachmentRef> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "[]" {
+        return Vec::new();
+    }
+    serde_json::from_str::<Vec<MessageAttachmentRef>>(trimmed).unwrap_or_default()
+}
+
+fn is_valid_attachment_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn is_text_attachment_mime(mime: &str) -> bool {
+    mime.starts_with("text/")
+        || matches!(
+            mime,
+            "application/json" | "application/xml" | "application/x-ndjson"
+        )
+}
+
+fn is_vision_image_mime(mime: &str) -> bool {
+    matches!(mime, "image/png" | "image/jpeg" | "image/webp")
+}
+
+fn is_needs_extraction_mime(mime: &str) -> bool {
+    mime == "application/pdf" || mime.starts_with("audio/")
+}
+
+fn attachment_capabilities(
+    mime: &str,
+    size_bytes: usize,
+    supports_image: bool,
+) -> (Vec<&'static str>, &'static str) {
+    if is_text_attachment_mime(mime) {
+        (vec!["stat", "text"], "ready")
+    } else if is_vision_image_mime(mime) {
+        if !supports_image {
+            (vec!["stat"], "UNSUPPORTED_VISION_MODEL")
+        } else if size_bytes > MAX_IMAGE_READ_BYTES {
+            (vec!["stat"], "IMAGE_TOO_LARGE")
+        } else {
+            (vec!["stat", "image"], "ready")
+        }
+    } else if is_needs_extraction_mime(mime) {
+        (vec!["stat"], "NEEDS_EXTRACTION")
+    } else {
+        (vec!["stat"], "UNSUPPORTED_FORMAT")
+    }
+}
+
+pub(crate) fn format_message_with_attachments(
+    text: &str,
+    attachments: &[MessageAttachmentRef],
+    supports_image: Option<bool>,
+) -> String {
+    if attachments.is_empty() {
+        return text.to_owned();
+    }
+    let manifest = attachments
+        .iter()
+        .map(|att| {
+            let note = if is_vision_image_mime(&att.mime) {
+                match supports_image {
+                    Some(false) => " | note: UNSUPPORTED_VISION_MODEL",
+                    Some(true) if att.size as usize > MAX_IMAGE_READ_BYTES => {
+                        " | note: IMAGE_TOO_LARGE"
+                    }
+                    _ => "",
+                }
+            } else if is_needs_extraction_mime(&att.mime) {
+                " | note: NEEDS_EXTRACTION"
+            } else if !is_text_attachment_mime(&att.mime) {
+                " | note: UNSUPPORTED_FORMAT"
+            } else {
+                ""
+            };
+            format!(
+                "- fileId: {} | name: {} | mime: {} | sizeBytes: {}{}",
+                att.id, att.name, att.mime, att.size, note
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    if text.trim().is_empty() {
+        format!(
+            "用户发送了附件（无附带文字），可按需调用 files_list / files_stat / files_read 工具查看：\n[附件清单]\n{manifest}"
+        )
+    } else {
+        format!("{text}\n\n[附件清单]\n{manifest}")
+    }
+}
 
 // ============================================================================
 // Authorized Internal Domain Tool Dispatcher (`host.tool_call`)
@@ -70,6 +189,7 @@ pub struct ToolRunScope {
     pub agent_id: String,
     pub audience_version: i64,
     pub allowed_tools: Vec<String>,
+    pub supports_image: bool,
 }
 
 /// Executes internal domain tools strictly through Rust SQLite ACL checks (worker NEVER touches app.sqlite).
@@ -81,30 +201,41 @@ pub fn execute_domain_tool(
     arguments: &Value,
 ) -> HostToolCallResult {
     if !scope.allowed_tools.is_empty() && !scope.allowed_tools.iter().any(|t| t == name) {
-        return HostToolCallResult {
-            ok: false,
-            content: None,
-            error: Some(format!("工具 {name} 未在本次运行获准。")),
-        };
+        return HostToolCallResult::err(format!("工具 {name} 未在本次运行获准。"));
     }
 
     let mut db = match state.write_connection() {
         Ok(db) => db,
         Err(_) => {
-            return HostToolCallResult {
-                ok: false,
-                content: None,
-                error: Some("服务暂时不可用。".into()),
-            };
+            return HostToolCallResult::err("服务暂时不可用。");
         }
     };
 
     // Re-verify live account & room audience before running any tool.
     if let Err(msg) = verify_live_run_scope(&db, scope) {
-        return HostToolCallResult {
-            ok: false,
-            content: None,
-            error: Some(msg),
+        return HostToolCallResult::err(msg);
+    }
+
+    if matches!(name, "files_list" | "files_stat" | "files_read") {
+        let file_res = match name {
+            "files_list" => tool_files_list(&db, state.community, scope, arguments),
+            "files_stat" => tool_files_stat(&db, state.community, scope, arguments),
+            "files_read" => tool_files_read(state, &db, scope, arguments),
+            _ => unreachable!(),
+        };
+        return match file_res {
+            Ok(outcome) => {
+                if outcome
+                    .content
+                    .as_deref()
+                    .is_some_and(|c| c.len() > MAX_TOOL_OUTPUT_BYTES)
+                {
+                    HostToolCallResult::err("工具返回内容过长，请缩小查询范围。")
+                } else {
+                    outcome
+                }
+            }
+            Err(err) => HostToolCallResult::err(err),
         };
     }
 
@@ -131,24 +262,12 @@ pub fn execute_domain_tool(
     match res {
         Ok(content) => {
             if content.len() > MAX_TOOL_OUTPUT_BYTES {
-                HostToolCallResult {
-                    ok: false,
-                    content: None,
-                    error: Some("工具返回内容过长，请缩小查询范围。".into()),
-                }
+                HostToolCallResult::err("工具返回内容过长，请缩小查询范围。")
             } else {
-                HostToolCallResult {
-                    ok: true,
-                    content: Some(content),
-                    error: None,
-                }
+                HostToolCallResult::ok_text(content)
             }
         }
-        Err(err) => HostToolCallResult {
-            ok: false,
-            content: None,
-            error: Some(err),
-        },
+        Err(err) => HostToolCallResult::err(err),
     }
 }
 
@@ -509,6 +628,675 @@ fn tool_dataspace_upsert(
     serde_json::to_string(&response).map_err(|_| "序列化失败".to_owned())
 }
 
+// ============================================================================
+// Scoped File Host Tools (`files_list`, `files_stat`, `files_read`)
+// ============================================================================
+
+#[derive(Clone, Debug)]
+struct AuthorizedAttachment {
+    id: String,
+    name: String,
+    mime: String,
+    size: usize,
+    digest: String,
+    storage: String,
+    message_seq: i64,
+    has_sqlite_backup: bool,
+}
+
+fn resolve_room_file_window(
+    db: &Connection,
+    community: bool,
+    scope: &ToolRunScope,
+) -> Result<(i64, i64), String> {
+    if scope.room_id.is_empty() {
+        return Err("文件工具仅限绑定会话的运行调用。".into());
+    }
+    let room: Option<(String, String, i64, i64, i64)> = db
+        .query_row(
+            "SELECT kind, ownerId, lastSeq, closed, audienceVersion FROM chat_rooms WHERE id=?1",
+            [&scope.room_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()
+        .map_err(|_| "会话校验失败".to_owned())?;
+    let Some((kind, owner_id, last_seq, closed, audience_version)) = room else {
+        return Err("会话不存在。".into());
+    };
+    if closed != 0 || (scope.audience_version > 0 && audience_version != scope.audience_version) {
+        return Err("会话成员已变更，文件访问已中止。".into());
+    }
+    if kind == "ops" {
+        let is_admin: bool = db
+            .prepare_cached("SELECT 1 FROM auth_user WHERE id=?1 AND role='admin'")
+            .and_then(|mut s| s.exists([&scope.requester_id]))
+            .unwrap_or(false);
+        if !community || !is_admin || owner_id != scope.requester_id {
+            return Err("无权访问该运营会话的附件。".into());
+        }
+    }
+    let active_human: bool = db
+        .prepare_cached(
+            "SELECT 1 FROM chat_members
+             WHERE roomId=?1 AND participantId=?2 AND kind='human' AND endSeq IS NULL",
+        )
+        .and_then(|mut s| s.exists(params![&scope.room_id, &scope.requester_id]))
+        .unwrap_or(false);
+    if !active_human {
+        return Err("无权访问该会话的附件。".into());
+    }
+
+    // `requester ∩ room audience`: shared visibility starts at the max active member startSeq
+    // and honors `chat_context.afterSeq`.
+    let shared_from: i64 = db
+        .query_row(
+            "SELECT COALESCE(MAX(startSeq), 1) FROM chat_members WHERE roomId=?1 AND endSeq IS NULL",
+            [&scope.room_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(1);
+    let after_seq: i64 = db
+        .query_row(
+            "SELECT COALESCE(afterSeq, 0) FROM chat_context WHERE roomId=?1",
+            [&scope.room_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| "读取会话窗口失败".to_owned())?
+        .unwrap_or(0);
+    let min_visible_seq = shared_from.max(after_seq + 1);
+    Ok((min_visible_seq, last_seq))
+}
+
+fn list_authorized_room_attachments(
+    db: &Connection,
+    community: bool,
+    scope: &ToolRunScope,
+    limit: usize,
+) -> Result<(i64, Vec<AuthorizedAttachment>), String> {
+    let (min_seq, last_seq) = resolve_room_file_window(db, community, scope)?;
+    if min_seq > last_seq {
+        return Ok((min_seq, Vec::new()));
+    }
+    let mut stmt = db
+        .prepare(
+            "SELECT
+                 f.id,
+                 f.name,
+                 f.mime,
+                 f.size,
+                 f.digest,
+                 f.storage,
+                 MAX(m.seq) AS messageSeq,
+                 MAX(CASE WHEN length(f.data) = f.size THEN 1 ELSE 0 END) AS hasBackup
+             FROM (
+                 SELECT seq, senderId, attachments
+                 FROM chat_messages
+                 WHERE conversationId = ?1
+                   AND status = 'sent'
+                   AND seq >= ?2
+                   AND seq <= ?3
+                   AND attachments IS NOT NULL
+                   AND attachments <> ''
+                   AND attachments <> '[]'
+                   AND json_valid(attachments)
+             ) m
+             JOIN json_each(m.attachments) ref
+               ON ref.type = 'object'
+             JOIN files_attachments f
+               ON f.id = json_extract(ref.value, '$.id')
+             WHERE m.senderId = f.owner_id
+               AND f.state = 'ready'
+               AND f.size BETWEEN 1 AND ?5
+               AND (
+                   f.owner_id = ?4
+                   OR EXISTS (
+                       SELECT 1 FROM attachment_access a
+                       WHERE a.attachment_id = f.id
+                         AND a.user_id = ?4
+                         AND a.room_id = ?1
+                   )
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM chat_members other
+                   WHERE other.roomId = ?1
+                     AND other.kind = 'human'
+                     AND other.endSeq IS NULL
+                     AND other.participantId <> f.owner_id
+                     AND NOT EXISTS (
+                         SELECT 1 FROM attachment_access a2
+                         WHERE a2.attachment_id = f.id
+                           AND a2.user_id = other.participantId
+                           AND a2.room_id = ?1
+                     )
+               )
+             GROUP BY f.id
+             ORDER BY messageSeq DESC, f.id ASC
+             LIMIT ?6",
+        )
+        .map_err(|_| "查询会话附件失败".to_owned())?;
+
+    let rows = stmt
+        .query_map(
+            params![
+                &scope.room_id,
+                min_seq,
+                last_seq,
+                &scope.requester_id,
+                MAX_ATTACHMENT_BYTES as i64,
+                limit as i64,
+            ],
+            |r| {
+                Ok(AuthorizedAttachment {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    mime: r.get(2)?,
+                    size: r.get::<_, i64>(3)? as usize,
+                    digest: r.get(4)?,
+                    storage: r.get(5)?,
+                    message_seq: r.get(6)?,
+                    has_sqlite_backup: r.get::<_, i64>(7)? != 0,
+                })
+            },
+        )
+        .map_err(|_| "查询会话附件失败".to_owned())?
+        .filter_map(Result::ok)
+        .collect();
+
+    Ok((min_seq, rows))
+}
+
+fn authorize_room_attachment(
+    db: &Connection,
+    community: bool,
+    scope: &ToolRunScope,
+    file_id: &str,
+) -> Result<AuthorizedAttachment, String> {
+    if !is_valid_attachment_id(file_id) {
+        return Err("附件编号无效。".into());
+    }
+    let (min_seq, last_seq) = resolve_room_file_window(db, community, scope)?;
+    if min_seq > last_seq {
+        return Err("附件不存在、不在当前会话可见范围内或无权访问。".into());
+    }
+    let found: Option<AuthorizedAttachment> = db
+        .query_row(
+            "SELECT
+                 f.id,
+                 f.name,
+                 f.mime,
+                 f.size,
+                 f.digest,
+                 f.storage,
+                 MAX(m.seq) AS messageSeq,
+                 MAX(CASE WHEN length(f.data) = f.size THEN 1 ELSE 0 END) AS hasBackup
+             FROM (
+                 SELECT seq, senderId, attachments
+                 FROM chat_messages
+                 WHERE conversationId = ?1
+                   AND status = 'sent'
+                   AND seq >= ?2
+                   AND seq <= ?3
+                   AND attachments IS NOT NULL
+                   AND attachments <> ''
+                   AND attachments <> '[]'
+                   AND json_valid(attachments)
+             ) m
+             JOIN json_each(m.attachments) ref
+               ON ref.type = 'object'
+             JOIN files_attachments f
+               ON f.id = json_extract(ref.value, '$.id')
+             WHERE f.id = ?5
+               AND m.senderId = f.owner_id
+               AND f.state = 'ready'
+               AND f.size BETWEEN 1 AND ?6
+               AND (
+                   f.owner_id = ?4
+                   OR EXISTS (
+                       SELECT 1 FROM attachment_access a
+                       WHERE a.attachment_id = f.id
+                         AND a.user_id = ?4
+                         AND a.room_id = ?1
+                   )
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM chat_members other
+                   WHERE other.roomId = ?1
+                     AND other.kind = 'human'
+                     AND other.endSeq IS NULL
+                     AND other.participantId <> f.owner_id
+                     AND NOT EXISTS (
+                         SELECT 1 FROM attachment_access a2
+                         WHERE a2.attachment_id = f.id
+                           AND a2.user_id = other.participantId
+                           AND a2.room_id = ?1
+                     )
+               )
+             GROUP BY f.id",
+            params![
+                &scope.room_id,
+                min_seq,
+                last_seq,
+                &scope.requester_id,
+                file_id,
+                MAX_ATTACHMENT_BYTES as i64,
+            ],
+            |r| {
+                Ok(AuthorizedAttachment {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    mime: r.get(2)?,
+                    size: r.get::<_, i64>(3)? as usize,
+                    digest: r.get(4)?,
+                    storage: r.get(5)?,
+                    message_seq: r.get(6)?,
+                    has_sqlite_backup: r.get::<_, i64>(7)? != 0,
+                })
+            },
+        )
+        .optional()
+        .map_err(|_| "附件权限校验失败".to_owned())?;
+
+    found.ok_or_else(|| "附件不存在、不在当前会话可见范围内或无权访问。".to_owned())
+}
+
+fn verify_attachment_digest(bytes: &[u8], expected: &str) -> Result<(), String> {
+    if !expected.is_empty() {
+        let actual = hex::encode(Sha256::digest(bytes));
+        if actual != expected {
+            return Err("附件校验失败，存储内容已损坏。".into());
+        }
+    }
+    Ok(())
+}
+
+fn read_attachment_bytes(
+    state: &Snapshot,
+    db: &Connection,
+    att: &AuthorizedAttachment,
+) -> Result<Vec<u8>, String> {
+    if !is_valid_attachment_id(&att.id) || !(1..=MAX_ATTACHMENT_BYTES).contains(&att.size) {
+        return Err("附件元数据异常。".into());
+    }
+    if att.storage == "local"
+        && let Some(files_root) = state
+            .db
+            .path()
+            .and_then(|p| p.parent())
+            .map(|d| d.join("files"))
+    {
+        let path = files_root.join(&att.id);
+        let local_attempt = (|| -> Result<Vec<u8>, String> {
+            let meta = fs::symlink_metadata(&path).map_err(|_| "本地附件不可读".to_owned())?;
+            if !meta.is_file() || meta.len() != att.size as u64 {
+                return Err("本地附件校验失败".to_owned());
+            }
+            let file = File::open(&path).map_err(|_| "打开本地附件失败".to_owned())?;
+            let mut buf = Vec::with_capacity(att.size);
+            file.take((att.size + 1) as u64)
+                .read_to_end(&mut buf)
+                .map_err(|_| "读取本地附件失败".to_owned())?;
+            if buf.len() != att.size {
+                return Err("本地附件大小不匹配".to_owned());
+            }
+            verify_attachment_digest(&buf, &att.digest)?;
+            Ok(buf)
+        })();
+        if let Ok(bytes) = local_attempt {
+            return Ok(bytes);
+        }
+        if !att.has_sqlite_backup {
+            return Err("本地附件不可用或校验失败。".into());
+        }
+    }
+
+    if att.storage == "sqlite" || att.has_sqlite_backup {
+        let data: Vec<u8> = db
+            .query_row(
+                "SELECT data FROM files_attachments
+                 WHERE id=?1 AND state='ready' AND storage IN ('local','sqlite')
+                   AND size=?2 AND length(data)=?2",
+                params![&att.id, att.size as i64],
+                |r| r.get(0),
+            )
+            .map_err(|_| "读取附件内容失败。".to_owned())?;
+        if data.len() != att.size {
+            return Err("附件大小校验失败。".into());
+        }
+        verify_attachment_digest(&data, &att.digest)?;
+        return Ok(data);
+    }
+
+    Err("该附件位于远端存储，当前暂不支持直接读取。".into())
+}
+
+struct BoundedUtf8Slice {
+    text: String,
+    offset: usize,
+    bytes_read: usize,
+    chars_read: usize,
+    truncated: bool,
+    next_offset: Option<usize>,
+}
+
+fn extract_bounded_utf8_slice(
+    bytes: &[u8],
+    offset: usize,
+    max_bytes: usize,
+    max_chars: usize,
+) -> Result<BoundedUtf8Slice, String> {
+    let total = bytes.len();
+    if offset >= total {
+        return Ok(BoundedUtf8Slice {
+            text: String::new(),
+            offset: total,
+            bytes_read: 0,
+            chars_read: 0,
+            truncated: false,
+            next_offset: None,
+        });
+    }
+
+    // Advance past up to 3 UTF-8 continuation bytes if `offset` falls mid-character.
+    let mut start = offset;
+    if start > 0 {
+        let mut skipped = 0usize;
+        while start < total && skipped < 3 && (bytes[start] & 0xC0) == 0x80 {
+            start += 1;
+            skipped += 1;
+        }
+    }
+    if start >= total {
+        return Ok(BoundedUtf8Slice {
+            text: String::new(),
+            offset: total,
+            bytes_read: 0,
+            chars_read: 0,
+            truncated: false,
+            next_offset: None,
+        });
+    }
+
+    let raw_end = start.saturating_add(max_bytes).min(total);
+    let candidate = &bytes[start..raw_end];
+    let valid_str = match std::str::from_utf8(candidate) {
+        Ok(s) => s,
+        Err(err) => {
+            if err.error_len().is_none() && err.valid_up_to() > 0 {
+                std::str::from_utf8(&candidate[..err.valid_up_to()])
+                    .map_err(|_| "附件不是有效的 UTF-8 文本。".to_owned())?
+            } else if err.error_len().is_none() && raw_end < total {
+                // Single multi-byte char exceeded max_bytes; take that one full char if valid.
+                let wide_end = start.saturating_add(4).min(total);
+                match std::str::from_utf8(&bytes[start..wide_end]) {
+                    Ok(s) => s,
+                    Err(e2) if e2.error_len().is_none() && e2.valid_up_to() > 0 => {
+                        std::str::from_utf8(&bytes[start..start + e2.valid_up_to()])
+                            .map_err(|_| "附件不是有效的 UTF-8 文本。".to_owned())?
+                    }
+                    _ => return Err("附件不是有效的 UTF-8 文本。".to_owned()),
+                }
+            } else {
+                return Err("附件不是有效的 UTF-8 文本。".to_owned());
+            }
+        }
+    };
+
+    let mut consumed_bytes = 0usize;
+    let mut chars_read = 0usize;
+    for ch in valid_str.chars() {
+        if chars_read >= max_chars {
+            break;
+        }
+        consumed_bytes += ch.len_utf8();
+        chars_read += 1;
+    }
+    let slice = &valid_str[..consumed_bytes];
+    let end_offset = start + consumed_bytes;
+    let truncated = end_offset < total;
+    let next_offset = truncated.then_some(end_offset);
+    Ok(BoundedUtf8Slice {
+        text: slice.to_owned(),
+        offset: start,
+        bytes_read: consumed_bytes,
+        chars_read,
+        truncated,
+        next_offset,
+    })
+}
+
+fn tool_files_list(
+    db: &Connection,
+    community: bool,
+    scope: &ToolRunScope,
+    arguments: &Value,
+) -> Result<HostToolCallResult, String> {
+    let limit = arguments
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).clamp(1, 100))
+        .unwrap_or(50);
+    let (min_seq, files) = list_authorized_room_attachments(db, community, scope, limit)?;
+    let items: Vec<Value> = files
+        .into_iter()
+        .map(|f| {
+            let (modes, status) = attachment_capabilities(&f.mime, f.size, scope.supports_image);
+            json!({
+                "fileId": f.id,
+                "name": f.name,
+                "mime": f.mime,
+                "sizeBytes": f.size,
+                "digest": f.digest,
+                "messageSeq": f.message_seq,
+                "supportedModes": modes,
+                "status": status,
+            })
+        })
+        .collect();
+    let payload = serde_json::to_string(&json!({
+        "roomId": scope.room_id,
+        "minVisibleSeq": min_seq,
+        "files": items,
+    }))
+    .map_err(|_| "序列化失败".to_owned())?;
+    Ok(HostToolCallResult::ok_text(payload))
+}
+
+fn tool_files_stat(
+    db: &Connection,
+    community: bool,
+    scope: &ToolRunScope,
+    arguments: &Value,
+) -> Result<HostToolCallResult, String> {
+    let file_id = arguments
+        .get("fileId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "缺少 fileId".to_owned())?;
+    let att = authorize_room_attachment(db, community, scope, file_id)?;
+    let (modes, status) = attachment_capabilities(&att.mime, att.size, scope.supports_image);
+    let payload = serde_json::to_string(&json!({
+        "fileId": att.id,
+        "name": att.name,
+        "mime": att.mime,
+        "sizeBytes": att.size,
+        "digest": att.digest,
+        "messageSeq": att.message_seq,
+        "supportedModes": modes,
+        "status": status,
+    }))
+    .map_err(|_| "序列化失败".to_owned())?;
+    Ok(HostToolCallResult::ok_text(payload))
+}
+
+fn tool_files_read(
+    state: &Snapshot,
+    db: &Connection,
+    scope: &ToolRunScope,
+    arguments: &Value,
+) -> Result<HostToolCallResult, String> {
+    let file_id = arguments
+        .get("fileId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "缺少 fileId".to_owned())?;
+    let offset = match arguments.get("offset") {
+        None | Some(Value::Null) => 0usize,
+        Some(v) => v
+            .as_u64()
+            .ok_or_else(|| "offset 必须为非负整数".to_owned())? as usize,
+    };
+    let max_bytes = arguments
+        .get("maxBytes")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).clamp(1, HARD_FILES_READ_MAX_BYTES))
+        .unwrap_or(DEFAULT_FILES_READ_MAX_BYTES);
+    let max_chars = arguments
+        .get("maxChars")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).clamp(1, HARD_FILES_READ_MAX_CHARS))
+        .unwrap_or(DEFAULT_FILES_READ_MAX_CHARS);
+
+    let att = authorize_room_attachment(db, state.community, scope, file_id)?;
+
+    if is_text_attachment_mime(&att.mime) {
+        let bytes = read_attachment_bytes(state, db, &att)?;
+        let BoundedUtf8Slice {
+            mut text,
+            offset: eff_offset,
+            mut bytes_read,
+            mut chars_read,
+            mut truncated,
+            mut next_offset,
+        } = extract_bounded_utf8_slice(&bytes, offset, max_bytes, max_chars)?;
+        let mut payload = serde_json::to_string(&json!({
+            "status": "OK",
+            "mode": "text",
+            "fileId": att.id,
+            "name": att.name,
+            "mime": att.mime,
+            "sizeBytes": att.size,
+            "digest": att.digest,
+            "offset": eff_offset,
+            "bytesRead": bytes_read,
+            "charsRead": chars_read,
+            "truncated": truncated,
+            "nextOffset": next_offset,
+            "text": text,
+        }))
+        .map_err(|_| "序列化失败".to_owned())?;
+
+        // Guarantee escaped JSON stays strictly within MAX_TOOL_OUTPUT_BYTES.
+        while payload.len() > MAX_TOOL_OUTPUT_BYTES && !text.is_empty() {
+            let target_chars = (chars_read / 2).max(1).min(chars_read.saturating_sub(1));
+            let mut new_bytes = 0usize;
+            for ch in text.chars().take(target_chars) {
+                new_bytes += ch.len_utf8();
+            }
+            text.truncate(new_bytes);
+            bytes_read = new_bytes;
+            chars_read = target_chars;
+            truncated = eff_offset + bytes_read < bytes.len();
+            next_offset = truncated.then_some(eff_offset + bytes_read);
+            payload = serde_json::to_string(&json!({
+                "status": "OK",
+                "mode": "text",
+                "fileId": att.id,
+                "name": att.name,
+                "mime": att.mime,
+                "sizeBytes": att.size,
+                "digest": att.digest,
+                "offset": eff_offset,
+                "bytesRead": bytes_read,
+                "charsRead": chars_read,
+                "truncated": truncated,
+                "nextOffset": next_offset,
+                "text": text,
+            }))
+            .map_err(|_| "序列化失败".to_owned())?;
+        }
+        return Ok(HostToolCallResult::ok_text(payload));
+    }
+
+    if is_vision_image_mime(&att.mime) {
+        if !scope.supports_image {
+            let payload = serde_json::to_string(&json!({
+                "status": "UNSUPPORTED_VISION_MODEL",
+                "fileId": att.id,
+                "name": att.name,
+                "mime": att.mime,
+                "sizeBytes": att.size,
+                "digest": att.digest,
+                "message": "当前模型不支持图片视觉输入，无法查看该图片内容。请如实告知用户，切勿臆造图片内容。",
+            }))
+            .map_err(|_| "序列化失败".to_owned())?;
+            return Ok(HostToolCallResult::ok_text(payload));
+        }
+        if att.size > MAX_IMAGE_READ_BYTES {
+            let payload = serde_json::to_string(&json!({
+                "status": "IMAGE_TOO_LARGE",
+                "fileId": att.id,
+                "name": att.name,
+                "mime": att.mime,
+                "sizeBytes": att.size,
+                "maxImageBytes": MAX_IMAGE_READ_BYTES,
+                "digest": att.digest,
+                "message": "图片超过 4 MiB 视觉读取上限，无法直接传入模型。",
+            }))
+            .map_err(|_| "序列化失败".to_owned())?;
+            return Ok(HostToolCallResult::ok_text(payload));
+        }
+        let bytes = read_attachment_bytes(state, db, &att)?;
+        let encoded = BASE64_STD.encode(&bytes);
+        let meta = serde_json::to_string(&json!({
+            "status": "OK",
+            "mode": "image",
+            "fileId": att.id,
+            "name": att.name,
+            "mime": att.mime,
+            "sizeBytes": att.size,
+            "digest": att.digest,
+        }))
+        .map_err(|_| "序列化失败".to_owned())?;
+        return Ok(HostToolCallResult::ok_blocks(
+            Some(meta.clone()),
+            vec![
+                ContentBlock::Text { text: meta },
+                ContentBlock::Image {
+                    data: encoded,
+                    mime_type: att.mime,
+                },
+            ],
+        ));
+    }
+
+    if is_needs_extraction_mime(&att.mime) {
+        let payload = serde_json::to_string(&json!({
+            "status": "NEEDS_EXTRACTION",
+            "fileId": att.id,
+            "name": att.name,
+            "mime": att.mime,
+            "sizeBytes": att.size,
+            "digest": att.digest,
+            "message": "该附件尚未生成提取文本（PDF/音频），当前无法直接读取正文。请如实告知用户，切勿臆造内容。",
+        }))
+        .map_err(|_| "序列化失败".to_owned())?;
+        return Ok(HostToolCallResult::ok_text(payload));
+    }
+
+    let payload = serde_json::to_string(&json!({
+        "status": "UNSUPPORTED_FORMAT",
+        "fileId": att.id,
+        "name": att.name,
+        "mime": att.mime,
+        "sizeBytes": att.size,
+        "digest": att.digest,
+        "message": "暂不支持直接读取该附件格式。请如实告知用户，切勿臆造内容。",
+    }))
+    .map_err(|_| "序列化失败".to_owned())?;
+    Ok(HostToolCallResult::ok_text(payload))
+}
+
 #[allow(private_interfaces)]
 pub fn make_host_tool_callback(state: Snapshot, scope: ToolRunScope) -> HostToolCallback {
     Arc::new(move |params: HostToolCallParams| {
@@ -517,11 +1305,7 @@ pub fn make_host_tool_callback(state: Snapshot, scope: ToolRunScope) -> HostTool
         Box::pin(async move {
             spawn_blocking(move || execute_domain_tool(&st, &sc, &params.name, &params.arguments))
                 .await
-                .unwrap_or_else(|_| HostToolCallResult {
-                    ok: false,
-                    content: None,
-                    error: Some("工具执行内部错误。".into()),
-                })
+                .unwrap_or_else(|_| HostToolCallResult::err("工具执行内部错误。"))
         })
     })
 }
@@ -545,6 +1329,7 @@ pub(crate) fn build_worker_model_config(
         label: Some(selected.label.clone()),
         upstream: selected.upstream.clone(),
         api: Some(selected.api.clone()),
+        input: Some(normalize_input_modalities(Some(&selected.input))),
         base_url,
         api_key,
         context_window: Some(selected.context_window),
@@ -638,6 +1423,7 @@ pub struct PiModelTurnExecutor {
     state: Snapshot,
     models: Arc<ModelRuntime>,
     supervisor: PiSupervisor,
+    history: Vec<Value>,
 }
 
 impl PiModelTurnExecutor {
@@ -647,8 +1433,95 @@ impl PiModelTurnExecutor {
             state,
             models,
             supervisor,
+            history: Vec::new(),
         }
     }
+
+    #[allow(private_interfaces)]
+    pub fn new_with_history(
+        state: Snapshot,
+        models: Arc<ModelRuntime>,
+        supervisor: PiSupervisor,
+        history: Vec<Value>,
+    ) -> Self {
+        Self {
+            state,
+            models,
+            supervisor,
+            history,
+        }
+    }
+}
+
+fn load_visible_history_for_run(db: &Connection, run_id: &str) -> Vec<Value> {
+    let meta: Option<(String, i64)> = db
+        .query_row(
+            "SELECT r.roomId, m.seq FROM chat_runs r
+             JOIN chat_messages m ON m.id=r.sourceId
+             WHERE r.id=?1",
+            [run_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let Some((room_id, source_seq)) = meta else {
+        return Vec::new();
+    };
+    let shared_from: i64 = db
+        .query_row(
+            "SELECT COALESCE(MAX(startSeq), 1) FROM chat_members WHERE roomId=?1 AND endSeq IS NULL",
+            [&room_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(1);
+    let (history_limit, after_seq): (i64, i64) = db
+        .query_row(
+            "SELECT historyLimit, afterSeq FROM chat_context WHERE roomId=?1",
+            [&room_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .unwrap_or((48, 0));
+    if history_limit <= 0 {
+        return Vec::new();
+    }
+    let min_seq = shared_from.max(after_seq + 1);
+    let Ok(mut stmt) = db.prepare(
+        "SELECT senderId, text, COALESCE(attachments, '[]') FROM chat_messages
+         WHERE conversationId=?1 AND seq>=?2 AND seq<?3 AND status='sent'
+           AND (text<>'' OR (attachments IS NOT NULL AND attachments<>'[]' AND attachments<>''))
+         ORDER BY seq DESC LIMIT ?4",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(mut rows) = stmt
+        .query_map(params![&room_id, min_seq, source_seq, history_limit], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })
+        .and_then(|iter| iter.collect::<rusqlite::Result<Vec<_>>>())
+    else {
+        return Vec::new();
+    };
+    rows.reverse();
+    rows.into_iter()
+        .map(|(sender_id, text, att_raw)| {
+            let role = if sender_id.starts_with("agent:") {
+                "assistant"
+            } else {
+                "user"
+            };
+            let atts = parse_message_attachments(&att_raw);
+            let content = format_message_with_attachments(&text, &atts, None);
+            json!({ "role": role, "content": content })
+        })
+        .collect()
 }
 
 #[allow(private_interfaces)]
@@ -660,6 +1533,7 @@ impl ModelTurnExecutor for PiModelTurnExecutor {
         let state = self.state.clone();
         let models = self.models.clone();
         let supervisor = self.supervisor.clone();
+        let explicit_history = self.history.clone();
 
         Box::pin(async move {
             let catalog = models.catalog().map_err(|_| {
@@ -670,11 +1544,28 @@ impl ModelTurnExecutor for PiModelTurnExecutor {
             })?;
             let direct_ver = models.direct_settings().map_or(0, |s| s.version);
 
-            // Reconstruct TurnMessage transcript from prompt + prior turns + tool receipts.
-            let mut messages: Vec<Value> = vec![json!({
+            let conversation_history = if !explicit_history.is_empty() {
+                explicit_history
+            } else {
+                let st_hist = state.clone();
+                let rid_hist = req.run_id.clone();
+                spawn_blocking(move || {
+                    st_hist
+                        .read_connection()
+                        .ok()
+                        .map(|db| load_visible_history_for_run(&db, &rid_hist))
+                        .unwrap_or_default()
+                })
+                .await
+                .unwrap_or_default()
+            };
+
+            // Reconstruct TurnMessage transcript from visible conversation history + prompt + prior turns + tool receipts.
+            let mut messages: Vec<Value> = conversation_history;
+            messages.push(json!({
                 "role": "user",
                 "content": req.prompt,
-            })];
+            }));
             for prior in &req.history_turns {
                 let mut blocks: Vec<Value> = Vec::new();
                 if !prior.text.is_empty() {
@@ -926,6 +1817,7 @@ impl ModelTurnExecutor for PiModelTurnExecutor {
         args: Value,
     ) -> Pin<Box<dyn Future<Output = Result<DeviceOutcome, ApiError>> + Send>> {
         let state = self.state.clone();
+        let models = self.models.clone();
         Box::pin(async move {
             spawn_blocking(move || {
                 let scope = {
@@ -965,6 +1857,23 @@ impl ModelTurnExecutor for PiModelTurnExecutor {
                             error: Some(true),
                         });
                     };
+                    let direct_ver = models.direct_settings().map_or(0, |s| s.version);
+                    let subject = if room_kind == "ops" {
+                        BillingSubject::operations()
+                    } else if agent_id == "agent:events" {
+                        BillingSubject::community()
+                    } else {
+                        BillingSubject::user(&requester_id, &requester_role)
+                    };
+                    let supports_image = models
+                        .catalog()
+                        .ok()
+                        .and_then(|cat| {
+                            select_model(&db, &cat, &subject, direct_ver, now_ms())
+                                .ok()
+                                .and_then(|sel| sel.model.map(|m| m.supports_image()))
+                        })
+                        .unwrap_or(false);
                     ToolRunScope {
                         run_id: run_id.clone(),
                         room_id,
@@ -974,6 +1883,7 @@ impl ModelTurnExecutor for PiModelTurnExecutor {
                         agent_id,
                         audience_version,
                         allowed_tools: Vec::new(),
+                        supports_image,
                     }
                 };
                 let res = execute_domain_tool(&state, &scope, &tool_name, &args);
@@ -1008,6 +1918,7 @@ struct ClaimedChatRun {
     agent_id: String,
     source_id: String,
     source_text: String,
+    source_attachments: Vec<MessageAttachmentRef>,
     reply_id: String,
     audience_version: i64,
     history: Vec<Value>,
@@ -1275,11 +2186,13 @@ impl ChatRunPump {
             return Ok(None);
         }
 
-        let (mut source_text, source_seq): (String, i64) = tx.query_row(
-            "SELECT text, seq FROM chat_messages WHERE id=?1",
-            [&source_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+        let (mut source_text, source_seq, source_attachments_raw): (String, i64, String) = tx
+            .query_row(
+                "SELECT text, seq, COALESCE(attachments, '[]') FROM chat_messages WHERE id=?1",
+                [&source_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+        let source_attachments = parse_message_attachments(&source_attachments_raw);
 
         // Inject completed community device ticket receipt if present.
         let ticket_row: Option<(String, i64, Option<i64>)> = tx
@@ -1336,23 +2249,26 @@ impl ChatRunPump {
         let mut history = Vec::new();
         if history_limit > 0 {
             let mut hstmt = tx.prepare(
-                "SELECT senderId, text FROM chat_messages
-                 WHERE conversationId=?1 AND seq>=?2 AND seq<?3 AND status='sent' AND text<>''
+                "SELECT senderId, text, COALESCE(attachments, '[]') FROM chat_messages
+                 WHERE conversationId=?1 AND seq>=?2 AND seq<?3 AND status='sent'
+                   AND (text<>'' OR (attachments IS NOT NULL AND attachments<>'[]' AND attachments<>''))
                  ORDER BY seq DESC LIMIT ?4",
             )?;
-            let mut rows: Vec<(String, String)> = hstmt
+            let mut rows: Vec<(String, String, String)> = hstmt
                 .query_map(params![&room_id, min_seq, source_seq, history_limit], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                 })?
                 .collect::<rusqlite::Result<_>>()?;
             rows.reverse();
-            for (sender_id, text) in rows {
+            for (sender_id, text, attachments_raw) in rows {
                 let role = if sender_id.starts_with("agent:") {
                     "assistant"
                 } else {
                     "user"
                 };
-                history.push(json!({ "role": role, "content": text }));
+                let atts = parse_message_attachments(&attachments_raw);
+                let content = format_message_with_attachments(&text, &atts, None);
+                history.push(json!({ "role": role, "content": content }));
             }
         }
 
@@ -1374,6 +2290,7 @@ impl ChatRunPump {
             agent_id,
             source_id,
             source_text,
+            source_attachments,
             reply_id,
             audience_version: run_av,
             history,
@@ -1660,8 +2577,10 @@ impl ChatRunPump {
             .unwrap_or_default()
             .as_bytes(),
         );
+        let device_prompt =
+            format_message_with_attachments(&run.source_text, &run.source_attachments, None);
         let material = sha256_hex(
-            serde_json::to_string(&json!([&device_id, &run.source_text]))
+            serde_json::to_string(&json!([&device_id, &device_prompt, &run.history]))
                 .unwrap_or_default()
                 .as_bytes(),
         );
@@ -1673,7 +2592,7 @@ impl ChatRunPump {
         let subj_id_init = run.subject.id.clone();
         let binding_init = binding.clone();
         let model_id_init = model_id.clone();
-        let source_len = run.source_text.len();
+        let source_len = device_prompt.len();
         let hist_len = run.history.len();
         let tools_res = spawn_blocking(move || -> Result<Vec<DeviceToolSpec>, ApiError> {
             let db = st_init.write_connection()?;
@@ -1739,17 +2658,18 @@ impl ChatRunPump {
             return;
         };
 
-        let executor = Arc::new(PiModelTurnExecutor::new(
+        let executor = Arc::new(PiModelTurnExecutor::new_with_history(
             self.state.clone(),
             self.models.clone(),
             self.supervisor.clone(),
+            run.history.clone(),
         ));
         let Ok(session) = JournaledDeviceSession::open(
             self.state.clone(),
             run.id.clone(),
             run.room_id.clone(),
             run.requester_id.clone(),
-            run.source_text.clone(),
+            device_prompt.clone(),
             binding,
             material,
             allow_handoff,
@@ -1767,7 +2687,7 @@ impl ChatRunPump {
             room_id: run.room_id.clone(),
             user_id: run.requester_id.clone(),
             device_id,
-            prompt: run.source_text.clone(),
+            prompt: device_prompt,
             allow_handoff,
         };
 
@@ -1865,7 +2785,16 @@ impl ChatRunPump {
         let run_id_res = run.id.clone();
         let req_id_res = run.requester_id.clone();
         let subj_res = run.subject.clone();
-        let input_bound = (run.source_text.len() as i64) + 512;
+        let base_prompt =
+            format_message_with_attachments(&run.source_text, &run.source_attachments, None);
+        let inline_image_est = run
+            .source_attachments
+            .iter()
+            .filter(|a| is_vision_image_mime(&a.mime))
+            .take(MAX_INLINE_IMAGES_PER_MESSAGE)
+            .count() as i64
+            * 1024;
+        let input_bound = (base_prompt.len() as i64) + inline_image_est + 512;
         let prep = spawn_blocking(move || {
             let mut db = st_res.write_connection()?;
             let release = check_model_recovery(&db, &run_id_res, &req_id_res, false)?;
@@ -1908,9 +2837,14 @@ impl ChatRunPump {
 
         // Fast in-process mock when MODEL_GATEWAY=mock and Pi worker is disabled.
         if catalog.mode == "mock" && self.supervisor.is_disabled() {
+            let formatted = format_message_with_attachments(
+                &run.source_text,
+                &run.source_attachments,
+                Some(selected.supports_image()),
+            );
             let answer = format!(
                 "【开发模式 · 回显】{}",
-                run.source_text.chars().take(500).collect::<String>()
+                formatted.chars().take(500).collect::<String>()
             );
             let usage = RawUsage {
                 input: 16,
@@ -1983,11 +2917,16 @@ impl ChatRunPump {
             .as_bytes(),
         );
         let context_digest = sha256_hex(
-            serde_json::to_string(&json!([&run.history, &run.source_text]))
-                .unwrap_or_default()
-                .as_bytes(),
+            serde_json::to_string(&json!([
+                &run.history,
+                &run.source_text,
+                &run.source_attachments
+            ]))
+            .unwrap_or_default()
+            .as_bytes(),
         );
 
+        let supports_image = selected.supports_image();
         let allowed_tools = build_scoped_tools(run, self.state.community);
         let tool_names: Vec<String> = allowed_tools.iter().map(|t| t.name.clone()).collect();
         let scope = ToolRunScope {
@@ -1999,6 +2938,24 @@ impl ChatRunPump {
             agent_id: run.agent_id.clone(),
             audience_version: run.audience_version,
             allowed_tools: tool_names,
+            supports_image,
+        };
+        let run_input = {
+            let st_in = self.state.clone();
+            let sc_in = scope.clone();
+            let src_text = run.source_text.clone();
+            let src_atts = run.source_attachments.clone();
+            spawn_blocking(move || {
+                build_chat_run_input(&st_in, &sc_in, &src_text, &src_atts, supports_image)
+            })
+            .await
+            .unwrap_or_else(|_| {
+                RunInput::Text(format_message_with_attachments(
+                    &run.source_text,
+                    &run.source_attachments,
+                    Some(supports_image),
+                ))
+            })
         };
         let tool_cb = make_host_tool_callback(self.state.clone(), scope);
 
@@ -2013,6 +2970,7 @@ impl ChatRunPump {
             agent_id: run.agent_id.clone(),
             source_id: run.source_id.clone(),
             source_text: String::new(),
+            source_attachments: Vec::new(),
             reply_id: run.reply_id.clone(),
             audience_version: run.audience_version,
             history: Vec::new(),
@@ -2035,6 +2993,7 @@ impl ChatRunPump {
                             agent_id: run_delta.agent_id.clone(),
                             source_id: run_delta.source_id.clone(),
                             source_text: String::new(),
+                            source_attachments: Vec::new(),
                             reply_id: run_delta.reply_id.clone(),
                             audience_version: run_delta.audience_version,
                             history: Vec::new(),
@@ -2072,6 +3031,7 @@ impl ChatRunPump {
             agent_id: run.agent_id.clone(),
             source_id: run.source_id.clone(),
             source_text: String::new(),
+            source_attachments: Vec::new(),
             reply_id: run.reply_id.clone(),
             audience_version: run.audience_version,
             history: Vec::new(),
@@ -2117,7 +3077,7 @@ impl ChatRunPump {
             model: worker_model,
             reasoning: Some(reasoning.clone()),
             instructions: None,
-            input: run.source_text.clone(),
+            input: run_input,
             history: (!run.history.is_empty()).then_some(run.history.clone()),
             tools: (!allowed_tools.is_empty()).then_some(allowed_tools),
             max_turns: Some(6),
@@ -2178,15 +3138,116 @@ impl ChatRunPump {
     }
 }
 
+fn build_chat_run_input(
+    state: &Snapshot,
+    scope: &ToolRunScope,
+    source_text: &str,
+    source_attachments: &[MessageAttachmentRef],
+    supports_image: bool,
+) -> RunInput {
+    let formatted = format_message_with_attachments(
+        source_text,
+        source_attachments,
+        Some(supports_image),
+    );
+    if !supports_image || source_attachments.is_empty() {
+        return RunInput::Text(formatted);
+    }
+
+    let Ok(db) = state.read_connection() else {
+        return RunInput::Text(formatted);
+    };
+    let mut image_blocks: Vec<ContentBlock> = Vec::new();
+    let mut total_bytes = 0usize;
+    for att in source_attachments {
+        if image_blocks.len() >= MAX_INLINE_IMAGES_PER_MESSAGE {
+            break;
+        }
+        if !is_vision_image_mime(&att.mime) {
+            continue;
+        }
+        let Ok(auth_att) = authorize_room_attachment(&db, state.community, scope, &att.id) else {
+            continue;
+        };
+        if auth_att.size > MAX_IMAGE_READ_BYTES
+            || total_bytes.saturating_add(auth_att.size) > MAX_INLINE_IMAGE_TOTAL_BYTES
+        {
+            continue;
+        }
+        if let Ok(bytes) = read_attachment_bytes(state, &db, &auth_att) {
+            total_bytes += bytes.len();
+            image_blocks.push(ContentBlock::Image {
+                data: BASE64_STD.encode(&bytes),
+                mime_type: auth_att.mime,
+            });
+        }
+    }
+
+    if image_blocks.is_empty() {
+        RunInput::Text(formatted)
+    } else {
+        let mut blocks = Vec::with_capacity(1 + image_blocks.len());
+        blocks.push(ContentBlock::Text { text: formatted });
+        blocks.extend(image_blocks);
+        RunInput::Blocks(blocks)
+    }
+}
+
 fn build_scoped_tools(run: &ClaimedChatRun, community: bool) -> Vec<WorkerToolDefinition> {
     let empty_schema = json!({ "type": "object", "properties": {}, "additionalProperties": false });
-    let mut tools = vec![WorkerToolDefinition {
-        name: "social_groups_list".into(),
-        description: "查询当前账号所在的群聊列表。".into(),
-        parameters: empty_schema.clone(),
-        replay: Some("safe".into()),
-        max_output_bytes: None,
-    }];
+    let mut tools = vec![
+        WorkerToolDefinition {
+            name: "social_groups_list".into(),
+            description: "查询当前账号所在的群聊列表。".into(),
+            parameters: empty_schema.clone(),
+            replay: Some("safe".into()),
+            max_output_bytes: None,
+        },
+        WorkerToolDefinition {
+            name: "files_list".into(),
+            description: "列出当前会话可见范围内的已授权附件清单。".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                },
+                "additionalProperties": false
+            }),
+            replay: Some("safe".into()),
+            max_output_bytes: None,
+        },
+        WorkerToolDefinition {
+            name: "files_stat".into(),
+            description: "查看当前会话内单个已授权附件的权威元数据与支持读取模式。".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "fileId": { "type": "string" }
+                },
+                "required": ["fileId"],
+                "additionalProperties": false
+            }),
+            replay: Some("safe".into()),
+            max_output_bytes: None,
+        },
+        WorkerToolDefinition {
+            name: "files_read".into(),
+            description: "有界读取当前会话内已授权附件（文本支持 offset/maxBytes/maxChars 分段读取；支持视觉的模型可读取 PNG/JPEG/WebP 图片；未提取格式返回明确状态，绝不臆造内容）。".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "fileId": { "type": "string" },
+                    "offset": { "type": "integer", "minimum": 0 },
+                    "maxBytes": { "type": "integer", "minimum": 1, "maximum": 16384 },
+                    "maxChars": { "type": "integer", "minimum": 1, "maximum": 16384 }
+                },
+                "required": ["fileId"],
+                "additionalProperties": false
+            }),
+            replay: Some("safe".into()),
+            max_output_bytes: None,
+        },
+    ];
     if matches!(run.room_kind.as_str(), "main" | "topic")
         && run.agent_id == format!("agent:{}", run.requester_id)
     {

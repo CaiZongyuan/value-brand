@@ -27,6 +27,7 @@ import {
 import { ZAI_MODELS } from '@earendil-works/pi-ai/providers/zai.models'
 import {
   MODEL_APIS,
+  MODEL_INPUT_MODALITIES,
   PROTOCOL_VERSION,
   REASONING_LEVELS,
   RPC_ERROR_CODES,
@@ -39,6 +40,7 @@ import {
   type MockScriptStep,
   type ModelApi,
   type ModelConfig,
+  type ModelInputModality,
   type ReasoningLevel,
   type TurnMessage,
   type TurnPurpose,
@@ -109,14 +111,52 @@ function buildMockMessageFromStep(step: MockScriptStep): AssistantMessage {
   })
 }
 
-function extractLastUserText(transcript: TranscriptContext): string {
+export function resolveInputModalities(
+  config: Pick<ModelConfig, 'input' | 'inputModalities'>,
+  fallback?: readonly ModelInputModality[],
+): ModelInputModality[] {
+  const raw = config.input ?? config.inputModalities
+  if (Array.isArray(raw)) {
+    const filtered: ModelInputModality[] = []
+    for (const item of raw) {
+      if (
+        typeof item === 'string' &&
+        (MODEL_INPUT_MODALITIES as readonly string[]).includes(item) &&
+        !filtered.includes(item as ModelInputModality)
+      ) {
+        filtered.push(item as ModelInputModality)
+      }
+    }
+    if (filtered.length > 0) return filtered
+  }
+  if (fallback && fallback.length > 0) {
+    const filtered: ModelInputModality[] = []
+    for (const item of fallback) {
+      if (
+        (MODEL_INPUT_MODALITIES as readonly string[]).includes(item) &&
+        !filtered.includes(item)
+      ) {
+        filtered.push(item)
+      }
+    }
+    if (filtered.length > 0) return filtered
+  }
+  return ['text']
+}
+
+function extractLastUserText(transcript: TranscriptContext, supportsImage: boolean): string {
   for (let i = transcript.messages.length - 1; i >= 0; i--) {
     const msg = transcript.messages[i]
     if (msg.role !== 'user') continue
     if (typeof msg.content === 'string') return msg.content
     return msg.content
-      .filter(block => block.type === 'text')
-      .map(block => block.text)
+      .map(block => {
+        if (block.type === 'text') return block.text
+        return supportsImage
+          ? `[image:${block.mimeType}:${block.data.length}]`
+          : '(image omitted: model does not support images)'
+      })
+      .filter(Boolean)
       .join('\n')
   }
   return ''
@@ -124,6 +164,8 @@ function extractLastUserText(transcript: TranscriptContext): string {
 
 function buildMockProvider(config: ModelConfig): Provider {
   const modelId = config.id || 'faux-1'
+  const inputModalities = resolveInputModalities(config)
+  const supportsImage = inputModalities.includes('image')
   const faux = fauxProvider({
     provider: 'development',
     tokensPerSecond: config.mockTokensPerSecond ?? 200,
@@ -131,6 +173,7 @@ function buildMockProvider(config: ModelConfig): Provider {
       id: modelId,
       name: config.label ?? '开发回显',
       reasoning: Boolean(config.reasoning || config.mockThinking || config.mockScript?.some(s => s.thinking)),
+      input: inputModalities,
       contextWindow: config.contextWindow ?? 128_000,
       maxTokens: config.maxTokens ?? DEVELOPMENT_MAX_TOKENS,
     }],
@@ -153,7 +196,7 @@ function buildMockProvider(config: ModelConfig): Provider {
   } else {
     faux.setResponses([
       (transcript: TranscriptContext) => {
-        const lastUser = extractLastUserText(transcript)
+        const lastUser = extractLastUserText(transcript, supportsImage)
         return fauxAssistantMessage('【开发模式 · 回显】' + lastUser.slice(0, 500))
       },
     ])
@@ -267,7 +310,7 @@ export function buildWorkerModel(options: BuildModelOptions): BuiltWorkerModel {
       baseUrl,
       api,
       reasoning: thinking || glm || useTemplate,
-      input: ['text'],
+      input: resolveInputModalities(config, zai?.input as readonly ModelInputModality[] | undefined),
       contextWindow: config.contextWindow ?? zai?.contextWindow ?? 32_768,
       maxTokens,
       thinkingLevelMap: finalThinkingMap,
@@ -579,6 +622,7 @@ function validateCatalogEntry(item: ModelConfig): CatalogValidationItem {
     id: item.id,
     valid: true,
     api,
+    input: resolveInputModalities(item, zai?.input as readonly ModelInputModality[] | undefined),
     baseUrl,
     levels,
     contextWindow: item.contextWindow ?? zai?.contextWindow ?? 32_768,

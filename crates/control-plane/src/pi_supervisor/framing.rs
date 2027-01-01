@@ -319,6 +319,12 @@ pub struct WorkerModelConfig {
     pub upstream: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "inputModalities"
+    )]
+    pub input: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -440,6 +446,44 @@ pub struct TurnStreamResult {
     pub model: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum ContentBlock {
+    Text {
+        text: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Image {
+        data: String,
+        mime_type: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RunInput {
+    Text(String),
+    Blocks(Vec<ContentBlock>),
+}
+
+impl From<String> for RunInput {
+    fn from(value: String) -> Self {
+        Self::Text(value)
+    }
+}
+
+impl From<&str> for RunInput {
+    fn from(value: &str) -> Self {
+        Self::Text(value.to_owned())
+    }
+}
+
+impl From<Vec<ContentBlock>> for RunInput {
+    fn from(blocks: Vec<ContentBlock>) -> Self {
+        Self::Blocks(blocks)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunStartParams {
@@ -456,7 +500,7 @@ pub struct RunStartParams {
     pub reasoning: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
-    pub input: String,
+    pub input: RunInput,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history: Option<Vec<Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -546,14 +590,45 @@ pub struct HostToolCallParams {
     pub run_token: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostToolCallResult {
     pub ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_blocks: Option<Vec<ContentBlock>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+impl HostToolCallResult {
+    pub fn ok_text(content: String) -> Self {
+        Self {
+            ok: true,
+            content: Some(content),
+            content_blocks: None,
+            error: None,
+        }
+    }
+
+    pub fn ok_blocks(content: Option<String>, content_blocks: Vec<ContentBlock>) -> Self {
+        Self {
+            ok: true,
+            content,
+            content_blocks: Some(content_blocks),
+            error: None,
+        }
+    }
+
+    pub fn err(error: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            content: None,
+            content_blocks: None,
+            error: Some(error.into()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
