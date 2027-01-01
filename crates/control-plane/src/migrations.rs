@@ -86,6 +86,7 @@ pub fn initialize_with_options(
         create_existing_indexes(&tx)?;
         create_persistent_triggers(&tx)?;
         create_dataspace_and_jobs_tables(&tx)?;
+        create_business_and_cscap_tables(&tx)?;
         let instance_id = seed_metadata(&tx, &options)?;
         tx.commit()?;
         instance_id
@@ -1739,6 +1740,296 @@ fn create_dataspace_and_jobs_tables(tx: &Transaction<'_>) -> rusqlite::Result<()
         CREATE INDEX IF NOT EXISTS idx_jobs_space_inflight
             ON durable_jobs(space_id)
             WHERE state IN ('leased', 'running');
+        "#,
+    )
+}
+
+/// 16 additive Business SaaS Core & CSCAP Approval Protocol tables (ADRs 0027 & 0028).
+fn create_business_and_cscap_tables(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS business_teams (
+            team_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'archived')),
+            revision INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS business_employees (
+            employee_id TEXT PRIMARY KEY,
+            account_id TEXT UNIQUE,
+            name TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'staff',
+            team_id TEXT REFERENCES business_teams(team_id) ON DELETE SET NULL,
+            phone TEXT NOT NULL DEFAULT '',
+            email TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'inactive', 'archived')),
+            custom_json TEXT NOT NULL DEFAULT '{}',
+            revision INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_business_employees_status_name
+            ON business_employees(status, name);
+        CREATE INDEX IF NOT EXISTS idx_business_employees_team
+            ON business_employees(team_id) WHERE team_id IS NOT NULL;
+
+        -- Strictly decoupled from LLM quota table `membership_users`; `account_id` is nullable.
+        CREATE TABLE IF NOT EXISTS business_members (
+            member_id TEXT PRIMARY KEY,
+            account_id TEXT UNIQUE,
+            name TEXT NOT NULL,
+            phone TEXT NOT NULL DEFAULT '',
+            email TEXT NOT NULL DEFAULT '',
+            tier TEXT NOT NULL DEFAULT 'standard',
+            status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'paused', 'expired', 'archived')),
+            owner_employee_id TEXT REFERENCES business_employees(employee_id) ON DELETE SET NULL,
+            expires_on TEXT,
+            notes TEXT NOT NULL DEFAULT '',
+            custom_json TEXT NOT NULL DEFAULT '{}',
+            revision INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_business_members_status_name
+            ON business_members(status, name);
+        CREATE INDEX IF NOT EXISTS idx_business_members_owner
+            ON business_members(owner_employee_id) WHERE owner_employee_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_business_members_tier_status
+            ON business_members(tier, status);
+        CREATE INDEX IF NOT EXISTS idx_business_members_phone
+            ON business_members(phone) WHERE phone <> '';
+
+        CREATE TABLE IF NOT EXISTS business_role_bindings (
+            binding_id TEXT PRIMARY KEY,
+            subject_kind TEXT NOT NULL CHECK(subject_kind IN ('user', 'employee')),
+            subject_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            scope_type TEXT NOT NULL DEFAULT 'global',
+            scope_id TEXT NOT NULL DEFAULT '',
+            grant_epoch INTEGER NOT NULL DEFAULT 1,
+            granted_by TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            revoked_at INTEGER,
+            UNIQUE(subject_kind, subject_id, role, scope_type, scope_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_business_role_bindings_subject
+            ON business_role_bindings(subject_kind, subject_id) WHERE revoked_at IS NULL;
+
+        CREATE TABLE IF NOT EXISTS business_services (
+            service_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            name_en TEXT NOT NULL DEFAULT '',
+            module_key TEXT NOT NULL DEFAULT 'general',
+            description TEXT NOT NULL DEFAULT '',
+            unit_minutes INTEGER NOT NULL DEFAULT 60 CHECK(unit_minutes > 0),
+            default_capacity INTEGER NOT NULL DEFAULT 1 CHECK(default_capacity > 0),
+            price_cents INTEGER NOT NULL DEFAULT 0 CHECK(price_cents >= 0),
+            status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'archived')),
+            universal_id TEXT,
+            origin TEXT NOT NULL DEFAULT 'custom' CHECK(origin IN ('template', 'custom')),
+            custom_json TEXT NOT NULL DEFAULT '{}',
+            revision INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_business_services_status
+            ON business_services(status, name);
+
+        CREATE TABLE IF NOT EXISTS business_appointments (
+            appointment_id TEXT PRIMARY KEY,
+            service_id TEXT NOT NULL REFERENCES business_services(service_id),
+            member_id TEXT NOT NULL REFERENCES business_members(member_id),
+            coach_employee_id TEXT NOT NULL REFERENCES business_employees(employee_id),
+            start_at INTEGER NOT NULL,
+            end_at INTEGER NOT NULL,
+            capacity INTEGER NOT NULL DEFAULT 1 CHECK(capacity > 0),
+            seats_booked INTEGER NOT NULL DEFAULT 1 CHECK(seats_booked > 0),
+            status TEXT NOT NULL DEFAULT 'scheduled' CHECK(status IN ('scheduled', 'completed', 'cancelled', 'no_show')),
+            notes TEXT NOT NULL DEFAULT '',
+            cancel_reason TEXT,
+            revision INTEGER NOT NULL DEFAULT 1,
+            created_by TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            CHECK(end_at > start_at)
+        );
+        CREATE INDEX IF NOT EXISTS idx_business_appointments_coach_time
+            ON business_appointments(coach_employee_id, start_at, end_at)
+            WHERE status = 'scheduled';
+        CREATE INDEX IF NOT EXISTS idx_business_appointments_member_time
+            ON business_appointments(member_id, start_at, end_at)
+            WHERE status = 'scheduled';
+        CREATE INDEX IF NOT EXISTS idx_business_appointments_service_time
+            ON business_appointments(service_id, start_at, end_at)
+            WHERE status = 'scheduled';
+
+        CREATE TABLE IF NOT EXISTS business_tasks (
+            task_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'in_progress', 'completed', 'cancelled')),
+            priority TEXT NOT NULL DEFAULT 'normal' CHECK(priority IN ('low', 'normal', 'high', 'urgent')),
+            assignee_employee_id TEXT REFERENCES business_employees(employee_id) ON DELETE SET NULL,
+            member_id TEXT REFERENCES business_members(member_id) ON DELETE SET NULL,
+            due_at INTEGER,
+            completed_at INTEGER,
+            completed_by TEXT,
+            revision INTEGER NOT NULL DEFAULT 1,
+            created_by TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_business_tasks_status_due
+            ON business_tasks(status, due_at);
+        CREATE INDEX IF NOT EXISTS idx_business_tasks_assignee
+            ON business_tasks(assignee_employee_id, status) WHERE assignee_employee_id IS NOT NULL;
+
+        CREATE TABLE IF NOT EXISTS business_definitions (
+            definition_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            current_revision INTEGER NOT NULL DEFAULT 1,
+            definition_json TEXT NOT NULL,
+            updated_by TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS business_definition_revisions (
+            definition_id TEXT NOT NULL REFERENCES business_definitions(definition_id) ON DELETE CASCADE,
+            revision INTEGER NOT NULL,
+            definition_json TEXT NOT NULL,
+            digest TEXT NOT NULL,
+            change_summary TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY(definition_id, revision)
+        );
+
+        CREATE TABLE IF NOT EXISTS business_template_installs (
+            install_id TEXT PRIMARY KEY,
+            template_id TEXT NOT NULL,
+            template_version TEXT NOT NULL,
+            definition_revision INTEGER NOT NULL,
+            manifest_json TEXT NOT NULL,
+            installed_by TEXT NOT NULL,
+            installed_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_business_template_installs_template
+            ON business_template_installs(template_id, installed_at DESC);
+
+        CREATE TABLE IF NOT EXISTS approval_intents (
+            approval_id TEXT PRIMARY KEY,
+            instance_id TEXT NOT NULL,
+            command_id TEXT NOT NULL,
+            risk_tier TEXT NOT NULL CHECK(risk_tier IN ('R2', 'R3')),
+            proposer_user_id TEXT NOT NULL,
+            proposer_principal TEXT NOT NULL,
+            approver_user_id TEXT,
+            source TEXT NOT NULL DEFAULT 'api',
+            idempotency_key TEXT,
+            input_hash TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'consumed', 'cancelled', 'expired')),
+            canonical_plan_json TEXT NOT NULL,
+            plan_digest TEXT NOT NULL,
+            base_state_spec_json TEXT NOT NULL,
+            base_state_hash TEXT NOT NULL,
+            preview_json TEXT NOT NULL,
+            spoken_summary TEXT NOT NULL DEFAULT '',
+            server_nonce_hash TEXT NOT NULL DEFAULT '',
+            challenge_issued_at INTEGER,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            consumed_at INTEGER,
+            consumed_by TEXT,
+            cancelled_at INTEGER,
+            cancelled_by TEXT,
+            receipt_id TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_approval_intents_status_expires
+            ON approval_intents(status, expires_at);
+        CREATE INDEX IF NOT EXISTS idx_approval_intents_proposer
+            ON approval_intents(proposer_user_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS auth_agent_tokens (
+            token_id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES auth_user(id) ON DELETE CASCADE,
+            label TEXT NOT NULL,
+            token_prefix TEXT NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            max_risk_tier TEXT NOT NULL DEFAULT 'R2_PROPOSE' CHECK(max_risk_tier IN ('R0', 'R1', 'R2_PROPOSE')),
+            created_by_session_id TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            revoked_at INTEGER,
+            last_used_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_auth_agent_tokens_user
+            ON auth_agent_tokens(user_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_auth_agent_tokens_hash
+            ON auth_agent_tokens(token_hash) WHERE revoked_at IS NULL;
+
+        CREATE TABLE IF NOT EXISTS auth_approval_keys (
+            key_id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES auth_user(id) ON DELETE CASCADE,
+            device_label TEXT NOT NULL,
+            key_format TEXT NOT NULL DEFAULT 'spki_pem' CHECK(key_format IN ('spki_pem', 'sec1_hex', 'sec1_b64', 'spki_der_b64')),
+            public_key_pem TEXT NOT NULL,
+            public_key_sec1_hex TEXT NOT NULL,
+            fingerprint_sha256 TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            revoked_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_auth_approval_keys_user
+            ON auth_approval_keys(user_id) WHERE revoked_at IS NULL;
+
+        CREATE TABLE IF NOT EXISTS business_audit_log (
+            audit_id TEXT PRIMARY KEY,
+            command_id TEXT NOT NULL,
+            risk_tier TEXT NOT NULL,
+            actor_user_id TEXT NOT NULL,
+            principal_kind TEXT NOT NULL,
+            source TEXT NOT NULL,
+            approval_id TEXT,
+            receipt_id TEXT,
+            target_kind TEXT NOT NULL DEFAULT '',
+            target_id TEXT NOT NULL DEFAULT '',
+            summary TEXT NOT NULL DEFAULT '',
+            diff_json TEXT NOT NULL DEFAULT '{}',
+            status TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_business_audit_log_created
+            ON business_audit_log(created_at DESC, audit_id DESC);
+        CREATE INDEX IF NOT EXISTS idx_business_audit_log_actor
+            ON business_audit_log(actor_user_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS command_receipts (
+            receipt_id TEXT PRIMARY KEY,
+            actor_user_id TEXT NOT NULL,
+            command_id TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL,
+            payload_hash TEXT NOT NULL,
+            approval_id TEXT,
+            status TEXT NOT NULL,
+            result_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            UNIQUE(actor_user_id, command_id, idempotency_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_command_receipts_created
+            ON command_receipts(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS salami_rate_buckets (
+            actor_id TEXT NOT NULL,
+            origin_class TEXT NOT NULL,
+            window_start INTEGER NOT NULL,
+            write_count INTEGER NOT NULL DEFAULT 0,
+            distinct_targets_json TEXT NOT NULL DEFAULT '{}',
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY(actor_id, origin_class, window_start)
+        ) WITHOUT ROWID;
         "#,
     )
 }

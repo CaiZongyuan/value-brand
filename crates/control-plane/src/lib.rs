@@ -1,4 +1,5 @@
 mod auth;
+pub mod business;
 pub mod community;
 pub mod dataspace;
 mod db;
@@ -30,7 +31,7 @@ mod sync;
 #[cfg(test)]
 mod tests;
 
-pub use auth::AuthSession;
+pub use auth::{AuthSession, PrincipalKind};
 pub use spaces::run_space_writer;
 
 use std::{

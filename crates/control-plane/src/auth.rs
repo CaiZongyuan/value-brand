@@ -7,7 +7,7 @@ use std::{
     error::Error,
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
@@ -22,12 +22,17 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use rusqlite::OptionalExtension;
+use chrono::{DateTime, SecondsFormat};
+use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use tokio::{sync::Semaphore, task::spawn_blocking};
 
-use crate::{ApiError, INTERNAL_ERROR, Snapshot, UNAUTHORIZED, VerifiedIdentity, client_address};
+use crate::{
+    ApiError, INTERNAL_ERROR, Snapshot, UNAUTHORIZED, User, VerifiedIdentity, check_expected,
+    client_address,
+};
 use credentials::Cookies;
 
 const INVALID_LOGIN: ApiError = ApiError(StatusCode::UNAUTHORIZED, "邮箱或密码错误");
@@ -35,7 +40,38 @@ const UNAVAILABLE: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "登录�
 const LIMITED: ApiError = ApiError(StatusCode::TOO_MANY_REQUESTS, "登录过于频繁，请稍后再试");
 const REVOKE_FAILED: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "会话撤销失败，请重试");
 
+/// Hard separation of authenticated principals (ADR 0028 CSCAP).
+/// Only `HumanInteractive` may issue agent tokens, register approval keys, or view/confirm CSCAP challenges.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum PrincipalKind {
+    #[default]
+    HumanInteractive,
+    AgentDelegated {
+        token_id: String,
+        max_risk_tier: String,
+    },
+    PiServerRun {
+        run_id: String,
+    },
+}
+
+impl PrincipalKind {
+    pub fn is_human_interactive(&self) -> bool {
+        matches!(self, Self::HumanInteractive)
+    }
+
+    pub fn as_label(&self) -> &'static str {
+        match self {
+            Self::HumanInteractive => "human_interactive",
+            Self::AgentDelegated { .. } => "agent_delegated",
+            Self::PiServerRun { .. } => "pi_server_run",
+        }
+    }
+}
+
 /// Request-scoped identity. Recheck session_id and user_id at commit or when streaming.
+/// Existing 5 public fields stay backward-compatible; `PrincipalKind` is attached alongside
+/// `AuthSession` in Axum request extensions by `auth::authenticate`.
 #[derive(Clone)]
 pub struct AuthSession {
     pub instance_id: String,
@@ -43,6 +79,38 @@ pub struct AuthSession {
     pub session_id: String,
     pub expires_at: String,
     pub role: String,
+}
+
+impl AuthSession {
+    pub fn is_agent_session(&self) -> bool {
+        self.session_id.starts_with("vba:")
+    }
+
+    pub fn is_pi_run_session(&self) -> bool {
+        self.session_id.starts_with("pi:")
+    }
+}
+
+fn extract_agent_bearer(headers: &HeaderMap) -> Option<Result<String, ApiError>> {
+    let header = headers.get(AUTHORIZATION)?;
+    if headers.get_all(AUTHORIZATION).iter().count() != 1 {
+        return Some(Err(UNAUTHORIZED));
+    }
+    let Ok(raw) = header.to_str() else {
+        return None;
+    };
+    let Some((scheme, value)) = raw.split_once(' ') else {
+        return None;
+    };
+    if !scheme.eq_ignore_ascii_case("Bearer") {
+        return None;
+    }
+    let token = value.trim();
+    if token.starts_with("vba_") {
+        Some(Ok(token.to_owned()))
+    } else {
+        None
+    }
 }
 
 #[derive(Deserialize)]
@@ -150,6 +218,75 @@ impl Auth {
             .await
             .map_err(|_| INTERNAL_ERROR)?
     }
+
+    async fn resolve_agent_token(
+        &self,
+        token: &str,
+        headers: &HeaderMap,
+    ) -> Result<Option<(AuthSession, User, PrincipalKind)>, ApiError> {
+        let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| INTERNAL_ERROR)?
+            .as_millis() as i64;
+        let state = self.state.clone();
+        let headers = headers.clone();
+        spawn_blocking(move || -> Result<Option<(AuthSession, User, PrincipalKind)>, ApiError> {
+            let db = state.read_connection()?;
+            let row = db
+                .prepare_cached(
+                    "SELECT t.token_id, t.user_id, t.max_risk_tier, t.expires_at,
+                            u.name, u.email,
+                            CASE WHEN u.role='admin' THEN 'admin' ELSE 'user' END AS role
+                     FROM auth_agent_tokens t
+                     JOIN auth_user u ON u.id = t.user_id
+                     WHERE t.token_hash = ?1
+                       AND t.revoked_at IS NULL
+                       AND t.expires_at > ?2
+                       AND (SELECT id FROM instance) = ?3",
+                )?
+                .query_row(params![token_hash, now_ms, &state.instance_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, String>(6)?,
+                    ))
+                })
+                .optional()?;
+            let Some((token_id, user_id, max_risk_tier, expires_ms, name, email, role)) = row
+            else {
+                return Ok(None);
+            };
+            check_expected(&headers, &user_id)?;
+            let expires_at = DateTime::from_timestamp_millis(expires_ms)
+                .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
+                .unwrap_or_else(|| expires_ms.to_string());
+            let session = AuthSession {
+                instance_id: state.instance_id.clone(),
+                user_id: user_id.clone(),
+                session_id: format!("vba:{token_id}"),
+                expires_at,
+                role: role.clone(),
+            };
+            let user = User {
+                id: user_id,
+                name,
+                email,
+                role,
+            };
+            let principal = PrincipalKind::AgentDelegated {
+                token_id,
+                max_risk_tier,
+            };
+            Ok(Some((session, user, principal)))
+        })
+        .await
+        .map_err(|_| INTERNAL_ERROR)?
+    }
 }
 
 async fn login(
@@ -208,6 +345,9 @@ async fn login(
 }
 
 async fn logout(State(auth): State<Arc<Auth>>, headers: HeaderMap) -> Result<Response, ApiError> {
+    if extract_agent_bearer(&headers).is_some() {
+        return Ok(Json(json!({"success":true})).into_response());
+    }
     let mut revoked = None;
     if let Some(token) = auth.cookies.token(&headers) {
         let state = auth.state.clone();
@@ -237,6 +377,9 @@ async fn get_session(
     headers: HeaderMap,
     RawQuery(query): RawQuery,
 ) -> Result<Response, ApiError> {
+    if extract_agent_bearer(&headers).is_some() {
+        return Ok(Json(Option::<()>::None).into_response());
+    }
     let disabled = form_urlencoded::parse(query.as_deref().unwrap_or_default().as_bytes())
         .any(|(key, value)| key == "disableRefresh" && (value == "true" || value == "1"));
     let login = auth.session(&headers, !disabled).await?;
@@ -256,6 +399,24 @@ async fn authenticate(
     mut request: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
+    if let Some(agent_bearer) = extract_agent_bearer(request.headers()) {
+        let raw_token = agent_bearer?;
+        let (identity, profile, principal) = auth
+            .resolve_agent_token(&raw_token, request.headers())
+            .await?
+            .ok_or(UNAUTHORIZED)?;
+        request.extensions_mut().insert(VerifiedIdentity {
+            instance_id: identity.instance_id.clone(),
+            user_id: identity.user_id.clone(),
+        });
+        request.extensions_mut().insert(identity);
+        request.extensions_mut().insert(principal);
+        request.extensions_mut().insert(profile);
+        request.headers_mut().remove(AUTHORIZATION);
+        request.headers_mut().remove(axum::http::header::COOKIE);
+        return Ok(next.run(request).await);
+    }
+
     let login = auth
         .session(request.headers(), true)
         .await?
@@ -266,6 +427,9 @@ async fn authenticate(
         user_id: identity.user_id.clone(),
     });
     request.extensions_mut().insert(identity);
+    request
+        .extensions_mut()
+        .insert(PrincipalKind::HumanInteractive);
     request.extensions_mut().insert(login.user.profile);
     let issue_cookie = login.renewed && !request.headers().contains_key(AUTHORIZATION);
     request.headers_mut().remove(AUTHORIZATION);

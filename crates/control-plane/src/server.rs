@@ -32,7 +32,7 @@ use tower::ServiceExt;
 use tower_http::cors::CorsLayer;
 
 use crate::{
-    ApiError, Snapshot, auth, community,
+    ApiError, Snapshot, auth, business, community,
     dataspace::{self, SpaceNotifier},
     devices::{
         self, DeviceBroker,
@@ -438,6 +438,7 @@ fn build_app(
         .merge(file_router)
         .merge(spaces::routes())
         .merge(dataspace::router())
+        .merge(business::router())
         .merge(legacy_apps::router())
         .merge(legacy_retired::router())
         .merge(registration::authenticated_routes())
