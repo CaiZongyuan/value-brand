@@ -183,18 +183,15 @@ pub struct SignedHeaders {
     pub string_to_sign: String,
 }
 
-/// Sign an HTTP request with AWS SigV4 using an explicit timestamp.
-///
-/// `extra_headers` should include `"host"` and any request headers to sign (e.g. `"range"`,
-/// `"content-type"`, `"cache-control"`, `"x-amz-meta-sha256"`). This function automatically adds
-/// `"x-amz-content-sha256"` and `"x-amz-date"` if not already present.
+/// Sign an HTTP request with AWS SigV4 using a pre-computed payload SHA-256 hex digest
+/// (or `"UNSIGNED-PAYLOAD"`). Enables streaming uploads without buffering the body in RAM.
 #[allow(clippy::too_many_arguments)]
-pub fn sign_request(
+pub fn sign_request_with_payload_hash(
     method: &str,
     path: &str,
     query: &[(&str, &str)],
     extra_headers: &[(&str, &str)],
-    payload: &[u8],
+    payload_sha256: &str,
     access_key_id: &str,
     secret_access_key: &str,
     region: &str,
@@ -203,11 +200,7 @@ pub fn sign_request(
 ) -> SignedHeaders {
     let amz_date = timestamp.format("%Y%m%dT%H%M%SZ").to_string();
     let date_stamp = timestamp.format("%Y%m%d").to_string();
-    let payload_sha256 = if payload.is_empty() {
-        EMPTY_PAYLOAD_SHA256.to_owned()
-    } else {
-        sha256_hex(payload)
-    };
+    let payload_sha256 = payload_sha256.to_owned();
 
     let mut headers: Vec<(&str, &str)> = extra_headers.to_vec();
     if !headers
@@ -242,4 +235,41 @@ pub fn sign_request(
         canonical_request: canon_req,
         string_to_sign: sts,
     }
+}
+
+/// Sign an HTTP request with AWS SigV4 using an explicit timestamp.
+///
+/// `extra_headers` should include `"host"` and any request headers to sign (e.g. `"range"`,
+/// `"content-type"`, `"cache-control"`, `"x-amz-meta-sha256"`). This function automatically adds
+/// `"x-amz-content-sha256"` and `"x-amz-date"` if not already present.
+#[allow(clippy::too_many_arguments)]
+pub fn sign_request(
+    method: &str,
+    path: &str,
+    query: &[(&str, &str)],
+    extra_headers: &[(&str, &str)],
+    payload: &[u8],
+    access_key_id: &str,
+    secret_access_key: &str,
+    region: &str,
+    service: &str,
+    timestamp: DateTime<Utc>,
+) -> SignedHeaders {
+    let payload_sha256 = if payload.is_empty() {
+        EMPTY_PAYLOAD_SHA256.to_owned()
+    } else {
+        sha256_hex(payload)
+    };
+    sign_request_with_payload_hash(
+        method,
+        path,
+        query,
+        extra_headers,
+        &payload_sha256,
+        access_key_id,
+        secret_access_key,
+        region,
+        service,
+        timestamp,
+    )
 }

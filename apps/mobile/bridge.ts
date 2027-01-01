@@ -30,10 +30,31 @@ interface MobileHost {
   takeNotification(): Promise<{ roomId?: string }>
 }
 
+export interface StreamingAttachmentRequest {
+  url: string
+  headers?: HeadersInit
+  filename: string
+  mime?: string
+  signal?: AbortSignal
+}
+
+export interface SaveAttachmentRemoteSource {
+  url: string
+  headers?: HeadersInit
+  mime?: string
+  signal?: AbortSignal
+}
+
 const desktop = typeof window === 'undefined' ? undefined : window.valueBrand
 const mobile = registerPlugin<MobileHost>('ValueBrand')
 const documents = registerPlugin<{
   saveAttachment(file: { name: string; data: string }): Promise<void>
+  saveAttachmentFromUrl?(file: {
+    url: string
+    headers?: Record<string, string>
+    filename: string
+    mime?: string
+  }): Promise<void>
 }>('ValueBrandDocuments')
 const calendar = registerPlugin<{
   writeCalendar(event: Omit<CalendarEvent, 'start' | 'end'> & { start: number; end: number; expires?: number }): Promise<{ receipt: string }>
@@ -70,10 +91,77 @@ export function blobBase64(blob: Blob) {
   })
 }
 
-export async function saveAttachment(blob: Blob, name: string): Promise<void> {
-  if (isMobile) return documents.saveAttachment({ name, data: await blobBase64(blob) })
+function normalizeHeaders(headers?: HeadersInit): Record<string, string> | undefined {
+  if (!headers) return undefined
+  const entries = headers instanceof Headers
+    ? Array.from(headers.entries())
+    : Array.isArray(headers)
+      ? headers
+      : Object.entries(headers)
+  const result: Record<string, string> = {}
+  for (const [key, value] of entries) {
+    if (key && value !== undefined && value !== null) result[key] = String(value)
+  }
+  return Object.keys(result).length ? result : undefined
+}
+
+/**
+ * Stream an authorized attachment URL directly to native storage on Android (SAF 64 KiB IO stream)
+ * and iOS (`URLSession.shared.downloadTask` -> `UIDocumentPickerViewController`), avoiding full-RAM
+ * JS `Blob` and Base64 bridge copies. Falls back cleanly on Web/Desktop or older native shells.
+ */
+export async function saveAttachmentFromUrl(source: StreamingAttachmentRequest): Promise<void> {
+  source.signal?.throwIfAborted()
+  const headers = normalizeHeaders(source.headers)
+  if (isMobile && typeof documents.saveAttachmentFromUrl === 'function') {
+    return documents.saveAttachmentFromUrl({
+      url: source.url,
+      ...(headers ? { headers } : {}),
+      filename: source.filename,
+      ...(source.mime ? { mime: source.mime } : {}),
+    })
+  }
+  const response = await fetch(source.url, {
+    method: 'GET',
+    headers,
+    signal: source.signal,
+    cache: 'no-store',
+    credentials: 'same-origin',
+    redirect: 'error',
+  })
+  if (!response.ok) throw new Error(t('附件下载失败，请稍后重试', 'Couldn’t download the attachment.'))
+  const blob = await response.blob()
+  source.signal?.throwIfAborted()
+  return saveAttachment(blob, source.filename)
+}
+
+export async function saveAttachment(
+  blobOrSource: Blob | SaveAttachmentRemoteSource,
+  name: string,
+  remote?: SaveAttachmentRemoteSource,
+): Promise<void> {
+  const streamingSource = blobOrSource instanceof Blob ? remote : blobOrSource
+  if (isMobile && streamingSource?.url && typeof documents.saveAttachmentFromUrl === 'function') {
+    return saveAttachmentFromUrl({
+      url: streamingSource.url,
+      headers: streamingSource.headers,
+      filename: name,
+      mime: streamingSource.mime ?? (blobOrSource instanceof Blob ? blobOrSource.type || undefined : undefined),
+      signal: streamingSource.signal,
+    })
+  }
+  if (!(blobOrSource instanceof Blob)) {
+    return saveAttachmentFromUrl({
+      url: blobOrSource.url,
+      headers: blobOrSource.headers,
+      filename: name,
+      mime: blobOrSource.mime,
+      signal: blobOrSource.signal,
+    })
+  }
+  if (isMobile) return documents.saveAttachment({ name, data: await blobBase64(blobOrSource) })
   const anchor = document.createElement('a')
-  const url = URL.createObjectURL(blob)
+  const url = URL.createObjectURL(blobOrSource)
   anchor.href = url
   anchor.download = name
   anchor.click()

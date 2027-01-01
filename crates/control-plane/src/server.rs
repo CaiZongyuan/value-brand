@@ -50,7 +50,7 @@ use crate::{
         widget_model::{self, WidgetModelState},
     },
     push::{self, PushChannels, PushDrainer},
-    registration, s3, shared_reads, social, spaces,
+    registration, shared_reads, social, spaces,
     speech::{self, SpeechConfig},
     static_files::StaticSite,
 };
@@ -378,17 +378,12 @@ fn build_app(
         }
     }
 
-    // 4. File storage backend (`FILE_STORAGE=s3` vs local `files::routes`).
-    let s3_router = s3::router_from_env()?;
-    let file_router = match s3_router {
-        Some(r) => r,
-        None => {
-            if start_workers {
-                files::start(&state, &dir)?;
-            }
-            files::routes(dir.clone())
-        }
-    };
+    // 4. Unified streaming file storage gateway (`FILE_STORAGE=local` or `FILE_STORAGE=s3`) + GC.
+    let file_storage = files::storage_from_env(&dir)?;
+    if start_workers {
+        files::start_with_storage(&state, file_storage.clone())?;
+    }
+    let file_router = files::routes_with_storage(file_storage);
 
     // 5. Advertise all real mounted capabilities on `/api/server-info`.
     let mut capabilities = serde_json::Map::new();

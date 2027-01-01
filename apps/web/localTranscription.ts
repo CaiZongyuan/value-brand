@@ -1,4 +1,20 @@
-import { hasTinyAsr, listenTiny, transcribeFile } from './tinyAsr'
+import {
+  hasTinyAsr,
+  listenTiny,
+  transcribeFileDetailed,
+  type FileTranscriptionOptions,
+  type FileTranscriptionResult,
+  type TranscriptSegment,
+  type TranscriptWord,
+} from './tinyAsr'
+
+export type { FileTranscriptionOptions, FileTranscriptionResult, TranscriptSegment, TranscriptWord }
+
+export type LocalTranscript = {
+  text: string
+  segments?: TranscriptSegment[]
+  lang?: string
+}
 
 type Recognition = {
   lang: string
@@ -116,9 +132,22 @@ export async function localEngine(lang: string, mime: string) {
   if (Engine && acceptsTrack()) return Engine
 }
 
-export async function transcribe(Engine: Engine | 'tiny', lang: string, blob: Blob, signal: AbortSignal) {
+export async function transcribeDetailed(
+  Engine: Engine | 'tiny',
+  lang: string,
+  blob: Blob,
+  signal: AbortSignal,
+  options?: FileTranscriptionOptions,
+): Promise<LocalTranscript> {
   signal.throwIfAborted()
-  if (Engine === 'tiny') return transcribeFile(lang, blob, signal)
+  if (Engine === 'tiny') {
+    const result = await transcribeFileDetailed(lang, blob, signal, options)
+    return {
+      text: result.text,
+      ...(result.segments?.length ? { segments: result.segments } : {}),
+      ...(result.lang ? { lang: result.lang } : {}),
+    }
+  }
   const recognition = new Engine()
   recognition.processLocally = true
   if (!recognition.processLocally) throw new Error()
@@ -139,8 +168,8 @@ export async function transcribe(Engine: Engine | 'tiny', lang: string, blob: Bl
     url = URL.createObjectURL(blob)
     audio.src = url
     const input = track
-    return await new Promise<string>((resolve, reject) => {
-      let text = ''
+    const text = await new Promise<string>((resolve, reject) => {
+      let resultText = ''
       let ended = false
       const fail = () => reject(new Error())
       function watch() {
@@ -159,18 +188,19 @@ export async function transcribe(Engine: Engine | 'tiny', lang: string, blob: Bl
       recognition.onerror = fail
       recognition.onstart = () => { void audio.play().catch(fail) }
       recognition.onresult = event => {
-        text = Array.from(event.results).filter(result => result.isFinal)
+        resultText = Array.from(event.results).filter(result => result.isFinal)
           .map(result => result[0].transcript.trim()).join(lang === 'zh-CN' ? '' : ' ').trim()
       }
       recognition.onend = () => {
         finished = true
-        if (ended && text) resolve(text)
+        if (ended && resultText) resolve(resultText)
         else fail()
       }
       watch()
       void context.resume().catch(fail)
       recognition.start(input)
     })
+    return { text }
   } finally {
     clearTimeout(timeout)
     if (onAbort) signal.removeEventListener('abort', onAbort)
@@ -183,4 +213,14 @@ export async function transcribe(Engine: Engine | 'tiny', lang: string, blob: Bl
     void context.close().catch(() => {})
     if (!finished) recognition.abort()
   }
+}
+
+export async function transcribe(
+  Engine: Engine | 'tiny',
+  lang: string,
+  blob: Blob,
+  signal: AbortSignal,
+  options?: FileTranscriptionOptions,
+): Promise<string> {
+  return (await transcribeDetailed(Engine, lang, blob, signal, options)).text
 }
