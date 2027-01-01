@@ -89,6 +89,7 @@ pub fn initialize_with_options(
         create_business_and_cscap_tables(&tx)?;
         create_business_definition_and_rules_tables(&tx)?;
         create_file_catalogue_knowledge_and_analytics_tables(&tx)?;
+        create_business_assistant_tables(&tx)?;
         let instance_id = seed_metadata(&tx, &options)?;
         tx.commit()?;
         instance_id
@@ -2291,6 +2292,41 @@ fn create_file_catalogue_knowledge_and_analytics_tables(
             ON analytics_artifacts(actor_id, updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_analytics_artifacts_scope
             ON analytics_artifacts(scope_kind, scope_id, updated_at DESC);
+        "#,
+    )
+}
+
+/// 2 additive Business Agent Assistant persistence tables (sessions + messages).
+fn create_business_assistant_tables(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS business_assistant_sessions (
+            session_id TEXT PRIMARY KEY,
+            actor_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            active_section TEXT NOT NULL DEFAULT 'overview',
+            last_mode TEXT NOT NULL DEFAULT 'fallback',
+            last_model TEXT NOT NULL DEFAULT 'vivian-local-agent',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_bas_actor_updated
+            ON business_assistant_sessions(actor_id, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS business_assistant_messages (
+            message_id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES business_assistant_sessions(session_id) ON DELETE CASCADE,
+            role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
+            content TEXT NOT NULL,
+            thinking TEXT,
+            mode TEXT NOT NULL DEFAULT 'fallback',
+            model TEXT NOT NULL DEFAULT 'vivian-local-agent',
+            tool_calls_json TEXT NOT NULL DEFAULT '[]',
+            proposals_json TEXT NOT NULL DEFAULT '[]',
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_bam_session_created
+            ON business_assistant_messages(session_id, created_at ASC);
         "#,
     )
 }

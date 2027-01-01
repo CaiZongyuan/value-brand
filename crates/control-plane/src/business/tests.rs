@@ -1371,3 +1371,711 @@ async fn cscap_db_plan_tamper_cancel_sec1_der_and_r2_idempotency() {
     assert_eq!(replay["replayed"], true);
     assert_eq!(replay["receiptId"], rcpt);
 }
+
+// ============================================================================
+// Golden Scenario Packs, Read-Only Analytics SQL, and Streaming Assistant Tests
+// ============================================================================
+
+async fn send_sse(
+    app: &Router,
+    path: &str,
+    token: &str,
+    body: Value,
+) -> (StatusCode, Vec<(String, Value)>) {
+    let req = Request::builder()
+        .method("POST")
+        .uri(path)
+        .extension(peer())
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let raw = String::from_utf8_lossy(&bytes);
+    if status == StatusCode::OK {
+        assert!(
+            content_type.contains("text/event-stream"),
+            "expected text/event-stream, got {content_type}: {raw}"
+        );
+    }
+
+    let mut events = Vec::new();
+    let mut current_event = String::new();
+    let mut data_lines: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        if line.is_empty() {
+            if !data_lines.is_empty() {
+                let joined = data_lines.join("\n");
+                let parsed = serde_json::from_str(&joined).unwrap_or(Value::String(joined));
+                let ev_name = if current_event.is_empty() {
+                    "message".to_owned()
+                } else {
+                    std::mem::take(&mut current_event)
+                };
+                events.push((ev_name, parsed));
+                data_lines.clear();
+            } else {
+                current_event.clear();
+            }
+        } else if let Some(ev) = line.strip_prefix("event:") {
+            current_event = ev.trim().to_owned();
+        } else if let Some(d) = line.strip_prefix("data:") {
+            data_lines.push(d.trim().to_owned());
+        }
+    }
+    if !data_lines.is_empty() {
+        let joined = data_lines.join("\n");
+        let parsed = serde_json::from_str(&joined).unwrap_or(Value::String(joined));
+        let ev_name = if current_event.is_empty() {
+            "message".to_owned()
+        } else {
+            current_event
+        };
+        events.push((ev_name, parsed));
+    }
+    (status, events)
+}
+
+#[tokio::test]
+async fn scenario_flagship_day_seeds_all_10_tabs_fts5_live_cscap_and_preserves_auth() {
+    let h = TestHarness::new().await;
+    let (signing_key, key_id) = h.register_p256_key(&h.admin_token, "Admin Key").await;
+    let (agent_token, agent_token_id) = h
+        .mint_agent_token(&h.admin_token, "Ops Bot", "R2_PROPOSE")
+        .await;
+
+    let (auth_users_before, auth_sessions_before, approval_keys_before, agent_tokens_before): (
+        i64,
+        i64,
+        i64,
+        i64,
+    ) = {
+        let conn = Connection::open(&h.db_path).unwrap();
+        (
+            conn.query_row("SELECT count(*) FROM auth_user", [], |r| r.get(0))
+                .unwrap(),
+            conn.query_row("SELECT count(*) FROM auth_session", [], |r| r.get(0))
+                .unwrap(),
+            conn.query_row("SELECT count(*) FROM auth_approval_keys", [], |r| r.get(0))
+                .unwrap(),
+            conn.query_row("SELECT count(*) FROM auth_agent_tokens", [], |r| r.get(0))
+                .unwrap(),
+        )
+    };
+    assert!(auth_users_before >= 2);
+    assert_eq!(approval_keys_before, 1);
+    assert_eq!(agent_tokens_before, 1);
+
+    // 1. GET /api/business/scenarios lists all 5 packs.
+    let (st, list_res) =
+        send_json(&h.app, "GET", "/api/business/scenarios", Some(&h.admin_token), None).await;
+    assert_eq!(st, StatusCode::OK, "list scenarios failed: {list_res}");
+    assert_eq!(list_res["packs"].as_array().unwrap().len(), 5);
+
+    // 2. Non-human agent token & non-admin user are blocked from loading scenarios.
+    let (st, err_agent) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/scenarios/vivian_flagship_day/load",
+        Some(&agent_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(err_agent["code"], "human_interactive_required");
+
+    let (st, _) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/scenarios/vivian_flagship_day/load",
+        Some(&h.user_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 3. Load vivian_flagship_day as human admin.
+    let (st, loaded) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/scenarios/vivian_flagship_day/load",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "load flagship failed: {loaded}");
+    assert_eq!(loaded["ok"], true);
+    assert_eq!(loaded["packId"], "vivian_flagship_day");
+    assert_eq!(loaded["preservedAuthAndKeys"], true);
+    assert_eq!(loaded["counts"]["teams"], 6);
+    assert_eq!(loaded["counts"]["employees"], 10);
+    assert_eq!(loaded["counts"]["members"], 28);
+    assert_eq!(loaded["counts"]["services"], 6);
+    assert_eq!(loaded["counts"]["appointments"], 24);
+    assert_eq!(loaded["counts"]["tasks"], 16);
+    assert_eq!(loaded["counts"]["knowledgeDocs"], 7);
+    assert_eq!(loaded["counts"]["analyticsArtifacts"], 3);
+    assert_eq!(loaded["counts"]["pendingApprovals"], 2);
+    assert_eq!(loaded["counts"]["intakeRecords"], 10);
+    assert_eq!(loaded["counts"]["rules"], 2);
+
+    // 4. Verify activePackId + FTS5 Chinese SOP search + Analytics Artifacts + Dynamic Intakes.
+    let (st, after_list) =
+        send_json(&h.app, "GET", "/api/business/scenarios", Some(&h.admin_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(after_list["activePackId"], "vivian_flagship_day");
+    assert_eq!(after_list["liveCounts"]["members"], 28);
+
+    let (st, kb_res) = send_json(
+        &h.app,
+        "POST",
+        "/api/knowledge/search",
+        Some(&h.admin_token),
+        Some(json!({ "query": "敏感肌 过敏", "limit": 5 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "kb search failed: {kb_res}");
+    let hits = kb_res["hits"].as_array().unwrap();
+    assert!(!hits.is_empty(), "expected FTS5 hits for 敏感肌 过敏");
+    assert!(
+        hits.iter()
+            .any(|hit| hit["citation"]["docId"].as_str() == Some("doc_scn_skincare_sop")),
+        "expected doc_scn_skincare_sop in hits: {kb_res}"
+    );
+
+    let (st, art_res) =
+        send_json(&h.app, "GET", "/api/analytics/artifacts", Some(&h.admin_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(art_res["artifacts"].as_array().unwrap().len(), 3);
+
+    let (st, intake_res) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/record.query/execute",
+        Some(&h.admin_token),
+        Some(json!({ "input": { "objectId": "member_intake", "limit": 50 } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "record.query failed: {intake_res}");
+    assert_eq!(intake_res["data"]["records"].as_array().unwrap().len(), 10);
+
+    // 5. Seeded pending CSCAP approvals ACTUALLY confirm and execute cleanly!
+    let (st, apr_list) = send_json(
+        &h.app,
+        "GET",
+        "/api/approvals?status=pending",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let pending = apr_list["approvals"].as_array().unwrap();
+    assert_eq!(pending.len(), 2);
+
+    for item in pending {
+        let apr_id = item["approvalId"].as_str().unwrap();
+        let (cst, cres) = h
+            .confirm_with_p256(&h.admin_token, apr_id, &signing_key, Some(&key_id))
+            .await;
+        assert_eq!(
+            cst,
+            StatusCode::OK,
+            "seeded approval {apr_id} ({}) failed to confirm: {cres}",
+            item["commandId"]
+        );
+        assert_eq!(cres["status"], "executed");
+    }
+
+    // Verify both seeded approvals mutated live state!
+    {
+        let conn = Connection::open(&h.db_path).unwrap();
+        let owner_mem04: String = conn
+            .query_row(
+                "SELECT owner_employee_id FROM business_members WHERE member_id='mem_04'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(owner_mem04, "emp_lin");
+        let appt_status: String = conn
+            .query_row(
+                "SELECT status FROM business_appointments WHERE appointment_id='appt_scn_resched'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(appt_status, "cancelled");
+    }
+
+    // 6. Switch to vivian_renewal_sprint & confirm all 3 distinct CSCAP approvals (batch_assign, member.archive, rule.enable).
+    let (st, ren_loaded) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/scenarios/vivian_renewal_sprint/load",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "renewal sprint load failed: {ren_loaded}");
+    assert_eq!(ren_loaded["counts"]["members"], 16);
+    assert_eq!(ren_loaded["counts"]["pendingApprovals"], 3);
+
+    let (st, ren_aprs) = send_json(
+        &h.app,
+        "GET",
+        "/api/approvals?status=pending",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    for item in ren_aprs["approvals"].as_array().unwrap() {
+        let apr_id = item["approvalId"].as_str().unwrap();
+        let (cst, cres) = h
+            .confirm_with_p256(&h.admin_token, apr_id, &signing_key, Some(&key_id))
+            .await;
+        assert_eq!(cst, StatusCode::OK, "renewal approval {apr_id} failed: {cres}");
+    }
+
+    // 7. Switch to vivian_pilates_peak, then reset to vivian_clean_template and blank.
+    let (st, pil_loaded) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/scenarios/vivian_pilates_peak/load",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "pilates peak load failed: {pil_loaded}");
+    assert_eq!(pil_loaded["counts"]["appointments"], 32);
+    assert_eq!(pil_loaded["counts"]["pendingApprovals"], 1);
+
+    let (st, clean_res) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/scenarios/reset",
+        Some(&h.admin_token),
+        Some(json!({ "mode": "vivian_clean_template" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "reset clean failed: {clean_res}");
+    assert_eq!(clean_res["counts"]["teams"], 6);
+    assert_eq!(clean_res["counts"]["services"], 5);
+    assert_eq!(clean_res["counts"]["members"], 0);
+    assert_eq!(clean_res["counts"]["knowledgeDocs"], 0);
+
+    let (st, blank_res) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/scenarios/reset",
+        Some(&h.admin_token),
+        Some(json!({ "mode": "blank" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(blank_res["counts"]["teams"], 1);
+    assert_eq!(blank_res["counts"]["services"], 0);
+    assert_eq!(blank_res["counts"]["members"], 0);
+
+    // 8. Verify 100% preservation of auth_user, auth_session, auth_approval_keys, auth_agent_tokens!
+    {
+        let conn = Connection::open(&h.db_path).unwrap();
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM auth_user", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            auth_users_before
+        );
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM auth_session", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            auth_sessions_before
+        );
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM auth_approval_keys WHERE key_id=?1", [&key_id], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            approval_keys_before
+        );
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM auth_agent_tokens WHERE token_id=?1", [&agent_token_id], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            agent_tokens_before
+        );
+    }
+}
+
+#[tokio::test]
+async fn scenario_analytics_density_and_readonly_sql_security() {
+    let h = TestHarness::new().await;
+    let started = std::time::Instant::now();
+    let (st, loaded) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/scenarios/vivian_analytics_density/load",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    let elapsed = started.elapsed();
+    assert_eq!(st, StatusCode::OK, "density load failed: {loaded}");
+    assert!(elapsed.as_secs() < 10, "density load too slow: {elapsed:?}");
+    assert_eq!(loaded["counts"]["employees"], 20);
+    assert_eq!(loaded["counts"]["members"], 300);
+    assert_eq!(loaded["counts"]["appointments"], 640);
+    assert_eq!(loaded["counts"]["tasks"], 120);
+    assert_eq!(loaded["counts"]["intakeRecords"], 80);
+    assert_eq!(loaded["counts"]["knowledgeDocs"], 10);
+    assert_eq!(loaded["counts"]["analyticsArtifacts"], 4);
+    assert_eq!(loaded["counts"]["pendingApprovals"], 2);
+
+    let state = crate::Snapshot::writable(&h.db_path, true).unwrap();
+    let admin_actor = super::VerifiedActor {
+        instance_id: state.instance_id.clone(),
+        user_id: "admin-test".into(),
+        session_id: "pi:test".into(),
+        auth_role: "admin".into(),
+        business_roles: std::collections::HashSet::new(),
+        principal: crate::PrincipalKind::PiServerRun {
+            run_id: "test".into(),
+        },
+    };
+    let staff_actor = super::VerifiedActor {
+        instance_id: state.instance_id.clone(),
+        user_id: "staff-test".into(),
+        session_id: "pi:test-staff".into(),
+        auth_role: "user".into(),
+        business_roles: ["consultant".to_owned()].into_iter().collect(),
+        principal: crate::PrincipalKind::PiServerRun {
+            run_id: "test-staff".into(),
+        },
+    };
+
+    // 1. Valid aggregation SQL over 300 members & 640 appointments.
+    let tier_res = crate::analytics::dataset::run_readonly_sql_sync(
+        &state,
+        &admin_actor,
+        "SELECT tier, COUNT(*) AS cnt FROM business_members GROUP BY tier ORDER BY cnt DESC;",
+        50,
+    )
+    .unwrap();
+    let total_members: i64 = tier_res["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["cnt"].as_i64().unwrap())
+        .sum();
+    assert_eq!(total_members, 300);
+    assert_eq!(tier_res["truncated"], false);
+
+    let appt_res = crate::analytics::dataset::run_readonly_sql_sync(
+        &state,
+        &admin_actor,
+        "SELECT COUNT(*) AS cnt FROM business_appointments",
+        10,
+    )
+    .unwrap();
+    assert_eq!(appt_res["rows"][0]["cnt"], 640);
+
+    // 2. Truncation & StaffMasked PII masking on phone/email.
+    let masked_res = crate::analytics::dataset::run_readonly_sql_sync(
+        &state,
+        &staff_actor,
+        "SELECT member_id, phone, email FROM business_members ORDER BY member_id ASC",
+        25,
+    )
+    .unwrap();
+    assert_eq!(masked_res["rowCount"], 25);
+    assert_eq!(masked_res["truncated"], true);
+    let phone = masked_res["rows"][0]["phone"].as_str().unwrap();
+    let email = masked_res["rows"][0]["email"].as_str().unwrap();
+    assert!(phone.starts_with("***"), "staff phone must be masked: {phone}");
+    assert!(email.contains("***@"), "staff email must be masked: {email}");
+
+    // 3. Reject forbidden tables, PRAGMA, DML, multi-statement, and system metadata!
+    for bad_sql in [
+        "SELECT * FROM auth_user",
+        "SELECT * FROM \"auth_session\"",
+        "SELECT * FROM approval_intents",
+        "SELECT * FROM business_assistant_messages",
+        "SELECT * FROM sqlite_master",
+        "PRAGMA table_info(business_members)",
+        "DELETE FROM business_members",
+        "UPDATE business_members SET tier='black'",
+        "SELECT 1; DROP TABLE business_members",
+        "SELECT load_extension('evil')",
+    ] {
+        let err = crate::analytics::dataset::run_readonly_sql_sync(
+            &state,
+            &admin_actor,
+            bad_sql,
+            10,
+        )
+        .expect_err(&format!("expected SQL rejection for: {bad_sql}"));
+        assert!(
+            matches!(err.status, StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN),
+            "unexpected status for {bad_sql}: {:?}",
+            err
+        );
+    }
+}
+
+#[tokio::test]
+async fn business_assistant_sse_stream_sessions_cscap_kb_analytics_and_r1_writes() {
+    let h = TestHarness::new().await;
+    let (signing_key, key_id) = h.register_p256_key(&h.admin_token, "Assistant Key").await;
+
+    // Load rich flagship scenario so all tools have authentic live data.
+    let (st, _) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/scenarios/vivian_flagship_day/load",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 1. Overview brief turn via SSE -> verifies all SSE event types + session persistence!
+    let (st, evs) = send_sse(
+        &h.app,
+        "/api/business/assistant/stream",
+        &h.admin_token,
+        json!({
+            "message": "请给我生成今天 Vivian 旗舰店的经营简报",
+            "activeSection": "overview"
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let event_names: Vec<&str> = evs.iter().map(|(n, _)| n.as_str()).collect();
+    for required in ["meta", "thinking", "tool_call", "tool_result", "proposal", "delta", "done"] {
+        assert!(
+            event_names.contains(&required),
+            "missing SSE event `{required}` in {event_names:?}"
+        );
+    }
+    let done_ev = &evs.iter().find(|(n, _)| n == "done").unwrap().1;
+    let session_id = done_ev["sessionId"].as_str().unwrap().to_owned();
+    assert_eq!(done_ev["mode"], "fallback");
+    assert_eq!(done_ev["model"], "vivian-local-agent");
+    assert!(done_ev["content"].as_str().unwrap().contains("经营简报"));
+
+    // Verify session & message persistence + strict actor scoping.
+    let (st, sess_list) = send_json(
+        &h.app,
+        "GET",
+        "/api/business/assistant/sessions",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(sess_list["runtimeMode"], "fallback");
+    assert_eq!(sess_list["sessions"].as_array().unwrap().len(), 1);
+
+    let (st, sess_detail) = send_json(
+        &h.app,
+        "GET",
+        &format!("/api/business/assistant/sessions/{session_id}"),
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let msgs = sess_detail["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 2);
+    assert_eq!(msgs[0]["role"], "user");
+    assert_eq!(msgs[1]["role"], "assistant");
+    assert!(!msgs[1]["toolCalls"].as_array().unwrap().is_empty());
+
+    // Another user cannot read or delete admin's session.
+    let (st, _) = send_json(
+        &h.app,
+        "GET",
+        &format!("/api/business/assistant/sessions/{session_id}"),
+        Some(&h.user_token),
+        None,
+    )
+    .await;
+    assert!(matches!(st, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND));
+
+    // 2. CSCAP Non-Bypassability: R2 batch_assign creates pending approvalId instead of mutating!
+    let owner_before: String = {
+        let conn = Connection::open(&h.db_path).unwrap();
+        conn.query_row(
+            "SELECT owner_employee_id FROM business_members WHERE member_id='mem_04'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(owner_before, "emp_su");
+
+    let (st, r2_evs) = send_sse(
+        &h.app,
+        "/api/business/assistant/stream",
+        &h.admin_token,
+        json!({
+            "sessionId": session_id,
+            "message": "把 14 天内即将到期的 VIP 会员批量分配给林婉清跟进续费",
+            "activeSection": "members"
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let approval_prop = r2_evs
+        .iter()
+        .find(|(n, v)| n == "proposal" && v["kind"] == "approval")
+        .map(|(_, v)| v.clone())
+        .expect("expected CSCAP approval proposal event");
+    assert_eq!(approval_prop["riskTier"], "R2");
+    assert_eq!(approval_prop["commandId"], "member.batch_assign");
+    let assistant_apr_id = approval_prop["approvalId"].as_str().unwrap().to_owned();
+    assert!(assistant_apr_id.starts_with("apr_"));
+
+    // Confirm member was NOT mutated by assistant AND proposer_principal == pi_server_run!
+    {
+        let conn = Connection::open(&h.db_path).unwrap();
+        let owner_after_propose: String = conn
+            .query_row(
+                "SELECT owner_employee_id FROM business_members WHERE member_id='mem_04'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            owner_after_propose, "emp_su",
+            "R2 proposal must NEVER mutate DB before human confirmation!"
+        );
+        let proposer_principal: String = conn
+            .query_row(
+                "SELECT proposer_principal FROM approval_intents WHERE approval_id=?1",
+                [&assistant_apr_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(proposer_principal, "pi_server_run");
+    }
+
+    // Confirm the assistant-created CSCAP approval with human P-256 key -> succeeds cleanly!
+    let (cst, cres) = h
+        .confirm_with_p256(&h.admin_token, &assistant_apr_id, &signing_key, Some(&key_id))
+        .await;
+    assert_eq!(cst, StatusCode::OK, "assistant approval confirm failed: {cres}");
+    assert_eq!(cres["status"], "executed");
+
+    // 3. Real KB Citations turn!
+    let (st, kb_evs) = send_sse(
+        &h.app,
+        "/api/business/assistant/stream",
+        &h.admin_token,
+        json!({
+            "sessionId": session_id,
+            "message": "检索知识库：敏感肌过敏应急 SOP 怎么处理？",
+            "activeSection": "knowledge"
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let cit_prop = kb_evs
+        .iter()
+        .find(|(n, v)| n == "proposal" && v["kind"] == "citation")
+        .map(|(_, v)| v.clone())
+        .expect("expected KB citation proposal event");
+    assert_eq!(cit_prop["docId"], "doc_scn_skincare_sop");
+    assert_eq!(cit_prop["relPath"], "sop/敏感肌护理与过敏应急处理SOP.md");
+    assert!(cit_prop["lineStart"].as_i64().unwrap() >= 1);
+
+    // 4. Executable Analytics SQL proposal turn!
+    let (st, ana_evs) = send_sse(
+        &h.app,
+        "/api/business/assistant/stream",
+        &h.admin_token,
+        json!({
+            "sessionId": session_id,
+            "message": "用 SQL 分析各服务项目的营收排名，生成柱状图",
+            "activeSection": "analytics"
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let ana_prop = ana_evs
+        .iter()
+        .find(|(n, v)| n == "proposal" && v["kind"] == "analytics")
+        .map(|(_, v)| v.clone())
+        .expect("expected analytics SQL proposal event");
+    assert_eq!(ana_prop["chartKind"], "bar");
+    assert!(ana_prop["sql"].as_str().unwrap().contains("business_appointments"));
+    assert!(ana_prop["rowCount"].as_u64().unwrap() > 0);
+
+    // 5. Real R1 write (task.create) via assistant!
+    let (st, task_evs) = send_sse(
+        &h.app,
+        "/api/business/assistant/stream",
+        &h.admin_token,
+        json!({
+            "sessionId": session_id,
+            "message": "创建一个高优先级跟进任务：致电黑卡会员沈知微确认春季香氛沙龙",
+            "activeSection": "tasks"
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        task_evs
+            .iter()
+            .any(|(n, v)| n == "proposal" && v["kind"] == "refresh" && v["section"] == "tasks"),
+        "expected refresh proposal for tasks"
+    );
+    {
+        let conn = Connection::open(&h.db_path).unwrap();
+        let created_cnt: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM business_tasks WHERE title LIKE '%致电黑卡会员沈知微%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(created_cnt, 1);
+    }
+
+    // 6. Cancel endpoint + Delete session.
+    let (st, cancel_res) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/assistant/cancel",
+        Some(&h.admin_token),
+        Some(json!({ "runId": "bizrun_nonexistent" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(cancel_res["ok"], true);
+
+    let (st, del_res) = send_json(
+        &h.app,
+        "DELETE",
+        &format!("/api/business/assistant/sessions/{session_id}"),
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(del_res["ok"], true);
+
+    let (st, _) = send_json(
+        &h.app,
+        "GET",
+        &format!("/api/business/assistant/sessions/{session_id}"),
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}

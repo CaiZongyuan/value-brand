@@ -445,7 +445,11 @@ fn build_app(
         .merge(analytics::router_with_dir(dir.clone()))
         .merge(spaces::routes())
         .merge(dataspace::router())
-        .merge(business::router_with_scheduler(job_scheduler.clone()))
+        .merge(business::router_with_runtime(
+            job_scheduler.clone(),
+            model_runtime.clone(),
+            supervisor.clone(),
+        ))
         .merge(legacy_apps::router())
         .merge(legacy_retired::router())
         .merge(registration::authenticated_routes())
@@ -703,6 +707,8 @@ mod tests {
             ("GET", "/api/knowledge/search"),
             ("GET", "/api/analytics/datasets/describe"),
             ("GET", "/api/analytics/artifacts"),
+            ("GET", "/api/business/scenarios"),
+            ("GET", "/api/business/assistant/sessions"),
         ] {
             let resp = app
                 .clone()

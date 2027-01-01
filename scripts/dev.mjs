@@ -7,6 +7,21 @@ import { existsSync } from 'node:fs'
 import { delimiter, dirname, join, resolve } from 'node:path'
 
 const repoRoot = resolve(import.meta.dirname, '..')
+const envFile = join(repoRoot, '.env')
+if (existsSync(envFile) && typeof process.loadEnvFile === 'function') {
+  try {
+    const preserved = Object.fromEntries(
+      Object.entries(process.env).filter(([, value]) => value !== undefined),
+    )
+    process.loadEnvFile(envFile)
+    for (const [key, value] of Object.entries(preserved)) {
+      process.env[key] = value
+    }
+  } catch (err) {
+    console.warn(`Warning: failed to load ${envFile}: ${err?.message ?? err}`)
+  }
+}
+
 const exe = process.platform === 'win32' ? 'value-brand-control.exe' : 'value-brand-control'
 const workerBundle = join(repoRoot, 'dist', 'pi-worker.min.mjs')
 

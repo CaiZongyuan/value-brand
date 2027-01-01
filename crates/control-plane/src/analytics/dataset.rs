@@ -75,6 +75,8 @@ const FORBIDDEN_TABLE_PREFIXES: &[&str] = &[
     "data_space",
     "speech_",
     "attachment_",
+    "business_assistant_",
+    "user_",
 ];
 
 const FORBIDDEN_EXACT_TABLES: &[&str] = &[
@@ -1170,6 +1172,307 @@ fn open_private_temp_file(path: &Path) -> io::Result<File> {
 // HTTP Handlers
 // ============================================================================
 
+pub(crate) fn describe_datasets_sync(
+    conn: &Connection,
+    actor: &VerifiedActor,
+) -> BusinessResult<Value> {
+    let access = authorize_analytics_actor(conn, actor)?;
+
+    let mut sources = core_table_sources();
+    sources.extend(dynamic_table_sources(conn, None)?);
+
+    let tables: Vec<DatasetTableDescriptor> = sources
+        .into_iter()
+        .map(|src| DatasetTableDescriptor {
+            table: src.name().to_owned(),
+            label: src.label().to_owned(),
+            kind: src.kind().to_owned(),
+            acl_mask: access.as_mask_label().to_owned(),
+            default_row_cap: DEFAULT_ROW_CAP,
+            max_row_cap: MAX_ROW_CAP,
+            columns: src
+                .columns()
+                .iter()
+                .map(|c| c.to_descriptor(access))
+                .collect(),
+        })
+        .collect();
+
+    Ok(json!({
+        "aclMask": access.as_mask_label(),
+        "format": DATASET_FORMAT_ARROW_IPC_GZIP,
+        "keysetChunkSize": KEYSET_CHUNK_SIZE,
+        "defaultRowCap": DEFAULT_ROW_CAP,
+        "maxRowCap": MAX_ROW_CAP,
+        "tables": tables,
+    }))
+}
+
+const FORBIDDEN_READONLY_KEYWORDS: &[&str] = &[
+    "pragma",
+    "attach",
+    "detach",
+    "insert",
+    "update",
+    "delete",
+    "drop",
+    "alter",
+    "create",
+    "replace",
+    "vacuum",
+    "reindex",
+    "savepoint",
+    "release",
+    "begin",
+    "commit",
+    "rollback",
+    "trigger",
+    "explain",
+    "load_extension",
+    "sqlite_master",
+    "sqlite_schema",
+    "sqlite_temp_master",
+    "sqlite_temp_schema",
+];
+
+fn extract_sql_tokens(sql: &str) -> BusinessResult<Vec<String>> {
+    let bytes = sql.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        // Reject SQL comments outright so forbidden tables/keywords cannot be smuggled.
+        if b == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+            return Err(BusinessError::bad_request(
+                "invalid_readonly_sql",
+                "只读 SQL 不允许包含行注释 (--)",
+            ));
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            return Err(BusinessError::bad_request(
+                "invalid_readonly_sql",
+                "只读 SQL 不允许包含块注释 (/* */)",
+            ));
+        }
+        // Skip single-quoted string literals safely (handling escaped '').
+        if b == b'\'' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\'' {
+                    if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        // Double-quoted, backtick-quoted, or bracket-quoted identifiers must still be inspected!
+        if b == b'"' || b == b'`' || b == b'[' {
+            let close = if b == b'[' { b']' } else { b };
+            i += 1;
+            let start = i;
+            while i < bytes.len() && bytes[i] != close {
+                i += 1;
+            }
+            let ident = sql[start..i].trim();
+            if !ident.is_empty() {
+                tokens.push(ident.to_ascii_lowercase());
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            tokens.push(sql[start..i].to_ascii_lowercase());
+            continue;
+        }
+        i += 1;
+    }
+    Ok(tokens)
+}
+
+fn validate_readonly_sql(raw: &str) -> BusinessResult<String> {
+    let cleaned = raw
+        .trim()
+        .trim_end_matches(|c: char| c.is_whitespace() || c == ';')
+        .trim();
+    if cleaned.is_empty() {
+        return Err(BusinessError::bad_request(
+            "invalid_readonly_sql",
+            "SQL 查询语句不能为空",
+        ));
+    }
+    if cleaned.len() > 8_192 || cleaned.contains('\0') {
+        return Err(BusinessError::bad_request(
+            "invalid_readonly_sql",
+            "SQL 查询语句超出允许长度或包含非法字符",
+        ));
+    }
+    if cleaned.contains(';') {
+        return Err(BusinessError::bad_request(
+            "invalid_readonly_sql",
+            "仅允许执行单条只读 SQL 语句，禁止包含多条语句分号",
+        ));
+    }
+
+    let tokens = extract_sql_tokens(cleaned)?;
+    let Some(first) = tokens.first() else {
+        return Err(BusinessError::bad_request(
+            "invalid_readonly_sql",
+            "无法解析 SQL 查询语句",
+        ));
+    };
+    if first != "select" && first != "with" {
+        return Err(BusinessError::bad_request(
+            "invalid_readonly_sql",
+            "只读分析查询必须以 SELECT 或 WITH 开头",
+        ));
+    }
+
+    for tok in &tokens {
+        if FORBIDDEN_READONLY_KEYWORDS.contains(&tok.as_str()) {
+            return Err(BusinessError::forbidden(
+                "forbidden_readonly_sql",
+                format!("只读分析查询禁止使用关键字或系统对象: {tok}"),
+            ));
+        }
+        if is_forbidden_system_table(tok) {
+            return Err(BusinessError::forbidden(
+                "forbidden_sql_table",
+                format!("只读分析查询禁止访问受保护的系统或敏感数据表: {tok}"),
+            ));
+        }
+    }
+
+    Ok(cleaned.to_owned())
+}
+
+fn infer_pii_mask_for_column(col_name: &str) -> Option<PiiMask> {
+    let lower = col_name.to_ascii_lowercase();
+    if lower == "phone" || lower.ends_with("_phone") || lower == "mobile" {
+        Some(PiiMask::Phone)
+    } else if lower == "email" || lower.ends_with("_email") {
+        Some(PiiMask::Email)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn run_readonly_sql_sync(
+    state: &Snapshot,
+    actor: &VerifiedActor,
+    sql: &str,
+    max_rows: usize,
+) -> BusinessResult<Value> {
+    let cleaned_sql = validate_readonly_sql(sql)?;
+    let conn = state.read_connection()?;
+    let access = authorize_analytics_actor(&conn, actor)?;
+
+    let limit = max_rows.clamp(1, 200);
+    let mut stmt = conn.prepare(&cleaned_sql).map_err(|err| {
+        BusinessError::bad_request(
+            "sql_prepare_error",
+            format!("只读 SQL 语法或表名校验失败: {err}"),
+        )
+    })?;
+
+    let col_count = stmt.column_count();
+    let col_names: Vec<String> = stmt
+        .column_names()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let mut col_types: Vec<String> = vec![String::new(); col_count];
+    let col_masks: Vec<Option<PiiMask>> = col_names
+        .iter()
+        .map(|name| infer_pii_mask_for_column(name))
+        .collect();
+
+    let mut rows_iter = stmt.query([]).map_err(|err| {
+        BusinessError::bad_request("sql_execution_error", format!("只读 SQL 执行失败: {err}"))
+    })?;
+
+    let mut out_rows: Vec<Value> = Vec::new();
+    let mut truncated = false;
+    while let Some(row) = rows_iter.next().map_err(|err| {
+        BusinessError::bad_request("sql_execution_error", format!("只读 SQL 读取失败: {err}"))
+    })? {
+        if out_rows.len() >= limit {
+            truncated = true;
+            break;
+        }
+        let mut obj = serde_json::Map::with_capacity(col_count);
+        for i in 0..col_count {
+            let val_ref = row.get_ref(i).map_err(|err| {
+                BusinessError::bad_request(
+                    "sql_execution_error",
+                    format!("读取列值失败: {err}"),
+                )
+            })?;
+            let (json_val, inferred_ty) = match val_ref {
+                rusqlite::types::ValueRef::Null => (Value::Null, ""),
+                rusqlite::types::ValueRef::Integer(n) => (json!(n), "INTEGER"),
+                rusqlite::types::ValueRef::Real(f) => {
+                    if f.is_finite() {
+                        (json!(f), "REAL")
+                    } else {
+                        (Value::Null, "REAL")
+                    }
+                }
+                rusqlite::types::ValueRef::Text(bytes) => {
+                    let raw = String::from_utf8_lossy(bytes).into_owned();
+                    let masked = if access == AnalyticsAccessLevel::StaffMasked {
+                        match col_masks[i] {
+                            Some(PiiMask::Phone) => mask_phone(&raw),
+                            Some(PiiMask::Email) => mask_email(&raw),
+                            None => raw,
+                        }
+                    } else {
+                        raw
+                    };
+                    (Value::String(masked), "TEXT")
+                }
+                rusqlite::types::ValueRef::Blob(b) => (Value::String(hex::encode(b)), "BLOB"),
+            };
+            if col_types[i].is_empty() && !inferred_ty.is_empty() {
+                col_types[i] = inferred_ty.to_owned();
+            }
+            obj.insert(col_names[i].clone(), json_val);
+        }
+        out_rows.push(Value::Object(obj));
+    }
+
+    let columns: Vec<Value> = col_names
+        .into_iter()
+        .zip(col_types)
+        .map(|(name, ty)| {
+            json!({
+                "name": name,
+                "type": if ty.is_empty() { "TEXT".to_owned() } else { ty },
+            })
+        })
+        .collect();
+    let row_count = out_rows.len();
+
+    Ok(json!({
+        "columns": columns,
+        "rows": out_rows,
+        "rowCount": row_count,
+        "truncated": truncated,
+        "sql": cleaned_sql,
+    }))
+}
+
 pub(crate) async fn describe_datasets(
     State(state): State<Snapshot>,
     principal: RequestPrincipal,
@@ -1177,36 +1480,8 @@ pub(crate) async fn describe_datasets(
     spawn_blocking(move || {
         let conn = state.read_connection()?;
         let actor = verify_live_principal(&conn, &principal)?;
-        let access = authorize_analytics_actor(&conn, &actor)?;
-
-        let mut sources = core_table_sources();
-        sources.extend(dynamic_table_sources(&conn, None)?);
-
-        let tables: Vec<DatasetTableDescriptor> = sources
-            .into_iter()
-            .map(|src| DatasetTableDescriptor {
-                table: src.name().to_owned(),
-                label: src.label().to_owned(),
-                kind: src.kind().to_owned(),
-                acl_mask: access.as_mask_label().to_owned(),
-                default_row_cap: DEFAULT_ROW_CAP,
-                max_row_cap: MAX_ROW_CAP,
-                columns: src
-                    .columns()
-                    .iter()
-                    .map(|c| c.to_descriptor(access))
-                    .collect(),
-            })
-            .collect();
-
-        Ok(Json(json!({
-            "aclMask": access.as_mask_label(),
-            "format": DATASET_FORMAT_ARROW_IPC_GZIP,
-            "keysetChunkSize": KEYSET_CHUNK_SIZE,
-            "defaultRowCap": DEFAULT_ROW_CAP,
-            "maxRowCap": MAX_ROW_CAP,
-            "tables": tables,
-        })))
+        let value = describe_datasets_sync(&conn, &actor)?;
+        Ok(Json(value))
     })
     .await
     .map_err(|_| BusinessError::internal())?

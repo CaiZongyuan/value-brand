@@ -4804,6 +4804,335 @@ pub(crate) async fn catalog(
     .map_err(|_| BusinessError::internal())?
 }
 
+/// Creates a real pending CSCAP `ApprovalIntent` inside an existing write transaction using
+/// the canonical gateway planner so `confirm_approval` executes it identically to live requests.
+pub(crate) fn create_pending_approval_in_tx(
+    tx: &Transaction<'_>,
+    actor: &VerifiedActor,
+    command_id: &str,
+    input: &Value,
+    source: &str,
+    now: i64,
+) -> BusinessResult<cscap::CreatedApprovalIntent> {
+    let plan = build_command_plan(tx, actor, command_id, input, None, now)?;
+    if !matches!(plan.effective_risk, RiskTier::R2 | RiskTier::R3) {
+        return Err(BusinessError::bad_request(
+            "command_not_high_risk",
+            format!("命令 {command_id} 不属于需要审批的高风险命令"),
+        ));
+    }
+    let input_hash = sha256_hex(canonical_json(input).as_bytes());
+    let preview_payload = json!({
+        "affectedCount": plan.affected_count,
+        "before": plan.before,
+        "after": plan.after,
+        "diff": plan.diff,
+        "warnings": plan.warnings,
+        "collisions": plan.collisions,
+        "escalatedBySalami": plan.escalated_by_salami,
+    });
+    let created = cscap::create_approval_intent(
+        tx,
+        actor,
+        command_id,
+        plan.effective_risk.as_str(),
+        source,
+        None,
+        &input_hash,
+        &plan.canonical_plan,
+        &plan.base_state_spec,
+        &preview_payload,
+        &plan.spoken_summary,
+        now,
+    )?;
+    write_audit_log(
+        tx,
+        command_id,
+        plan.effective_risk.as_str(),
+        actor,
+        source,
+        Some(&created.approval_id),
+        None,
+        "approval",
+        &created.approval_id,
+        &plan.spoken_summary,
+        &json!({
+            "approvalId": created.approval_id,
+            "planDigest": created.plan_digest,
+            "escalatedBySalami": plan.escalated_by_salami,
+        }),
+        "needs_confirmation",
+        now,
+    )?;
+    Ok(created)
+}
+
+pub(crate) fn preview_command_sync(
+    state: &Snapshot,
+    principal: &RequestPrincipal,
+    command_id: &str,
+    input: &Value,
+) -> BusinessResult<CommandPreviewResponse> {
+    let conn = state.read_connection()?;
+    let actor = verify_live_principal(&conn, principal)?;
+    authorize_command_actor(&actor, command_id)?;
+
+    let now = now_ms()?;
+    let plan = build_command_plan(&conn, &actor, command_id, input, None, now)?;
+    let base_state_hash = cscap::compute_base_state_hash(&conn, &plan.base_state_spec)?;
+    let needs_confirmation = matches!(plan.effective_risk, RiskTier::R2 | RiskTier::R3);
+
+    Ok(CommandPreviewResponse {
+        command_id: command_id.to_owned(),
+        risk_tier: plan.base_risk,
+        effective_risk_tier: plan.effective_risk,
+        needs_confirmation,
+        affected_count: plan.affected_count,
+        before: plan.before,
+        after: plan.after,
+        diff: plan.diff,
+        warnings: plan.warnings,
+        collisions: plan.collisions,
+        base_state_hash,
+        spoken_summary: plan.spoken_summary,
+        data: plan.preview_data,
+    })
+}
+
+pub(crate) fn execute_command_sync(
+    state: &Snapshot,
+    principal: &RequestPrincipal,
+    command_id: &str,
+    req: &CommandExecuteRequest,
+) -> BusinessResult<CommandExecuteResponse> {
+    let desc = find_descriptor(command_id)?;
+    let source = req
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("api")
+        .to_owned();
+    let now = now_ms()?;
+
+    // Fast path for R0 read-only commands on the read pool (never takes writer lock!).
+    if desc.risk_tier == RiskTier::R0 {
+        let conn = state.read_connection()?;
+        let actor = verify_live_principal(&conn, principal)?;
+        authorize_command_actor(&actor, command_id)?;
+        authorize_agent_tier(&actor, RiskTier::R0, false)?;
+
+        let plan = build_command_plan(&conn, &actor, command_id, &req.input, None, now)?;
+        return Ok(CommandExecuteResponse {
+            status: "executed".into(),
+            command_id: command_id.to_owned(),
+            risk_tier: RiskTier::R0,
+            receipt_id: None,
+            audit_id: None,
+            replayed: Some(false),
+            data: plan.preview_data,
+            approval_id: None,
+            digest: None,
+            base_state_hash: None,
+            expires_at: None,
+            preview: None,
+            spoken_summary: Some(plan.spoken_summary),
+            escalated_by_salami: None,
+        });
+    }
+
+    // Write & approval-proposing commands run atomically inside BEGIN IMMEDIATE.
+    let mut conn = state.write_connection()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let actor = verify_live_principal(&tx, principal)?;
+    authorize_command_actor(&actor, command_id)?;
+
+    let input_hash = sha256_hex(canonical_json(&req.input).as_bytes());
+    let idem_key = req
+        .idempotency_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    // 1. Atomic idempotency lookup before running side effects or incrementing rate buckets.
+    if let Some(key) = &idem_key {
+        let existing_receipt: Option<(String, String, String)> = tx
+            .prepare_cached(
+                "SELECT receipt_id, payload_hash, result_json
+                 FROM command_receipts
+                 WHERE actor_user_id=?1 AND command_id=?2 AND idempotency_key=?3",
+            )?
+            .query_row(params![actor.user_id, command_id, key], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .optional()?;
+        if let Some((receipt_id, stored_hash, result_json)) = existing_receipt {
+            if stored_hash != input_hash {
+                return Err(BusinessError::conflict(
+                    "idempotency_key_conflict",
+                    "相同 idempotencyKey 不能用于不同的请求参数",
+                ));
+            }
+            let data = json_field_or_empty_obj(&result_json);
+            return Ok(CommandExecuteResponse {
+                status: "executed".into(),
+                command_id: command_id.to_owned(),
+                risk_tier: desc.risk_tier,
+                receipt_id: Some(receipt_id),
+                audit_id: None,
+                replayed: Some(true),
+                data: Some(data),
+                approval_id: None,
+                digest: None,
+                base_state_hash: None,
+                expires_at: None,
+                preview: None,
+                spoken_summary: None,
+                escalated_by_salami: None,
+            });
+        }
+    }
+
+    // 2. Build canonical plan, compute risk tier + anti-salami check.
+    let plan = build_command_plan(
+        &tx,
+        &actor,
+        command_id,
+        &req.input,
+        req.expected_revision,
+        now,
+    )?;
+    authorize_agent_tier(&actor, plan.effective_risk, plan.escalated_by_salami)?;
+
+    // 3. R2 / R3 (or salami-escalated R1) ALWAYS return `needs_confirmation` without mutating!
+    if matches!(plan.effective_risk, RiskTier::R2 | RiskTier::R3) {
+        let preview_payload = json!({
+            "affectedCount": plan.affected_count,
+            "before": plan.before,
+            "after": plan.after,
+            "diff": plan.diff,
+            "warnings": plan.warnings,
+            "collisions": plan.collisions,
+            "escalatedBySalami": plan.escalated_by_salami,
+        });
+        let created = cscap::create_approval_intent(
+            &tx,
+            &actor,
+            command_id,
+            plan.effective_risk.as_str(),
+            &source,
+            idem_key.as_deref(),
+            &input_hash,
+            &plan.canonical_plan,
+            &plan.base_state_spec,
+            &preview_payload,
+            &plan.spoken_summary,
+            now,
+        )?;
+
+        write_audit_log(
+            &tx,
+            command_id,
+            plan.effective_risk.as_str(),
+            &actor,
+            &source,
+            Some(&created.approval_id),
+            None,
+            "approval",
+            &created.approval_id,
+            &plan.spoken_summary,
+            &json!({
+                "approvalId": created.approval_id,
+                "planDigest": created.plan_digest,
+                "escalatedBySalami": plan.escalated_by_salami,
+            }),
+            "needs_confirmation",
+            now,
+        )?;
+        tx.commit()?;
+
+        return Ok(CommandExecuteResponse {
+            status: "needs_confirmation".into(),
+            command_id: command_id.to_owned(),
+            risk_tier: plan.effective_risk,
+            receipt_id: None,
+            audit_id: None,
+            replayed: Some(false),
+            data: None,
+            approval_id: Some(created.approval_id),
+            digest: Some(created.plan_digest),
+            base_state_hash: Some(created.base_state_hash),
+            expires_at: Some(created.expires_at),
+            preview: Some(preview_payload),
+            spoken_summary: Some(plan.spoken_summary),
+            escalated_by_salami: Some(plan.escalated_by_salami),
+        });
+    }
+
+    // 4. Bounded R1 write executes atomically with salami bucket update, receipt & audit log.
+    let exec = execute_canonical_plan(&tx, &actor, command_id, &plan.canonical_plan, now)?;
+
+    if let Some(target_key) = &plan.salami_target_key {
+        cscap::record_salami_write(&tx, &actor.user_id, &actor.principal, target_key, now)?;
+    }
+
+    let receipt_id = format!("rcpt_{}", Uuid::new_v4().simple());
+    let stored_idem = idem_key.unwrap_or_else(|| format!("auto:{receipt_id}"));
+    let result_json = serde_json::to_string(&exec.data).unwrap_or_else(|_| "{}".into());
+
+    tx.execute(
+        "INSERT INTO command_receipts(
+            receipt_id, actor_user_id, command_id, idempotency_key,
+            payload_hash, approval_id, status, result_json, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'executed', ?6, ?7)",
+        params![
+            receipt_id,
+            actor.user_id,
+            command_id,
+            stored_idem,
+            input_hash,
+            result_json,
+            now,
+        ],
+    )?;
+
+    let audit_id = write_audit_log(
+        &tx,
+        command_id,
+        RiskTier::R1.as_str(),
+        &actor,
+        &source,
+        None,
+        Some(&receipt_id),
+        &exec.target_kind,
+        &exec.target_id,
+        &exec.summary,
+        &exec.diff,
+        "executed",
+        now,
+    )?;
+
+    tx.commit()?;
+
+    Ok(CommandExecuteResponse {
+        status: "executed".into(),
+        command_id: command_id.to_owned(),
+        risk_tier: RiskTier::R1,
+        receipt_id: Some(receipt_id),
+        audit_id: Some(audit_id),
+        replayed: Some(false),
+        data: Some(exec.data),
+        approval_id: None,
+        digest: None,
+        base_state_hash: None,
+        expires_at: None,
+        preview: None,
+        spoken_summary: Some(plan.spoken_summary),
+        escalated_by_salami: Some(false),
+    })
+}
+
 pub(crate) async fn preview_command(
     State(state): State<Snapshot>,
     principal: RequestPrincipal,
@@ -4811,33 +5140,11 @@ pub(crate) async fn preview_command(
     body: Option<Json<CommandPreviewRequest>>,
 ) -> BusinessResult<Json<CommandPreviewResponse>> {
     spawn_blocking(move || {
-        let conn = state.read_connection()?;
-        let actor = verify_live_principal(&conn, &principal)?;
-        authorize_command_actor(&actor, &command_id)?;
-
         let input = body
             .map(|Json(req)| req.input)
             .unwrap_or_else(|| json!({}));
-        let now = now_ms()?;
-        let plan = build_command_plan(&conn, &actor, &command_id, &input, None, now)?;
-        let base_state_hash = cscap::compute_base_state_hash(&conn, &plan.base_state_spec)?;
-        let needs_confirmation = matches!(plan.effective_risk, RiskTier::R2 | RiskTier::R3);
-
-        Ok(Json(CommandPreviewResponse {
-            command_id,
-            risk_tier: plan.base_risk,
-            effective_risk_tier: plan.effective_risk,
-            needs_confirmation,
-            affected_count: plan.affected_count,
-            before: plan.before,
-            after: plan.after,
-            diff: plan.diff,
-            warnings: plan.warnings,
-            collisions: plan.collisions,
-            base_state_hash,
-            spoken_summary: plan.spoken_summary,
-            data: plan.preview_data,
-        }))
+        let res = preview_command_sync(&state, &principal, &command_id, &input)?;
+        Ok(Json(res))
     })
     .await
     .map_err(|_| BusinessError::internal())?
@@ -4852,232 +5159,8 @@ pub(crate) async fn execute_command(
 ) -> BusinessResult<Json<CommandExecuteResponse>> {
     let sched = scheduler.map(|Extension(s)| s);
     let response = spawn_blocking(move || {
-        let desc = find_descriptor(&command_id)?;
-        let source = req
-            .source
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("api")
-            .to_owned();
-        let now = now_ms()?;
-
-        // Fast path for R0 read-only commands on the read pool (never takes writer lock!).
-        if desc.risk_tier == RiskTier::R0 {
-            let conn = state.read_connection()?;
-            let actor = verify_live_principal(&conn, &principal)?;
-            authorize_command_actor(&actor, &command_id)?;
-            authorize_agent_tier(&actor, RiskTier::R0, false)?;
-
-            let plan = build_command_plan(&conn, &actor, &command_id, &req.input, None, now)?;
-            return Ok(Json(CommandExecuteResponse {
-                status: "executed".into(),
-                command_id,
-                risk_tier: RiskTier::R0,
-                receipt_id: None,
-                audit_id: None,
-                replayed: Some(false),
-                data: plan.preview_data,
-                approval_id: None,
-                digest: None,
-                base_state_hash: None,
-                expires_at: None,
-                preview: None,
-                spoken_summary: Some(plan.spoken_summary),
-                escalated_by_salami: None,
-            }));
-        }
-
-        // Write & approval-proposing commands run atomically inside BEGIN IMMEDIATE.
-        let mut conn = state.write_connection()?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let actor = verify_live_principal(&tx, &principal)?;
-        authorize_command_actor(&actor, &command_id)?;
-
-        let input_hash = sha256_hex(canonical_json(&req.input).as_bytes());
-        let idem_key = req
-            .idempotency_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-
-        // 1. Atomic idempotency lookup before running side effects or incrementing rate buckets.
-        if let Some(key) = &idem_key {
-            let existing_receipt: Option<(String, String, String)> = tx
-                .prepare_cached(
-                    "SELECT receipt_id, payload_hash, result_json
-                     FROM command_receipts
-                     WHERE actor_user_id=?1 AND command_id=?2 AND idempotency_key=?3",
-                )?
-                .query_row(params![actor.user_id, command_id, key], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })
-                .optional()?;
-            if let Some((receipt_id, stored_hash, result_json)) = existing_receipt {
-                if stored_hash != input_hash {
-                    return Err(BusinessError::conflict(
-                        "idempotency_key_conflict",
-                        "相同 idempotencyKey 不能用于不同的请求参数",
-                    ));
-                }
-                let data = json_field_or_empty_obj(&result_json);
-                return Ok(Json(CommandExecuteResponse {
-                    status: "executed".into(),
-                    command_id,
-                    risk_tier: desc.risk_tier,
-                    receipt_id: Some(receipt_id),
-                    audit_id: None,
-                    replayed: Some(true),
-                    data: Some(data),
-                    approval_id: None,
-                    digest: None,
-                    base_state_hash: None,
-                    expires_at: None,
-                    preview: None,
-                    spoken_summary: None,
-                    escalated_by_salami: None,
-                }));
-            }
-        }
-
-        // 2. Build canonical plan, compute risk tier + anti-salami check.
-        let plan = build_command_plan(
-            &tx,
-            &actor,
-            &command_id,
-            &req.input,
-            req.expected_revision,
-            now,
-        )?;
-        authorize_agent_tier(&actor, plan.effective_risk, plan.escalated_by_salami)?;
-
-        // 3. R2 / R3 (or salami-escalated R1) ALWAYS return `needs_confirmation` without mutating!
-        if matches!(plan.effective_risk, RiskTier::R2 | RiskTier::R3) {
-            let preview_payload = json!({
-                "affectedCount": plan.affected_count,
-                "before": plan.before,
-                "after": plan.after,
-                "diff": plan.diff,
-                "warnings": plan.warnings,
-                "collisions": plan.collisions,
-                "escalatedBySalami": plan.escalated_by_salami,
-            });
-            let created = cscap::create_approval_intent(
-                &tx,
-                &actor,
-                &command_id,
-                plan.effective_risk.as_str(),
-                &source,
-                idem_key.as_deref(),
-                &input_hash,
-                &plan.canonical_plan,
-                &plan.base_state_spec,
-                &preview_payload,
-                &plan.spoken_summary,
-                now,
-            )?;
-
-            write_audit_log(
-                &tx,
-                &command_id,
-                plan.effective_risk.as_str(),
-                &actor,
-                &source,
-                Some(&created.approval_id),
-                None,
-                "approval",
-                &created.approval_id,
-                &plan.spoken_summary,
-                &json!({
-                    "approvalId": created.approval_id,
-                    "planDigest": created.plan_digest,
-                    "escalatedBySalami": plan.escalated_by_salami,
-                }),
-                "needs_confirmation",
-                now,
-            )?;
-            tx.commit()?;
-
-            return Ok(Json(CommandExecuteResponse {
-                status: "needs_confirmation".into(),
-                command_id,
-                risk_tier: plan.effective_risk,
-                receipt_id: None,
-                audit_id: None,
-                replayed: Some(false),
-                data: None,
-                approval_id: Some(created.approval_id),
-                digest: Some(created.plan_digest),
-                base_state_hash: Some(created.base_state_hash),
-                expires_at: Some(created.expires_at),
-                preview: Some(preview_payload),
-                spoken_summary: Some(plan.spoken_summary),
-                escalated_by_salami: Some(plan.escalated_by_salami),
-            }));
-        }
-
-        // 4. Bounded R1 write executes atomically with salami bucket update, receipt & audit log.
-        let exec = execute_canonical_plan(&tx, &actor, &command_id, &plan.canonical_plan, now)?;
-
-        if let Some(target_key) = &plan.salami_target_key {
-            cscap::record_salami_write(&tx, &actor.user_id, &actor.principal, target_key, now)?;
-        }
-
-        let receipt_id = format!("rcpt_{}", Uuid::new_v4().simple());
-        let stored_idem = idem_key.unwrap_or_else(|| format!("auto:{receipt_id}"));
-        let result_json = serde_json::to_string(&exec.data).unwrap_or_else(|_| "{}".into());
-
-        tx.execute(
-            "INSERT INTO command_receipts(
-                receipt_id, actor_user_id, command_id, idempotency_key,
-                payload_hash, approval_id, status, result_json, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'executed', ?6, ?7)",
-            params![
-                receipt_id,
-                actor.user_id,
-                command_id,
-                stored_idem,
-                input_hash,
-                result_json,
-                now,
-            ],
-        )?;
-
-        let audit_id = write_audit_log(
-            &tx,
-            &command_id,
-            RiskTier::R1.as_str(),
-            &actor,
-            &source,
-            None,
-            Some(&receipt_id),
-            &exec.target_kind,
-            &exec.target_id,
-            &exec.summary,
-            &exec.diff,
-            "executed",
-            now,
-        )?;
-
-        tx.commit()?;
-
-        Ok(Json(CommandExecuteResponse {
-            status: "executed".into(),
-            command_id,
-            risk_tier: RiskTier::R1,
-            receipt_id: Some(receipt_id),
-            audit_id: Some(audit_id),
-            replayed: Some(false),
-            data: Some(exec.data),
-            approval_id: None,
-            digest: None,
-            base_state_hash: None,
-            expires_at: None,
-            preview: None,
-            spoken_summary: Some(plan.spoken_summary),
-            escalated_by_salami: Some(false),
-        }))
+        let res = execute_command_sync(&state, &principal, &command_id, &req)?;
+        Ok::<_, BusinessError>(Json(res))
     })
     .await
     .map_err(|_| BusinessError::internal())??;
