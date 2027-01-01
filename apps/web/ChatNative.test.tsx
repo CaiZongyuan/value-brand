@@ -1034,6 +1034,7 @@ test('a garden dictation cannot overwrite a draft whose native write conflicted 
   await waitFor(() => expect(last().home).toBeTruthy())
   const actOn = actions()
   await act(async () => actOn({ kind: 'edit', text: '保留草稿' }))
+  await waitFor(() => expect(sessionHost.saveDraft).toHaveBeenCalledOnce())
   await act(async () => actOn({ ...press, start: 4, end: 4 }))
   await act(async () => conflict())
   await act(async () => {
@@ -1818,6 +1819,7 @@ test('normal entry migrates once, saves before posting and looks up an interrupt
   }))
   await act(async () => { submit({ kind: 'send', text: '旧版草稿' }) })
   expect(sent).toHaveLength(0)
+  await waitFor(() => expect(sessionHost.saveDraft).toHaveBeenCalledTimes(2))
   const queued = JSON.parse(sessionHost.saveDraft.mock.calls[1][0].value!)
   expect(queued.clientMessageId).toBeTruthy()
   await act(async () => release())
@@ -1841,9 +1843,9 @@ test('the first displayed frame uses the native revision and the full editor sha
   expect(screen.getByLabelText('输入消息')).toHaveProperty('value', '新版')
   await userEvent.type(screen.getByLabelText('输入消息'), '好')
   expect(sessionHost.openDraft).toHaveBeenCalledOnce()
-  expect(sessionHost.saveDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+  await waitFor(() => expect(sessionHost.saveDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     revision: 9, generation: 'active', value: localStorage.getItem(key),
-  }))
+  })))
   expect(JSON.parse(localStorage.getItem(key)!).text).toBe('新版好')
 })
 
