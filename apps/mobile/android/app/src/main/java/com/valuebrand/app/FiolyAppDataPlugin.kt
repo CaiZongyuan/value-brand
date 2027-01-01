@@ -192,6 +192,52 @@ class FiolyAppDataPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun clearPartition(call: PluginCall) = runStore(call) { engine ->
+        val pKey = call.getString("partitionKey") ?: throw AppStoreException("INVALID_ARGUMENT", "Missing partitionKey")
+        engine.clearPartition(pKey)
+    }
+
+    @PluginMethod
+    fun filesList(call: PluginCall) = runStore(call) { engine ->
+        val pKey = call.getString("partitionKey") ?: throw AppStoreException("INVALID_ARGUMENT", "Missing partitionKey")
+        val instId = call.getString("installationId") ?: throw AppStoreException("INVALID_ARGUMENT", "Missing installationId")
+        val prefix = call.getString("prefix")
+        val limit = call.getInt("limit", 500) ?: 500
+        val offset = call.getInt("offset", 0) ?: 0
+        JSONObject().put("files", engine.filesList(pKey, instId, prefix, limit, offset))
+    }
+
+    @PluginMethod
+    fun filesRead(call: PluginCall) = runStore(call) { engine ->
+        val pKey = call.getString("partitionKey") ?: throw AppStoreException("INVALID_ARGUMENT", "Missing partitionKey")
+        val instId = call.getString("installationId") ?: throw AppStoreException("INVALID_ARGUMENT", "Missing installationId")
+        val path = call.getString("path") ?: throw AppStoreException("INVALID_ARGUMENT", "Missing path")
+        val encoding = call.getString("encoding") ?: "utf8"
+        val file = engine.filesRead(pKey, instId, path, encoding)
+        JSONObject().put("file", file ?: JSONObject.NULL)
+    }
+
+    @PluginMethod
+    fun filesWrite(call: PluginCall) = runStore(call) { it.filesWrite(call.data) }
+
+    @PluginMethod
+    fun filesRemove(call: PluginCall) = runStore(call) { engine ->
+        val pKey = call.getString("partitionKey") ?: throw AppStoreException("INVALID_ARGUMENT", "Missing partitionKey")
+        val instId = call.getString("installationId") ?: throw AppStoreException("INVALID_ARGUMENT", "Missing installationId")
+        val path = call.getString("path") ?: throw AppStoreException("INVALID_ARGUMENT", "Missing path")
+        engine.filesRemove(pKey, instId, path)
+    }
+
+    @PluginMethod
+    fun filesStat(call: PluginCall) = runStore(call) { engine ->
+        val pKey = call.getString("partitionKey") ?: throw AppStoreException("INVALID_ARGUMENT", "Missing partitionKey")
+        val instId = call.getString("installationId") ?: throw AppStoreException("INVALID_ARGUMENT", "Missing installationId")
+        val path = call.getString("path") ?: throw AppStoreException("INVALID_ARGUMENT", "Missing path")
+        val stat = engine.filesStat(pKey, instId, path)
+        JSONObject().put("file", stat ?: JSONObject.NULL)
+    }
+
+    @PluginMethod
     fun pinShortcut(call: PluginCall) {
         val instId = call.getString("installationId")
             ?: return call.reject("Missing installationId", "INVALID_ARGUMENT")

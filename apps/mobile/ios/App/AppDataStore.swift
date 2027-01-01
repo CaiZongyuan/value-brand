@@ -7,6 +7,11 @@ final class AppDataStore {
     static let maxKeyChars = 512
     static let maxBundleBytes = 2 * 1024 * 1024
     static let maxRecordBytes = 2 * 1024 * 1024
+    static let maxFileBytes = 8 * 1024 * 1024
+    static let maxInstallationFileBytes: Int64 = 64 * 1024 * 1024
+    static let fileStreamChunkBytes = 64 * 1024
+    static let maxFilePathChars = 512
+    static let maxFilePathDepth = 16
     static let maxBatchOps = 256
     static let maxSafeRevision: Int64 = 9_007_199_254_740_991
 
@@ -17,6 +22,8 @@ final class AppDataStore {
         case conflict(String)
         case immutableReleaseConflict(String)
         case corruptRelease(String)
+        case corruptFile(String)
+        case quotaExceeded(String)
         case tooLarge(String)
         case unavailable(String)
 
@@ -28,6 +35,8 @@ final class AppDataStore {
             case .conflict: return "CONFLICT"
             case .immutableReleaseConflict: return "IMMUTABLE_RELEASE_CONFLICT"
             case .corruptRelease: return "CORRUPT_RELEASE"
+            case .corruptFile: return "CORRUPT_FILE"
+            case .quotaExceeded: return "QUOTA_EXCEEDED"
             case .tooLarge: return "TOO_LARGE"
             case .unavailable: return "UNAVAILABLE"
             }
@@ -37,7 +46,7 @@ final class AppDataStore {
             switch self {
             case let .invalidArgument(m), let .partitionStashed(m), let .notFound(m),
                  let .conflict(m), let .immutableReleaseConflict(m), let .corruptRelease(m),
-                 let .tooLarge(m), let .unavailable(m):
+                 let .corruptFile(m), let .quotaExceeded(m), let .tooLarge(m), let .unavailable(m):
                 return m
             }
         }
@@ -50,8 +59,34 @@ final class AppDataStore {
     }
 
     private let db: OpaquePointer
+    private let filesDirectory: URL
+    private let maxFileBytesLimit: Int
+    private let maxInstallationFileBytesLimit: Int64
     private let now: () -> Int64
     private var inTransaction = false
+
+    private static let mimeByExtension: [String: String] = [
+        "txt": "text/plain; charset=utf-8",
+        "md": "text/markdown; charset=utf-8",
+        "csv": "text/csv; charset=utf-8",
+        "json": "application/json; charset=utf-8",
+        "html": "text/html; charset=utf-8",
+        "css": "text/css; charset=utf-8",
+        "js": "text/javascript; charset=utf-8",
+        "svg": "image/svg+xml",
+        "pdf": "application/pdf",
+        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "parquet": "application/vnd.apache.parquet",
+        "png": "image/png",
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+        "webp": "image/webp",
+        "wav": "audio/wav",
+        "mp3": "audio/mpeg",
+        "webm": "audio/webm",
+        "m4a": "audio/mp4",
+    ]
 
     private static let schemaSQL = """
         CREATE TABLE IF NOT EXISTS app_partitions (
@@ -146,9 +181,30 @@ final class AppDataStore {
         );
         CREATE INDEX IF NOT EXISTS idx_app_outbox_partition_status
             ON app_outbox (partition_key, status, outbox_id);
+
+        CREATE TABLE IF NOT EXISTS app_files (
+            partition_key TEXT NOT NULL,
+            installation_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            mime TEXT NOT NULL DEFAULT 'application/octet-stream',
+            size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+            sha256 TEXT NOT NULL,
+            content_path TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (partition_key, installation_id, path),
+            FOREIGN KEY (partition_key, installation_id) REFERENCES app_installations(partition_key, installation_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_app_files_installation
+            ON app_files (partition_key, installation_id, path);
         """
 
-    init(file: URL, now: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000.0) }) throws {
+    init(
+        file: URL,
+        filesDirectory: URL? = nil,
+        maxFileBytes: Int = AppDataStore.maxFileBytes,
+        maxInstallationFileBytes: Int64 = AppDataStore.maxInstallationFileBytes,
+        now: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000.0) }
+    ) throws {
         var handle: OpaquePointer?
         let flags = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX
         guard sqlite3_open_v2(file.path, &handle, flags, nil) == SQLITE_OK, let handle else {
@@ -168,7 +224,19 @@ final class AppDataStore {
             sqlite3_close(handle)
             throw Failure.unavailable(reason)
         }
+        let resolvedFilesDir = (filesDirectory ?? file.deletingLastPathComponent().appendingPathComponent("app-files", isDirectory: true)).standardizedFileURL
+        try FileManager.default.createDirectory(at: resolvedFilesDir, withIntermediateDirectories: true)
+        #if os(iOS)
+        _ = try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: resolvedFilesDir.path)
+        var backupFlags = URLResourceValues()
+        backupFlags.isExcludedFromBackup = true
+        var mutableDir = resolvedFilesDir
+        _ = try? mutableDir.setResourceValues(backupFlags)
+        #endif
         self.db = handle
+        self.filesDirectory = resolvedFilesDir
+        self.maxFileBytesLimit = max(1, maxFileBytes)
+        self.maxInstallationFileBytesLimit = max(1, maxInstallationFileBytes)
         self.now = now
     }
 
@@ -193,6 +261,81 @@ final class AppDataStore {
             throw Failure.invalidArgument("Invalid \(field)")
         }
         return trimmed
+    }
+
+    private static func hasForbiddenPathScalars(_ text: String) -> Bool {
+        let forbidden: Set<Unicode.Scalar> = ["\\", ":", "*", "?", "\"", "<", ">", "|", "%", "#"]
+        for scalar in text.unicodeScalars {
+            if scalar.value == 0 || forbidden.contains(scalar) { return true }
+            let cat = scalar.properties.generalCategory
+            if cat == .control || cat == .format { return true }
+        }
+        return false
+    }
+
+    private static func isWindowsReservedSegment(_ segment: String) -> Bool {
+        let lower = segment.lowercased()
+        let stem = lower.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? lower
+        switch stem {
+        case "con", "prn", "aux", "nul",
+             "com0", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+             "lpt0", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9":
+            return true
+        default:
+            return false
+        }
+    }
+
+    static func requireRelativeFilePath(_ value: Any?, field: String = "path") throws -> String {
+        guard let raw = value as? String, !raw.isEmpty, raw.count <= maxFilePathChars, !hasForbiddenPathScalars(raw) else {
+            throw Failure.invalidArgument("Invalid \(field)")
+        }
+        let normalized = raw.precomposedStringWithCompatibilityMapping
+        guard !normalized.isEmpty, normalized.count <= maxFilePathChars,
+              !normalized.hasPrefix("/"), !normalized.hasSuffix("/"),
+              !hasForbiddenPathScalars(normalized) else {
+            throw Failure.invalidArgument("Invalid \(field)")
+        }
+        let rawParts = raw.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let normParts = normalized.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard rawParts.count == normParts.count, !rawParts.isEmpty, rawParts.count <= maxFilePathDepth else {
+            throw Failure.invalidArgument("Invalid \(field)")
+        }
+        for (rawSeg, normSeg) in zip(rawParts, normParts) {
+            guard !rawSeg.isEmpty, !normSeg.isEmpty,
+                  rawSeg == rawSeg.trimmingCharacters(in: .whitespacesAndNewlines),
+                  normSeg == normSeg.trimmingCharacters(in: .whitespacesAndNewlines),
+                  normSeg != ".", normSeg != "..",
+                  !normSeg.hasPrefix("."), !normSeg.hasSuffix("."),
+                  !isWindowsReservedSegment(normSeg),
+                  !normSeg.lowercased().hasSuffix(".asar") else {
+                throw Failure.invalidArgument("Invalid \(field)")
+            }
+        }
+        return raw
+    }
+
+    private static func inferMime(forPath path: String, fallback: String = "application/octet-stream") -> String {
+        let ext = (path as NSString).pathExtension.lowercased()
+        guard !ext.isEmpty else { return fallback }
+        return mimeByExtension[ext] ?? fallback
+    }
+
+    private static func resolveMime(_ raw: Any?, path: String, fallback: String) throws -> String {
+        guard let raw, !(raw is NSNull) else { return inferMime(forPath: path, fallback: fallback) }
+        guard let str = raw as? String else { throw Failure.invalidArgument("Invalid mime") }
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return inferMime(forPath: path, fallback: fallback) }
+        guard trimmed.count <= 255, !trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) else {
+            throw Failure.invalidArgument("Invalid mime")
+        }
+        return trimmed
+    }
+
+    private static func isValidOpaqueBlobName(_ name: String) -> Bool {
+        guard name.hasSuffix(".blob"), name.count == 41 else { return false }
+        let uuidPart = String(name.dropLast(5))
+        return UUID(uuidString: uuidPart) != nil
     }
 
     private static func partitionKind(_ key: String) -> String {
@@ -502,7 +645,13 @@ final class AppDataStore {
     // C12: 401 deleted — permanently purge all local data for the deleted account partition.
     func wipeDeleted(_ partitionKey: String) throws -> [String: Any] {
         let key = try Self.requireId(partitionKey, field: "partitionKey")
-        return try inImmediateTransaction {
+        var blobPaths: [String] = []
+        let result: [String: Any] = try inImmediateTransaction {
+            blobPaths = try query(
+                "SELECT content_path FROM app_files WHERE partition_key = ?1",
+                args: [.text(key)]
+            ) { self.columnText($0, 0) ?? "" }
+            let deletedFiles = try executeUpdate("DELETE FROM app_files WHERE partition_key = ?1", args: [.text(key)])
             let deletedOutbox = try executeUpdate("DELETE FROM app_outbox WHERE partition_key = ?1", args: [.text(key)])
             let deletedChanges = try executeUpdate("DELETE FROM app_changes WHERE partition_key = ?1", args: [.text(key)])
             let deletedRecords = try executeUpdate("DELETE FROM app_records WHERE partition_key = ?1", args: [.text(key)])
@@ -522,11 +671,18 @@ final class AppDataStore {
                 "deletedPartition": deletedPartition,
                 "deletedInstallations": deletedInstallations,
                 "deletedRecords": deletedRecords,
+                "deletedFiles": deletedFiles,
                 "deletedChanges": deletedChanges,
                 "deletedOutbox": deletedOutbox,
                 "prunedReleases": prunedReleases,
             ]
         }
+        deleteOpaqueBlobs(blobPaths)
+        return result
+    }
+
+    func clearPartition(_ partitionKey: String) throws -> [String: Any] {
+        try wipeDeleted(partitionKey)
     }
 
     func putRelease(_ request: [String: Any]) throws -> [String: Any] {
@@ -736,8 +892,13 @@ final class AppDataStore {
     func deleteInstallation(partitionKey: String, installationId: String) throws -> [String: Any] {
         let pKey = try Self.requireId(partitionKey, field: "partitionKey")
         let instId = try Self.requireId(installationId, field: "installationId")
-        return try inImmediateTransaction {
+        var blobPaths: [String] = []
+        let result: [String: Any] = try inImmediateTransaction {
             try assertNotStashed(pKey)
+            blobPaths = try query(
+                "SELECT content_path FROM app_files WHERE partition_key = ?1 AND installation_id = ?2",
+                args: [.text(pKey), .text(instId)]
+            ) { self.columnText($0, 0) ?? "" }
             _ = try executeUpdate(
                 "DELETE FROM app_outbox WHERE partition_key = ?1 AND installation_id = ?2",
                 args: [.text(pKey), .text(instId)]
@@ -748,6 +909,389 @@ final class AppDataStore {
             )
             return ["deleted": deleted > 0]
         }
+        deleteOpaqueBlobs(blobPaths)
+        return result
+    }
+
+    private func resolveOpaqueURL(_ opaqueName: String) throws -> URL {
+        guard Self.isValidOpaqueBlobName(opaqueName) else {
+            throw Failure.corruptFile("Invalid opaque file reference")
+        }
+        let target = filesDirectory.appendingPathComponent(opaqueName, isDirectory: false).standardizedFileURL
+        guard target.deletingLastPathComponent().path == filesDirectory.path else {
+            throw Failure.corruptFile("Opaque file reference escaped sandbox directory")
+        }
+        return target
+    }
+
+    private func writeOpaqueStream(_ stream: InputStream) throws -> (opaqueName: String, sizeBytes: Int64, sha256: String) {
+        let opaqueName = "\(UUID().uuidString.lowercased()).blob"
+        let tmpURL = filesDirectory.appendingPathComponent(".tmp-\(UUID().uuidString.lowercased())")
+        let targetURL = try resolveOpaqueURL(opaqueName)
+        let fm = FileManager.default
+        try fm.createDirectory(at: filesDirectory, withIntermediateDirectories: true)
+        guard fm.createFile(atPath: tmpURL.path, contents: nil) else {
+            throw Failure.unavailable("Unable to create temporary file")
+        }
+        do {
+            let handle = try FileHandle(forWritingTo: tmpURL)
+            defer { try? handle.close() }
+            stream.open()
+            defer { stream.close() }
+            var hasher = SHA256()
+            var totalBytes = 0
+            let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: Self.fileStreamChunkBytes)
+            defer { buffer.deallocate() }
+            while true {
+                let read = stream.read(buffer, maxLength: Self.fileStreamChunkBytes)
+                if read < 0 {
+                    throw Failure.unavailable("Failed to read file stream")
+                }
+                if read == 0 { break }
+                totalBytes += read
+                if totalBytes > maxFileBytesLimit {
+                    throw Failure.tooLarge("File exceeds \(maxFileBytesLimit) byte limit")
+                }
+                let chunk = Data(bytes: buffer, count: read)
+                hasher.update(data: chunk)
+                try handle.write(contentsOf: chunk)
+            }
+            try handle.synchronize()
+            try handle.close()
+            #if os(iOS)
+            _ = try? fm.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: tmpURL.path)
+            #endif
+            if fm.fileExists(atPath: targetURL.path) {
+                try fm.removeItem(at: targetURL)
+            }
+            try fm.moveItem(at: tmpURL, to: targetURL)
+            let digestHex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+            return (opaqueName, Int64(totalBytes), digestHex)
+        } catch {
+            _ = try? fm.removeItem(at: tmpURL)
+            _ = try? fm.removeItem(at: targetURL)
+            throw error
+        }
+    }
+
+    private func readOpaqueData(_ opaqueName: String, expectedSize: Int64, expectedSha256: String) throws -> Data {
+        let targetURL = try resolveOpaqueURL(opaqueName)
+        guard FileManager.default.fileExists(atPath: targetURL.path) else {
+            throw Failure.corruptFile("Missing opaque file blob")
+        }
+        let handle = try FileHandle(forReadingFrom: targetURL)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        var out = Data()
+        while true {
+            let chunk = try handle.read(upToCount: Self.fileStreamChunkBytes) ?? Data()
+            if chunk.isEmpty { break }
+            if out.count + chunk.count > maxFileBytesLimit {
+                throw Failure.tooLarge("File exceeds \(maxFileBytesLimit) byte limit")
+            }
+            hasher.update(data: chunk)
+            out.append(chunk)
+        }
+        let digestHex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        guard Int64(out.count) == expectedSize, digestHex == expectedSha256 else {
+            throw Failure.corruptFile("File failed SHA-256 integrity verification")
+        }
+        return out
+    }
+
+    private func deleteOpaqueBlobs(_ names: [String]) {
+        let fm = FileManager.default
+        for name in names {
+            guard let url = try? resolveOpaqueURL(name) else { continue }
+            _ = try? fm.removeItem(at: url)
+        }
+    }
+
+    private func formatFileMeta(_ stmt: OpaquePointer) -> [String: Any] {
+        [
+            "partitionKey": columnText(stmt, 0) ?? "",
+            "installationId": columnText(stmt, 1) ?? "",
+            "path": columnText(stmt, 2) ?? "",
+            "mime": columnText(stmt, 3) ?? "application/octet-stream",
+            "sizeBytes": Int(columnInt64(stmt, 4) ?? 0),
+            "sha256": columnText(stmt, 5) ?? "",
+            "updatedAt": Int(columnInt64(stmt, 6) ?? 0),
+        ]
+    }
+
+    func filesList(partitionKey: String, installationId: String, prefix: String? = nil, limit: Int = 500, offset: Int = 0) throws -> [[String: Any]] {
+        let pKey = try Self.requireId(partitionKey, field: "partitionKey")
+        let instId = try Self.requireId(installationId, field: "installationId")
+        let lim = try Self.parseInt64(limit, field: "limit", min: 1, max: 2000)
+        let off = try Self.parseInt64(offset, field: "offset", min: 0)
+        try assertNotStashed(pKey)
+        if let prefix, !prefix.isEmpty {
+            guard prefix.count <= Self.maxFilePathChars, !prefix.contains("\0"), !prefix.contains("\\") else {
+                throw Failure.invalidArgument("Invalid prefix")
+            }
+            return try query(
+                """
+                SELECT partition_key, installation_id, path, mime, size_bytes, sha256, updated_at
+                FROM app_files
+                WHERE partition_key = ?1 AND installation_id = ?2 AND substr(path, 1, ?3) = ?4
+                ORDER BY path ASC LIMIT ?5 OFFSET ?6
+                """,
+                args: [.text(pKey), .text(instId), .int64(Int64(prefix.unicodeScalars.count)), .text(prefix), .int64(lim), .int64(off)],
+                map: formatFileMeta
+            )
+        }
+        return try query(
+            """
+            SELECT partition_key, installation_id, path, mime, size_bytes, sha256, updated_at
+            FROM app_files
+            WHERE partition_key = ?1 AND installation_id = ?2
+            ORDER BY path ASC LIMIT ?3 OFFSET ?4
+            """,
+            args: [.text(pKey), .text(instId), .int64(lim), .int64(off)],
+            map: formatFileMeta
+        )
+    }
+
+    func filesStat(partitionKey: String, installationId: String, path: String) throws -> [String: Any]? {
+        let pKey = try Self.requireId(partitionKey, field: "partitionKey")
+        let instId = try Self.requireId(installationId, field: "installationId")
+        let relPath = try Self.requireRelativeFilePath(path, field: "path")
+        try assertNotStashed(pKey)
+        return try query(
+            """
+            SELECT partition_key, installation_id, path, mime, size_bytes, sha256, updated_at
+            FROM app_files
+            WHERE partition_key = ?1 AND installation_id = ?2 AND path = ?3
+            """,
+            args: [.text(pKey), .text(instId), .text(relPath)],
+            map: formatFileMeta
+        ).first
+    }
+
+    func filesWriteStream(
+        partitionKey: String,
+        installationId: String,
+        path: String,
+        stream: InputStream,
+        mime: String? = nil,
+        fallbackMime: String = "application/octet-stream"
+    ) throws -> [String: Any] {
+        let pKey = try Self.requireId(partitionKey, field: "partitionKey")
+        let instId = try Self.requireId(installationId, field: "installationId")
+        let relPath = try Self.requireRelativeFilePath(path, field: "path")
+        let resolvedMime = try Self.resolveMime(mime, path: relPath, fallback: fallbackMime)
+        try assertNotStashed(pKey)
+        try assertInstallationExists(pKey, instId)
+
+        var newBlobName: String?
+        var oldBlobName: String?
+        do {
+            let written = try writeOpaqueStream(stream)
+            newBlobName = written.opaqueName
+            let result: [String: Any] = try inImmediateTransaction {
+                try assertNotStashed(pKey)
+                try assertInstallationExists(pKey, instId)
+                let existing = try query(
+                    """
+                    SELECT content_path, size_bytes FROM app_files
+                    WHERE partition_key = ?1 AND installation_id = ?2 AND path = ?3
+                    """,
+                    args: [.text(pKey), .text(instId), .text(relPath)]
+                ) { stmt -> (String, Int64) in
+                    (self.columnText(stmt, 0) ?? "", self.columnInt64(stmt, 1) ?? 0)
+                }.first
+                let currentTotal = try query(
+                    """
+                    SELECT COALESCE(SUM(size_bytes), 0) FROM app_files
+                    WHERE partition_key = ?1 AND installation_id = ?2
+                    """,
+                    args: [.text(pKey), .text(instId)]
+                ) { self.columnInt64($0, 0) ?? 0 }.first ?? 0
+                let existingSize = existing?.1 ?? 0
+                let projected = currentTotal - existingSize + written.sizeBytes
+                guard projected <= maxInstallationFileBytesLimit else {
+                    throw Failure.quotaExceeded("Installation file quota exceeded (\(projected) > \(maxInstallationFileBytesLimit) bytes)")
+                }
+                let ts = now()
+                if let existing {
+                    oldBlobName = existing.0
+                    _ = try executeUpdate(
+                        """
+                        UPDATE app_files
+                        SET mime = ?1, size_bytes = ?2, sha256 = ?3, content_path = ?4, updated_at = ?5
+                        WHERE partition_key = ?6 AND installation_id = ?7 AND path = ?8
+                        """,
+                        args: [
+                            .text(resolvedMime), .int64(written.sizeBytes), .text(written.sha256),
+                            .text(written.opaqueName), .int64(ts), .text(pKey), .text(instId), .text(relPath),
+                        ]
+                    )
+                } else {
+                    _ = try executeInsert(
+                        """
+                        INSERT INTO app_files
+                        (partition_key, installation_id, path, mime, size_bytes, sha256, content_path, updated_at)
+                        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                        """,
+                        args: [
+                            .text(pKey), .text(instId), .text(relPath), .text(resolvedMime),
+                            .int64(written.sizeBytes), .text(written.sha256), .text(written.opaqueName), .int64(ts),
+                        ]
+                    )
+                }
+                return [
+                    "partitionKey": pKey,
+                    "installationId": instId,
+                    "path": relPath,
+                    "mime": resolvedMime,
+                    "sizeBytes": Int(written.sizeBytes),
+                    "sha256": written.sha256,
+                    "updatedAt": Int(ts),
+                ]
+            }
+            if let oldBlobName { deleteOpaqueBlobs([oldBlobName]) }
+            return result
+        } catch {
+            if let newBlobName { deleteOpaqueBlobs([newBlobName]) }
+            throw error
+        }
+    }
+
+    func filesWriteData(partitionKey: String, installationId: String, path: String, data: Data, mime: String? = nil) throws -> [String: Any] {
+        guard data.count <= maxFileBytesLimit else {
+            throw Failure.tooLarge("File exceeds \(maxFileBytesLimit) byte limit")
+        }
+        return try filesWriteStream(
+            partitionKey: partitionKey,
+            installationId: installationId,
+            path: path,
+            stream: InputStream(data: data),
+            mime: mime
+        )
+    }
+
+    func filesWrite(_ request: [String: Any]) throws -> [String: Any] {
+        let pKey = try Self.requireId(request["partitionKey"], field: "partitionKey")
+        let instId = try Self.requireId(request["installationId"], field: "installationId")
+        let relPath = try Self.requireRelativeFilePath(request["path"], field: "path")
+        let encoding = (request["encoding"] as? String) ?? "utf8"
+        let mime = request["mime"] as? String
+        guard let content = request["content"] as? String else {
+            throw Failure.invalidArgument("File content must be a string")
+        }
+        let data: Data
+        let fallbackMime: String
+        switch encoding {
+        case "utf8":
+            fallbackMime = "text/plain; charset=utf-8"
+            guard let utf8Data = content.data(using: .utf8) else {
+                throw Failure.invalidArgument("File content must be valid UTF-8")
+            }
+            guard utf8Data.count <= maxFileBytesLimit else {
+                throw Failure.tooLarge("File exceeds \(maxFileBytesLimit) byte limit")
+            }
+            data = utf8Data
+        case "base64":
+            fallbackMime = "application/octet-stream"
+            guard let decoded = Data(base64Encoded: content, options: .ignoreUnknownCharacters) else {
+                throw Failure.invalidArgument("Invalid base64 content")
+            }
+            guard decoded.count <= maxFileBytesLimit else {
+                throw Failure.tooLarge("File exceeds \(maxFileBytesLimit) byte limit")
+            }
+            data = decoded
+        default:
+            throw Failure.invalidArgument("Unsupported file encoding")
+        }
+        return try filesWriteStream(
+            partitionKey: pKey,
+            installationId: instId,
+            path: relPath,
+            stream: InputStream(data: data),
+            mime: mime,
+            fallbackMime: fallbackMime
+        )
+    }
+
+    func filesRead(partitionKey: String, installationId: String, path: String, encoding: String = "utf8") throws -> [String: Any]? {
+        let pKey = try Self.requireId(partitionKey, field: "partitionKey")
+        let instId = try Self.requireId(installationId, field: "installationId")
+        let relPath = try Self.requireRelativeFilePath(path, field: "path")
+        guard encoding == "utf8" || encoding == "base64" else {
+            throw Failure.invalidArgument("Unsupported file encoding")
+        }
+        try assertNotStashed(pKey)
+        let rows = try query(
+            """
+            SELECT partition_key, installation_id, path, mime, size_bytes, sha256, updated_at, content_path
+            FROM app_files
+            WHERE partition_key = ?1 AND installation_id = ?2 AND path = ?3
+            """,
+            args: [.text(pKey), .text(instId), .text(relPath)]
+        ) { stmt -> ([String: Any], Int64, String, String) in
+            (
+                self.formatFileMeta(stmt),
+                self.columnInt64(stmt, 4) ?? 0,
+                self.columnText(stmt, 5) ?? "",
+                self.columnText(stmt, 7) ?? ""
+            )
+        }
+        guard let found = rows.first else { return nil }
+        let data = try readOpaqueData(found.3, expectedSize: found.1, expectedSha256: found.2)
+        var result = found.0
+        result["encoding"] = encoding
+        if encoding == "base64" {
+            result["content"] = data.base64EncodedString()
+        } else {
+            guard let text = String(data: data, encoding: .utf8) else {
+                throw Failure.corruptFile("File is not valid UTF-8")
+            }
+            result["content"] = text
+        }
+        return result
+    }
+
+    func filesReadURL(partitionKey: String, installationId: String, path: String) throws -> URL? {
+        let pKey = try Self.requireId(partitionKey, field: "partitionKey")
+        let instId = try Self.requireId(installationId, field: "installationId")
+        let relPath = try Self.requireRelativeFilePath(path, field: "path")
+        try assertNotStashed(pKey)
+        guard let opaqueName = try query(
+            """
+            SELECT content_path FROM app_files
+            WHERE partition_key = ?1 AND installation_id = ?2 AND path = ?3
+            """,
+            args: [.text(pKey), .text(instId), .text(relPath)]
+        ) { self.columnText($0, 0) ?? "" }.first else { return nil }
+        let url = try resolveOpaqueURL(opaqueName)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    func filesRemove(partitionKey: String, installationId: String, path: String) throws -> [String: Any] {
+        let pKey = try Self.requireId(partitionKey, field: "partitionKey")
+        let instId = try Self.requireId(installationId, field: "installationId")
+        let relPath = try Self.requireRelativeFilePath(path, field: "path")
+        var removedBlob: String?
+        let removed: Bool = try inImmediateTransaction {
+            try assertNotStashed(pKey)
+            guard let opaqueName = try query(
+                """
+                SELECT content_path FROM app_files
+                WHERE partition_key = ?1 AND installation_id = ?2 AND path = ?3
+                """,
+                args: [.text(pKey), .text(instId), .text(relPath)]
+            ) { self.columnText($0, 0) ?? "" }.first else {
+                return false
+            }
+            _ = try executeUpdate(
+                "DELETE FROM app_files WHERE partition_key = ?1 AND installation_id = ?2 AND path = ?3",
+                args: [.text(pKey), .text(instId), .text(relPath)]
+            )
+            removedBlob = opaqueName
+            return true
+        }
+        if let removedBlob { deleteOpaqueBlobs([removedBlob]) }
+        return ["removed": removed]
     }
 
     private func formatRecord(_ stmt: OpaquePointer) -> [String: Any] {

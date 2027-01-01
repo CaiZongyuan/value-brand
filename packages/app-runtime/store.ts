@@ -1,5 +1,6 @@
 import {
   applyRecordUpdate,
+  computeContentDigest,
   isPlainObject,
   isSafeName,
   isSafeRelativeEntry,
@@ -18,10 +19,81 @@ export const APP_DATA_DB_NAME = 'vb-app-data'
 export const APP_DATA_DB_VERSION = 1
 export const LEGACY_PROJECTS_DB_NAME = 'vb-light-projects'
 export const LEGACY_PROJECTS_STORE_NAME = 'projects'
+export const MAX_BINARY_FILE_BYTES = 8 * 1024 * 1024
+export const MAX_BINARY_HANDLE_BYTES = 256 * 1024 * 1024
 
 const DEFAULT_LIST_LIMIT = 100
 const MAX_LIST_LIMIT = 500
 const MAX_JSON_DEPTH = 32
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/
+const MIME_BY_EXTENSION: Record<string, string> = {
+  txt: 'text/plain; charset=utf-8',
+  md: 'text/markdown; charset=utf-8',
+  csv: 'text/csv; charset=utf-8',
+  json: 'application/json; charset=utf-8',
+  html: 'text/html; charset=utf-8',
+  css: 'text/css; charset=utf-8',
+  js: 'text/javascript; charset=utf-8',
+  svg: 'image/svg+xml',
+  pdf: 'application/pdf',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  parquet: 'application/vnd.apache.parquet',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  wav: 'audio/wav',
+  mp3: 'audio/mpeg',
+  webm: 'audio/webm',
+  m4a: 'audio/mp4',
+}
+
+export type AppFileMeta = {
+  path: string
+  mime: string
+  sizeBytes: number
+  digest: string
+  updatedAt: number
+  kind: 'text' | 'binary'
+  handleId?: string
+}
+
+export type AppFileWriteOptions = {
+  mime?: string
+  digest?: string
+  kind?: 'text' | 'binary'
+}
+
+export type AppBinaryFileHandleInput = {
+  mime: string
+  sizeBytes: number
+  digest: string
+  handleId?: string
+  maxBytes?: number
+}
+
+export function isSha256Hex(digest: string): boolean {
+  return typeof digest === 'string' && SHA256_HEX_RE.test(digest)
+}
+
+export function inferFileMime(path: string, fallback = 'text/plain; charset=utf-8'): string {
+  const dot = path.lastIndexOf('.')
+  if (dot <= 0 || dot === path.length - 1) return fallback
+  const ext = path.slice(dot + 1).toLowerCase()
+  return MIME_BY_EXTENSION[ext] ?? fallback
+}
+
+export function validateFileMime(mime: string): string {
+  if (typeof mime !== 'string') {
+    throw new AppStoreError('INVALID_DATA', 'File MIME type must be a string.')
+  }
+  const trimmed = mime.trim()
+  if (!trimmed || trimmed.length > 255 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+    throw new AppStoreError('INVALID_DATA', `Invalid file MIME type "${mime}".`)
+  }
+  return trimmed
+}
 
 export type OwnershipClass = 'account' | 'device' | 'nobody'
 
@@ -125,8 +197,34 @@ export interface AppDataStore {
   readonly files: {
     list(partitionId: string, installationId: string, prefix?: string): Promise<string[]>
     read(partitionId: string, installationId: string, path: string): Promise<string | null>
-    write(partitionId: string, installationId: string, path: string, content: string): Promise<void>
+    write(
+      partitionId: string,
+      installationId: string,
+      path: string,
+      content: string,
+      options?: AppFileWriteOptions,
+    ): Promise<void>
     remove(partitionId: string, installationId: string, path: string): Promise<void>
+    stat(partitionId: string, installationId: string, path: string): Promise<AppFileMeta | null>
+    listMeta(partitionId: string, installationId: string, prefix?: string): Promise<AppFileMeta[]>
+    writeBinary(
+      partitionId: string,
+      installationId: string,
+      path: string,
+      bytes: Uint8Array,
+      options?: { mime?: string; maxBytes?: number; handleId?: string },
+    ): Promise<AppFileMeta>
+    readBinary(
+      partitionId: string,
+      installationId: string,
+      path: string,
+    ): Promise<{ bytes: Uint8Array; meta: AppFileMeta } | null>
+    registerHandleMeta(
+      partitionId: string,
+      installationId: string,
+      path: string,
+      input: AppBinaryFileHandleInput,
+    ): Promise<AppFileMeta>
   }
 
   readonly outbox: {
@@ -265,7 +363,36 @@ export function validateJsonValue(value: unknown, maxBytes: number = MAX_PAYLOAD
 }
 
 type StoredRecord = AppRecord & { partitionId: string; installationId: string }
-type StoredFile = { partitionId: string; installationId: string; path: string; content: string; updatedAt: number }
+type StoredFile = {
+  partitionId: string
+  installationId: string
+  path: string
+  content?: string
+  bytes?: Uint8Array
+  mime?: string
+  sizeBytes?: number
+  digest?: string
+  kind?: 'text' | 'binary'
+  handleId?: string
+  updatedAt: number
+}
+type StoredFileMeta = {
+  partitionId: string
+  installationId: string
+  path: string
+  mime: string
+  sizeBytes: number
+  digest: string
+  kind: 'text' | 'binary'
+  handleId?: string
+  updatedAt: number
+}
+
+type KeyRange = {
+  lower: string
+  upper: string
+  upperOpen?: boolean
+}
 
 type StoreKey =
   | 'records'
@@ -290,11 +417,19 @@ const ALL_STORES: readonly StoreKey[] = [
 
 interface KvBackend {
   get<T>(store: StoreKey, key: string): Promise<T | undefined>
+  getManyByKeys<T>(store: StoreKey, keys: string[]): Promise<Array<[string, T]>>
   getAll<T>(store: StoreKey): Promise<Array<[string, T]>>
+  listKeys(store: StoreKey, range?: KeyRange): Promise<string[]>
   put(store: StoreKey, key: string, value: unknown): Promise<void>
   delete(store: StoreKey, key: string): Promise<void>
   deleteMany(ops: Array<{ store: StoreKey; key: string }>): Promise<void>
   putMany(ops: Array<{ store: StoreKey; key: string; value?: unknown; del?: boolean }>): Promise<void>
+}
+
+function keyInRange(key: string, range?: KeyRange): boolean {
+  if (!range) return true
+  if (key < range.lower) return false
+  return range.upperOpen === false ? key <= range.upper : key < range.upper
 }
 
 class MemoryKvBackend implements KvBackend {
@@ -307,10 +442,28 @@ class MemoryKvBackend implements KvBackend {
     return val === undefined ? undefined : structuredClone(val as T)
   }
 
+  async getManyByKeys<T>(store: StoreKey, keys: string[]): Promise<Array<[string, T]>> {
+    const table = this.tables.get(store)!
+    const out: Array<[string, T]> = []
+    for (const key of keys) {
+      const val = table.get(key)
+      if (val !== undefined) out.push([key, structuredClone(val as T)])
+    }
+    return out
+  }
+
   async getAll<T>(store: StoreKey): Promise<Array<[string, T]>> {
     const out: Array<[string, T]> = []
     for (const [k, v] of this.tables.get(store)!.entries()) {
       out.push([k, structuredClone(v as T)])
+    }
+    return out
+  }
+
+  async listKeys(store: StoreKey, range?: KeyRange): Promise<string[]> {
+    const out: string[] = []
+    for (const key of this.tables.get(store)!.keys()) {
+      if (keyInRange(key, range)) out.push(key)
     }
     return out
   }
@@ -423,6 +576,19 @@ class IndexedDbKvBackend implements KvBackend {
     })
   }
 
+  async getManyByKeys<T>(store: StoreKey, keys: string[]): Promise<Array<[string, T]>> {
+    if (keys.length === 0) return []
+    return this.runTx([store], 'readonly', async tx => {
+      const objStore = tx.objectStore(store)
+      const values = await Promise.all(keys.map(k => this.reqToPromise(objStore.get(k))))
+      const out: Array<[string, T]> = []
+      for (let i = 0; i < keys.length; i++) {
+        if (values[i] !== undefined) out.push([keys[i], structuredClone(values[i]) as T])
+      }
+      return out
+    })
+  }
+
   async getAll<T>(store: StoreKey): Promise<Array<[string, T]>> {
     return this.runTx([store], 'readonly', async tx => {
       const objStore = tx.objectStore(store)
@@ -433,6 +599,42 @@ class IndexedDbKvBackend implements KvBackend {
       const out: Array<[string, T]> = []
       for (let i = 0; i < keys.length; i++) {
         out.push([String(keys[i]), structuredClone(values[i]) as T])
+      }
+      return out
+    })
+  }
+
+  async listKeys(store: StoreKey, range?: KeyRange): Promise<string[]> {
+    return this.runTx([store], 'readonly', async tx => {
+      const objStore = tx.objectStore(store)
+      const idbRange =
+        range && typeof globalThis.IDBKeyRange?.bound === 'function'
+          ? globalThis.IDBKeyRange.bound(range.lower, range.upper, false, range.upperOpen ?? true)
+          : undefined
+
+      if (typeof objStore.openKeyCursor === 'function') {
+        return new Promise<string[]>((resolve, reject) => {
+          const out: string[] = []
+          const req = idbRange ? objStore.openKeyCursor(idbRange) : objStore.openKeyCursor()
+          req.onsuccess = () => {
+            const cursor = req.result
+            if (!cursor) {
+              resolve(out)
+              return
+            }
+            const k = String(cursor.key)
+            if (keyInRange(k, range)) out.push(k)
+            cursor.continue()
+          }
+          req.onerror = () => reject(req.error)
+        })
+      }
+
+      const rawKeys = await this.reqToPromise(idbRange ? objStore.getAllKeys(idbRange) : objStore.getAllKeys())
+      const out: string[] = []
+      for (const rawKey of rawKeys) {
+        const k = String(rawKey)
+        if (keyInRange(k, range)) out.push(k)
       }
       return out
     })
@@ -475,8 +677,85 @@ function recordKey(partitionId: string, installationId: string, collection: stri
   return JSON.stringify([partitionId, installationId, collection, id])
 }
 
+const FILE_META_PREFIX = 'filemeta:'
+
 function fileKey(partitionId: string, installationId: string, path: string): string {
   return JSON.stringify([partitionId, installationId, path])
+}
+
+function fileMetaKey(partitionId: string, installationId: string, path: string): string {
+  return FILE_META_PREFIX + fileKey(partitionId, installationId, path)
+}
+
+function fileKeyRange(partitionId: string, installationId: string): KeyRange {
+  const prefix = JSON.stringify([partitionId, installationId]).slice(0, -1) + ','
+  // JSON stringified path always begins with '"' (0x22); '#' (0x23) is the tight exclusive upper bound.
+  return { lower: prefix + '"', upper: prefix + '#', upperOpen: true }
+}
+
+function partitionFileKeyRange(partitionId: string): KeyRange {
+  const prefix = '[' + JSON.stringify(partitionId) + ','
+  return { lower: prefix + '"', upper: prefix + '#', upperOpen: true }
+}
+
+function partitionFileMetaPrefix(partitionId: string): string {
+  return FILE_META_PREFIX + '[' + JSON.stringify(partitionId) + ','
+}
+
+function parseFileKey(rawKey: string): [string, string, string] | null {
+  try {
+    const parsed = JSON.parse(rawKey)
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 3 &&
+      typeof parsed[0] === 'string' &&
+      typeof parsed[1] === 'string' &&
+      typeof parsed[2] === 'string'
+    ) {
+      return [parsed[0], parsed[1], parsed[2]]
+    }
+  } catch {
+    // Ignore malformed key
+  }
+  return null
+}
+
+function toPublicFileMeta(meta: StoredFileMeta): AppFileMeta {
+  return {
+    path: meta.path,
+    mime: meta.mime,
+    sizeBytes: meta.sizeBytes,
+    digest: meta.digest,
+    updatedAt: meta.updatedAt,
+    kind: meta.kind,
+    ...(meta.handleId !== undefined ? { handleId: meta.handleId } : {}),
+  }
+}
+
+async function computeFileMetaFromLegacy(stored: StoredFile): Promise<AppFileMeta> {
+  const kind: 'text' | 'binary' = stored.kind ?? (stored.bytes !== undefined && stored.content === undefined ? 'binary' : 'text')
+  let sizeBytes = stored.sizeBytes
+  let digest = stored.digest
+  if (sizeBytes === undefined) {
+    if (stored.bytes instanceof Uint8Array) sizeBytes = stored.bytes.byteLength
+    else if (typeof stored.content === 'string') sizeBytes = utf8ByteLength(stored.content)
+    else sizeBytes = 0
+  }
+  if (!digest || !isSha256Hex(digest)) {
+    if (stored.bytes instanceof Uint8Array) digest = await computeContentDigest(stored.bytes)
+    else if (typeof stored.content === 'string') digest = await computeContentDigest(stored.content)
+    else digest = await computeContentDigest('')
+  }
+  const mime = stored.mime ?? inferFileMime(stored.path, kind === 'binary' ? 'application/octet-stream' : 'text/plain; charset=utf-8')
+  return {
+    path: stored.path,
+    mime,
+    sizeBytes,
+    digest,
+    updatedAt: stored.updatedAt,
+    kind,
+    ...(stored.handleId !== undefined ? { handleId: stored.handleId } : {}),
+  }
 }
 
 function installKey(partitionId: string, installationId: string): string {
@@ -867,20 +1146,35 @@ export class WebAppDataStore implements AppDataStore {
   readonly files = {
     list: async (partitionId: string, installationId: string, prefix?: string): Promise<string[]> => {
       await this.assertPartitionActive(partitionId)
-      const all = await this.backend.getAll<StoredFile>('files')
-      return all
-        .map(([, file]) => file)
-        .filter(f => f.partitionId === partitionId && f.installationId === installationId && (!prefix || f.path.startsWith(prefix)))
-        .map(f => f.path)
-        .sort()
+      if (prefix !== undefined && typeof prefix !== 'string') {
+        throw new AppStoreError('INVALID_DATA', 'File prefix must be a string.')
+      }
+      // Key-only cursor/index scan: NEVER loads file bodies from IndexedDB or memory backend!
+      const keys = await this.backend.listKeys('files', fileKeyRange(partitionId, installationId))
+      const paths: string[] = []
+      for (const rawKey of keys) {
+        const parsed = parseFileKey(rawKey)
+        if (!parsed) continue
+        const [part, inst, filePath] = parsed
+        if (part !== partitionId || inst !== installationId) continue
+        if (prefix && !filePath.startsWith(prefix)) continue
+        paths.push(filePath)
+      }
+      return paths.sort()
     },
     read: async (partitionId: string, installationId: string, path: string): Promise<string | null> => {
       await this.assertPartitionActive(partitionId)
       if (!isSafeRelativeEntry(path)) throw new AppStoreError('INVALID_DATA', `Invalid file path "${path}".`)
       const file = await this.backend.get<StoredFile>('files', fileKey(partitionId, installationId, path))
-      return file ? file.content : null
+      return file && typeof file.content === 'string' ? file.content : null
     },
-    write: async (partitionId: string, installationId: string, path: string, content: string): Promise<void> => {
+    write: async (
+      partitionId: string,
+      installationId: string,
+      path: string,
+      content: string,
+      options?: AppFileWriteOptions,
+    ): Promise<void> => {
       await this.assertPartitionActive(partitionId)
       if (!isSafeRelativeEntry(path)) throw new AppStoreError('INVALID_DATA', `Invalid file path "${path}".`)
       if (typeof content !== 'string') throw new AppStoreError('INVALID_DATA', 'File content must be a string.')
@@ -889,13 +1183,207 @@ export class WebAppDataStore implements AppDataStore {
       } catch (error) {
         throw new AppStoreError('PAYLOAD_TOO_LARGE', error instanceof Error ? error.message : 'File too large.')
       }
-      const entry: StoredFile = { partitionId, installationId, path, content, updatedAt: Date.now() }
-      await this.backend.put('files', fileKey(partitionId, installationId, path), entry)
+      const mime = options?.mime ? validateFileMime(options.mime) : inferFileMime(path, 'text/plain; charset=utf-8')
+      const sizeBytes = utf8ByteLength(content)
+      const digest = options?.digest !== undefined ? options.digest : await computeContentDigest(content)
+      if (!isSha256Hex(digest)) {
+        throw new AppStoreError('INVALID_DATA', 'File digest must be a 64-character lowercase SHA-256 hex string.')
+      }
+      const kind: 'text' | 'binary' = options?.kind ?? 'text'
+      const updatedAt = Date.now()
+      const entry: StoredFile = {
+        partitionId,
+        installationId,
+        path,
+        content,
+        mime,
+        sizeBytes,
+        digest,
+        kind,
+        updatedAt,
+      }
+      const meta: StoredFileMeta = {
+        partitionId,
+        installationId,
+        path,
+        mime,
+        sizeBytes,
+        digest,
+        kind,
+        updatedAt,
+      }
+      await this.backend.putMany([
+        { store: 'files', key: fileKey(partitionId, installationId, path), value: entry },
+        { store: 'meta', key: fileMetaKey(partitionId, installationId, path), value: meta },
+      ])
     },
     remove: async (partitionId: string, installationId: string, path: string): Promise<void> => {
       await this.assertPartitionActive(partitionId)
       if (!isSafeRelativeEntry(path)) throw new AppStoreError('INVALID_DATA', `Invalid file path "${path}".`)
-      await this.backend.delete('files', fileKey(partitionId, installationId, path))
+      await this.backend.deleteMany([
+        { store: 'files', key: fileKey(partitionId, installationId, path) },
+        { store: 'meta', key: fileMetaKey(partitionId, installationId, path) },
+      ])
+    },
+    stat: async (partitionId: string, installationId: string, path: string): Promise<AppFileMeta | null> => {
+      await this.assertPartitionActive(partitionId)
+      if (!isSafeRelativeEntry(path)) throw new AppStoreError('INVALID_DATA', `Invalid file path "${path}".`)
+      const meta = await this.backend.get<StoredFileMeta>('meta', fileMetaKey(partitionId, installationId, path))
+      if (meta) return toPublicFileMeta(meta)
+      const legacy = await this.backend.get<StoredFile>('files', fileKey(partitionId, installationId, path))
+      if (!legacy) return null
+      return computeFileMetaFromLegacy(legacy)
+    },
+    listMeta: async (partitionId: string, installationId: string, prefix?: string): Promise<AppFileMeta[]> => {
+      const paths = await this.files.list(partitionId, installationId, prefix)
+      if (paths.length === 0) return []
+      const metaKeys = paths.map(p => fileMetaKey(partitionId, installationId, p))
+      const found = await this.backend.getManyByKeys<StoredFileMeta>('meta', metaKeys)
+      const byPath = new Map<string, AppFileMeta>()
+      for (const [, m] of found) byPath.set(m.path, toPublicFileMeta(m))
+      const results: AppFileMeta[] = []
+      for (const p of paths) {
+        const cached = byPath.get(p)
+        if (cached) {
+          results.push(cached)
+        } else {
+          const fallback = await this.files.stat(partitionId, installationId, p)
+          if (fallback) results.push(fallback)
+        }
+      }
+      return results
+    },
+    writeBinary: async (
+      partitionId: string,
+      installationId: string,
+      path: string,
+      bytes: Uint8Array,
+      options: { mime?: string; maxBytes?: number; handleId?: string } = {},
+    ): Promise<AppFileMeta> => {
+      await this.assertPartitionActive(partitionId)
+      if (!isSafeRelativeEntry(path)) throw new AppStoreError('INVALID_DATA', `Invalid file path "${path}".`)
+      if (!(bytes instanceof Uint8Array)) {
+        throw new AppStoreError('INVALID_DATA', 'Binary file content must be a Uint8Array.')
+      }
+      const cap =
+        options.maxBytes !== undefined
+          ? Math.max(0, Math.min(options.maxBytes, MAX_BINARY_FILE_BYTES))
+          : MAX_BINARY_FILE_BYTES
+      if (bytes.byteLength > cap) {
+        throw new AppStoreError('PAYLOAD_TOO_LARGE', `Binary file exceeds ${cap} byte limit.`)
+      }
+      const mime = options.mime ? validateFileMime(options.mime) : inferFileMime(path, 'application/octet-stream')
+      const copy = new Uint8Array(bytes.byteLength)
+      copy.set(bytes)
+      const digest = await computeContentDigest(copy)
+      const updatedAt = Date.now()
+      const handleId = options.handleId !== undefined ? options.handleId : undefined
+      if (handleId !== undefined && (typeof handleId !== 'string' || !handleId.trim() || handleId.length > 256)) {
+        throw new AppStoreError('INVALID_DATA', 'Invalid binary file handleId.')
+      }
+      const entry: StoredFile = {
+        partitionId,
+        installationId,
+        path,
+        bytes: copy,
+        mime,
+        sizeBytes: copy.byteLength,
+        digest,
+        kind: 'binary',
+        ...(handleId !== undefined ? { handleId } : {}),
+        updatedAt,
+      }
+      const meta: StoredFileMeta = {
+        partitionId,
+        installationId,
+        path,
+        mime,
+        sizeBytes: copy.byteLength,
+        digest,
+        kind: 'binary',
+        ...(handleId !== undefined ? { handleId } : {}),
+        updatedAt,
+      }
+      await this.backend.putMany([
+        { store: 'files', key: fileKey(partitionId, installationId, path), value: entry },
+        { store: 'meta', key: fileMetaKey(partitionId, installationId, path), value: meta },
+      ])
+      return toPublicFileMeta(meta)
+    },
+    readBinary: async (
+      partitionId: string,
+      installationId: string,
+      path: string,
+    ): Promise<{ bytes: Uint8Array; meta: AppFileMeta } | null> => {
+      await this.assertPartitionActive(partitionId)
+      if (!isSafeRelativeEntry(path)) throw new AppStoreError('INVALID_DATA', `Invalid file path "${path}".`)
+      const stored = await this.backend.get<StoredFile>('files', fileKey(partitionId, installationId, path))
+      if (!stored) return null
+      if (stored.bytes instanceof Uint8Array) {
+        const meta = await computeFileMetaFromLegacy(stored)
+        return { bytes: new Uint8Array(stored.bytes), meta }
+      }
+      if (typeof stored.content === 'string') {
+        const bytes = new TextEncoder().encode(stored.content)
+        const meta = await computeFileMetaFromLegacy(stored)
+        return { bytes, meta }
+      }
+      return null
+    },
+    registerHandleMeta: async (
+      partitionId: string,
+      installationId: string,
+      path: string,
+      input: AppBinaryFileHandleInput,
+    ): Promise<AppFileMeta> => {
+      await this.assertPartitionActive(partitionId)
+      if (!isSafeRelativeEntry(path)) throw new AppStoreError('INVALID_DATA', `Invalid file path "${path}".`)
+      const mime = validateFileMime(input.mime)
+      const cap =
+        input.maxBytes !== undefined
+          ? Math.max(0, Math.min(input.maxBytes, MAX_BINARY_HANDLE_BYTES))
+          : MAX_BINARY_HANDLE_BYTES
+      if (!Number.isSafeInteger(input.sizeBytes) || input.sizeBytes < 0) {
+        throw new AppStoreError('INVALID_DATA', 'sizeBytes must be a non-negative integer.')
+      }
+      if (input.sizeBytes > cap) {
+        throw new AppStoreError('PAYLOAD_TOO_LARGE', `Binary handle exceeds ${cap} byte limit.`)
+      }
+      if (!isSha256Hex(input.digest)) {
+        throw new AppStoreError('INVALID_DATA', 'digest must be a 64-character lowercase SHA-256 hex string.')
+      }
+      if (input.handleId !== undefined && (typeof input.handleId !== 'string' || !input.handleId.trim() || input.handleId.length > 256)) {
+        throw new AppStoreError('INVALID_DATA', 'Invalid binary file handleId.')
+      }
+      const updatedAt = Date.now()
+      const meta: StoredFileMeta = {
+        partitionId,
+        installationId,
+        path,
+        mime,
+        sizeBytes: input.sizeBytes,
+        digest: input.digest,
+        kind: 'binary',
+        ...(input.handleId !== undefined ? { handleId: input.handleId } : {}),
+        updatedAt,
+      }
+      // Store a lightweight metadata-only stub in 'files' so key-only list() sees binary handles too.
+      const stub: StoredFile = {
+        partitionId,
+        installationId,
+        path,
+        mime,
+        sizeBytes: input.sizeBytes,
+        digest: input.digest,
+        kind: 'binary',
+        ...(input.handleId !== undefined ? { handleId: input.handleId } : {}),
+        updatedAt,
+      }
+      await this.backend.putMany([
+        { store: 'files', key: fileKey(partitionId, installationId, path), value: stub },
+        { store: 'meta', key: fileMetaKey(partitionId, installationId, path), value: meta },
+      ])
+      return toPublicFileMeta(meta)
     },
   }
 
@@ -1073,21 +1561,27 @@ export class WebAppDataStore implements AppDataStore {
     },
     wipe: async (partitionId: string): Promise<void> => {
       const ops: Array<{ store: StoreKey; key: string }> = []
-      const [records, files, outbox, changes, installations, metaEntries] = await Promise.all([
+      const [records, fileKeys, outbox, changes, installations, metaKeys] = await Promise.all([
         this.backend.getAll<StoredRecord>('records'),
-        this.backend.getAll<StoredFile>('files'),
+        this.backend.listKeys('files', partitionFileKeyRange(partitionId)),
         this.backend.getAll<OutboxEntry>('outbox'),
         this.backend.getAll<ChangeEntry>('changes'),
         this.backend.getAll<InstallationEntry>('installations'),
-        this.backend.getAll<unknown>('meta'),
+        this.backend.listKeys('meta'),
       ])
+      const metaFilePrefix = partitionFileMetaPrefix(partitionId)
       for (const [key, r] of records) if (r.partitionId === partitionId) ops.push({ store: 'records', key })
-      for (const [key, f] of files) if (f.partitionId === partitionId) ops.push({ store: 'files', key })
+      for (const key of fileKeys) {
+        const parsed = parseFileKey(key)
+        if (parsed && parsed[0] === partitionId) ops.push({ store: 'files', key })
+      }
       for (const [key, o] of outbox) if (o.partitionId === partitionId) ops.push({ store: 'outbox', key })
       for (const [key, c] of changes) if (c.partitionId === partitionId) ops.push({ store: 'changes', key })
       for (const [key, i] of installations) if (i.partitionId === partitionId) ops.push({ store: 'installations', key })
-      for (const [key] of metaEntries) {
-        if (key.startsWith(`migrated:${partitionId}:`)) ops.push({ store: 'meta', key })
+      for (const key of metaKeys) {
+        if (key.startsWith(`migrated:${partitionId}:`) || key.startsWith(metaFilePrefix)) {
+          ops.push({ store: 'meta', key })
+        }
       }
       await this.backend.deleteMany(ops)
       const meta = await this.backend.get<PartitionMeta>('partitions', partitionId)
@@ -1454,11 +1948,19 @@ export function createStoreTransport(options: {
         case 'app.files.read':
           return (await store.files.read(partitionId, installationId, args[0] as string)) as T
         case 'app.files.write':
-          await store.files.write(partitionId, installationId, args[0] as string, args[1] as string)
+          await store.files.write(
+            partitionId,
+            installationId,
+            args[0] as string,
+            args[1] as string,
+            args[2] as AppFileWriteOptions | undefined,
+          )
           return undefined as T
         case 'app.files.remove':
           await store.files.remove(partitionId, installationId, args[0] as string)
           return undefined as T
+        case 'app.files.stat':
+          return (await store.files.stat(partitionId, installationId, args[0] as string)) as T
         case 'app.action.invoke':
           if (!onAction) throw new Error(`Action handler not configured for "${String(args[0])}"`)
           return (await onAction(args[0] as string, args[1])) as T

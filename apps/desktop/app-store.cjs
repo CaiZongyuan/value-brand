@@ -1,5 +1,5 @@
 const { createHash, randomUUID } = require('node:crypto')
-const { mkdirSync } = require('node:fs')
+const { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } = require('node:fs')
 const path = require('node:path')
 const { DatabaseSync } = require('node:sqlite')
 
@@ -7,8 +7,37 @@ const PERSONAL_PARTITION = 'personal'
 const MAX_KEY_CHARS = 512
 const MAX_BUNDLE_BYTES = 2 * 1024 * 1024
 const MAX_RECORD_BYTES = 2 * 1024 * 1024
+const MAX_FILE_BYTES = 8 * 1024 * 1024
+const MAX_INSTALLATION_FILE_BYTES = 64 * 1024 * 1024
+const MAX_FILE_PATH_CHARS = 512
+const MAX_FILE_PATH_DEPTH = 16
 const MAX_BATCH_OPS = 256
 const MAX_SAFE_REVISION = Number.MAX_SAFE_INTEGER
+const OPAQUE_BLOB_NAME_RE = /^[a-f0-9-]{36}\.blob$/i
+const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i
+const FORBIDDEN_PATH_CHARS_RE = /[\p{Cc}\p{Cf}\\:*?"<>|%#]/u
+const MIME_BY_EXTENSION = {
+  txt: 'text/plain; charset=utf-8',
+  md: 'text/markdown; charset=utf-8',
+  csv: 'text/csv; charset=utf-8',
+  json: 'application/json; charset=utf-8',
+  html: 'text/html; charset=utf-8',
+  css: 'text/css; charset=utf-8',
+  js: 'text/javascript; charset=utf-8',
+  svg: 'image/svg+xml',
+  pdf: 'application/pdf',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  parquet: 'application/vnd.apache.parquet',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  wav: 'audio/wav',
+  mp3: 'audio/mpeg',
+  webm: 'audio/webm',
+  m4a: 'audio/mp4',
+}
 
 class AppStoreError extends Error {
   constructor(code, message) {
@@ -20,6 +49,83 @@ class AppStoreError extends Error {
 
 function sha256Hex(text) {
   return createHash('sha256').update(text, 'utf8').digest('hex')
+}
+
+function sha256BufferHex(buffer) {
+  return createHash('sha256').update(buffer).digest('hex')
+}
+
+function requireRelativeFilePath(value, field = 'path') {
+  if (typeof value !== 'string') {
+    throw new AppStoreError('INVALID_ARGUMENT', `Invalid ${field}`)
+  }
+  if (!value || value.length > MAX_FILE_PATH_CHARS || value.includes('\0')) {
+    throw new AppStoreError('INVALID_ARGUMENT', `Invalid ${field}`)
+  }
+  const normalizedFull = value.normalize('NFKC')
+  if (
+    !normalizedFull ||
+    normalizedFull.length > MAX_FILE_PATH_CHARS ||
+    normalizedFull.startsWith('/') ||
+    normalizedFull.endsWith('/') ||
+    FORBIDDEN_PATH_CHARS_RE.test(value) ||
+    FORBIDDEN_PATH_CHARS_RE.test(normalizedFull)
+  ) {
+    throw new AppStoreError('INVALID_ARGUMENT', `Invalid ${field}`)
+  }
+  const rawParts = value.split('/')
+  const normParts = normalizedFull.split('/')
+  if (rawParts.length !== normParts.length || rawParts.length === 0 || rawParts.length > MAX_FILE_PATH_DEPTH) {
+    throw new AppStoreError('INVALID_ARGUMENT', `Invalid ${field}`)
+  }
+  for (let i = 0; i < rawParts.length; i++) {
+    const rawSeg = rawParts[i]
+    const normSeg = normParts[i]
+    if (
+      !rawSeg ||
+      !normSeg ||
+      rawSeg !== rawSeg.trim() ||
+      normSeg !== normSeg.trim() ||
+      normSeg === '.' ||
+      normSeg === '..' ||
+      normSeg.startsWith('.') ||
+      normSeg.endsWith('.') ||
+      WINDOWS_RESERVED_NAME_RE.test(normSeg) ||
+      normSeg.toLowerCase().endsWith('.asar')
+    ) {
+      throw new AppStoreError('INVALID_ARGUMENT', `Invalid ${field}`)
+    }
+  }
+  return value
+}
+
+function inferMimeForPath(filePath, fallback = 'application/octet-stream') {
+  const dot = filePath.lastIndexOf('.')
+  if (dot <= 0 || dot === filePath.length - 1) return fallback
+  const ext = filePath.slice(dot + 1).toLowerCase()
+  return MIME_BY_EXTENSION[ext] || fallback
+}
+
+function requireOptionalMime(mime, filePath, fallback) {
+  if (mime === undefined || mime === null || mime === '') {
+    return inferMimeForPath(filePath, fallback)
+  }
+  if (typeof mime !== 'string') {
+    throw new AppStoreError('INVALID_ARGUMENT', 'Invalid mime')
+  }
+  const trimmed = mime.trim()
+  if (!trimmed || trimmed.length > 255 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+    throw new AppStoreError('INVALID_ARGUMENT', 'Invalid mime')
+  }
+  return trimmed
+}
+
+function requireOptionalPrefix(prefix) {
+  if (prefix === undefined || prefix === null || prefix === '') return null
+  if (typeof prefix !== 'string' || prefix.length > MAX_FILE_PATH_CHARS || prefix.includes('\0') || prefix.includes('\\')) {
+    throw new AppStoreError('INVALID_ARGUMENT', 'Invalid prefix')
+  }
+  return prefix
 }
 
 function utf8Bytes(text) {
@@ -193,6 +299,21 @@ CREATE TABLE IF NOT EXISTS app_outbox (
 );
 CREATE INDEX IF NOT EXISTS idx_app_outbox_partition_status
   ON app_outbox (partition_key, status, outbox_id);
+
+CREATE TABLE IF NOT EXISTS app_files (
+  partition_key TEXT NOT NULL,
+  installation_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  mime TEXT NOT NULL DEFAULT 'application/octet-stream',
+  size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+  sha256 TEXT NOT NULL,
+  content_path TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (partition_key, installation_id, path),
+  FOREIGN KEY (partition_key, installation_id) REFERENCES app_installations(partition_key, installation_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_app_files_installation
+  ON app_files (partition_key, installation_id, path);
 `
 
 class AppDataStore {
@@ -202,8 +323,29 @@ class AppDataStore {
     }
     this.dbPath = dbPath
     this.now = typeof options.now === 'function' ? options.now : () => Date.now()
+    this.maxFileBytes =
+      options.maxFileBytes !== undefined
+        ? requirePositiveInt(options.maxFileBytes, 'maxFileBytes', 256 * 1024 * 1024)
+        : MAX_FILE_BYTES
+    this.maxInstallationFileBytes =
+      options.maxInstallationFileBytes !== undefined
+        ? requirePositiveInt(options.maxInstallationFileBytes, 'maxInstallationFileBytes', 1024 * 1024 * 1024)
+        : MAX_INSTALLATION_FILE_BYTES
+
     if (dbPath !== ':memory:') {
       mkdirSync(path.dirname(dbPath), { recursive: true })
+      this.filesDir = options.filesDir
+        ? path.resolve(options.filesDir)
+        : path.join(path.dirname(path.resolve(dbPath)), 'app-files')
+      mkdirSync(this.filesDir, { recursive: true, mode: 0o700 })
+      this.memoryBlobs = null
+    } else if (options.filesDir) {
+      this.filesDir = path.resolve(options.filesDir)
+      mkdirSync(this.filesDir, { recursive: true, mode: 0o700 })
+      this.memoryBlobs = null
+    } else {
+      this.filesDir = null
+      this.memoryBlobs = new Map()
     }
     this.db = new DatabaseSync(dbPath)
     this.closed = false
@@ -387,7 +529,15 @@ class AppDataStore {
   // C12: 401 deleted — permanently purge all local data for the deleted account partition.
   wipeDeleted(partitionKey) {
     const key = requirePartitionKey(partitionKey)
-    return this.transaction(() => {
+    let blobPaths = []
+    const result = this.transaction(() => {
+      blobPaths = this.db
+        .prepare('SELECT content_path FROM app_files WHERE partition_key = ?')
+        .all(key)
+        .map(row => row.content_path)
+      const deletedFiles = Number(
+        this.db.prepare('DELETE FROM app_files WHERE partition_key = ?').run(key).changes,
+      )
       const deletedOutbox = Number(
         this.db.prepare('DELETE FROM app_outbox WHERE partition_key = ?').run(key).changes,
       )
@@ -419,11 +569,14 @@ class AppDataStore {
         deletedPartition,
         deletedInstallations,
         deletedRecords,
+        deletedFiles,
         deletedChanges,
         deletedOutbox,
         prunedReleases,
       }
     })
+    this.#deleteOpaqueBlobs(blobPaths)
+    return result
   }
 
   putRelease({ releaseId, appId, version, html, sha256, lockJson = '{}', manifestJson = '{}' }) {
@@ -606,8 +759,13 @@ class AppDataStore {
   deleteInstallation(partitionKey, installationId) {
     const pKey = requirePartitionKey(partitionKey)
     const instId = requireIdentifier(installationId, 'installationId')
-    return this.transaction(() => {
+    let blobPaths = []
+    const result = this.transaction(() => {
       this.#assertPartitionNotStashed(pKey)
+      blobPaths = this.db
+        .prepare('SELECT content_path FROM app_files WHERE partition_key = ? AND installation_id = ?')
+        .all(pKey, instId)
+        .map(row => row.content_path)
       this.db
         .prepare('DELETE FROM app_outbox WHERE partition_key = ? AND installation_id = ?')
         .run(pKey, instId)
@@ -618,6 +776,297 @@ class AppDataStore {
       )
       return { deleted: deleted > 0 }
     })
+    this.#deleteOpaqueBlobs(blobPaths)
+    return result
+  }
+
+  #resolveOpaqueBlobPath(opaqueName) {
+    if (typeof opaqueName !== 'string' || !OPAQUE_BLOB_NAME_RE.test(opaqueName)) {
+      throw new AppStoreError('CORRUPT_FILE', 'Invalid opaque file content reference')
+    }
+    const target = path.resolve(this.filesDir, opaqueName)
+    if (path.dirname(target) !== this.filesDir) {
+      throw new AppStoreError('CORRUPT_FILE', 'Opaque file reference escaped sandbox directory')
+    }
+    return target
+  }
+
+  #writeOpaqueBlob(bytes) {
+    const opaqueName = `${randomUUID()}.blob`
+    if (this.filesDir === null) {
+      this.memoryBlobs.set(opaqueName, Buffer.from(bytes))
+      return opaqueName
+    }
+    mkdirSync(this.filesDir, { recursive: true, mode: 0o700 })
+    const tmpPath = path.join(this.filesDir, `.tmp-${randomUUID()}`)
+    const targetPath = this.#resolveOpaqueBlobPath(opaqueName)
+    try {
+      writeFileSync(tmpPath, bytes, { mode: 0o600 })
+      renameSync(tmpPath, targetPath)
+      return opaqueName
+    } catch (error) {
+      try {
+        unlinkSync(tmpPath)
+      } catch {
+        // Ignore cleanup errors for partial temp files.
+      }
+      throw error
+    }
+  }
+
+  #readOpaqueBlob(opaqueName) {
+    if (typeof opaqueName !== 'string' || !OPAQUE_BLOB_NAME_RE.test(opaqueName)) {
+      throw new AppStoreError('CORRUPT_FILE', 'Invalid opaque file content reference')
+    }
+    if (this.filesDir === null) {
+      const buf = this.memoryBlobs.get(opaqueName)
+      if (!buf) throw new AppStoreError('CORRUPT_FILE', 'Missing opaque file blob')
+      return Buffer.from(buf)
+    }
+    const targetPath = this.#resolveOpaqueBlobPath(opaqueName)
+    try {
+      return readFileSync(targetPath)
+    } catch {
+      throw new AppStoreError('CORRUPT_FILE', 'Unable to read opaque file blob')
+    }
+  }
+
+  #deleteOpaqueBlobs(opaqueNames) {
+    if (!Array.isArray(opaqueNames) || opaqueNames.length === 0) return
+    for (const opaqueName of opaqueNames) {
+      if (typeof opaqueName !== 'string' || !OPAQUE_BLOB_NAME_RE.test(opaqueName)) continue
+      if (this.filesDir === null) {
+        this.memoryBlobs.delete(opaqueName)
+        continue
+      }
+      try {
+        unlinkSync(this.#resolveOpaqueBlobPath(opaqueName))
+      } catch {
+        // Ignore missing/already-removed blob files.
+      }
+    }
+  }
+
+  #formatFileMeta(row) {
+    if (!row) return null
+    return {
+      partitionKey: row.partition_key,
+      installationId: row.installation_id,
+      path: row.path,
+      mime: row.mime,
+      sizeBytes: Number(row.size_bytes),
+      sha256: row.sha256,
+      updatedAt: Number(row.updated_at),
+    }
+  }
+
+  filesList(partitionKey, installationId, { prefix, limit = 500, offset = 0 } = {}) {
+    this.assertOpen()
+    const pKey = requirePartitionKey(partitionKey)
+    const instId = requireIdentifier(installationId, 'installationId')
+    const pref = requireOptionalPrefix(prefix)
+    const lim = requirePositiveInt(limit, 'limit', 2000)
+    const off = requireNonNegativeInt(offset, 'offset')
+    this.#assertPartitionNotStashed(pKey)
+    const rows = pref
+      ? this.db
+          .prepare(
+            `SELECT partition_key, installation_id, path, mime, size_bytes, sha256, updated_at
+             FROM app_files
+             WHERE partition_key = ? AND installation_id = ? AND substr(path, 1, ?) = ?
+             ORDER BY path ASC LIMIT ? OFFSET ?`,
+          )
+          .all(pKey, instId, Array.from(pref).length, pref, lim, off)
+      : this.db
+          .prepare(
+            `SELECT partition_key, installation_id, path, mime, size_bytes, sha256, updated_at
+             FROM app_files
+             WHERE partition_key = ? AND installation_id = ?
+             ORDER BY path ASC LIMIT ? OFFSET ?`,
+          )
+          .all(pKey, instId, lim, off)
+    return rows.map(row => this.#formatFileMeta(row))
+  }
+
+  filesStat(partitionKey, installationId, filePath) {
+    this.assertOpen()
+    const pKey = requirePartitionKey(partitionKey)
+    const instId = requireIdentifier(installationId, 'installationId')
+    const relPath = requireRelativeFilePath(filePath, 'path')
+    this.#assertPartitionNotStashed(pKey)
+    const row = this.db
+      .prepare(
+        `SELECT partition_key, installation_id, path, mime, size_bytes, sha256, updated_at
+         FROM app_files
+         WHERE partition_key = ? AND installation_id = ? AND path = ?`,
+      )
+      .get(pKey, instId, relPath)
+    return this.#formatFileMeta(row)
+  }
+
+  filesWrite({ partitionKey, installationId, path: filePath, content, encoding = 'utf8', mime }) {
+    this.assertOpen()
+    const pKey = requirePartitionKey(partitionKey)
+    const instId = requireIdentifier(installationId, 'installationId')
+    const relPath = requireRelativeFilePath(filePath, 'path')
+    let bytes
+    let defaultMime = 'application/octet-stream'
+    if (Buffer.isBuffer(content) || content instanceof Uint8Array) {
+      if (content.byteLength > this.maxFileBytes) {
+        throw new AppStoreError('TOO_LARGE', `File exceeds ${this.maxFileBytes} byte limit`)
+      }
+      bytes = Buffer.from(content.buffer, content.byteOffset, content.byteLength)
+    } else if (typeof content === 'string') {
+      if (encoding === 'utf8') {
+        defaultMime = 'text/plain; charset=utf-8'
+        if (utf8Bytes(content) > this.maxFileBytes) {
+          throw new AppStoreError('TOO_LARGE', `File exceeds ${this.maxFileBytes} byte limit`)
+        }
+        bytes = Buffer.from(content, 'utf8')
+      } else if (encoding === 'base64') {
+        const cleaned = content.replace(/\s+/g, '')
+        if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(cleaned)) {
+          throw new AppStoreError('INVALID_ARGUMENT', 'Invalid base64 content')
+        }
+        const estimatedBytes = Math.floor((cleaned.length * 3) / 4)
+        if (estimatedBytes > this.maxFileBytes + 3) {
+          throw new AppStoreError('TOO_LARGE', `File exceeds ${this.maxFileBytes} byte limit`)
+        }
+        bytes = Buffer.from(cleaned, 'base64')
+        if (bytes.byteLength > this.maxFileBytes) {
+          throw new AppStoreError('TOO_LARGE', `File exceeds ${this.maxFileBytes} byte limit`)
+        }
+      } else {
+        throw new AppStoreError('INVALID_ARGUMENT', 'Unsupported file encoding')
+      }
+    } else {
+      throw new AppStoreError('INVALID_ARGUMENT', 'File content must be a string or Uint8Array')
+    }
+
+    const resolvedMime = requireOptionalMime(mime, relPath, defaultMime)
+    const sizeBytes = bytes.byteLength
+    const digest = sha256BufferHex(bytes)
+
+    let oldBlobName = null
+    let newBlobName = null
+    try {
+      const meta = this.transaction(() => {
+        this.#assertPartitionNotStashed(pKey)
+        this.#assertInstallationExists(pKey, instId)
+        const existing = this.db
+          .prepare(
+            `SELECT content_path, size_bytes FROM app_files
+             WHERE partition_key = ? AND installation_id = ? AND path = ?`,
+          )
+          .get(pKey, instId, relPath)
+        const currentTotal = Number(
+          this.db
+            .prepare(
+              `SELECT COALESCE(SUM(size_bytes), 0) AS total FROM app_files
+               WHERE partition_key = ? AND installation_id = ?`,
+            )
+            .get(pKey, instId).total,
+        )
+        const existingSize = existing ? Number(existing.size_bytes) : 0
+        const projectedTotal = currentTotal - existingSize + sizeBytes
+        if (projectedTotal > this.maxInstallationFileBytes) {
+          throw new AppStoreError(
+            'QUOTA_EXCEEDED',
+            `Installation file quota exceeded (${projectedTotal} > ${this.maxInstallationFileBytes} bytes)`,
+          )
+        }
+
+        newBlobName = this.#writeOpaqueBlob(bytes)
+        const now = this.now()
+        this.db
+          .prepare(
+            `INSERT INTO app_files
+             (partition_key, installation_id, path, mime, size_bytes, sha256, content_path, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(partition_key, installation_id, path) DO UPDATE SET
+               mime = excluded.mime,
+               size_bytes = excluded.size_bytes,
+               sha256 = excluded.sha256,
+               content_path = excluded.content_path,
+               updated_at = excluded.updated_at`,
+          )
+          .run(pKey, instId, relPath, resolvedMime, sizeBytes, digest, newBlobName, now)
+        if (existing) oldBlobName = existing.content_path
+        return {
+          partitionKey: pKey,
+          installationId: instId,
+          path: relPath,
+          mime: resolvedMime,
+          sizeBytes,
+          sha256: digest,
+          updatedAt: now,
+        }
+      })
+      if (oldBlobName) this.#deleteOpaqueBlobs([oldBlobName])
+      return meta
+    } catch (error) {
+      if (newBlobName) this.#deleteOpaqueBlobs([newBlobName])
+      throw error
+    }
+  }
+
+  filesRead(partitionKey, installationId, filePath, { encoding = 'utf8' } = {}) {
+    this.assertOpen()
+    const pKey = requirePartitionKey(partitionKey)
+    const instId = requireIdentifier(installationId, 'installationId')
+    const relPath = requireRelativeFilePath(filePath, 'path')
+    if (encoding !== 'utf8' && encoding !== 'base64' && encoding !== 'bytes' && encoding !== 'buffer') {
+      throw new AppStoreError('INVALID_ARGUMENT', 'Unsupported file encoding')
+    }
+    this.#assertPartitionNotStashed(pKey)
+    const row = this.db
+      .prepare(
+        `SELECT partition_key, installation_id, path, mime, size_bytes, sha256, content_path, updated_at
+         FROM app_files
+         WHERE partition_key = ? AND installation_id = ? AND path = ?`,
+      )
+      .get(pKey, instId, relPath)
+    if (!row) return null
+    const bytes = this.#readOpaqueBlob(row.content_path)
+    if (bytes.byteLength > this.maxFileBytes) {
+      throw new AppStoreError('TOO_LARGE', `File exceeds ${this.maxFileBytes} byte limit`)
+    }
+    if (bytes.byteLength !== Number(row.size_bytes) || sha256BufferHex(bytes) !== row.sha256) {
+      throw new AppStoreError('CORRUPT_FILE', `File ${relPath} failed SHA-256 integrity verification`)
+    }
+    const meta = this.#formatFileMeta(row)
+    if (encoding === 'bytes' || encoding === 'buffer') {
+      return { ...meta, encoding: 'bytes', bytes }
+    }
+    if (encoding === 'base64') {
+      return { ...meta, encoding: 'base64', content: bytes.toString('base64') }
+    }
+    return { ...meta, encoding: 'utf8', content: bytes.toString('utf8') }
+  }
+
+  filesRemove(partitionKey, installationId, filePath) {
+    this.assertOpen()
+    const pKey = requirePartitionKey(partitionKey)
+    const instId = requireIdentifier(installationId, 'installationId')
+    const relPath = requireRelativeFilePath(filePath, 'path')
+    let removedBlob = null
+    const result = this.transaction(() => {
+      this.#assertPartitionNotStashed(pKey)
+      const existing = this.db
+        .prepare(
+          `SELECT content_path FROM app_files
+           WHERE partition_key = ? AND installation_id = ? AND path = ?`,
+        )
+        .get(pKey, instId, relPath)
+      if (!existing) return { removed: false }
+      this.db
+        .prepare('DELETE FROM app_files WHERE partition_key = ? AND installation_id = ? AND path = ?')
+        .run(pKey, instId, relPath)
+      removedBlob = existing.content_path
+      return { removed: true }
+    })
+    if (removedBlob) this.#deleteOpaqueBlobs([removedBlob])
+    return result
   }
 
   #formatRecord(row) {
@@ -1080,6 +1529,19 @@ function installAppHostBridge(trusted, electron = require('electron'), options =
   handle('app-data:stash-revoked', payload => getStore().stashRevoked(payload.partitionKey, payload.reason))
   handle('app-data:restore-partition', payload => getStore().restorePartition(payload.partitionKey))
   handle('app-data:wipe-deleted', payload => getStore().wipeDeleted(payload.partitionKey))
+  handle('app-data:files-list', payload =>
+    getStore().filesList(payload.partitionKey, payload.installationId, payload),
+  )
+  handle('app-data:files-read', payload =>
+    getStore().filesRead(payload.partitionKey, payload.installationId, payload.path, payload),
+  )
+  handle('app-data:files-write', payload => getStore().filesWrite(payload))
+  handle('app-data:files-remove', payload =>
+    getStore().filesRemove(payload.partitionKey, payload.installationId, payload.path),
+  )
+  handle('app-data:files-stat', payload =>
+    getStore().filesStat(payload.partitionKey, payload.installationId, payload.path),
+  )
   handle('app-builder:build', payload => buildProject(payload))
 
   return { getStore, closeStore }
@@ -1089,9 +1551,12 @@ module.exports = {
   AppDataStore,
   AppStoreError,
   MAX_BUNDLE_BYTES,
+  MAX_FILE_BYTES,
+  MAX_INSTALLATION_FILE_BYTES,
   MAX_RECORD_BYTES,
   PERSONAL_PARTITION,
   installAppHostBridge,
   partitionKeyForAccount,
+  requireRelativeFilePath,
   sha256Hex,
 }

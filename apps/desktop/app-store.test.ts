@@ -1,8 +1,8 @@
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -407,6 +407,53 @@ describe('AppDataStore (Electron SQLite)', () => {
       )
       expect(exposedMain.has('fiolyAppData')).toBe(true)
       expect(exposedMain.has('fiolyAppBuilder')).toBe(true)
+      const fiolyAppData = exposedMain.get('fiolyAppData') as Record<string, unknown>
+      for (const method of ['filesList', 'filesRead', 'filesWrite', 'filesRemove', 'filesStat']) {
+        expect(typeof fiolyAppData[method]).toBe('function')
+      }
+
+      // Verify all app-data:files-* IPC channels enforce trusted(event).
+      isTrusted = false
+      for (const channel of [
+        'app-data:files-list',
+        'app-data:files-read',
+        'app-data:files-write',
+        'app-data:files-remove',
+        'app-data:files-stat',
+      ]) {
+        expect(() => handlers.get(channel)!({}, { partitionKey: PERSONAL_PARTITION })).toThrow('拒绝未授权')
+      }
+      isTrusted = true
+      handlers.get('app-data:files-write')!(
+        {},
+        {
+          partitionKey: PERSONAL_PARTITION,
+          installationId: 'i1',
+          path: 'exports/report.csv',
+          content: 'a,b\n1,2',
+        },
+      )
+      expect(
+        handlers.get('app-data:files-list')!({}, { partitionKey: PERSONAL_PARTITION, installationId: 'i1' }),
+      ).toHaveLength(1)
+      expect(
+        handlers.get('app-data:files-stat')!(
+          {},
+          { partitionKey: PERSONAL_PARTITION, installationId: 'i1', path: 'exports/report.csv' },
+        ),
+      ).toMatchObject({ path: 'exports/report.csv', mime: 'text/csv; charset=utf-8', sizeBytes: 7 })
+      expect(
+        handlers.get('app-data:files-read')!(
+          {},
+          { partitionKey: PERSONAL_PARTITION, installationId: 'i1', path: 'exports/report.csv' },
+        ),
+      ).toMatchObject({ content: 'a,b\n1,2' })
+      expect(
+        handlers.get('app-data:files-remove')!(
+          {},
+          { partitionKey: PERSONAL_PARTITION, installationId: 'i1', path: 'exports/report.csv' },
+        ),
+      ).toEqual({ removed: true })
 
       const exposedSubframe = new Map<string, unknown>()
       runInNewContext(`(function(require, process){${preloadSource}})`, {
@@ -421,6 +468,173 @@ describe('AppDataStore (Electron SQLite)', () => {
       expect(exposedSubframe.size).toBe(0)
     } finally {
       bridge.closeStore()
+    }
+  })
+
+  it('supports native app_files CRUD with opaque sandbox storage, traversal rejection, quotas, and partition isolation', () => {
+    const dbPath = makeTempDb()
+    const filesDir = join(dirname(dbPath), 'app-files')
+    const store = new AppDataStore(dbPath, { maxFileBytes: 1024, maxInstallationFileBytes: 1500 })
+    const alice = partitionKeyForAccount('https://fioly.test', 'srv-1', 'alice')
+    const bob = partitionKeyForAccount('https://fioly.test', 'srv-1', 'bob')
+
+    try {
+      for (const part of [PERSONAL_PARTITION, alice, bob]) {
+        store.putInstallation({
+          partitionKey: part,
+          installationId: 'inst-files',
+          appId: 'docs',
+          title: 'Docs',
+        })
+      }
+
+      // Write UTF-8 text & binary base64 files; confirm opaque storage never mirrors logical paths on disk.
+      const writtenText = store.filesWrite({
+        partitionKey: alice,
+        installationId: 'inst-files',
+        path: 'notes/meeting.md',
+        content: '# Sync notes',
+      })
+      expect(writtenText).toMatchObject({
+        partitionKey: alice,
+        installationId: 'inst-files',
+        path: 'notes/meeting.md',
+        mime: 'text/markdown; charset=utf-8',
+        sizeBytes: 12,
+        sha256: sha256Hex('# Sync notes'),
+      })
+      expect('content_path' in writtenText).toBe(false)
+      expect(existsSync(join(filesDir, 'notes'))).toBe(false)
+      const blobsAfterFirst = readdirSync(filesDir)
+      expect(blobsAfterFirst).toHaveLength(1)
+      expect(blobsAfterFirst[0]).toMatch(/^[a-f0-9-]{36}\.blob$/i)
+
+      const rawPdf = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37])
+      const writtenBin = store.filesWrite({
+        partitionKey: alice,
+        installationId: 'inst-files',
+        path: 'exports/invoice.pdf',
+        content: rawPdf.toString('base64'),
+        encoding: 'base64',
+      })
+      expect(writtenBin).toMatchObject({
+        path: 'exports/invoice.pdf',
+        mime: 'application/pdf',
+        sizeBytes: rawPdf.byteLength,
+      })
+
+      // List with and without prefix; confirm partition isolation (Bob sees zero Alice files).
+      expect(store.filesList(alice, 'inst-files').map((f: { path: string }) => f.path)).toEqual([
+        'exports/invoice.pdf',
+        'notes/meeting.md',
+      ])
+      expect(store.filesList(alice, 'inst-files', { prefix: 'exports/' }).map((f: { path: string }) => f.path)).toEqual([
+        'exports/invoice.pdf',
+      ])
+      expect(store.filesList(bob, 'inst-files')).toEqual([])
+
+      // Read text, base64, and raw bytes + stat.
+      expect(store.filesRead(alice, 'inst-files', 'notes/meeting.md')).toMatchObject({
+        encoding: 'utf8',
+        content: '# Sync notes',
+      })
+      expect(store.filesRead(alice, 'inst-files', 'exports/invoice.pdf', { encoding: 'base64' })).toMatchObject({
+        encoding: 'base64',
+        content: rawPdf.toString('base64'),
+      })
+      expect(
+        Buffer.from(store.filesRead(alice, 'inst-files', 'exports/invoice.pdf', { encoding: 'bytes' }).bytes),
+      ).toEqual(rawPdf)
+      expect(store.filesStat(alice, 'inst-files', 'exports/invoice.pdf')).toMatchObject({
+        path: 'exports/invoice.pdf',
+        sizeBytes: rawPdf.byteLength,
+      })
+
+      // Overwriting replaces old opaque blob without leaving orphan files behind.
+      store.filesWrite({
+        partitionKey: alice,
+        installationId: 'inst-files',
+        path: 'notes/meeting.md',
+        content: '# Updated notes',
+      })
+      expect(readdirSync(filesDir)).toHaveLength(2)
+
+      // Path traversal, NUL, UNC, Windows reserved names, and NFKC fullwidth tricks MUST be rejected.
+      for (const badPath of [
+        '../escape.txt',
+        'notes/../../secret.txt',
+        'notes\\win.txt',
+        'bad\0name.txt',
+        '\\\\server\\share\\x.txt',
+        'CON',
+        'notes/NUL.txt',
+        'notes/COM1.csv',
+        '\uFF0E\uFF0E/escape.txt',
+        'notes/.hidden.txt',
+        'notes/trailing.',
+        'C:/abs.txt',
+      ]) {
+        expect(() =>
+          store.filesWrite({
+            partitionKey: alice,
+            installationId: 'inst-files',
+            path: badPath,
+            content: 'blocked',
+          }),
+        ).toThrow(/Invalid path/)
+      }
+
+      // Per-file cap (1024 B) and per-installation quota (1500 B) enforcement.
+      expect(() =>
+        store.filesWrite({
+          partitionKey: bob,
+          installationId: 'inst-files',
+          path: 'too-big.bin',
+          content: Buffer.alloc(1025, 1),
+        }),
+      ).toThrow(/exceeds 1024 byte limit/)
+
+      store.filesWrite({
+        partitionKey: bob,
+        installationId: 'inst-files',
+        path: 'part1.bin',
+        content: Buffer.alloc(900, 2),
+      })
+      expect(() =>
+        store.filesWrite({
+          partitionKey: bob,
+          installationId: 'inst-files',
+          path: 'part2.bin',
+          content: Buffer.alloc(700, 3),
+        }),
+      ).toThrow(/quota exceeded/i)
+      // Overwriting part1.bin within quota succeeds because replaced size is subtracted!
+      store.filesWrite({
+        partitionKey: bob,
+        installationId: 'inst-files',
+        path: 'part1.bin',
+        content: Buffer.alloc(1000, 4),
+      })
+
+      // Stash locks file access; restore unlocks; wipeDeleted purges rows AND opaque files on disk!
+      store.stashRevoked(alice, '401_revoked')
+      expect(() => store.filesList(alice, 'inst-files')).toThrow(/stashed/)
+      expect(() => store.filesRead(alice, 'inst-files', 'notes/meeting.md')).toThrow(/stashed/)
+      store.restorePartition(alice)
+      expect(store.filesRead(alice, 'inst-files', 'notes/meeting.md')?.content).toBe('# Updated notes')
+
+      const blobsBeforeWipe = readdirSync(filesDir).length
+      expect(blobsBeforeWipe).toBe(3) // 2 for alice + 1 for bob
+      const wiped = store.wipeDeleted(alice)
+      expect(wiped.deletedFiles).toBe(2)
+      expect(readdirSync(filesDir)).toHaveLength(1) // Only Bob's blob remains!
+
+      // Removing Bob's file cleans up the last blob.
+      expect(store.filesRemove(bob, 'inst-files', 'part1.bin')).toEqual({ removed: true })
+      expect(store.filesRemove(bob, 'inst-files', 'part1.bin')).toEqual({ removed: false })
+      expect(readdirSync(filesDir)).toHaveLength(0)
+    } finally {
+      store.close()
     }
   })
 })
