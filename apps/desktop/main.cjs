@@ -3,6 +3,7 @@ const { existsSync, readFileSync, renameSync, rmSync, writeFileSync } = require(
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { installDeviceBridge, clearDeviceSession } = require('./device.cjs')
+const { installAppHostBridge } = require('./app-store.cjs')
 const { installUpdates } = require('./update.cjs')
 const { desktopIcons } = require('./icons.cjs')
 
@@ -174,6 +175,7 @@ function installBridge() {
     }
   }
   installDeviceBridge(trusted, require('electron'), text => !!instanceToken && text.includes(instanceToken))
+  installAppHostBridge(trusted, require('electron'))
   ipcMain.on('host:config', event => {
     event.returnValue = !trusted(event) || !allowLoopback ? '' : process.env.VITE_SERVER_URL || 'http://127.0.0.1:4310'
   })

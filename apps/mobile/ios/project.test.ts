@@ -218,6 +218,10 @@ test.runIf(process.platform === 'darwin')('Swift checks optional push, token rot
   runSwift(['PushState.swift'], 'PushTests')
 }, 60000)
 
+test.runIf(process.platform === 'darwin')('Swift checks AppDataStore SQLite WAL, CAS, outbox and C12 stash/wipe', () => {
+  runSwift(['AppDataStore.swift'], 'AppDataStoreTests')
+}, 60000)
+
 test('the app registers a single calendar bridge for busy reads and confirmed writes', () => {
   const controller = readFileSync(join(app, 'App.swift'), 'utf8')
   const plugin = readFileSync(join(app, 'CalendarPlugin.swift'), 'utf8')

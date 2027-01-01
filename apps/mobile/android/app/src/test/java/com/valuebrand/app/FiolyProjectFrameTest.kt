@@ -45,7 +45,7 @@ class FiolyProjectFrameTest {
     }
 
     @Test fun acceptsOnlyStringsAndBoundsUtf8BytesInBothDirections() {
-        val max = 5 * 1024 * 1024
+        val max = 2 * 1024 * 1024
         val text = "🌱".repeat(max / 4)
         assertSame(text, ProjectFrameChannel.message(text))
         assertNull(ProjectFrameChannel.message(text + "x"))
@@ -55,14 +55,15 @@ class FiolyProjectFrameTest {
         assertNull(ProjectFrameChannel.message(null))
     }
 
-    @Test fun passesEvenHostileInputAsExactlyOneStringArgument() {
-        val payload = "\");window.location='file:///';//\n\\\u0000\u2028</script>"
-        val script = ProjectFrameChannel.receiveScript(payload)
-        assertTrue(script.startsWith("window.fiolyReceive("))
-        val arguments = JSONTokener(script.substringAfter('('))
-        assertEquals(payload, arguments.nextValue())
-        assertEquals(");void 0", arguments.next(8))
-        assertFalse(arguments.more())
+    @Test fun replyBridgeScriptQuotesPortAndHandshakeTokenSafely() {
+        val channel = ProjectFrameChannel("frame-1")
+        val script = channel.replyBridgeScript("fiolyPort")
+        assertTrue(script.contains("window[\"fiolyPort\"]"))
+        assertTrue(script.contains(JSONObject.quote(channel.handshakeToken)))
+        assertTrue(script.contains("port.addEventListener('message'"))
+        assertTrue(script.contains("port.postMessage(token)"))
+        assertTrue(channel.isHandshake(channel.handshakeToken))
+        assertFalse(channel.isHandshake("{\"type\":\"call\"}"))
     }
 
     @Test fun blocksNetworkBeforeAnyInlineScriptWithExplicitOrImplicitHead() {
