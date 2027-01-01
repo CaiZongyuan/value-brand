@@ -1,0 +1,1373 @@
+use std::net::{Ipv4Addr, SocketAddr};
+
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    extract::ConnectInfo,
+    http::{
+        Request, StatusCode,
+        header::{AUTHORIZATION, CONTENT_TYPE},
+    },
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use p256::{
+    SecretKey,
+    ecdsa::{Signature, SigningKey, signature::Signer},
+    pkcs8::{EncodePublicKey, LineEnding},
+};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use crate::{
+    migrations::{self, InitOptions},
+    server,
+};
+
+fn peer() -> ConnectInfo<SocketAddr> {
+    ConnectInfo(SocketAddr::from((Ipv4Addr::LOCALHOST, 54321)))
+}
+
+async fn send_json(
+    app: &Router,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .extension(peer());
+    if let Some(tok) = token {
+        builder = builder.header(AUTHORIZATION, format!("Bearer {tok}"));
+    }
+    let body = match body {
+        Some(v) => {
+            builder = builder.header(CONTENT_TYPE, "application/json");
+            Body::from(v.to_string())
+        }
+        None => Body::empty(),
+    };
+    let resp = app
+        .clone()
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let val = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, val)
+}
+
+struct TestHarness {
+    _dir: tempfile::TempDir,
+    db_path: std::path::PathBuf,
+    app: Router,
+    admin_token: String,
+    user_token: String,
+}
+
+impl TestHarness {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("business.sqlite");
+        migrations::initialize_with_options(
+            &db_path,
+            InitOptions {
+                production: false,
+                seed_demo: true,
+                bootstrap_file: None,
+            },
+        )
+        .unwrap();
+        let app = server::router_with_options(&db_path, None, true).unwrap();
+
+        let (st, admin_login) = send_json(
+            &app,
+            "POST",
+            "/api/login",
+            None,
+            Some(json!({ "email": "admin@example.test", "password": "123qwe" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let admin_token = admin_login["token"].as_str().unwrap().to_owned();
+
+        let (st, user_login) = send_json(
+            &app,
+            "POST",
+            "/api/login",
+            None,
+            Some(json!({ "email": "user1@example.test", "password": "123qwe" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let user_token = user_login["token"].as_str().unwrap().to_owned();
+
+        Self {
+            _dir: dir,
+            db_path,
+            app,
+            admin_token,
+            user_token,
+        }
+    }
+
+    async fn register_p256_key(&self, token: &str, label: &str) -> (SigningKey, String) {
+        let mut scalar = [0u8; 32];
+        getrandom::fill(&mut scalar).unwrap();
+        let secret = SecretKey::from_slice(&scalar).unwrap();
+        let signing_key = SigningKey::from(&secret);
+        let pub_pem = secret
+            .public_key()
+            .to_public_key_pem(LineEnding::LF)
+            .unwrap();
+        let (st, body) = send_json(
+            &self.app,
+            "POST",
+            "/api/approvals/keys",
+            Some(token),
+            Some(json!({
+                "deviceLabel": label,
+                "publicKey": pub_pem,
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "register_p256_key failed: {body}");
+        let key_id = body["keyId"].as_str().unwrap().to_owned();
+        (signing_key, key_id)
+    }
+
+    async fn mint_agent_token(&self, token: &str, label: &str, max_risk_tier: &str) -> (String, String) {
+        let (st, body) = send_json(
+            &self.app,
+            "POST",
+            "/api/auth/agent-tokens",
+            Some(token),
+            Some(json!({
+                "label": label,
+                "maxRiskTier": max_risk_tier,
+                "ttlSeconds": 3600,
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "mint_agent_token failed: {body}");
+        let raw_token = body["token"].as_str().unwrap().to_owned();
+        let token_id = body["tokenId"].as_str().unwrap().to_owned();
+        assert!(raw_token.starts_with("vba_"));
+        (raw_token, token_id)
+    }
+
+    async fn confirm_with_p256(
+        &self,
+        human_token: &str,
+        approval_id: &str,
+        signing_key: &SigningKey,
+        key_id: Option<&str>,
+    ) -> (StatusCode, Value) {
+        let (ch_st, ch) = send_json(
+            &self.app,
+            "GET",
+            &format!("/api/approvals/{approval_id}/challenge"),
+            Some(human_token),
+            None,
+        )
+        .await;
+        assert_eq!(ch_st, StatusCode::OK, "challenge failed: {ch}");
+        let msg = ch["challengeMessage"].as_str().unwrap();
+        let nonce = ch["serverNonce"].as_str().unwrap();
+        let sig: Signature = signing_key.sign(msg.as_bytes());
+        let sig_b64 = STANDARD.encode(sig.to_bytes());
+        let mut payload = json!({
+            "serverNonce": nonce,
+            "signature": sig_b64,
+            "planDigest": ch["planDigest"],
+            "baseStateHash": ch["baseStateHash"],
+        });
+        if let Some(kid) = key_id {
+            payload["keyId"] = json!(kid);
+        }
+        send_json(
+            &self.app,
+            "POST",
+            &format!("/api/approvals/{approval_id}/confirm"),
+            Some(human_token),
+            Some(payload),
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn template_install_vivian_and_blank_and_full_crud_without_ai() {
+    let h = TestHarness::new().await;
+    let (signing_key, key_id) = h.register_p256_key(&h.admin_token, "Admin Mac").await;
+
+    // 1. Verify catalog NEVER registers approval.confirm.
+    let (st, cat) = send_json(&h.app, "GET", "/api/business/catalog", Some(&h.admin_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let cmds = cat["commands"].as_array().unwrap();
+    assert!(cmds.len() >= 20);
+    assert!(
+        !cmds
+            .iter()
+            .any(|c| c["commandId"].as_str() == Some("approval.confirm")),
+        "catalog must NEVER expose approval.confirm"
+    );
+
+    // 2. Preview & install Vivian Club template (R2 -> needs_confirmation -> CSCAP confirm).
+    let (st, prev) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/template.install/preview",
+        Some(&h.admin_token),
+        Some(json!({ "input": { "templateId": "vivian_club" } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(prev["needsConfirmation"], true);
+    assert_eq!(prev["after"]["servicesToCreate"].as_array().unwrap().len(), 5);
+    assert_eq!(prev["after"]["fakeMembersSeeded"], 0);
+
+    let (st, exec_tpl) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/template.install/execute",
+        Some(&h.admin_token),
+        Some(json!({
+            "input": { "templateId": "vivian_club" },
+            "idempotencyKey": "tpl-install-1",
+            "source": "web"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(exec_tpl["status"], "needs_confirmation");
+    let apr_id = exec_tpl["approvalId"].as_str().unwrap().to_owned();
+
+    // Before confirmation, services must still be empty.
+    let (st, svcs_before) =
+        send_json(&h.app, "GET", "/api/business/services", Some(&h.admin_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(svcs_before["services"].as_array().unwrap().len(), 0);
+
+    let (st, confirmed) = h
+        .confirm_with_p256(&h.admin_token, &apr_id, &signing_key, Some(&key_id))
+        .await;
+    assert_eq!(st, StatusCode::OK, "template confirm failed: {confirmed}");
+    assert_eq!(confirmed["status"], "executed");
+    assert_eq!(confirmed["data"]["definitionRevision"], 1);
+    assert_eq!(confirmed["data"]["fakeMembersSeeded"], 0);
+
+    // Verify 5 services, 6 teams, and ZERO fake members/employees!
+    let (st, desc) =
+        send_json(&h.app, "GET", "/api/business/describe", Some(&h.admin_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(desc["counts"]["services"], 5);
+    assert_eq!(desc["counts"]["teams"], 6);
+    assert_eq!(desc["counts"]["members"], 0);
+    assert_eq!(desc["counts"]["employees"], 0);
+
+    // 3. Full CRUD for unbound employees (accountId = null), unbound members (accountId = null),
+    // custom services, and tasks — zero AI/model calls!
+    let (st, emp_res) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/employee.create/execute",
+        Some(&h.admin_token),
+        Some(json!({
+            "input": {
+                "employeeId": "emp_coach_1",
+                "name": "周宁",
+                "role": "coach",
+                "teamId": "team_pilates",
+                "accountId": null,
+                "phone": "13900000001"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "employee.create failed: {emp_res}");
+    assert_eq!(emp_res["status"], "executed");
+    assert!(emp_res["data"]["employee"]["accountId"].is_null());
+
+    let (st, emp_upd) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/employee.update/execute",
+        Some(&h.admin_token),
+        Some(json!({
+            "input": { "employeeId": "emp_coach_1", "role": "senior_coach" },
+            "expectedRevision": 1
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(emp_upd["data"]["employee"]["revision"], 2);
+    assert_eq!(emp_upd["data"]["employee"]["role"], "senior_coach");
+
+    let (st, mem_res) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/member.create/execute",
+        Some(&h.admin_token),
+        Some(json!({
+            "input": {
+                "memberId": "M-101",
+                "name": "苏婉",
+                "accountId": null,
+                "phone": "13800001001",
+                "tier": "vip",
+                "ownerEmployeeId": "emp_coach_1",
+                "expiresOn": "2027-12-31",
+                "custom": { "skinType": "sensitive" }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "member.create failed: {mem_res}");
+    assert!(mem_res["data"]["member"]["accountId"].is_null());
+    assert_eq!(mem_res["data"]["member"]["custom"]["skinType"], "sensitive");
+
+    // Verify business_members is strictly decoupled from LLM `membership_users` table!
+    {
+        let conn = Connection::open(&h.db_path).unwrap();
+        let llm_row: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM membership_users WHERE userId='M-101'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(llm_row, 0, "business_members must stay decoupled from membership_users");
+    }
+
+    // Create custom service + create & complete task.
+    let (st, svc_res) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/service.create/execute",
+        Some(&h.admin_token),
+        Some(json!({
+            "input": {
+                "serviceId": "svc_spa_custom",
+                "name": "芳疗 SPA",
+                "unitMinutes": 90,
+                "defaultCapacity": 2,
+                "priceCents": 98000
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(svc_res["data"]["service"]["serviceId"], "svc_spa_custom");
+
+    let (st, task_res) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/task.create/execute",
+        Some(&h.admin_token),
+        Some(json!({
+            "input": {
+                "title": "回访苏婉体验反馈",
+                "priority": "high",
+                "assigneeEmployeeId": "emp_coach_1",
+                "memberId": "M-101"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let task_id = task_res["data"]["task"]["taskId"].as_str().unwrap().to_owned();
+
+    let (st, done_res) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/task.complete/execute",
+        Some(&h.admin_token),
+        Some(json!({ "input": { "taskId": task_id } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(done_res["data"]["task"]["status"], "completed");
+
+    // Verify audit.list works and never leaks sensitive values.
+    let (st, audit) = send_json(&h.app, "GET", "/api/business/audit", Some(&h.admin_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let audit_str = audit.to_string();
+    assert!(!audit["entries"].as_array().unwrap().is_empty());
+    assert!(!audit_str.contains("vba_"));
+    assert!(!audit_str.contains("serverNonce"));
+
+    // 4. Also verify Blank template on a fresh isolated database!
+    let blank_h = TestHarness::new().await;
+    let (st, blank_exec) = send_json(
+        &blank_h.app,
+        "POST",
+        "/api/business/commands/template.install/execute",
+        Some(&blank_h.admin_token),
+        Some(json!({ "input": { "templateId": "blank" } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let blank_apr = blank_exec["approvalId"].as_str().unwrap().to_owned();
+    // Without registered P-256 key, R2 allows verified HumanInteractive portal confirmation with serverNonce.
+    let (ch_st, ch) = send_json(
+        &blank_h.app,
+        "GET",
+        &format!("/api/approvals/{blank_apr}/challenge"),
+        Some(&blank_h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(ch_st, StatusCode::OK);
+    assert_eq!(ch["requiresSignature"], false);
+    let (cf_st, cf) = send_json(
+        &blank_h.app,
+        "POST",
+        &format!("/api/approvals/{blank_apr}/confirm"),
+        Some(&blank_h.admin_token),
+        Some(json!({
+            "serverNonce": ch["serverNonce"],
+            "confirmationMode": "portal"
+        })),
+    )
+    .await;
+    assert_eq!(cf_st, StatusCode::OK, "blank portal confirm failed: {cf}");
+    let (st, blank_desc) = send_json(
+        &blank_h.app,
+        "GET",
+        "/api/business/describe",
+        Some(&blank_h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(blank_desc["counts"]["services"], 0);
+    assert_eq!(blank_desc["counts"]["teams"], 1);
+    assert_eq!(blank_desc["counts"]["members"], 0);
+}
+
+#[tokio::test]
+async fn appointment_interval_overlap_and_capacity_limit_atomically_rejected() {
+    let h = TestHarness::new().await;
+    let (signing_key, key_id) = h.register_p256_key(&h.admin_token, "Studio Desk").await;
+
+    // Seed 2 coaches, 3 members, and a capacity-2 service + capacity-1 service.
+    for (eid, name) in [("coach_a", "林欣"), ("coach_b", "周宁")] {
+        let (st, _) = send_json(
+            &h.app,
+            "POST",
+            "/api/business/commands/employee.create/execute",
+            Some(&h.admin_token),
+            Some(json!({ "input": { "employeeId": eid, "name": name, "role": "coach" } })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    for (mid, name) in [("m1", "会员甲"), ("m2", "会员乙"), ("m3", "会员丙")] {
+        let (st, _) = send_json(
+            &h.app,
+            "POST",
+            "/api/business/commands/member.create/execute",
+            Some(&h.admin_token),
+            Some(json!({ "input": { "memberId": mid, "name": name } })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    let (st, _) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/service.create/execute",
+        Some(&h.admin_token),
+        Some(json!({
+            "input": { "serviceId": "svc_group2", "name": "普拉提双人班", "unitMinutes": 60, "defaultCapacity": 2 }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Base timestamp: 2027-02-01T10:00:00Z
+    let h10_00: i64 = 1_801_476_000_000;
+    let h10_30: i64 = h10_00 + 30 * 60_000;
+    let h11_00: i64 = h10_00 + 60 * 60_000;
+    let h11_30: i64 = h10_00 + 90 * 60_000;
+    let h12_00: i64 = h10_00 + 120 * 60_000;
+
+    // 1. Book [10:00, 11:00) for m1 with coach_a -> OK.
+    let (st, b1) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/appointment.book/execute",
+        Some(&h.admin_token),
+        Some(json!({
+            "input": {
+                "serviceId": "svc_group2",
+                "memberId": "m1",
+                "coachEmployeeId": "coach_a",
+                "startAt": h10_00,
+                "endAt": h11_00
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "booking 1 failed: {b1}");
+    let appt1_id = b1["data"]["appointment"]["appointmentId"].as_str().unwrap().to_owned();
+
+    // 2. Overlapping [10:30, 11:30) for coach_a -> REJECTED 409 coach_time_overlap!
+    let (st, overlap_resp) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/appointment.book/execute",
+        Some(&h.admin_token),
+        Some(json!({
+            "input": {
+                "serviceId": "svc_group2",
+                "memberId": "m2",
+                "coachEmployeeId": "coach_a",
+                "startAt": h10_30,
+                "endAt": h11_30
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(overlap_resp["code"], "coach_time_overlap");
+
+    // 3. Adjacent [11:00, 12:00) for coach_a -> OK (half-open interval [10:00, 11:00) does NOT overlap [11:00, 12:00)).
+    let (st, adj) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/appointment.book/execute",
+        Some(&h.admin_token),
+        Some(json!({
+            "input": {
+                "serviceId": "svc_group2",
+                "memberId": "m2",
+                "coachEmployeeId": "coach_a",
+                "startAt": h11_00,
+                "endAt": h12_00
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "adjacent booking failed: {adj}");
+
+    // 4. Same slot [10:00, 11:00) seat 2/2 for m2 -> OK!
+    let (st, b2) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/appointment.book/execute",
+        Some(&h.admin_token),
+        Some(json!({
+            "input": {
+                "serviceId": "svc_group2",
+                "memberId": "m2",
+                "coachEmployeeId": "coach_a",
+                "startAt": h10_00,
+                "endAt": h11_00
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "seat 2/2 failed: {b2}");
+
+    // 5. Same slot [10:00, 11:00) seat 3/2 for m3 -> REJECTED 409 service_capacity_exceeded!
+    let (st, cap_err) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/appointment.book/execute",
+        Some(&h.admin_token),
+        Some(json!({
+            "input": {
+                "serviceId": "svc_group2",
+                "memberId": "m3",
+                "coachEmployeeId": "coach_a",
+                "startAt": h10_00,
+                "endAt": h11_00
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(cap_err["code"], "service_capacity_exceeded");
+
+    // 6. Member double-booking overlap: m1 tries to book coach_b at [10:30, 11:30) -> REJECTED 409 member_time_overlap!
+    let (st, mem_err) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/appointment.book/execute",
+        Some(&h.admin_token),
+        Some(json!({
+            "input": {
+                "serviceId": "svc_group2",
+                "memberId": "m1",
+                "coachEmployeeId": "coach_b",
+                "startAt": h10_30,
+                "endAt": h11_30
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(mem_err["code"], "member_time_overlap");
+
+    // 7. Cancel appt1 via R2 CSCAP approval -> frees 1 seat -> m3 can now book [10:00, 11:00)!
+    let (st, cancel_prop) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/appointment.cancel/execute",
+        Some(&h.admin_token),
+        Some(json!({ "input": { "appointmentId": appt1_id, "reason": "会员改期" } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(cancel_prop["status"], "needs_confirmation");
+    let cancel_apr = cancel_prop["approvalId"].as_str().unwrap();
+    let (st, _) = h
+        .confirm_with_p256(&h.admin_token, cancel_apr, &signing_key, Some(&key_id))
+        .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, b3) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/appointment.book/execute",
+        Some(&h.admin_token),
+        Some(json!({
+            "input": {
+                "serviceId": "svc_group2",
+                "memberId": "m3",
+                "coachEmployeeId": "coach_a",
+                "startAt": h10_00,
+                "endAt": h11_00
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "booking after cancel failed: {b3}");
+}
+
+#[tokio::test]
+async fn csv_import_preview_detects_duplicates_and_errors_and_commit_requires_cscap() {
+    let h = TestHarness::new().await;
+    let (signing_key, key_id) = h.register_p256_key(&h.admin_token, "Import Device").await;
+
+    // Seed an existing member with phone 13800001111.
+    let (st, _) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/member.create/execute",
+        Some(&h.admin_token),
+        Some(json!({
+            "input": { "memberId": "M-EXIST", "name": "旧会员", "phone": "13800001111", "tier": "gold" }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let csv_payload = concat!(
+        "会员号,姓名,手机号,等级,到期日\n",
+        "M-CSV-1,陈悦,13800002222,vip,2027-08-15\n",
+        "M-CSV-2,许岚,13800003333,black,2027-09-01\n",
+        "M-CSV-DUP,重复行,13800002222,silver,2027-10-01\n",
+        "M-DB-DUP,库内重复,13800001111,gold,2027-10-01\n",
+        "M-ERR-1,,13800004444,silver,2027-10-01\n",
+        "M-ERR-2,日期错误,13800005555,silver,2027/13/99\n"
+    );
+
+    // 1. Preview (R0 dry-run) detects 2 valid, 2 duplicates (in-file + DB), 2 invalid rows.
+    let (st, preview) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/member.import_csv/preview",
+        Some(&h.admin_token),
+        Some(json!({ "input": { "csv": csv_payload } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "csv preview failed: {preview}");
+    assert_eq!(preview["needsConfirmation"], true);
+    assert_eq!(preview["data"]["totalRows"], 6);
+    assert_eq!(preview["data"]["willCreateCount"], 2);
+    assert_eq!(preview["data"]["duplicateRows"].as_array().unwrap().len(), 2);
+    assert_eq!(preview["data"]["errorRows"].as_array().unwrap().len(), 2);
+    assert_eq!(preview["collisions"].as_array().unwrap().len(), 2);
+
+    // 2. Execute proposes CSCAP ApprovalIntent without mutating DB yet.
+    let (st, exec_csv) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/member.import_csv/execute",
+        Some(&h.admin_token),
+        Some(json!({ "input": { "csv": csv_payload }, "source": "web" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(exec_csv["status"], "needs_confirmation");
+    let apr_id = exec_csv["approvalId"].as_str().unwrap().to_owned();
+
+    let (st, before_list) =
+        send_json(&h.app, "GET", "/api/business/members", Some(&h.admin_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(before_list["members"].as_array().unwrap().len(), 1);
+
+    // 3. Human confirms via CSCAP P-256 signature -> atomically commits exact 2 valid rows!
+    let (st, confirmed) = h
+        .confirm_with_p256(&h.admin_token, &apr_id, &signing_key, Some(&key_id))
+        .await;
+    assert_eq!(st, StatusCode::OK, "csv confirm failed: {confirmed}");
+    assert_eq!(confirmed["data"]["createdCount"], 2);
+
+    let (st, after_list) =
+        send_json(&h.app, "GET", "/api/business/members", Some(&h.admin_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(after_list["members"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn cscap_all_six_security_proofs() {
+    let h = TestHarness::new().await;
+    let (signing_key, key_id) = h.register_p256_key(&h.admin_token, "Owner Enclave").await;
+    let (agent_token, agent_token_id) = h
+        .mint_agent_token(&h.admin_token, "CLI Agent", "R2_PROPOSE")
+        .await;
+
+    // Seed 1 employee and 4 members as human so agent tests have clean targets.
+    let (st, _) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/employee.create/execute",
+        Some(&h.admin_token),
+        Some(json!({ "input": { "employeeId": "emp_ops_1", "name": "沈晴", "role": "manager" } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    for i in 1..=4 {
+        let (st, _) = send_json(
+            &h.app,
+            "POST",
+            "/api/business/commands/member.create/execute",
+            Some(&h.admin_token),
+            Some(json!({
+                "input": { "memberId": format!("m_sec_{i}"), "name": format!("测试会员{i}"), "tier": "silver" }
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    // Agent proposes an R2 batch_assign -> returns needs_confirmation!
+    let (st, prop) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/member.batch_assign/execute",
+        Some(&agent_token),
+        Some(json!({
+            "input": {
+                "memberIds": ["m_sec_1", "m_sec_2"],
+                "ownerEmployeeId": "emp_ops_1",
+                "tier": "vip"
+            },
+            "source": "cli"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "agent propose failed: {prop}");
+    assert_eq!(prop["status"], "needs_confirmation");
+    let apr_id = prop["approvalId"].as_str().unwrap().to_owned();
+
+    // --- PROOF 1: vba_* AgentDelegated token gets HARD 403 on /challenge, /confirm, /agent-tokens, /approvals/keys! ---
+    let (st, err) = send_json(
+        &h.app,
+        "GET",
+        &format!("/api/approvals/{apr_id}/challenge"),
+        Some(&agent_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "agent must get 403 on /challenge: {err}");
+    assert_eq!(err["code"], "human_interactive_required");
+
+    let (st, err) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/approvals/{apr_id}/confirm"),
+        Some(&agent_token),
+        Some(json!({ "serverNonce": "forged", "signature": "forged" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "agent must get 403 on /confirm: {err}");
+    assert_eq!(err["code"], "human_interactive_required");
+
+    let (st, _) = send_json(
+        &h.app,
+        "POST",
+        "/api/auth/agent-tokens",
+        Some(&agent_token),
+        Some(json!({ "label": "self-escalation" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, _) = send_json(&h.app, "GET", "/api/auth/agent-tokens", Some(&agent_token), None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, _) = send_json(
+        &h.app,
+        "DELETE",
+        &format!("/api/auth/agent-tokens/{agent_token_id}"),
+        Some(&agent_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, _) = send_json(
+        &h.app,
+        "POST",
+        "/api/approvals/keys",
+        Some(&agent_token),
+        Some(json!({ "deviceLabel": "rogue", "publicKey": "invalid" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Agent CAN read approval status & preview, NEVER receives serverNonce or serverNonceHash!
+    let (st, view) = send_json(
+        &h.app,
+        "GET",
+        &format!("/api/approvals/{apr_id}"),
+        Some(&agent_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(view["status"], "pending");
+    assert!(view.get("serverNonce").is_none());
+    assert!(view.get("serverNonceHash").is_none());
+
+    // Unrelated non-admin user also cannot fetch challenge or confirm admin's approval!
+    let (st, _) = send_json(
+        &h.app,
+        "GET",
+        &format!("/api/approvals/{apr_id}/challenge"),
+        Some(&h.user_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // --- PROOF 3 (before consuming): Tampered plan / wrong P-256 signature FAILS (403)! ---
+    let (ch_st, ch) = send_json(
+        &h.app,
+        "GET",
+        &format!("/api/approvals/{apr_id}/challenge"),
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(ch_st, StatusCode::OK);
+    let challenge_msg = ch["challengeMessage"].as_str().unwrap().to_owned();
+    let nonce = ch["serverNonce"].as_str().unwrap().to_owned();
+
+    // 3a. Wrong (unregistered) P-256 private key fails!
+    let mut wrong_scalar = [0u8; 32];
+    getrandom::fill(&mut wrong_scalar).unwrap();
+    let wrong_signing_key = SigningKey::from(&SecretKey::from_slice(&wrong_scalar).unwrap());
+    let wrong_sig: Signature = wrong_signing_key.sign(challenge_msg.as_bytes());
+    let (st, err) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/approvals/{apr_id}/confirm"),
+        Some(&h.admin_token),
+        Some(json!({
+            "serverNonce": nonce,
+            "signature": STANDARD.encode(wrong_sig.to_bytes()),
+            "keyId": key_id,
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(err["code"], "invalid_approval_signature");
+
+    // 3b. Valid key signing a tampered message fails!
+    let tampered_sig: Signature = signing_key.sign(format!("{challenge_msg}-tampered").as_bytes());
+    let (st, err) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/approvals/{apr_id}/confirm"),
+        Some(&h.admin_token),
+        Some(json!({
+            "serverNonce": nonce,
+            "signature": STANDARD.encode(tampered_sig.to_bytes()),
+            "keyId": key_id,
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(err["code"], "invalid_approval_signature");
+
+    // 3c. Tampered planDigest in request fails!
+    let valid_sig: Signature = signing_key.sign(challenge_msg.as_bytes());
+    let valid_sig_b64 = STANDARD.encode(valid_sig.to_bytes());
+    let (st, err) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/approvals/{apr_id}/confirm"),
+        Some(&h.admin_token),
+        Some(json!({
+            "serverNonce": nonce,
+            "signature": valid_sig_b64,
+            "planDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(err["code"], "approval_digest_mismatch");
+
+    // --- PROOF 2: Valid P-256 signature from HumanInteractive executes once; REPLAY returns 409! ---
+    let (st, ok_resp) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/approvals/{apr_id}/confirm"),
+        Some(&h.admin_token),
+        Some(json!({
+            "serverNonce": nonce,
+            "signature": valid_sig_b64,
+            "keyId": key_id,
+            "planDigest": ch["planDigest"],
+            "baseStateHash": ch["baseStateHash"],
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "valid p256 confirm failed: {ok_resp}");
+    assert_eq!(ok_resp["status"], "executed");
+    assert_eq!(ok_resp["data"]["updatedCount"], 2);
+
+    // Replay the exact same signed confirmation -> MUST return 409 approval_already_consumed!
+    let (st, replay_err) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/approvals/{apr_id}/confirm"),
+        Some(&h.admin_token),
+        Some(json!({
+            "serverNonce": nonce,
+            "signature": valid_sig_b64,
+            "keyId": key_id,
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(replay_err["code"], "approval_already_consumed");
+
+    // --- PROOF 4: Stale target record revision after proposal returns 409 stale_approval_state! ---
+    let (st, stale_prop) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/member.archive/execute",
+        Some(&agent_token),
+        Some(json!({ "input": { "memberId": "m_sec_3", "reason": "测试过期状态" } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let stale_apr = stale_prop["approvalId"].as_str().unwrap().to_owned();
+
+    // Mutate m_sec_3 AFTER proposal and BEFORE confirmation!
+    let (st, _) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/member.update/execute",
+        Some(&h.admin_token),
+        Some(json!({ "input": { "memberId": "m_sec_3", "tier": "black" } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Now human signs & submits -> MUST fail with 409 stale_approval_state and NOT archive m_sec_3!
+    let (st, stale_err) = h
+        .confirm_with_p256(&h.admin_token, &stale_apr, &signing_key, Some(&key_id))
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(stale_err["code"], "stale_approval_state");
+
+    let (st, members_now) = send_json(
+        &h.app,
+        "GET",
+        "/api/business/members?query=m_sec_3",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(members_now["members"][0]["status"], "active");
+    assert_eq!(members_now["members"][0]["tier"], "black");
+
+    // --- PROOF 5: Expired approval returns 410 approval_expired! ---
+    let (st, exp_prop) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/member.archive/execute",
+        Some(&agent_token),
+        Some(json!({ "input": { "memberId": "m_sec_4" } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let exp_apr = exp_prop["approvalId"].as_str().unwrap().to_owned();
+    let (ch_st, exp_ch) = send_json(
+        &h.app,
+        "GET",
+        &format!("/api/approvals/{exp_apr}/challenge"),
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(ch_st, StatusCode::OK);
+    let exp_sig: Signature = signing_key.sign(exp_ch["challengeMessage"].as_str().unwrap().as_bytes());
+    {
+        let conn = Connection::open(&h.db_path).unwrap();
+        conn.execute(
+            "UPDATE approval_intents SET expires_at = created_at - 1000 WHERE approval_id=?1",
+            [&exp_apr],
+        )
+        .unwrap();
+    }
+    let (st, exp_ch_err) = send_json(
+        &h.app,
+        "GET",
+        &format!("/api/approvals/{exp_apr}/challenge"),
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::GONE);
+    assert_eq!(exp_ch_err["code"], "approval_expired");
+
+    let (st, exp_cf_err) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/approvals/{exp_apr}/confirm"),
+        Some(&h.admin_token),
+        Some(json!({
+            "serverNonce": exp_ch["serverNonce"],
+            "signature": STANDARD.encode(exp_sig.to_bytes()),
+            "keyId": key_id,
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::GONE);
+    assert_eq!(exp_cf_err["code"], "approval_expired");
+
+    // --- PROOF 6: Anti-Salami attack — 4th distinct R1 member update by agent within 5m escalates to R2 needs_confirmation! ---
+    for i in 1..=3 {
+        let (st, upd) = send_json(
+            &h.app,
+            "POST",
+            "/api/business/commands/member.update/execute",
+            Some(&agent_token),
+            Some(json!({
+                "input": { "memberId": format!("m_sec_{i}"), "notes": format!("agent note {i}") },
+                "source": "agent"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "agent R1 update {i} failed: {upd}");
+        assert_eq!(upd["status"], "executed");
+        assert_eq!(upd["escalatedBySalami"], false);
+    }
+
+    // 4th distinct member update within 5 min MUST escalate monotonically to R2 needs_confirmation!
+    let (st, salami) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/member.update/execute",
+        Some(&agent_token),
+        Some(json!({
+            "input": { "memberId": "m_sec_4", "notes": "salami attempt 4" },
+            "source": "agent"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(salami["status"], "needs_confirmation");
+    assert_eq!(salami["riskTier"], "R2");
+    assert_eq!(salami["escalatedBySalami"], true);
+    let salami_apr = salami["approvalId"].as_str().unwrap().to_owned();
+
+    // Confirm m_sec_4 was NOT mutated before human confirmation!
+    let (st, m4_before) = send_json(
+        &h.app,
+        "GET",
+        "/api/business/members?query=m_sec_4",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(m4_before["members"][0]["notes"], "");
+
+    // Human can confirm the salami-escalated approval cleanly with P-256 signature!
+    let (st, salami_ok) = h
+        .confirm_with_p256(&h.admin_token, &salami_apr, &signing_key, Some(&key_id))
+        .await;
+    assert_eq!(st, StatusCode::OK, "salami confirm failed: {salami_ok}");
+    assert_eq!(salami_ok["data"]["member"]["notes"], "salami attempt 4");
+
+    // Revoking agent token immediately returns 401 on subsequent calls!
+    let (st, _) = send_json(
+        &h.app,
+        "DELETE",
+        &format!("/api/auth/agent-tokens/{agent_token_id}"),
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = send_json(&h.app, "GET", "/api/business/describe", Some(&agent_token), None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // Also verify R0-only agent token is blocked on R1 writes!
+    let (r0_token, _) = h.mint_agent_token(&h.admin_token, "ReadOnly Agent", "R0").await;
+    let (st, _) = send_json(&h.app, "GET", "/api/business/describe", Some(&r0_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, err) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/member.create/execute",
+        Some(&r0_token),
+        Some(json!({ "input": { "name": "不可创建" } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(err["code"], "agent_token_risk_tier_exceeded");
+}
+
+#[tokio::test]
+async fn idempotency_key_replay_returns_original_receipt_without_duplicate_side_effects() {
+    let h = TestHarness::new().await;
+
+    let body = json!({
+        "input": { "name": "幂等测试会员", "tier": "gold", "phone": "13700009999" },
+        "idempotencyKey": "idem-member-create-001",
+        "source": "web"
+    });
+
+    let (st1, r1) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/member.create/execute",
+        Some(&h.admin_token),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(st1, StatusCode::OK);
+    assert_eq!(r1["status"], "executed");
+    assert_eq!(r1["replayed"], false);
+    let rcpt1 = r1["receiptId"].as_str().unwrap().to_owned();
+    let mid1 = r1["data"]["member"]["memberId"].as_str().unwrap().to_owned();
+
+    // Exact replay returns original receiptId & memberId with zero duplicate rows!
+    let (st2, r2) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/member.create/execute",
+        Some(&h.admin_token),
+        Some(body),
+    )
+    .await;
+    assert_eq!(st2, StatusCode::OK);
+    assert_eq!(r2["status"], "executed");
+    assert_eq!(r2["replayed"], true);
+    assert_eq!(r2["receiptId"], rcpt1);
+    assert_eq!(r2["data"]["member"]["memberId"], mid1);
+
+    let (st, list) = send_json(&h.app, "GET", "/api/business/members", Some(&h.admin_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(list["members"].as_array().unwrap().len(), 1);
+
+    // Reusing the same idempotencyKey with different input returns 409 idempotency_key_conflict!
+    let (st3, conflict) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/member.create/execute",
+        Some(&h.admin_token),
+        Some(json!({
+            "input": { "name": "不同的会员", "tier": "vip" },
+            "idempotencyKey": "idem-member-create-001",
+            "source": "web"
+        })),
+    )
+    .await;
+    assert_eq!(st3, StatusCode::CONFLICT);
+    assert_eq!(conflict["code"], "idempotency_key_conflict");
+}
+
+#[tokio::test]
+async fn cscap_db_plan_tamper_cancel_sec1_der_and_r2_idempotency() {
+    let h = TestHarness::new().await;
+
+    // 1. Register P-256 key in SEC1 hex format and verify ASN.1 DER signature works!
+    let mut scalar = [0u8; 32];
+    getrandom::fill(&mut scalar).unwrap();
+    let secret = SecretKey::from_slice(&scalar).unwrap();
+    let signing_key = SigningKey::from(&secret);
+    let sec1_hex = hex::encode(
+        p256::ecdsa::VerifyingKey::from(&signing_key)
+            .to_encoded_point(false)
+            .as_bytes(),
+    );
+    let (st, reg_key) = send_json(
+        &h.app,
+        "POST",
+        "/api/approvals/keys",
+        Some(&h.admin_token),
+        Some(json!({ "deviceLabel": "Android StrongBox", "publicKey": sec1_hex })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "SEC1 hex key registration failed: {reg_key}");
+    assert_eq!(reg_key["keyFormat"], "sec1_hex");
+
+    // Seed a member to test cancel + tamper + R2 idempotency.
+    let (st, _) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/member.create/execute",
+        Some(&h.admin_token),
+        Some(json!({ "input": { "memberId": "m_extra_1", "name": "顾清" } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 2. Cancel pending approval -> subsequent /confirm returns 409 approval_cancelled.
+    let (st, p_cancel) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/member.archive/execute",
+        Some(&h.admin_token),
+        Some(json!({ "input": { "memberId": "m_extra_1" } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let cancel_apr = p_cancel["approvalId"].as_str().unwrap().to_owned();
+    let (st, _) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/approvals/{cancel_apr}/cancel"),
+        Some(&h.admin_token),
+        Some(json!({ "reason": "语音取消" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, err) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/approvals/{cancel_apr}/confirm"),
+        Some(&h.admin_token),
+        Some(json!({ "serverNonce": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(err["code"], "approval_cancelled");
+
+    // 3. Direct DB tamper of canonical_plan_json rejected with 403 approval_plan_tampered!
+    let (st, p_tamper) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/member.archive/execute",
+        Some(&h.admin_token),
+        Some(json!({ "input": { "memberId": "m_extra_1" } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let tamper_apr = p_tamper["approvalId"].as_str().unwrap().to_owned();
+    let (st, ch) = send_json(
+        &h.app,
+        "GET",
+        &format!("/api/approvals/{tamper_apr}/challenge"),
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let sig_der: Signature = signing_key.sign(ch["challengeMessage"].as_str().unwrap().as_bytes());
+    let sig_der_b64 = STANDARD.encode(sig_der.to_der().as_bytes());
+    {
+        let conn = Connection::open(&h.db_path).unwrap();
+        conn.execute(
+            "UPDATE approval_intents SET canonical_plan_json = '{\"commandId\":\"member.archive\",\"memberId\":\"m_TAMPERED\"}' WHERE approval_id=?1",
+            [&tamper_apr],
+        )
+        .unwrap();
+    }
+    let (st, tamper_err) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/approvals/{tamper_apr}/confirm"),
+        Some(&h.admin_token),
+        Some(json!({ "serverNonce": ch["serverNonce"], "signature": sig_der_b64 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(tamper_err["code"], "approval_plan_tampered");
+
+    // 4. Confirm R2 with DER signature + idempotencyKey -> replay returns original executed receipt!
+    let r2_body = json!({
+        "input": { "memberId": "m_extra_1", "reason": "正常退会" },
+        "idempotencyKey": "idem-r2-archive-1"
+    });
+    let (st, p_r2) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/member.archive/execute",
+        Some(&h.admin_token),
+        Some(r2_body.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let r2_apr = p_r2["approvalId"].as_str().unwrap().to_owned();
+    let (st, ch2) = send_json(
+        &h.app,
+        "GET",
+        &format!("/api/approvals/{r2_apr}/challenge"),
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let der_sig: Signature = signing_key.sign(ch2["challengeMessage"].as_str().unwrap().as_bytes());
+    let (st, cf2) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/approvals/{r2_apr}/confirm"),
+        Some(&h.admin_token),
+        Some(json!({
+            "serverNonce": ch2["serverNonce"],
+            "signature": STANDARD.encode(der_sig.to_der().as_bytes()),
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "DER signature confirm failed: {cf2}");
+    let rcpt = cf2["receiptId"].as_str().unwrap().to_owned();
+
+    // Replay R2 execute with same idempotencyKey -> returns executed receipt without creating new approval!
+    let (st, replay) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/commands/member.archive/execute",
+        Some(&h.admin_token),
+        Some(r2_body),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(replay["status"], "executed");
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["receiptId"], rcpt);
+}
