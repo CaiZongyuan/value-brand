@@ -1,19 +1,25 @@
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io,
     ops::Range,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use axum::http::StatusCode;
+use axum::{body::Bytes, http::StatusCode};
+use futures_util::stream;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use tokio::task::spawn_blocking;
 use uuid::Uuid;
 
-use super::{CORRUPT, Caller, MAX_BYTES, MIB, MISSING, Result, TIMEOUT, formats};
-use crate::ApiError;
+use super::{
+    CORRUPT, Caller, MAX_BYTES, MIB, MISSING, Result,
+    storage_port::{ByteStream, STREAM_CHUNK_SIZE, StoragePort},
+    transfer::StagedUpload,
+};
+use crate::{ApiError, INTERNAL_ERROR};
 
 const HOUR: i64 = 3600000;
 const LIFETIME: i64 = 30 * 24 * HOUR;
@@ -26,19 +32,20 @@ pub(super) fn now() -> i64 {
         .as_millis() as i64
 }
 
-#[derive(Serialize, PartialEq)]
+#[derive(Clone, Serialize, PartialEq, Eq)]
 pub(super) struct Attachment {
     pub id: String,
     pub name: String,
     pub mime: String,
-    pub size: usize,
+    pub size: u64,
 }
 
+#[derive(Clone)]
 pub(super) struct Object {
     pub attachment: Attachment,
     pub digest: String,
-    local: bool,
-    backup: bool,
+    pub storage: String,
+    pub backup: bool,
 }
 
 // Grants have no message ID, so a stale grant must also match a message in this membership.
@@ -67,37 +74,43 @@ fn shared(db: &Connection, caller: &Caller, id: &str, owner: &str) -> Result<boo
     ])?)
 }
 
-pub(super) fn authorize(caller: &Caller, id: &str) -> Result<Object> {
+pub(super) fn authorize(caller: &Caller, id: &str, storage_key: &str) -> Result<Object> {
     let user = &caller.session.user_id;
     let (file, refresh_due) = caller.transaction(TransactionBehavior::Deferred, |tx| {
-        let (file, owner, due) = tx.query_row(
-            "SELECT name, mime, size, digest, storage='local', length(data)=size, owner_id, due_at
-             FROM files_attachments WHERE id=? AND state='ready' AND storage IN ('local','sqlite')",
-            [id],
-            |row| {
-                let file = Object {
-                    attachment: Attachment {
-                        id: id.into(),
-                        name: row.get(0)?,
-                        mime: row.get(1)?,
-                        size: row.get::<_, u32>(2)? as usize,
-                    },
-                    digest: row.get(3)?,
-                    local: row.get(4)?,
-                    backup: row.get(5)?,
-                };
-                Ok((file, row.get::<_, String>(6)?, row.get::<_, Option<i64>>(7)?))
-            },
-        ).optional()?.ok_or(MISSING)?;
+        let (file, owner, due) = tx
+            .query_row(
+                "SELECT name, mime, size, digest, storage, length(data)=size, owner_id, due_at
+                 FROM files_attachments WHERE id=?1 AND state='ready'
+                   AND (storage=?2 OR storage='sqlite')",
+                params![id, storage_key],
+                |row| {
+                    let raw_size: i64 = row.get(2)?;
+                    let size = u64::try_from(raw_size).unwrap_or(0);
+                    let file = Object {
+                        attachment: Attachment {
+                            id: id.into(),
+                            name: row.get(0)?,
+                            mime: row.get(1)?,
+                            size,
+                        },
+                        digest: row.get(3)?,
+                        storage: row.get(4)?,
+                        backup: row.get(5)?,
+                    };
+                    Ok((file, row.get::<_, String>(6)?, row.get::<_, Option<i64>>(7)?))
+                },
+            )
+            .optional()?
+            .ok_or(MISSING)?;
         let mut refresh_due = None;
         if owner != *user {
             if !shared(tx, caller, id, &owner)? {
                 return Err(MISSING.into());
             }
-        } else if file.local && due.is_some_and(|at| at < now() + LIFETIME - HOUR) {
+        } else if file.storage != "sqlite" && due.is_some_and(|at| at < now() + LIFETIME - HOUR) {
             refresh_due = due;
         }
-        if !(1..=MAX_BYTES).contains(&file.attachment.size) {
+        if !(1..=MAX_BYTES as u64).contains(&file.attachment.size) {
             return Err(CORRUPT.into());
         }
         Ok((file, refresh_due))
@@ -136,163 +149,198 @@ fn verify(data: &[u8], checksum: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn original(db: &Connection, id: &str) -> Result<Vec<u8>> {
+pub(super) fn original(db: &Connection, id: &str, storage_key: &str) -> Result<Vec<u8>> {
     db.query_row(
-        "SELECT data FROM files_attachments WHERE id=? AND state='ready' AND storage IN ('local','sqlite')
-           AND size BETWEEN 1 AND ? AND length(data)=size",
-        params![id, MAX_BYTES as i64], |row| row.get(0),
-    ).map_err(Into::into)
+        "SELECT data FROM files_attachments
+         WHERE id=?1 AND state='ready' AND (storage=?2 OR storage='sqlite')
+           AND size BETWEEN 1 AND ?3 AND length(data)=size",
+        params![id, storage_key, MAX_BYTES as i64],
+        |row| row.get(0),
+    )
+    .map_err(Into::into)
 }
 
-fn local_bytes(
-    path: &Path,
-    size: usize,
+fn bytes_to_chunked_stream(data: Vec<u8>) -> ByteStream {
+    let mut offset = 0usize;
+    let total = data.len();
+    let bytes = Bytes::from(data);
+    let mut chunks = Vec::with_capacity(total.div_ceil(STREAM_CHUNK_SIZE).max(1));
+    while offset < total {
+        let end = (offset + STREAM_CHUNK_SIZE).min(total);
+        chunks.push(Ok::<Bytes, io::Error>(bytes.slice(offset..end)));
+        offset = end;
+    }
+    Box::pin(stream::iter(chunks))
+}
+
+async fn read_sqlite_backup_stream(
+    caller: &Caller,
+    storage_key: &str,
+    id: &str,
+    size: u64,
     checksum: &str,
-    range: Option<Range<usize>>,
+    range: Option<Range<u64>>,
     head: bool,
-) -> Result<Vec<u8>> {
-    if !fs::symlink_metadata(path)?.is_file() {
-        return Err(CORRUPT.into());
-    }
-    let mut file = File::open(path)?;
-    if file.metadata()?.len() != size as u64 {
-        return Err(CORRUPT.into());
-    }
+) -> Result<Option<ByteStream>> {
     if head {
-        return Ok(Vec::new());
+        return Ok(None);
     }
-    let full = range.is_none();
-    let span = range.unwrap_or(0..size);
-    if span.start != 0 {
-        file.seek(SeekFrom::Start(span.start as u64))?;
-    }
-    let mut bytes = vec![0; span.len()];
-    file.read_exact(&mut bytes)?;
-    if full {
-        verify(&bytes, checksum)?
-    }
-    Ok(bytes)
-}
-
-impl Object {
-    pub fn read(
-        &self,
-        root: &Path,
-        caller: &Caller,
-        range: Option<Range<usize>>,
-        head: bool,
-    ) -> Result<Vec<u8>> {
-        let file = &self.attachment;
-        if self.local {
-            let path = object_path(root, &file.id)?;
-            let result = local_bytes(&path, file.size, &self.digest, range.clone(), head);
-            if result.is_ok() || !self.backup {
-                return result;
-            }
-        }
-        if !self.backup {
+    let state = caller.state.clone();
+    let storage_key = storage_key.to_owned();
+    let id = id.to_owned();
+    let checksum = checksum.to_owned();
+    let data = spawn_blocking(move || -> Result<Vec<u8>> {
+        let db = state.read_connection()?;
+        let data = original(&db, &id, &storage_key)?;
+        if data.len() as u64 != size {
             return Err(CORRUPT.into());
         }
-        if head {
-            return Ok(Vec::new());
-        }
-        let data = {
-            let db = caller.state.read_connection()?;
-            original(&db, &file.id)?
-        };
-        if data.len() != file.size {
-            return Err(CORRUPT.into());
-        }
-        verify(&data, &self.digest)?;
+        verify(&data, &checksum)?;
         Ok(match range {
-            Some(span) => data[span].to_vec(),
+            Some(span) => {
+                let start = usize::try_from(span.start).map_err(|_| CORRUPT)?;
+                let end = usize::try_from(span.end).map_err(|_| CORRUPT)?;
+                data.get(start..end).ok_or(CORRUPT)?.to_vec()
+            }
             None => data,
         })
-    }
+    })
+    .await
+    .map_err(|_| INTERNAL_ERROR)??;
+    Ok(Some(bytes_to_chunked_stream(data)))
 }
 
-pub(super) fn remove(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        result => result,
-    }
-}
-
-// Use a fresh .part name even for migration retries after an interrupted copy.
-pub(super) fn put(root: &Path, id: &str, data: &[u8], checksum: &str) -> Result<()> {
-    let path = object_path(root, id)?;
-    let staging = root
-        .join(".staging")
-        .join(format!("{}.part", Uuid::new_v4()));
-    let mut options = OpenOptions::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.create_new(true).write(true).open(&staging)?;
-    let write = || -> Result<()> {
-        file.write_all(data)?;
-        file.sync_all()?;
-        drop(file);
-        local_bytes(&staging, data.len(), checksum, None, false)?;
-        fs::rename(&staging, path)?;
-        Ok(())
-    };
-    let result = write();
-    if result.is_err() {
-        let _ = remove(&staging);
-    }
-    result
-}
-
-pub(super) fn save(
-    root: &Path,
+/// Open a bounded streaming read (or `stat` for HEAD) via `StoragePort`, with seamless fallback
+/// to legacy SQLite BLOBs when `object.storage == "sqlite"` or `object.backup` is present.
+pub(super) async fn open_object_stream(
+    storage: &Arc<dyn StoragePort>,
     caller: &Caller,
-    name: String,
-    data: &[u8],
-    cancelled: impl Fn() -> bool,
-) -> Result<Attachment> {
-    let mime = formats::detect(&name, data)?;
-    let id = Uuid::new_v4().to_string();
-    let size = data.len();
-    let checksum = digest(data);
-    let owner = &caller.session.user_id;
-    caller.transaction(TransactionBehavior::Immediate, |tx| {
-        if cancelled() { return Err(TIMEOUT.into()) }
-        let created = now();
-        let reserved = tx.execute(
-            "INSERT INTO files_attachments (id,owner_id,name,mime,size,data,created_at,storage,digest,state,due_at)
-             SELECT ?1,?2,?3,?4,?5,X'',?6,'local',?7,'writing',?8
-             WHERE (SELECT coalesce(sum(size),0) FROM files_attachments WHERE owner_id=?2) + ?5 <= ?9",
-            params![id, owner, name, mime, size as i64, created, checksum, created + RETRY, (256 * MIB) as i64],
-        )?;
-        if reserved == 0 {
-            return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, "附件存储空间已满，每个账号最多 256 MiB。").into());
-        }
-        Ok(())
-    })?;
-    let published = put(root, &id, data, &checksum).and_then(|()| {
-        caller.transaction(TransactionBehavior::Immediate, |tx| {
-            if cancelled() {
-                return Err(TIMEOUT.into());
+    object: &Object,
+    range: Option<Range<u64>>,
+    head: bool,
+) -> Result<Option<ByteStream>> {
+    let file = &object.attachment;
+    if object.storage != "sqlite" {
+        if head {
+            match storage.stat(&file.id, file.size, &object.digest).await {
+                Ok(_) => return Ok(None),
+                Err(_) if object.backup => {}
+                Err(err) => return Err(err),
             }
+        } else {
+            match storage
+                .open_read_range(&file.id, file.size, &object.digest, range.clone())
+                .await
+            {
+                Ok(stream) => return Ok(Some(stream)),
+                Err(_) if object.backup => {}
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    if !object.backup {
+        return Err(CORRUPT.into());
+    }
+    read_sqlite_backup_stream(
+        caller,
+        storage.storage_key(),
+        &file.id,
+        file.size,
+        &object.digest,
+        range,
+        head,
+    )
+    .await
+}
+
+/// Publish a staged upload through `StoragePort` without full-RAM buffering or read-back.
+pub(super) async fn save_staged(
+    storage: &Arc<dyn StoragePort>,
+    caller: &Caller,
+    mut upload: StagedUpload,
+) -> Result<Attachment> {
+    let id = Uuid::new_v4().to_string();
+    let size = upload.staged.size;
+    let checksum = upload.staged.digest.clone();
+    let storage_key = storage.storage_key().to_owned();
+    let name = upload.name.clone();
+    let mime = upload.mime;
+
+    // Step 1: Reserve metadata & 256 MiB account quota atomically.
+    {
+        let caller_c = caller.clone();
+        let id_c = id.clone();
+        let name_c = name.clone();
+        let checksum_c = checksum.clone();
+        let storage_c = storage_key.clone();
+        spawn_blocking(move || -> Result<()> {
+            let owner = &caller_c.session.user_id;
+            caller_c.transaction(TransactionBehavior::Immediate, |tx| {
+                let created = now();
+                let reserved = tx.execute(
+                    "INSERT INTO files_attachments
+                        (id,owner_id,name,mime,size,data,created_at,storage,digest,state,due_at)
+                     SELECT ?1,?2,?3,?4,?5,X'',?6,?7,?8,'writing',?9
+                     WHERE (SELECT coalesce(sum(size),0) FROM files_attachments WHERE owner_id=?2) + ?5 <= ?10",
+                    params![
+                        id_c,
+                        owner,
+                        name_c,
+                        mime,
+                        size as i64,
+                        created,
+                        storage_c,
+                        checksum_c,
+                        created + RETRY,
+                        (256 * MIB) as i64
+                    ],
+                )?;
+                if reserved == 0 {
+                    return Err(ApiError(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "附件存储空间已满，每个账号最多 256 MiB。",
+                    )
+                    .into());
+                }
+                Ok(())
+            })
+        })
+        .await
+        .map_err(|_| INTERNAL_ERROR)??;
+    }
+
+    // Step 2: Publish staged file into backend storage (atomic rename on Local FS; streaming PUT on S3).
+    if let Err(err) = storage.put_staged(&id, &mut upload.staged).await {
+        let _ = super::maintenance::discard_write(storage, caller.state.db.writer(), &id).await;
+        return Err(err);
+    }
+
+    // Step 3: Mark metadata ready while re-verifying active session.
+    let caller_c = caller.clone();
+    let id_c = id.clone();
+    let storage_c = storage_key.clone();
+    let publish = spawn_blocking(move || -> Result<()> {
+        let owner = &caller_c.session.user_id;
+        caller_c.transaction(TransactionBehavior::Immediate, |tx| {
             if tx.execute(
-                "UPDATE files_attachments SET state='ready', due_at=?
-                 WHERE id=? AND owner_id=? AND state='writing' AND storage='local'",
-                params![now() + LIFETIME, id, owner],
+                "UPDATE files_attachments SET state='ready', due_at=?1
+                 WHERE id=?2 AND owner_id=?3 AND state='writing' AND storage=?4",
+                params![now() + LIFETIME, id_c, owner, storage_c],
             )? != 1
             {
                 return Err(CORRUPT.into());
             }
             Ok(())
         })
-    });
-    if let Err(error) = published {
-        // The reservation remains due for recovery if the cleanup itself is interrupted.
-        let _ = super::maintenance::discard_write(root, caller.state.db.writer(), &id);
-        return Err(error);
+    })
+    .await
+    .map_err(|_| INTERNAL_ERROR)?;
+
+    if let Err(err) = publish {
+        let _ = super::maintenance::discard_write(storage, caller.state.db.writer(), &id).await;
+        return Err(err);
     }
+
     Ok(Attachment {
         id,
         name,

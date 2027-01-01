@@ -1,6 +1,9 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use axum::{
@@ -150,16 +153,25 @@ struct StoredObject {
     last_auth: String,
 }
 
-type MockStore = Arc<Mutex<HashMap<String, StoredObject>>>;
+#[derive(Clone)]
+struct MockS3 {
+    objects: Arc<Mutex<HashMap<String, StoredObject>>>,
+    get_count: Arc<AtomicUsize>,
+    put_count: Arc<AtomicUsize>,
+}
 
-async fn spawn_mock_s3() -> (String, MockStore) {
-    let store: MockStore = Arc::new(Mutex::new(HashMap::new()));
+async fn spawn_mock_s3() -> (String, MockS3) {
+    let mock = MockS3 {
+        objects: Arc::new(Mutex::new(HashMap::new())),
+        get_count: Arc::new(AtomicUsize::new(0)),
+        put_count: Arc::new(AtomicUsize::new(0)),
+    };
     let app =
         Router::new()
             .route(
                 "/{bucket}/{*key}",
                 put(
-                    |State(store): State<MockStore>,
+                    |State(mock): State<MockS3>,
                      Path((bucket, key)): Path<(String, String)>,
                      headers: HeaderMap,
                      body: Bytes| async move {
@@ -183,7 +195,8 @@ async fn spawn_mock_s3() -> (String, MockStore) {
                             .and_then(|v| v.to_str().ok())
                             .unwrap_or("application/octet-stream")
                             .to_owned();
-                        store.lock().unwrap().insert(
+                        mock.put_count.fetch_add(1, Ordering::SeqCst);
+                        mock.objects.lock().unwrap().insert(
                             format!("{bucket}/{key}"),
                             StoredObject {
                                 data: body.to_vec(),
@@ -199,9 +212,10 @@ async fn spawn_mock_s3() -> (String, MockStore) {
                     },
                 )
                 .get(
-                    |State(store): State<MockStore>,
+                    |State(mock): State<MockS3>,
                      Path((bucket, key)): Path<(String, String)>,
                      headers: HeaderMap| async move {
+                        mock.get_count.fetch_add(1, Ordering::SeqCst);
                         let auth = headers
                             .get(header::AUTHORIZATION)
                             .and_then(|v| v.to_str().ok())
@@ -212,7 +226,8 @@ async fn spawn_mock_s3() -> (String, MockStore) {
                                 .body(Body::empty())
                                 .unwrap();
                         }
-                        let Some(obj) = store
+                        let Some(obj) = mock
+                            .objects
                             .lock()
                             .unwrap()
                             .get(&format!("{bucket}/{key}"))
@@ -255,9 +270,10 @@ async fn spawn_mock_s3() -> (String, MockStore) {
                     },
                 )
                 .head(
-                    |State(store): State<MockStore>,
+                    |State(mock): State<MockS3>,
                      Path((bucket, key)): Path<(String, String)>| async move {
-                        let Some(obj) = store
+                        let Some(obj) = mock
+                            .objects
                             .lock()
                             .unwrap()
                             .get(&format!("{bucket}/{key}"))
@@ -278,9 +294,9 @@ async fn spawn_mock_s3() -> (String, MockStore) {
                     },
                 )
                 .delete(
-                    |State(store): State<MockStore>,
+                    |State(mock): State<MockS3>,
                      Path((bucket, key)): Path<(String, String)>| async move {
-                        store.lock().unwrap().remove(&format!("{bucket}/{key}"));
+                        mock.objects.lock().unwrap().remove(&format!("{bucket}/{key}"));
                         Response::builder()
                             .status(StatusCode::NO_CONTENT)
                             .body(Body::empty())
@@ -288,14 +304,14 @@ async fn spawn_mock_s3() -> (String, MockStore) {
                     },
                 ),
             )
-            .with_state(store.clone());
+            .with_state(mock.clone());
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    (format!("http://{addr}"), store)
+    (format!("http://{addr}"), mock)
 }
 
 #[tokio::test]
@@ -317,8 +333,12 @@ async fn client_put_range_get_head_and_delete_against_mock_s3() {
         .put_attachment("file-01", &digest, Bytes::from_static(payload))
         .await
         .unwrap();
+    // Verify zero read-back GET requests on S3 upload (ADR 0029).
+    assert_eq!(store.put_count.load(Ordering::SeqCst), 1);
+    assert_eq!(store.get_count.load(Ordering::SeqCst), 0);
     assert!(
         store
+            .objects
             .lock()
             .unwrap()
             .get("fioly-test/attachments/file-01")
@@ -550,5 +570,178 @@ async fn s3_files_router_uploads_downloads_range_and_enforces_attachment_access(
     assert_eq!(
         to_bytes(allowed.into_body(), 1024).await.unwrap().as_ref(),
         b"hello s3 world!"
+    );
+}
+
+#[tokio::test]
+async fn s3_storage_port_streams_without_readback_enforces_strict_mime_and_supports_legacy_blob() {
+    let (endpoint, mock) = spawn_mock_s3().await;
+    let client = S3Client::new(S3Config {
+        endpoint,
+        bucket: "fioly-strict".into(),
+        region: "auto".into(),
+        access_key_id: "k2".into(),
+        secret_access_key: "s2".into(),
+    })
+    .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("app.sqlite");
+    let instance_id = migrations::initialize_with_options(
+        &db_path,
+        migrations::InitOptions {
+            production: false,
+            seed_demo: false,
+            bootstrap_file: None,
+        },
+    )
+    .unwrap();
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "INSERT INTO auth_user VALUES
+              ('u1','Alice','alice@example.test',0,NULL,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','user');
+             INSERT INTO auth_session VALUES
+              ('s1','2099-01-01T00:00:00Z','t1','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',NULL,NULL,'u1');",
+        )
+        .unwrap();
+    }
+
+    let snapshot = Snapshot::writable(&db_path, false).unwrap();
+    let app = router(client).with_state(snapshot.clone());
+    let auth_u1 = (
+        VerifiedIdentity {
+            instance_id: instance_id.clone(),
+            user_id: "u1".into(),
+        },
+        AuthSession {
+            instance_id,
+            user_id: "u1".into(),
+            session_id: "s1".into(),
+            expires_at: "2099-01-01T00:00:00Z".into(),
+            role: "user".into(),
+        },
+        User {
+            id: "u1".into(),
+            name: "Alice".into(),
+            email: "alice@example.test".into(),
+            role: "user".into(),
+        },
+    );
+
+    let send_upload = |filename: &str, data: &[u8]| {
+        let boundary = "S3STRICT";
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(data);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        Request::post("/api/files")
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .extension(auth_u1.0.clone())
+            .extension(auth_u1.1.clone())
+            .extension(auth_u1.2.clone())
+            .body(Body::from(body))
+            .unwrap()
+    };
+
+    // 1. Upload >128 KiB file via unified streaming S3 StoragePort -> ZERO GET read-backs!
+    let big_text = "s3-stream-line\n".repeat(10_000);
+    let upload = app
+        .clone()
+        .oneshot(send_upload("large.txt", big_text.as_bytes()))
+        .await
+        .unwrap();
+    assert_eq!(upload.status(), StatusCode::OK);
+    assert_eq!(mock.put_count.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        mock.get_count.load(Ordering::SeqCst),
+        0,
+        "S3 upload must NOT perform a full-RAM GET read-back"
+    );
+
+    // 2. Strict MIME rejection on S3 (closing old s3/mod.rs:815-882 weakened detect_mime drift):
+    // Fake .ogg (only starts with OggS\0, missing OpusHead/vorbis) MUST be rejected with 415.
+    let fake_ogg = b"OggS\0not-a-valid-ogg-packet-at-all";
+    let rej_ogg = app
+        .clone()
+        .oneshot(send_upload("spoof.ogg", fake_ogg))
+        .await
+        .unwrap();
+    assert_eq!(rej_ogg.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    // Fake .webm (only EBML magic without audio-only webm tracks) MUST be rejected with 415.
+    let fake_webm = b"\x1a\x45\xdf\xa3random-bytes-no-audio-track";
+    let rej_webm = app
+        .clone()
+        .oneshot(send_upload("spoof.webm", fake_webm))
+        .await
+        .unwrap();
+    assert_eq!(rej_webm.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    // Fake .mp4 (only ftyp magic, missing moov/soun/mdat) MUST be rejected with 415.
+    let fake_mp4 = b"\x00\x00\x00\x14ftypisom\x00\x00\x02\x00isom";
+    let rej_mp4 = app
+        .clone()
+        .oneshot(send_upload("spoof.mp4", fake_mp4))
+        .await
+        .unwrap();
+    assert_eq!(rej_mp4.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    // Still zero extra PUTs from rejected uploads!
+    assert_eq!(mock.put_count.load(Ordering::SeqCst), 1);
+
+    // 3. 416 Range Not Satisfiable on S3 file.
+    let meta: Value =
+        serde_json::from_slice(&to_bytes(upload.into_body(), 8192).await.unwrap()).unwrap();
+    let file_id = meta["id"].as_str().unwrap().to_owned();
+    let bad_range = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/files/{file_id}"))
+                .header(header::RANGE, "bytes=99999999-")
+                .extension(auth_u1.0.clone())
+                .extension(auth_u1.1.clone())
+                .extension(auth_u1.2.clone())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_range.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+
+    // 4. Legacy SQLite BLOB fallback works seamlessly when running in S3 mode.
+    let legacy = b"legacy-in-s3-mode";
+    {
+        let db = snapshot.write_connection().unwrap();
+        db.execute(
+            "INSERT INTO files_attachments(id,owner_id,name,mime,size,data,created_at,storage,digest,state,due_at)
+             VALUES('legacy-s3','u1','old.txt','text/plain',?1,?2,1,'sqlite','','ready',0)",
+            rusqlite::params![legacy.len() as i64, legacy.as_slice()],
+        )
+        .unwrap();
+    }
+    let fallback_resp = app
+        .oneshot(
+            Request::get("/api/files/legacy-s3")
+                .extension(auth_u1.0)
+                .extension(auth_u1.1)
+                .extension(auth_u1.2)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fallback_resp.status(), StatusCode::OK);
+    assert_eq!(
+        to_bytes(fallback_resp.into_body(), 1024).await.unwrap().as_ref(),
+        legacy
     );
 }
