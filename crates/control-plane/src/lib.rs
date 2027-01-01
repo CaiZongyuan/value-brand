@@ -1,13 +1,16 @@
 mod auth;
+pub mod community;
 mod compat;
 mod db;
 mod events;
 mod files;
 mod messaging;
 pub mod migrations;
+pub mod personal;
 mod receipt;
 mod registration;
 pub mod server;
+pub mod social;
 mod spaces;
 mod static_files;
 mod sync;
