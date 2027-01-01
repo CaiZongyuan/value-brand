@@ -88,6 +88,7 @@ pub fn initialize_with_options(
         create_dataspace_and_jobs_tables(&tx)?;
         create_business_and_cscap_tables(&tx)?;
         create_business_definition_and_rules_tables(&tx)?;
+        create_file_catalogue_knowledge_and_analytics_tables(&tx)?;
         let instance_id = seed_metadata(&tx, &options)?;
         tx.commit()?;
         instance_id
@@ -2107,6 +2108,189 @@ fn create_business_definition_and_rules_tables(tx: &Transaction<'_>) -> rusqlite
             ON business_rule_runs(rule_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_business_rule_runs_rule_record_created
             ON business_rule_runs(rule_id, record_id, created_at DESC);
+        "#,
+    )
+}
+
+/// 10 additive Phase 3A tables + 1 FTS5 virtual table (with 4 shadow tables) for
+/// Unified File Catalogue, Enterprise Knowledge Base, and Authorized Analytics Datasets/Artifacts (ADRs 0029 & 0030).
+fn create_file_catalogue_knowledge_and_analytics_tables(
+    tx: &Transaction<'_>,
+) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        r#"
+        -- Unified File Catalogue (preserving 100% legacy files_attachments compatibility)
+        CREATE TABLE IF NOT EXISTS file_versions (
+            version_id TEXT PRIMARY KEY,
+            file_id TEXT NOT NULL,
+            parent_version_id TEXT,
+            blob_key TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL DEFAULT 0 CHECK(size_bytes >= 0),
+            mime TEXT NOT NULL DEFAULT 'application/octet-stream',
+            digest TEXT NOT NULL DEFAULT '',
+            created_by TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_file_versions_file
+            ON file_versions(file_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS file_links (
+            link_id TEXT PRIMARY KEY,
+            file_id TEXT NOT NULL,
+            version_id TEXT,
+            follow_policy TEXT NOT NULL DEFAULT 'pinned' CHECK(follow_policy IN ('pinned', 'latest', 'published')),
+            target_type TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            scope_kind TEXT NOT NULL DEFAULT 'private',
+            subject_id TEXT,
+            created_by TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'revoked')),
+            created_at INTEGER NOT NULL,
+            revoked_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_file_links_file
+            ON file_links(file_id, status);
+        CREATE INDEX IF NOT EXISTS idx_file_links_target
+            ON file_links(target_type, target_id, status);
+
+        CREATE TABLE IF NOT EXISTS file_derivatives (
+            derivative_id TEXT PRIMARY KEY,
+            version_id TEXT NOT NULL,
+            source_digest TEXT NOT NULL DEFAULT '',
+            processor_id TEXT NOT NULL,
+            processor_version TEXT NOT NULL,
+            options_hash TEXT NOT NULL DEFAULT '',
+            output_kind TEXT NOT NULL,
+            output_text TEXT,
+            output_file_id TEXT,
+            status TEXT NOT NULL DEFAULT 'ready' CHECK(status IN ('pending', 'ready', 'failed')),
+            error_code TEXT,
+            created_at INTEGER NOT NULL,
+            UNIQUE(version_id, processor_id, processor_version, options_hash, output_kind)
+        );
+        CREATE INDEX IF NOT EXISTS idx_file_derivatives_version
+            ON file_derivatives(version_id, output_kind);
+
+        -- Enterprise Knowledge Base (SQLite 3.55 FTS5 CJK-Bigram + contentless_delete=1)
+        CREATE TABLE IF NOT EXISTS knowledge_spaces (
+            kb_id TEXT PRIMARY KEY,
+            space_id TEXT NOT NULL DEFAULT 'business_workspace',
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            default_visibility TEXT NOT NULL DEFAULT 'staff_published'
+                CHECK(default_visibility IN ('member_published', 'staff_published', 'owner_private')),
+            created_by TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_spaces_space
+            ON knowledge_spaces(space_id, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS knowledge_folders (
+            folder_id TEXT PRIMARY KEY,
+            kb_id TEXT NOT NULL REFERENCES knowledge_spaces(kb_id) ON DELETE CASCADE,
+            parent_id TEXT REFERENCES knowledge_folders(folder_id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_folders_kb
+            ON knowledge_folders(kb_id, parent_id, sort_order);
+
+        CREATE TABLE IF NOT EXISTS knowledge_documents (
+            doc_id TEXT PRIMARY KEY,
+            kb_id TEXT NOT NULL REFERENCES knowledge_spaces(kb_id) ON DELETE CASCADE,
+            folder_id TEXT REFERENCES knowledge_folders(folder_id) ON DELETE SET NULL,
+            file_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            rel_path TEXT NOT NULL DEFAULT '',
+            current_version_id TEXT NOT NULL,
+            published_version_id TEXT,
+            visibility_scope TEXT NOT NULL DEFAULT 'staff_published'
+                CHECK(visibility_scope IN ('member_published', 'staff_published', 'owner_private')),
+            status TEXT NOT NULL DEFAULT 'draft'
+                CHECK(status IN ('draft', 'published', 'withdrawn')),
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            created_by TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_knowledge_documents_kb_status
+            ON knowledge_documents(kb_id, status, visibility_scope, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_knowledge_documents_file
+            ON knowledge_documents(file_id);
+
+        CREATE TABLE IF NOT EXISTS kb_chunks (
+            chunk_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_id TEXT NOT NULL REFERENCES knowledge_documents(doc_id) ON DELETE CASCADE,
+            version_id TEXT NOT NULL,
+            kb_id TEXT NOT NULL,
+            visibility_scope TEXT NOT NULL
+                CHECK(visibility_scope IN ('member_published', 'staff_published', 'owner_private')),
+            heading_path TEXT NOT NULL DEFAULT '',
+            page_num INTEGER,
+            line_start INTEGER NOT NULL DEFAULT 1,
+            line_end INTEGER NOT NULL DEFAULT 1,
+            raw_text TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_kb_chunks_doc_ver
+            ON kb_chunks(doc_id, version_id, chunk_id);
+        CREATE INDEX IF NOT EXISTS idx_kb_chunks_kb_vis
+            ON kb_chunks(kb_id, visibility_scope, doc_id, version_id);
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS kb_chunks_fts USING fts5(
+            title_norm,
+            body_norm,
+            codes,
+            content='',
+            contentless_delete=1,
+            tokenize='unicode61 remove_diacritics 2'
+        );
+
+        -- Authorized Analytics Datasets & Typed Artifacts (ADR 0030)
+        CREATE TABLE IF NOT EXISTS analytics_datasets (
+            dataset_id TEXT PRIMARY KEY,
+            actor_id TEXT NOT NULL,
+            space_id TEXT NOT NULL DEFAULT 'business_workspace',
+            source_spec_json TEXT NOT NULL,
+            schema_json TEXT NOT NULL,
+            as_of_ms INTEGER NOT NULL,
+            row_count INTEGER NOT NULL CHECK(row_count >= 0),
+            truncated INTEGER NOT NULL DEFAULT 0 CHECK(truncated IN (0, 1)),
+            digest TEXT NOT NULL,
+            format TEXT NOT NULL DEFAULT 'arrow-ipc-gzip',
+            file_path TEXT NOT NULL,
+            byte_size INTEGER NOT NULL CHECK(byte_size >= 0),
+            grant_epoch INTEGER NOT NULL DEFAULT 0,
+            expires_at INTEGER NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_analytics_datasets_actor
+            ON analytics_datasets(actor_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_analytics_datasets_expires
+            ON analytics_datasets(expires_at);
+
+        CREATE TABLE IF NOT EXISTS analytics_artifacts (
+            artifact_id TEXT PRIMARY KEY,
+            revision INTEGER NOT NULL DEFAULT 1,
+            actor_id TEXT NOT NULL,
+            scope_kind TEXT NOT NULL DEFAULT 'private' CHECK(scope_kind IN ('private', 'space', 'enterprise')),
+            scope_id TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL,
+            spec_json TEXT NOT NULL,
+            dataset_refs_json TEXT NOT NULL DEFAULT '[]',
+            sql_text TEXT NOT NULL DEFAULT '',
+            params_json TEXT NOT NULL DEFAULT '{}',
+            result_digest TEXT NOT NULL DEFAULT '',
+            as_of_ms INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_analytics_artifacts_actor
+            ON analytics_artifacts(actor_id, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_analytics_artifacts_scope
+            ON analytics_artifacts(scope_kind, scope_id, updated_at DESC);
         "#,
     )
 }
