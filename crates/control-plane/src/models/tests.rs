@@ -1345,3 +1345,68 @@ fn metering_reservation_settlement_unknown_cost_reconciliation_and_daily_caps() 
         3.0
     );
 }
+
+#[test]
+fn catalog_model_input_modalities_defaults_aliases_and_vision_detection() {
+    use crate::models::{CatalogModel, ModelEnvConfig, load_catalog};
+
+    // 1. Backward compatibility: deserializing legacy CatalogModel without `input` defaults to ["text"].
+    let legacy_json = json!({
+        "id": "legacy-chat",
+        "label": "Legacy Chat",
+        "contextWindow": 32768,
+        "levels": ["off"],
+        "api": "openai-completions",
+        "maxTokens": 2048
+    });
+    let parsed_legacy: CatalogModel = serde_json::from_value(legacy_json).unwrap();
+    assert_eq!(parsed_legacy.input, vec!["text".to_owned()]);
+    assert!(!parsed_legacy.supports_image());
+
+    // 2. Alias `inputModalities` deserializes cleanly into `input`.
+    let alias_json = json!({
+        "id": "alias-vision",
+        "label": "Alias Vision",
+        "contextWindow": 128000,
+        "levels": ["off"],
+        "api": "openai-completions",
+        "inputModalities": ["text", "image"],
+        "maxTokens": 4096
+    });
+    let parsed_alias: CatalogModel = serde_json::from_value(alias_json).unwrap();
+    assert_eq!(parsed_alias.input, vec!["text".to_owned(), "image".to_owned()]);
+    assert!(parsed_alias.supports_image());
+
+    // 3. Mock catalog declares vision support cleanly.
+    let mock_cat = load_catalog(&ModelEnvConfig::mock_default()).unwrap();
+    assert_eq!(mock_cat.models[0].id, "faux-1");
+    assert_eq!(mock_cat.models[0].input, vec!["text".to_owned(), "image".to_owned()]);
+
+    // 4. Direct catalog supports explicit `input`, `inputModalities`, `vision` flag, known vision models, and explicit text-only override.
+    let direct_env = ModelEnvConfig {
+        model_gateway: Some("direct".into()),
+        model_catalog: Some(
+            json!([
+                { "id": "plain-text-model" },
+                { "id": "explicit-vision", "input": ["text", "image", "audio"] },
+                { "id": "alias-vision", "inputModalities": ["text", "image"] },
+                { "id": "gpt-4o" },
+                { "id": "gpt-4o-text-only", "input": ["text"] },
+                { "id": "glm-5.3" },
+                { "id": "glm-5.4" },
+                { "id": "claude-sonnet-4-5", "api": "anthropic-messages" }
+            ])
+            .to_string(),
+        ),
+        ..Default::default()
+    };
+    let cat = load_catalog(&direct_env).unwrap();
+    assert_eq!(cat.find_model("plain-text-model").unwrap().input, vec!["text"]);
+    assert_eq!(cat.find_model("explicit-vision").unwrap().input, vec!["text", "image"]);
+    assert_eq!(cat.find_model("alias-vision").unwrap().input, vec!["text", "image"]);
+    assert_eq!(cat.find_model("gpt-4o").unwrap().input, vec!["text", "image"]);
+    assert_eq!(cat.find_model("gpt-4o-text-only").unwrap().input, vec!["text"]);
+    assert_eq!(cat.find_model("glm-5.3").unwrap().input, vec!["text"]);
+    assert_eq!(cat.find_model("glm-5.4").unwrap().input, vec!["text", "image"]);
+    assert_eq!(cat.find_model("claude-sonnet-4-5").unwrap().input, vec!["text", "image"]);
+}

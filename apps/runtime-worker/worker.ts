@@ -27,6 +27,7 @@ import {
   PROTOCOL_VERSION,
   RPC_ERROR_CODES,
   RpcError,
+  type ContentBlock,
   type HandshakeParams,
   type HandshakeResult,
   type HostToolCallResult,
@@ -34,6 +35,7 @@ import {
   type PingResult,
   type RunCancelParams,
   type RunCancelResult,
+  type RunInput,
   type RunStartParams,
   type RunStartResult,
   type ShutdownParams,
@@ -60,6 +62,8 @@ const DEFAULT_MAX_TOOL_CALLS = 16
 const DEFAULT_MAX_OUTPUT_BYTES = 32_768
 const DEFAULT_MAX_TOOL_INPUT_BYTES = 32_768
 const DEFAULT_MAX_TOOL_OUTPUT_BYTES = 24_000
+const MAX_TOOL_IMAGE_BASE64_BYTES = 8 * 1024 * 1024
+const MAX_INPUT_IMAGE_BASE64_BYTES = 12 * 1024 * 1024
 const DEFAULT_RUN_TIMEOUT_MS = 180_000
 const DEFAULT_STREAM_TIMEOUT_MS = 60_000
 const DEFAULT_PARTIAL_INTERVAL_MS = 40
@@ -90,6 +94,71 @@ function digest(value: unknown): string {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function parseContentBlocks(
+  raw: unknown,
+  options: { maxTextBytes?: number; maxImageBase64Bytes: number; allowEmptyText?: boolean },
+): { ok: true; blocks: ContentBlock[] } | { ok: false; error: string } {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return { ok: false, error: '内容块列表不能为空。' }
+  }
+  const blocks: ContentBlock[] = []
+  let textBytes = 0
+  let imageBytes = 0
+  let hasNonEmpty = false
+  for (const item of raw) {
+    if (!isPlainObject(item)) {
+      return { ok: false, error: '内容块格式无效。' }
+    }
+    if (item.type === 'text' && typeof item.text === 'string') {
+      textBytes += Buffer.byteLength(item.text)
+      if (item.text.trim().length > 0) hasNonEmpty = true
+      blocks.push({ type: 'text', text: item.text })
+    } else if (
+      item.type === 'image' &&
+      typeof item.data === 'string' &&
+      item.data.length > 0 &&
+      typeof item.mimeType === 'string' &&
+      item.mimeType.startsWith('image/')
+    ) {
+      imageBytes += Buffer.byteLength(item.data)
+      hasNonEmpty = true
+      blocks.push({ type: 'image', data: item.data, mimeType: item.mimeType })
+    } else {
+      return { ok: false, error: '内容块包含不支持的类型或无效字段。' }
+    }
+  }
+  if (!options.allowEmptyText && !hasNonEmpty) {
+    return { ok: false, error: '消息内容不能为空。' }
+  }
+  if (options.maxTextBytes !== undefined && textBytes > options.maxTextBytes) {
+    return { ok: false, error: '工具返回内容过长，请缩小查询范围。' }
+  }
+  if (imageBytes > options.maxImageBase64Bytes) {
+    return { ok: false, error: '图片内容超过安全大小上限，请缩小范围后重试。' }
+  }
+  return { ok: true, blocks }
+}
+
+function validateRunInput(raw: unknown): RunInput {
+  if (typeof raw === 'string') {
+    return raw.trim().length > 0 ? raw : '（用户发送了附件或空文本消息）'
+  }
+  if (Array.isArray(raw)) {
+    const parsed = parseContentBlocks(raw, {
+      maxImageBase64Bytes: MAX_INPUT_IMAGE_BASE64_BYTES,
+    })
+    if (!parsed.ok) {
+      throw new RpcError(RPC_ERROR_CODES.INVALID_PARAMS, `Invalid run.start input: ${parsed.error}`)
+    }
+    const hasText = parsed.blocks.some(b => b.type === 'text' && b.text.trim().length > 0)
+    if (!hasText) {
+      return [{ type: 'text', text: '（用户发送了图片附件）' }, ...parsed.blocks]
+    }
+    return parsed.blocks
+  }
+  throw new RpcError(RPC_ERROR_CODES.INVALID_PARAMS, 'run.start requires string or content block array input')
 }
 
 function stripTransportHeader(text: string, streaming = false): string {
@@ -731,9 +800,7 @@ async function executeDurableRun(params: RunStartParams): Promise<RunStartResult
   if (!isPlainObject(params.model) || typeof params.model.id !== 'string' || !params.model.id.trim()) {
     throw new RpcError(RPC_ERROR_CODES.INVALID_PARAMS, 'run.start requires model.id')
   }
-  if (typeof params.input !== 'string') {
-    throw new RpcError(RPC_ERROR_CODES.INVALID_PARAMS, 'run.start requires string input')
-  }
+  const validatedInput = validateRunInput(params.input)
   if (activeRuns.has(params.runId)) {
     throw new RpcError(RPC_ERROR_CODES.RUN_CONFLICT, `Run ${params.runId} is already active`)
   }
@@ -829,8 +896,22 @@ async function executeDurableRun(params: RunStartParams): Promise<RunStartResult
               isError: true,
             }
           }
-          const content = typeof reply.content === 'string' ? reply.content : ''
           const outputCap = spec.maxOutputBytes ?? maxToolOutputBytes
+          if (Array.isArray(reply.contentBlocks) && reply.contentBlocks.length > 0) {
+            const parsed = parseContentBlocks(reply.contentBlocks, {
+              maxTextBytes: outputCap,
+              maxImageBase64Bytes: MAX_TOOL_IMAGE_BASE64_BYTES,
+              allowEmptyText: true,
+            })
+            if (!parsed.ok) {
+              return {
+                output: [{ type: 'text', text: parsed.error }],
+                isError: true,
+              }
+            }
+            return { output: parsed.blocks }
+          }
+          const content = typeof reply.content === 'string' ? reply.content : ''
           if (Buffer.byteLength(content) > outputCap) {
             return {
               output: [{ type: 'text', text: '工具返回内容过长，请缩小查询范围。' }],
@@ -1156,7 +1237,7 @@ async function executeDurableRun(params: RunStartParams): Promise<RunStartResult
       } else {
         await peer.notify('run.status', { runId: params.runId, kind: 'status', status: 'started' })
         const submission = await root.submit(
-          { type: 'input', content: params.input, requestId: params.runId },
+          { type: 'input', content: validatedInput, requestId: params.runId },
           background,
         )
         result = await submission.wait(withAbortSignal(cancelled, background))

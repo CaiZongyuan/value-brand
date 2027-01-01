@@ -1,44 +1,60 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    fs,
+    path::PathBuf,
+    sync::{Arc, Mutex as StdMutex},
+    time::Duration,
+};
 
 use axum::{
     Router,
     body::Body,
+    extract::State as AxumState,
     http::{
         Request, StatusCode,
         header::{ACCEPT, CONTENT_TYPE},
     },
+    response::IntoResponse,
+    routing::post,
 };
 use rusqlite::params;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tempfile::tempdir;
-use tokio::sync::mpsc;
+use tokio::{net::TcpListener, sync::mpsc};
 use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::{
     PiError, PiSupervisor, PiSupervisorConfig, WorkerRuntimeKind,
     framing::{
-        FrameDecoder, FramingError, MAX_FRAME_BYTES, MockScriptStep, MockToolCallSpec,
-        PROTOCOL_VERSION, RunStartParams, RunStreamEvent, TurnStreamParams, WorkerModelConfig,
-        WorkerToolDefinition, encode_frame, rpc_error_codes,
+        ContentBlock, FrameDecoder, FramingError, MAX_FRAME_BYTES, MockScriptStep,
+        MockToolCallSpec, PROTOCOL_VERSION, RunInput, RunStartParams, RunStreamEvent,
+        TurnStreamParams, WorkerModelConfig, WorkerToolDefinition, encode_frame, rpc_error_codes,
     },
-    runner::{ChatRunPump, PiModelTurnExecutor, ToolRunScope, make_host_tool_callback},
+    runner::{
+        ChatRunPump, PiModelTurnExecutor, ToolRunScope, execute_domain_tool,
+        make_host_tool_callback,
+    },
     widget_model::{WidgetModelState, router_with_state},
 };
 use crate::{
     AuthSession, Snapshot, VerifiedIdentity,
-    devices::{DeviceSession, DeviceStep, DeviceStepResult, JournaledDeviceSession},
+    devices::{
+        DeviceBroker, DeviceGrant, DeviceOrigin, DeviceSession, DeviceStep, DeviceStepResult,
+        JournaledDeviceSession, bind_device_run,
+    },
     migrations::{self, InitOptions},
     models::{ModelEnvConfig, ModelRuntime},
     social,
 };
 
 fn prebuilt_worker_path() -> PathBuf {
-    let primary = PathBuf::from(r"D:\Projects\Agents\value-brand\dist\pi-worker.min.mjs");
-    if primary.is_file() {
-        return primary;
+    let local = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../dist/pi-worker.min.mjs");
+    if local.is_file() {
+        return local;
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../dist/pi-worker.min.mjs")
+    PathBuf::from(r"D:\Projects\Agents\value-brand\dist\pi-worker.min.mjs")
 }
 
 fn test_db() -> (tempfile::TempDir, Snapshot) {
@@ -349,6 +365,7 @@ async fn real_pi_worker_ipc_turn_stream_bidirectional_tool_call_cancel_and_idle_
         agent_id: format!("agent:{u1}"),
         audience_version: 1,
         allowed_tools: vec!["personal_memories_list".into()],
+        supports_image: false,
     };
     let tool_cb = make_host_tool_callback(state.clone(), scope);
     let (run_tx, mut run_rx) = mpsc::unbounded_channel();
@@ -871,6 +888,7 @@ async fn chat_run_pump_aborts_commit_when_group_audience_changes_and_rejects_una
         agent_id: format!("agent:{u1}"),
         audience_version: 2,
         allowed_tools: vec!["personal_memories_list".into()],
+        supports_image: false,
     };
     let tool_res = super::runner::execute_domain_tool(
         &state,
@@ -963,6 +981,7 @@ async fn dataspace_records_upsert_tool_enforces_receipts_cas_unique_key_and_noti
         agent_id: format!("agent:{u1}"),
         audience_version: 1,
         allowed_tools: vec!["dataspace_records_upsert".into()],
+        supports_image: false,
     };
 
     let mut rx = SpaceNotifier::shared().subscribe();
@@ -1067,4 +1086,1193 @@ async fn dataspace_records_upsert_tool_enforces_receipts_cas_unique_key_and_noti
     assert!(ok_upd.ok, "valid CAS update failed: {:?}", ok_upd.error);
     let parsed_upd: Value = serde_json::from_str(ok_upd.content.as_deref().unwrap()).unwrap();
     assert_eq!(parsed_upd["result"]["revision"], 2);
+}
+
+// ============================================================================
+// 6. Phase 1A (ADR 0029 + Issue #8 M1): Attachment-to-Agent P0 Fix Tests
+// ============================================================================
+
+const TINY_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0,
+    0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+#[allow(clippy::too_many_arguments)]
+fn insert_test_attachment(
+    dir: &tempfile::TempDir,
+    state: &Snapshot,
+    id: &str,
+    owner_id: &str,
+    name: &str,
+    mime: &str,
+    bytes: &[u8],
+    storage: &str,
+) -> String {
+    let digest = hex::encode(Sha256::digest(bytes));
+    let now = crate::models::metering::now_ms();
+    let db_blob: &[u8] = if storage == "sqlite" { bytes } else { &[] };
+    if storage == "local" {
+        let files_dir = dir.path().join("files");
+        fs::create_dir_all(&files_dir).unwrap();
+        fs::write(files_dir.join(id), bytes).unwrap();
+    }
+    let db = state.write_connection().unwrap();
+    db.execute(
+        "INSERT INTO files_attachments(id, owner_id, name, mime, size, data, created_at, storage, digest, state, due_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'ready', NULL)",
+        params![
+            id,
+            owner_id,
+            name,
+            mime,
+            bytes.len() as i64,
+            db_blob,
+            now,
+            storage,
+            &digest
+        ],
+    )
+    .unwrap();
+    digest
+}
+
+#[derive(Clone)]
+enum MockOpenAiReply {
+    Text(String),
+    ToolCall {
+        id: String,
+        name: String,
+        arguments: String,
+    },
+}
+
+struct MockOpenAiState {
+    captured_requests: StdMutex<Vec<Value>>,
+    replies: StdMutex<VecDeque<MockOpenAiReply>>,
+}
+
+async fn spawn_mock_openai_server(
+    replies: Vec<MockOpenAiReply>,
+) -> (String, Arc<MockOpenAiState>, tokio::task::JoinHandle<()>) {
+    let st = Arc::new(MockOpenAiState {
+        captured_requests: StdMutex::new(Vec::new()),
+        replies: StdMutex::new(replies.into()),
+    });
+    async fn handler(
+        AxumState(state): AxumState<Arc<MockOpenAiState>>,
+        axum::Json(body): axum::Json<Value>,
+    ) -> impl IntoResponse {
+        state.captured_requests.lock().unwrap().push(body);
+        let reply = state
+            .replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| MockOpenAiReply::Text("ok".into()));
+        let sse = match reply {
+            MockOpenAiReply::Text(text) => {
+                let c1 = json!({
+                    "id": "chatcmpl-test",
+                    "object": "chat.completion.chunk",
+                    "created": 1700000000,
+                    "model": "vision-test",
+                    "choices": [{
+                        "index": 0,
+                        "delta": { "role": "assistant", "content": text },
+                        "finish_reason": null
+                    }]
+                });
+                let c2 = json!({
+                    "id": "chatcmpl-test",
+                    "object": "chat.completion.chunk",
+                    "created": 1700000000,
+                    "model": "vision-test",
+                    "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }],
+                    "usage": { "prompt_tokens": 24, "completion_tokens": 8, "total_tokens": 32 }
+                });
+                format!("data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n")
+            }
+            MockOpenAiReply::ToolCall {
+                id,
+                name,
+                arguments,
+            } => {
+                let c1 = json!({
+                    "id": "chatcmpl-tool",
+                    "object": "chat.completion.chunk",
+                    "created": 1700000000,
+                    "model": "vision-test",
+                    "choices": [{
+                        "index": 0,
+                        "delta": {
+                            "role": "assistant",
+                            "tool_calls": [{
+                                "index": 0,
+                                "id": id,
+                                "type": "function",
+                                "function": { "name": name, "arguments": arguments }
+                            }]
+                        },
+                        "finish_reason": null
+                    }]
+                });
+                let c2 = json!({
+                    "id": "chatcmpl-tool",
+                    "object": "chat.completion.chunk",
+                    "created": 1700000000,
+                    "model": "vision-test",
+                    "choices": [{ "index": 0, "delta": {}, "finish_reason": "tool_calls" }],
+                    "usage": { "prompt_tokens": 20, "completion_tokens": 12, "total_tokens": 32 }
+                });
+                format!("data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n")
+            }
+        };
+        (
+            StatusCode::OK,
+            [(CONTENT_TYPE, "text/event-stream; charset=utf-8")],
+            sse,
+        )
+    }
+
+    let app = Router::new()
+        .route("/v1/chat/completions", post(handler))
+        .with_state(st.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://127.0.0.1:{}/v1", addr.port()), st, handle)
+}
+
+fn contains_image_url(val: &Value, expected_mime: &str) -> bool {
+    let prefix = format!("data:{expected_mime};base64,");
+    match val {
+        Value::Object(map) => {
+            if map.get("type").and_then(Value::as_str) == Some("image_url")
+                && map
+                    .get("image_url")
+                    .and_then(|u| u.get("url"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.starts_with(&prefix) && s.len() > prefix.len())
+            {
+                return true;
+            }
+            map.values().any(|v| contains_image_url(v, expected_mime))
+        }
+        Value::Array(arr) => arr.iter().any(|v| contains_image_url(v, expected_mime)),
+        _ => false,
+    }
+}
+
+#[tokio::test]
+async fn attachment_only_private_and_group_followup_preserve_attachments_and_pass_real_vision_blocks()
+{
+    let worker_path = prebuilt_worker_path();
+    assert!(
+        worker_path.is_file(),
+        "rebuilt worker bundle must exist at {}",
+        worker_path.display()
+    );
+    let (dir, state) = test_db();
+    let (u1, s1) = create_session(&state, "user1@example.test");
+    let (u2, s2) = create_session(&state, "user2@example.test");
+
+    // 1. Upload PNG attachment for u1 (local FS storage)
+    let img1_id = Uuid::new_v4().to_string();
+    insert_test_attachment(
+        &dir,
+        &state,
+        &img1_id,
+        &u1,
+        "garden.png",
+        "image/png",
+        TINY_PNG,
+        "local",
+    );
+    let img2_id = Uuid::new_v4().to_string();
+    insert_test_attachment(
+        &dir,
+        &state,
+        &img2_id,
+        &u1,
+        "group-photo.png",
+        "image/png",
+        TINY_PNG,
+        "local",
+    );
+
+    // 2. Start local OpenAI SSE stub server to inspect the EXACT wire JSON from `@earendil-works/pi-ai`!
+    // Replies:
+    //  Turn 1 (private attachment-only msg): sees inline image_url -> replies directly
+    //  Turn 2 (group follow-up @mention): calls `files_read` on img2_id
+    //  Turn 3 (group follow-up after tool result): sees tool image_url -> replies directly
+    let (base_url, mock_state, server_handle) = spawn_mock_openai_server(vec![
+        MockOpenAiReply::Text("我看到了您发送的柔焦花园 PNG 图片。".into()),
+        MockOpenAiReply::ToolCall {
+            id: "call_read_img2".into(),
+            name: "files_read".into(),
+            arguments: json!({ "fileId": &img2_id }).to_string(),
+        },
+        MockOpenAiReply::Text("我通过 files_read 看到了群里的 group-photo.png 图片。".into()),
+    ])
+    .await;
+
+    let env = ModelEnvConfig {
+        model_gateway: Some("direct".into()),
+        model_api_key: Some("sk-test-local".into()),
+        model_catalog: Some(
+            json!([{
+                "id": "vision-model",
+                "label": "Vision Test",
+                "api": "openai-completions",
+                "baseUrl": &base_url,
+                "input": ["text", "image"]
+            }])
+            .to_string(),
+        ),
+        ..Default::default()
+    };
+    let models =
+        ModelRuntime::open_with_config(&state, Some(dir.path().to_path_buf()), env, true).unwrap();
+    let sup = PiSupervisor::new(PiSupervisorConfig {
+        runtime: WorkerRuntimeKind::Node,
+        worker_path: worker_path.clone(),
+        idle_ttl: Duration::from_secs(10),
+        max_concurrent: 2,
+        disabled: false,
+        startup_timeout: Duration::from_secs(15),
+        agent_dir: Some(dir.path().join("agent")),
+        extra_env: Default::default(),
+    });
+    let pump = ChatRunPump::new(
+        state.clone(),
+        models.clone(),
+        sup.clone(),
+        Some(dir.path().join("agent")),
+    );
+    let social_app = social::router().with_state(state.clone());
+
+    // A) Private chat: attachment-only message (`text: ""`) MUST NOT be dropped or send empty `""`,
+    // and MUST deliver real `image_url` to vision-capable model!
+    let (st, raw, _) = send_req(
+        &social_app,
+        "POST",
+        "/api/conversations",
+        Some(&s1),
+        None,
+        Some(json!({ "kind": "main" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let priv_room = serde_json::from_str::<Value>(&raw).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (st, raw, _) = send_req(
+        &social_app,
+        "POST",
+        &format!("/api/conversations/{priv_room}/messages"),
+        Some(&s1),
+        None,
+        Some(json!({
+            "text": "",
+            "clientMessageId": "priv-att-only-1",
+            "attachments": [{
+                "id": &img1_id,
+                "name": "garden.png",
+                "mime": "image/png",
+                "size": TINY_PNG.len()
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "body: {raw}");
+
+    let priv_run_id: String = state
+        .read_connection()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM chat_runs WHERE roomId=?1 ORDER BY rowid DESC LIMIT 1",
+            [&priv_room],
+            |r| r.get(0),
+        )
+        .unwrap();
+    pump.process_run_by_id(&priv_run_id).await;
+
+    let (priv_status, priv_reply): (String, String) = state
+        .read_connection()
+        .unwrap()
+        .query_row(
+            "SELECT m.status, m.text FROM chat_messages m JOIN chat_runs r ON r.replyId=m.id WHERE r.id=?1",
+            [&priv_run_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(priv_status, "sent");
+    assert!(priv_reply.contains("柔焦花园"));
+
+    {
+        let reqs = mock_state.captured_requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        let req0_str = reqs[0].to_string();
+        assert!(
+            req0_str.contains(&img1_id) && req0_str.contains("garden.png"),
+            "expected structured attachment manifest in request: {req0_str}"
+        );
+        assert!(
+            contains_image_url(&reqs[0], "image/png"),
+            "expected REAL image_url (not stripped by downgradeUnsupportedImages!) in vision request: {req0_str}"
+        );
+    }
+
+    // B) Group chat: u1 sends attachment-only message (seq=1, NO @mention), then u2 sends
+    // `@Fio explain that image` (seq=2). History MUST preserve seq=1 attachment manifest, and
+    // model calling `files_read` MUST receive REAL `ImageContent` via `contentBlocks`!
+    let agent_u1 = format!("agent:{u1}");
+    let (st, raw, _) = send_req(
+        &social_app,
+        "POST",
+        "/api/conversations",
+        Some(&s1),
+        None,
+        Some(json!({ "kind": "group", "title": "视觉群", "delegateId": &agent_u1, "memberIds": [&u2] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "group create failed: {raw}");
+    let group_room = serde_json::from_str::<Value>(&raw).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // u2 accepts the group invitation so u2 is an active room member before the photo is shared.
+    let (st, inv_raw, _) = send_req(&social_app, "GET", "/api/invitations", Some(&s2), None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let invs: Value = serde_json::from_str(&inv_raw).unwrap();
+    for inv in invs.as_array().unwrap() {
+        let iid = inv["id"].as_str().unwrap();
+        let (acc_st, acc_raw, _) = send_req(
+            &social_app,
+            "POST",
+            &format!("/api/invitations/{iid}"),
+            Some(&s2),
+            None,
+            Some(json!({ "accept": true })),
+        )
+        .await;
+        assert_eq!(acc_st, StatusCode::OK, "accept invite failed: {acc_raw}");
+    }
+
+    // u1 sends image-only message (no @mention -> no run yet)
+    let (st, raw, _) = send_req(
+        &social_app,
+        "POST",
+        &format!("/api/conversations/{group_room}/messages"),
+        Some(&s1),
+        None,
+        Some(json!({
+            "text": "",
+            "clientMessageId": "grp-img-only-1",
+            "attachments": [{
+                "id": &img2_id,
+                "name": "group-photo.png",
+                "mime": "image/png",
+                "size": TINY_PNG.len()
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "group photo msg failed: {raw}");
+
+    // u2 follows up with @mention of u1's assistant
+    let (st, raw, _) = send_req(
+        &social_app,
+        "POST",
+        &format!("/api/conversations/{group_room}/messages"),
+        Some(&s2),
+        None,
+        Some(json!({
+            "text": "@助手 解释一下刚才那张图片",
+            "clientMessageId": "grp-followup-2",
+            "mentions": [&agent_u1]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "group followup failed: {raw}");
+
+    let grp_run_id: String = state
+        .read_connection()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM chat_runs WHERE roomId=?1 ORDER BY rowid DESC LIMIT 1",
+            [&group_room],
+            |r| r.get(0),
+        )
+        .unwrap();
+    pump.process_run_by_id(&grp_run_id).await;
+
+    let (grp_status, grp_reply): (String, String) = state
+        .read_connection()
+        .unwrap()
+        .query_row(
+            "SELECT m.status, m.text FROM chat_messages m JOIN chat_runs r ON r.replyId=m.id WHERE r.id=?1",
+            [&grp_run_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(grp_status, "sent");
+    assert!(grp_reply.contains("group-photo.png"));
+
+    {
+        let reqs = mock_state.captured_requests.lock().unwrap();
+        assert_eq!(
+            reqs.len(),
+            3,
+            "expected 1 private + 2 group turns (tool call + final), got {}",
+            reqs.len()
+        );
+        // Turn 2 (first group turn): history MUST include the prior attachment-only message!
+        let grp_turn1_str = reqs[1].to_string();
+        assert!(
+            grp_turn1_str.contains(&img2_id) && grp_turn1_str.contains("group-photo.png"),
+            "group history MUST preserve attachment-only message: {grp_turn1_str}"
+        );
+        // Turn 3 (after `files_read` returned contentBlocks): MUST contain real `image_url`!
+        assert!(
+            contains_image_url(&reqs[2], "image/png"),
+            "expected real ImageContent from `files_read` contentBlocks in turn 3 payload: {}",
+            reqs[2]
+        );
+    }
+
+    sup.shutdown().await;
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn non_vision_model_gets_unsupported_status_and_strips_raw_image_blocks() {
+    let worker_path = prebuilt_worker_path();
+    let (dir, state) = test_db();
+    let (u1, _s1) = create_session(&state, "user1@example.test");
+
+    let img_id = Uuid::new_v4().to_string();
+    insert_test_attachment(
+        &dir,
+        &state,
+        &img_id,
+        &u1,
+        "chart.png",
+        "image/png",
+        TINY_PNG,
+        "local",
+    );
+
+    let room_id = Uuid::new_v4().to_string();
+    let msg_id = Uuid::new_v4().to_string();
+    let now = crate::models::metering::now_ms();
+    {
+        let db = state.write_connection().unwrap();
+        db.execute(
+            "INSERT INTO chat_rooms(id, kind, title, ownerId, updatedAt, audienceVersion, lastSeq, closed)
+             VALUES (?1, 'main', '主对话', ?2, ?3, 1, 1, 0)",
+            params![&room_id, &u1, now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO chat_members(roomId, participantId, kind, startSeq, readSeq)
+             VALUES (?1, ?2, 'human', 1, 0), (?1, ?3, 'agent', 1, 0)",
+            params![&room_id, &u1, format!("agent:{u1}")],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO chat_messages(id, conversationId, seq, senderId, sender, createdAt, text, status, mentions, attachments)
+             VALUES (?1, ?2, 1, ?3, ?4, ?5, '', 'sent', '[]', ?6)",
+            params![
+                &msg_id,
+                &room_id,
+                &u1,
+                json!({ "id": &u1, "kind": "human", "name": "安然" }).to_string(),
+                now,
+                json!([{ "id": &img_id, "name": "chart.png", "mime": "image/png", "size": TINY_PNG.len() }]).to_string()
+            ],
+        )
+        .unwrap();
+    }
+
+    // 1. Direct `files_read` on a non-vision scope MUST return explicit `UNSUPPORTED_VISION_MODEL` (never image blocks!).
+    let non_vision_scope = ToolRunScope {
+        run_id: "run-non-vision".into(),
+        room_id: room_id.clone(),
+        room_kind: "main".into(),
+        requester_id: u1.clone(),
+        requester_role: "user".into(),
+        agent_id: format!("agent:{u1}"),
+        audience_version: 1,
+        allowed_tools: vec!["files_stat".into(), "files_read".into()],
+        supports_image: false,
+    };
+    let stat_res = execute_domain_tool(
+        &state,
+        &non_vision_scope,
+        "files_stat",
+        &json!({ "fileId": &img_id }),
+    );
+    assert!(stat_res.ok);
+    let stat_json: Value = serde_json::from_str(stat_res.content.as_deref().unwrap()).unwrap();
+    assert_eq!(stat_json["status"], "UNSUPPORTED_VISION_MODEL");
+
+    let read_res = execute_domain_tool(
+        &state,
+        &non_vision_scope,
+        "files_read",
+        &json!({ "fileId": &img_id }),
+    );
+    assert!(read_res.ok);
+    assert!(read_res.content_blocks.is_none());
+    let read_json: Value = serde_json::from_str(read_res.content.as_deref().unwrap()).unwrap();
+    assert_eq!(read_json["status"], "UNSUPPORTED_VISION_MODEL");
+
+    // 2. Through real `pi-worker.min.mjs`, sending a multimodal image block to a `input: ["text"]` model
+    // MUST downgrade/strip the image (NO `image_url` on wire!), proving `provider.ts` respects `modelConfig.input`!
+    let (base_url, mock_state, server_handle) =
+        spawn_mock_openai_server(vec![MockOpenAiReply::Text("当前模型无法查看图片。".into())])
+            .await;
+
+    let sup = PiSupervisor::new(PiSupervisorConfig {
+        runtime: WorkerRuntimeKind::Node,
+        worker_path,
+        idle_ttl: Duration::from_secs(10),
+        max_concurrent: 2,
+        disabled: false,
+        startup_timeout: Duration::from_secs(15),
+        agent_dir: Some(dir.path().join("agent")),
+        extra_env: Default::default(),
+    });
+    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, TINY_PNG);
+    let run_res = sup
+        .start_run(
+            RunStartParams {
+                run_id: "non-vision-strip-check".into(),
+                run_token: "tok-non-vision".into(),
+                agent_dir: None,
+                sqlite_path: Some(
+                    dir.path()
+                        .join("non-vision.sqlite")
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
+                binding: "bind-nv".into(),
+                context_digest: "ctx-nv".into(),
+                model: WorkerModelConfig {
+                    mode: Some("direct".into()),
+                    id: "text-only-model".into(),
+                    api: Some("openai-completions".into()),
+                    input: Some(vec!["text".into()]),
+                    base_url: Some(base_url),
+                    api_key: Some("sk-local".into()),
+                    ..Default::default()
+                },
+                reasoning: Some("off".into()),
+                instructions: None,
+                input: RunInput::Blocks(vec![
+                    ContentBlock::Text {
+                        text: "看看这张图".into(),
+                    },
+                    ContentBlock::Image {
+                        data: b64,
+                        mime_type: "image/png".into(),
+                    },
+                ]),
+                history: None,
+                tools: None,
+                max_turns: Some(2),
+                max_tool_calls: Some(2),
+                max_output_bytes: None,
+                max_tool_input_bytes: None,
+                max_tool_output_bytes: None,
+                timeout_ms: Some(15_000),
+                stream_timeout_ms: Some(15_000),
+                partial_interval_ms: Some(20),
+                resume_release_id: None,
+                strip_reply_header: None,
+                calendar_request: None,
+            },
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(run_res.status, "done");
+
+    {
+        let reqs = mock_state.captured_requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert!(
+            !contains_image_url(&reqs[0], "image/png"),
+            "text-only model MUST NOT receive raw image_url: {}",
+            reqs[0]
+        );
+        assert!(
+            reqs[0]
+                .to_string()
+                .contains("model does not support images"),
+            "expected pi-ai downgradeUnsupportedImages placeholder in text-only request: {}",
+            reqs[0]
+        );
+    }
+
+    sup.shutdown().await;
+    server_handle.abort();
+}
+
+#[test]
+fn files_tools_enforce_audience_intersection_start_seq_room_isolation_and_bounded_reads() {
+    let (dir, state) = test_db();
+    let (u1, _) = create_session(&state, "user1@example.test");
+    let (u2, _) = create_session(&state, "user2@example.test");
+    let (u3, _) = create_session(&state, "admin@example.test");
+
+    let now = crate::models::metering::now_ms();
+    let group_room = Uuid::new_v4().to_string();
+    let other_room = Uuid::new_v4().to_string();
+
+    // Attachments:
+    // - old_txt: posted at seq=1 in group_room (before u2 rejoined at startSeq=4 -> MUST BE HIDDEN!)
+    // - csv_att: posted at seq=4 in group_room (visible to both u1 & u2)
+    // - pdf_att: posted at seq=5 in group_room (NEEDS_EXTRACTION)
+    // - audio_att: posted at seq=6 in group_room (NEEDS_EXTRACTION)
+    // - gif_att: posted at seq=7 in group_room (UNSUPPORTED_FORMAT)
+    // - img_att: posted at seq=8 in group_room (vision image, sqlite storage backup!)
+    // - unshared_att: posted at seq=9 in group_room WITHOUT attachment_access for u2 -> MUST BE HIDDEN!
+    // - other_room_att: posted at seq=1 in other_room by u1 -> MUST NEVER LEAK into group_room!
+    let old_txt_id = Uuid::new_v4().to_string();
+    let csv_id = Uuid::new_v4().to_string();
+    let pdf_id = Uuid::new_v4().to_string();
+    let audio_id = Uuid::new_v4().to_string();
+    let gif_id = Uuid::new_v4().to_string();
+    let img_id = Uuid::new_v4().to_string();
+    let unshared_id = Uuid::new_v4().to_string();
+    let other_id = Uuid::new_v4().to_string();
+
+    let csv_body = "姓名,城市,备注\n安然,上海,柔焦花园与自然光测试第一行\n林新,北京,普拉提课程记录第二行\n";
+    let csv_digest = insert_test_attachment(
+        &dir,
+        &state,
+        &csv_id,
+        &u1,
+        "members.csv",
+        "text/csv",
+        csv_body.as_bytes(),
+        "local",
+    );
+    insert_test_attachment(
+        &dir,
+        &state,
+        &old_txt_id,
+        &u1,
+        "old-secret.txt",
+        "text/plain",
+        b"TOP SECRET BEFORE REJOIN",
+        "local",
+    );
+    insert_test_attachment(
+        &dir,
+        &state,
+        &pdf_id,
+        &u1,
+        "handbook.pdf",
+        "application/pdf",
+        b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n",
+        "local",
+    );
+    insert_test_attachment(
+        &dir,
+        &state,
+        &audio_id,
+        &u1,
+        "voice.wav",
+        "audio/wav",
+        b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x44\xac\x00\x00\x88\x58\x01\x00\x02\x00\x10\x00data\x00\x00\x00\x00",
+        "local",
+    );
+    insert_test_attachment(
+        &dir,
+        &state,
+        &gif_id,
+        &u1,
+        "anim.gif",
+        "image/gif",
+        b"GIF89a\x01\x00\x01\x00\x00\x00\x00;",
+        "local",
+    );
+    insert_test_attachment(
+        &dir,
+        &state,
+        &img_id,
+        &u1,
+        "inline.png",
+        "image/png",
+        TINY_PNG,
+        "sqlite",
+    );
+    insert_test_attachment(
+        &dir,
+        &state,
+        &unshared_id,
+        &u1,
+        "no-grant.txt",
+        "text/plain",
+        b"NOT GRANTED TO U2",
+        "local",
+    );
+    insert_test_attachment(
+        &dir,
+        &state,
+        &other_id,
+        &u1,
+        "other-room.json",
+        "application/json",
+        br#"{"secret":"other-room"}"#,
+        "local",
+    );
+
+    {
+        let db = state.write_connection().unwrap();
+        db.execute(
+            "INSERT INTO chat_rooms(id, kind, title, ownerId, updatedAt, audienceVersion, lastSeq, closed)
+             VALUES (?1, 'group', 'ACL测试群', ?2, ?3, 1, 9, 0),
+                    (?4, 'main', '私人房间', ?2, ?3, 1, 1, 0)",
+            params![&group_room, &u1, now, &other_room],
+        )
+        .unwrap();
+        // u1 joined at seq 1; u2 was in [1..2], left, and REJOINED at startSeq=4!
+        db.execute(
+            "INSERT INTO chat_members(roomId, participantId, kind, startSeq, endSeq, readSeq)
+             VALUES (?1, ?2, 'human', 1, NULL, 0),
+                    (?1, ?3, 'human', 1, 2, 0),
+                    (?1, ?3, 'human', 4, NULL, 0),
+                    (?1, ?4, 'agent', 1, NULL, 0),
+                    (?5, ?2, 'human', 1, NULL, 0),
+                    (?5, ?4, 'agent', 1, NULL, 0)",
+            params![&group_room, &u1, &u2, format!("agent:{u1}"), &other_room],
+        )
+        .unwrap();
+
+        let sender_u1 = json!({ "id": &u1, "kind": "human", "name": "安然" }).to_string();
+        let insert_msg = |room: &str, seq: i64, att_id: &str, name: &str, mime: &str, size: usize| {
+            db.execute(
+                "INSERT INTO chat_messages(id, conversationId, seq, senderId, sender, createdAt, text, status, mentions, attachments)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', 'sent', '[]', ?7)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    room,
+                    seq,
+                    &u1,
+                    &sender_u1,
+                    now,
+                    json!([{ "id": att_id, "name": name, "mime": mime, "size": size }]).to_string()
+                ],
+            )
+            .unwrap();
+        };
+        insert_msg(&group_room, 1, &old_txt_id, "old-secret.txt", "text/plain", 24);
+        insert_msg(&group_room, 4, &csv_id, "members.csv", "text/csv", csv_body.len());
+        insert_msg(&group_room, 5, &pdf_id, "handbook.pdf", "application/pdf", 29);
+        insert_msg(&group_room, 6, &audio_id, "voice.wav", "audio/wav", 44);
+        insert_msg(&group_room, 7, &gif_id, "anim.gif", "image/gif", 14);
+        insert_msg(&group_room, 8, &img_id, "inline.png", "image/png", TINY_PNG.len());
+        insert_msg(&group_room, 9, &unshared_id, "no-grant.txt", "text/plain", 17);
+        insert_msg(&other_room, 1, &other_id, "other-room.json", "application/json", 24);
+
+        // Grant attachment_access:
+        // Note old_txt_id STILL has a stale grant for u2 from before leaving!
+        for aid in [&old_txt_id, &csv_id, &pdf_id, &audio_id, &gif_id, &img_id] {
+            db.execute(
+                "INSERT INTO attachment_access(attachment_id, user_id, room_id) VALUES (?1, ?2, ?3), (?1, ?4, ?3)",
+                params![aid, &u1, &group_room, &u2],
+            )
+            .unwrap();
+        }
+        // unshared_id is ONLY granted to u1, NOT u2!
+        db.execute(
+            "INSERT INTO attachment_access(attachment_id, user_id, room_id) VALUES (?1, ?2, ?3)",
+            params![&unshared_id, &u1, &group_room],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO attachment_access(attachment_id, user_id, room_id) VALUES (?1, ?2, ?3)",
+            params![&other_id, &u1, &other_room],
+        )
+        .unwrap();
+    }
+
+    let file_tools = vec!["files_list".into(), "files_stat".into(), "files_read".into()];
+    let u2_scope = ToolRunScope {
+        run_id: "run-u2".into(),
+        room_id: group_room.clone(),
+        room_kind: "group".into(),
+        requester_id: u2.clone(),
+        requester_role: "user".into(),
+        agent_id: format!("agent:{u1}"),
+        audience_version: 1,
+        allowed_tools: file_tools.clone(),
+        supports_image: true,
+    };
+    let u1_group_scope = ToolRunScope {
+        run_id: "run-u1".into(),
+        room_id: group_room.clone(),
+        room_kind: "group".into(),
+        requester_id: u1.clone(),
+        requester_role: "user".into(),
+        agent_id: format!("agent:{u1}"),
+        audience_version: 1,
+        allowed_tools: file_tools.clone(),
+        supports_image: true,
+    };
+    let outsider_scope = ToolRunScope {
+        run_id: "run-u3".into(),
+        room_id: group_room.clone(),
+        room_kind: "group".into(),
+        requester_id: u3.clone(),
+        requester_role: "admin".into(),
+        agent_id: format!("agent:{u1}"),
+        audience_version: 1,
+        allowed_tools: file_tools,
+        supports_image: true,
+    };
+
+    // 1. Unauthorized outsider (even admin!) -> denied, zero leak!
+    assert!(!execute_domain_tool(&state, &outsider_scope, "files_list", &json!({})).ok);
+    assert!(
+        !execute_domain_tool(
+            &state,
+            &outsider_scope,
+            "files_read",
+            &json!({ "fileId": &csv_id })
+        )
+        .ok
+    );
+
+    // 2. `files_list` in group_room MUST exclude:
+    //    - old_txt_id (before u2's rejoined startSeq=4, even with stale attachment_access!)
+    //    - unshared_id (missing attachment_access for u2!)
+    //    - other_id (belongs to other_room!)
+    for sc in [&u2_scope, &u1_group_scope] {
+        let list_res = execute_domain_tool(&state, sc, "files_list", &json!({}));
+        assert!(list_res.ok, "files_list failed: {:?}", list_res.error);
+        let parsed: Value = serde_json::from_str(list_res.content.as_deref().unwrap()).unwrap();
+        assert_eq!(parsed["minVisibleSeq"], 4);
+        let ids: Vec<&str> = parsed["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["fileId"].as_str().unwrap())
+            .collect();
+        assert!(ids.contains(&csv_id.as_str()));
+        assert!(ids.contains(&pdf_id.as_str()));
+        assert!(ids.contains(&audio_id.as_str()));
+        assert!(ids.contains(&gif_id.as_str()));
+        assert!(ids.contains(&img_id.as_str()));
+        assert!(!ids.contains(&old_txt_id.as_str()), "pre-startSeq file leaked!");
+        assert!(!ids.contains(&unshared_id.as_str()), "unshared file leaked!");
+        assert!(!ids.contains(&other_id.as_str()), "other room file leaked!");
+    }
+
+    // 3. Direct `files_stat` & `files_read` on pre-startSeq / unshared / other-room MUST be denied for BOTH u1 and u2!
+    for forbidden_id in [&old_txt_id, &unshared_id, &other_id] {
+        for sc in [&u2_scope, &u1_group_scope] {
+            assert!(
+                !execute_domain_tool(&state, sc, "files_stat", &json!({ "fileId": forbidden_id })).ok,
+                "expected files_stat denial for {forbidden_id}"
+            );
+            assert!(
+                !execute_domain_tool(&state, sc, "files_read", &json!({ "fileId": forbidden_id })).ok,
+                "expected files_read denial for {forbidden_id}"
+            );
+        }
+    }
+
+    // 4. `files_stat` returns authoritative metadata for visible file
+    let stat_csv = execute_domain_tool(&state, &u2_scope, "files_stat", &json!({ "fileId": &csv_id }));
+    assert!(stat_csv.ok);
+    let st_json: Value = serde_json::from_str(stat_csv.content.as_deref().unwrap()).unwrap();
+    assert_eq!(st_json["fileId"], csv_id);
+    assert_eq!(st_json["name"], "members.csv");
+    assert_eq!(st_json["mime"], "text/csv");
+    assert_eq!(st_json["sizeBytes"], csv_body.len());
+    assert_eq!(st_json["digest"], csv_digest);
+    assert_eq!(st_json["status"], "ready");
+    assert_eq!(st_json["supportedModes"], json!(["stat", "text"]));
+
+    // 5. Bounded UTF-8 text read with multi-byte Chinese characters + truncation + continuation offset!
+    let chunk1 = execute_domain_tool(
+        &state,
+        &u2_scope,
+        "files_read",
+        &json!({ "fileId": &csv_id, "offset": 0, "maxBytes": 28, "maxChars": 20 }),
+    );
+    assert!(chunk1.ok, "chunk1 failed: {:?}", chunk1.error);
+    let c1: Value = serde_json::from_str(chunk1.content.as_deref().unwrap()).unwrap();
+    assert_eq!(c1["status"], "OK");
+    assert_eq!(c1["truncated"], true);
+    let next_off = c1["nextOffset"].as_u64().unwrap();
+    assert!(next_off > 0);
+    let text1 = c1["text"].as_str().unwrap();
+    assert!(text1.starts_with("姓名,城市,备注"));
+
+    let chunk2 = execute_domain_tool(
+        &state,
+        &u2_scope,
+        "files_read",
+        &json!({ "fileId": &csv_id, "offset": next_off, "maxBytes": 4096, "maxChars": 4096 }),
+    );
+    assert!(chunk2.ok, "chunk2 failed: {:?}", chunk2.error);
+    let c2: Value = serde_json::from_str(chunk2.content.as_deref().unwrap()).unwrap();
+    assert_eq!(c2["truncated"], false);
+    assert!(c2["nextOffset"].is_null());
+    assert_eq!(format!("{text1}{}", c2["text"].as_str().unwrap()), csv_body);
+
+    // 6. PDF & Audio without extractor MUST return explicit `NEEDS_EXTRACTION` (never fabricate!)
+    for need_id in [&pdf_id, &audio_id] {
+        let r = execute_domain_tool(&state, &u2_scope, "files_read", &json!({ "fileId": need_id }));
+        assert!(r.ok);
+        assert!(r.content_blocks.is_none());
+        let v: Value = serde_json::from_str(r.content.as_deref().unwrap()).unwrap();
+        assert_eq!(v["status"], "NEEDS_EXTRACTION");
+    }
+
+    // 7. GIF / unsupported format MUST return explicit `UNSUPPORTED_FORMAT`
+    let gif_r = execute_domain_tool(&state, &u2_scope, "files_read", &json!({ "fileId": &gif_id }));
+    assert!(gif_r.ok);
+    let gif_v: Value = serde_json::from_str(gif_r.content.as_deref().unwrap()).unwrap();
+    assert_eq!(gif_v["status"], "UNSUPPORTED_FORMAT");
+
+    // 8. Vision image from `storage='sqlite'` returns `ContentBlock::Image`!
+    let img_r = execute_domain_tool(&state, &u2_scope, "files_read", &json!({ "fileId": &img_id }));
+    assert!(img_r.ok, "sqlite image read failed: {:?}", img_r.error);
+    let blocks = img_r.content_blocks.expect("expected content_blocks for vision image");
+    assert_eq!(blocks.len(), 2);
+    assert!(matches!(&blocks[1], ContentBlock::Image { mime_type, data } if mime_type == "image/png" && !data.is_empty()));
+}
+
+#[tokio::test]
+async fn journaled_device_session_preserves_visible_run_history() {
+    let worker_path = prebuilt_worker_path();
+    let (dir, state) = test_db();
+    let (u1, s1) = create_session(&state, "user1@example.test");
+
+    // Seed a local OpenAI stub server so we can inspect the EXACT messages sent by `JournaledDeviceSession`!
+    let (base_url, mock_state, server_handle) = spawn_mock_openai_server(vec![
+        MockOpenAiReply::Text("已结合历史记录和设备上下文完成回答。".into()),
+    ])
+    .await;
+
+    let env = ModelEnvConfig {
+        model_gateway: Some("direct".into()),
+        model_api_key: Some("sk-device-local".into()),
+        model_catalog: Some(
+            json!([{
+                "id": "device-test-model",
+                "api": "openai-completions",
+                "baseUrl": &base_url,
+                "input": ["text", "image"]
+            }])
+            .to_string(),
+        ),
+        ..Default::default()
+    };
+    let models =
+        ModelRuntime::open_with_config(&state, Some(dir.path().to_path_buf()), env, true).unwrap();
+    let sup = PiSupervisor::new(PiSupervisorConfig {
+        runtime: WorkerRuntimeKind::Node,
+        worker_path,
+        idle_ttl: Duration::from_secs(10),
+        max_concurrent: 2,
+        disabled: false,
+        startup_timeout: Duration::from_secs(15),
+        agent_dir: Some(dir.path().join("agent")),
+        extra_env: Default::default(),
+    });
+    let broker = Arc::new(DeviceBroker::new());
+    let pump = ChatRunPump::new_with_device_broker(
+        state.clone(),
+        models.clone(),
+        sup.clone(),
+        Some(dir.path().join("agent")),
+        broker.clone(),
+    );
+
+    // Seed room with prior conversation history (including an attachment-only message + assistant reply),
+    // then dispatch a device-bound run through `ChatRunPump::run_device_claimed`!
+    let room_id = Uuid::new_v4().to_string();
+    let device_id = Uuid::new_v4().to_string();
+    let hist_att_id = Uuid::new_v4().to_string();
+    insert_test_attachment(
+        &dir,
+        &state,
+        &hist_att_id,
+        &u1,
+        "agenda.txt",
+        "text/plain",
+        b"10:00 Pilates",
+        "local",
+    );
+
+    let src_id = Uuid::new_v4().to_string();
+    let rep_id = Uuid::new_v4().to_string();
+    let run_id = Uuid::new_v4().to_string();
+    let now = crate::models::metering::now_ms();
+    {
+        let db = state.write_connection().unwrap();
+        db.execute(
+            "INSERT INTO device_registrations(id, userId, sessionId, name, platform, tools, presence, lastSeen, localOnly)
+             VALUES (?1, ?2, ?3, 'Work Laptop', 'desktop', '[\"device_time\"]', 'foreground', ?4, 0)",
+            params![&device_id, &u1, &s1.session_id, now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO chat_rooms(id, kind, title, ownerId, updatedAt, audienceVersion, lastSeq, closed)
+             VALUES (?1, 'main', '设备历史测试', ?2, ?3, 1, 4, 0)",
+            params![&room_id, &u1, now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO chat_members(roomId, participantId, kind, startSeq, readSeq)
+             VALUES (?1, ?2, 'human', 1, 0), (?1, ?3, 'agent', 1, 0)",
+            params![&room_id, &u1, format!("agent:{u1}")],
+        )
+        .unwrap();
+        let sender_h = json!({ "id": &u1, "kind": "human", "name": "安然" }).to_string();
+        let sender_a =
+            json!({ "id": format!("agent:{u1}"), "kind": "agent", "name": "Fio" }).to_string();
+        // Seq 1: earlier attachment-only message in history
+        db.execute(
+            "INSERT INTO chat_messages(id, conversationId, seq, senderId, sender, createdAt, text, status, mentions, attachments)
+             VALUES (?1, ?2, 1, ?3, ?4, ?5, '', 'sent', '[]', ?6)",
+            params![
+                Uuid::new_v4().to_string(),
+                &room_id,
+                &u1,
+                &sender_h,
+                now,
+                json!([{ "id": &hist_att_id, "name": "agenda.txt", "mime": "text/plain", "size": 13 }]).to_string()
+            ],
+        )
+        .unwrap();
+        // Seq 2: prior assistant reply in history
+        db.execute(
+            "INSERT INTO chat_messages(id, conversationId, seq, senderId, sender, createdAt, text, status, mentions, attachments)
+             VALUES (?1, ?2, 2, ?3, ?4, ?5, '收到 agenda.txt，稍后结合本机时间核对。', 'sent', '[]', '[]')",
+            params![Uuid::new_v4().to_string(), &room_id, format!("agent:{u1}"), &sender_a, now],
+        )
+        .unwrap();
+        // Seq 3: triggering user prompt routed to device
+        db.execute(
+            "INSERT INTO chat_messages(id, conversationId, seq, senderId, sender, createdAt, text, status, mentions, attachments)
+             VALUES (?1, ?2, 3, ?3, ?4, ?5, '帮我查本机时间并对照刚刚的日程', 'sent', '[]', '[]')",
+            params![&src_id, &room_id, &u1, &sender_h, now],
+        )
+        .unwrap();
+        // Seq 4: streaming reply placeholder
+        db.execute(
+            "INSERT INTO chat_messages(id, conversationId, seq, senderId, sender, createdAt, text, status, mentions, attachments, runId)
+             VALUES (?1, ?2, 4, ?3, ?4, ?5, '', 'streaming', '[]', '[]', ?6)",
+            params![&rep_id, &room_id, format!("agent:{u1}"), &sender_a, now, &run_id],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO chat_execution(sourceId, deviceId, allowHandoff) VALUES (?1, ?2, 0)",
+            params![&src_id, &device_id],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO chat_runs(id, roomId, requesterId, agentId, sourceId, replyId, audienceVersion, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, 'queued')",
+            params![&run_id, &room_id, &u1, format!("agent:{u1}"), &src_id, &rep_id],
+        )
+        .unwrap();
+        bind_device_run(
+            &db,
+            &run_id,
+            &DeviceGrant {
+                device_id: device_id.clone(),
+                origin: DeviceOrigin::Local,
+            },
+        )
+        .unwrap();
+    }
+
+    // Spawn device run via ChatRunPump while our simulated device claims & steps it!
+    let pump_task = tokio::spawn({
+        let p = pump.clone();
+        let rid = run_id.clone();
+        async move {
+            p.process_run_by_id(&rid).await;
+        }
+    });
+
+    // Claim the dispatched device job (wait briefly for pump to dispatch into broker)
+    let mut claimed_job = None;
+    for _ in 0..40 {
+        if let Some(job) = broker.claim(&device_id) {
+            claimed_job = Some(job);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let job = claimed_job.expect("device job should be dispatched by ChatRunPump");
+    assert_eq!(job.run_id, run_id);
+
+    // Step 1: generate round 0
+    let gen_res = broker
+        .step(
+            &device_id,
+            &run_id,
+            &job.lease,
+            DeviceStep::Generate { round: 0 },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(gen_res, DeviceStepResult::Turn { .. }));
+
+    // Step 2: finish
+    let fin_res = broker
+        .step(&device_id, &run_id, &job.lease, DeviceStep::Finish)
+        .await
+        .unwrap();
+    assert_eq!(fin_res, DeviceStepResult::Done);
+    pump_task.await.unwrap();
+
+    // Inspect EXACT HTTP request sent to upstream OpenAI server during `DeviceStep::Generate`:
+    // MUST contain BOTH seq 1 (attachment-only history manifest!) AND seq 2 (assistant history) BEFORE seq 3!
+    {
+        let reqs = mock_state.captured_requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        let msgs = reqs[0]["messages"].as_array().unwrap();
+        assert!(
+            msgs.len() >= 3,
+            "JournaledDeviceSession MUST preserve visible history messages, got: {}",
+            reqs[0]
+        );
+        let combined = reqs[0].to_string();
+        assert!(
+            combined.contains("agenda.txt") && combined.contains(&hist_att_id),
+            "device turn messages missing seq=1 attachment-only history: {combined}"
+        );
+        assert!(
+            combined.contains("收到 agenda.txt"),
+            "device turn messages missing seq=2 assistant history: {combined}"
+        );
+        assert!(
+            combined.contains("帮我查本机时间并对照刚刚的日程"),
+            "device turn messages missing current user prompt: {combined}"
+        );
+    }
+
+    sup.shutdown().await;
+    server_handle.abort();
 }

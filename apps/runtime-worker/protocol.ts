@@ -7,6 +7,9 @@ export type ReasoningLevel = (typeof REASONING_LEVELS)[number]
 export const MODEL_APIS = ['openai-completions', 'openai-responses', 'anthropic-messages'] as const
 export type ModelApi = (typeof MODEL_APIS)[number]
 
+export const MODEL_INPUT_MODALITIES = ['text', 'image'] as const
+export type ModelInputModality = (typeof MODEL_INPUT_MODALITIES)[number]
+
 export type GatewayMode = 'mock' | 'direct' | 'new-api'
 export type DetectedRuntime = 'node' | 'bun'
 export type WorkerRuntimePreference = 'node' | 'bun' | 'binary'
@@ -122,6 +125,8 @@ export interface ModelConfig {
   label?: string
   upstream?: string
   api?: ModelApi
+  input?: ModelInputModality[]
+  inputModalities?: ModelInputModality[]
   baseUrl?: string
   apiKey?: string
   contextWindow?: number
@@ -168,6 +173,8 @@ export interface UsageSummary {
 
 export type TurnTextBlock = { type: 'text'; text: string }
 export type TurnImageBlock = { type: 'image'; data: string; mimeType: string }
+export type ContentBlock = TurnTextBlock | TurnImageBlock
+export type RunInput = string | ContentBlock[]
 export type TurnThinkingBlock = { type: 'thinking'; thinking: string; thinkingSignature?: string; redacted?: boolean }
 export type TurnToolCallBlock = { type: 'toolCall'; id: string; name: string; arguments: Record<string, unknown> }
 
@@ -279,7 +286,7 @@ export interface RunStartParams {
   model: ModelConfig
   reasoning?: ReasoningLevel
   instructions?: string
-  input: string
+  input: RunInput
   history?: TurnMessage[]
   tools?: ToolDefinition[]
   maxTurns?: number
@@ -349,6 +356,7 @@ export interface CatalogValidationItem {
   id: string
   valid: boolean
   api?: ModelApi
+  input?: ModelInputModality[]
   baseUrl?: string
   levels?: ReasoningLevel[]
   contextWindow?: number
@@ -496,6 +504,7 @@ export interface HostToolCallParams {
 export interface HostToolCallResult {
   ok: boolean
   content?: string
+  contentBlocks?: ContentBlock[]
   error?: string | null
 }
 

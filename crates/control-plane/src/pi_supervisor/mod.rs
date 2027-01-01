@@ -1002,6 +1002,7 @@ fn dispatch_inbound_frame(
                 "result": HostToolCallResult {
                     ok: false,
                     content: None,
+                    content_blocks: None,
                     error: Some("工具调用授权无效或已过期。".into()),
                 }
             }));

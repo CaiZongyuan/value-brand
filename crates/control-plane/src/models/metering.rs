@@ -36,8 +36,61 @@ pub const MODEL_APIS: [&str; 3] = [
     "openai-responses",
     "anthropic-messages",
 ];
+pub const MODEL_INPUT_MODALITIES: [&str; 2] = ["text", "image"];
 const DAY_MS: i64 = 86_400_000;
 const MAX_SAFE_INT: i64 = 9_007_199_254_740_991;
+
+pub fn default_input_modalities() -> Vec<String> {
+    vec!["text".into()]
+}
+
+pub fn normalize_input_modalities(raw: Option<&[String]>) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(items) = raw {
+        for item in items {
+            let lower = item.trim().to_ascii_lowercase();
+            if MODEL_INPUT_MODALITIES.contains(&lower.as_str()) && !out.contains(&lower) {
+                out.push(lower);
+            }
+        }
+    }
+    if out.is_empty() {
+        default_input_modalities()
+    } else {
+        out
+    }
+}
+
+fn default_vision_for_model(short_lower: &str) -> bool {
+    if matches!(
+        short_lower,
+        "glm-5.3-flash" | "glm-5.4" | "glm-4.6v" | "glm-4.5v" | "glm-4v"
+    ) {
+        return true;
+    }
+    if short_lower == "glm-5.3" {
+        return false;
+    }
+    short_lower.starts_with("gpt-4o")
+        || short_lower.starts_with("gpt-4.1")
+        || short_lower.starts_with("gpt-4.5")
+        || short_lower.starts_with("gpt-5")
+        || short_lower.starts_with("gpt-4-vision")
+        || short_lower.starts_with("gpt-4-turbo")
+        || short_lower.starts_with("o3")
+        || short_lower.starts_with("o4-")
+        || short_lower.starts_with("claude-3")
+        || short_lower.starts_with("claude-4")
+        || short_lower.starts_with("claude-sonnet-4")
+        || short_lower.starts_with("claude-opus-4")
+        || short_lower.starts_with("claude-haiku-4")
+        || short_lower.starts_with("gemini-")
+        || short_lower.contains("-vl")
+        || short_lower.contains("vision")
+        || short_lower.contains("pixtral")
+        || short_lower.contains("internvl")
+        || short_lower.contains("minicpm-v")
+}
 
 // ============================================================================
 // Errors
@@ -226,6 +279,8 @@ pub struct CatalogModel {
     pub context_window: u64,
     pub levels: Vec<String>,
     pub api: String,
+    #[serde(default = "default_input_modalities", alias = "inputModalities")]
+    pub input: Vec<String>,
     pub max_tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uses_default_max_tokens: Option<bool>,
@@ -250,6 +305,10 @@ pub struct CatalogModel {
 }
 
 impl CatalogModel {
+    pub fn supports_image(&self) -> bool {
+        self.input.iter().any(|m| m.eq_ignore_ascii_case("image"))
+    }
+
     pub fn public_option(&self) -> PublicModelOption {
         PublicModelOption {
             id: self.id.clone(),
@@ -518,6 +577,9 @@ struct RawCatalogEntry {
     reasoning: Option<bool>,
     thinking_level_map: Option<HashMap<String, Option<String>>>,
     api: Option<String>,
+    #[serde(default, alias = "inputModalities")]
+    input: Option<Vec<String>>,
+    vision: Option<bool>,
     base_url: Option<String>,
     compat: Option<ModelCompat>,
 }
@@ -572,6 +634,7 @@ pub fn load_catalog(env: &ModelEnvConfig) -> Result<Catalog, ModelError> {
                 label: "开发回显".into(),
                 levels: vec!["off".into()],
                 api: "openai-completions".into(),
+                input: vec!["text".into(), "image".into()],
                 context_window: 128_000,
                 max_tokens: 16_384,
                 uses_default_max_tokens: Some(false),
@@ -797,10 +860,23 @@ pub fn load_catalog(env: &ModelEnvConfig) -> Result<Catalog, ModelError> {
         let uses_default_max_tokens = item.max_tokens.is_none()
             || (item.uses_default_max_tokens == Some(true) && max_tokens == default_max_tokens);
 
+        let input = if let Some(ref raw_input) = item.input {
+            normalize_input_modalities(Some(raw_input))
+        } else if item.vision == Some(true) {
+            vec!["text".into(), "image".into()]
+        } else if item.vision == Some(false) {
+            default_input_modalities()
+        } else if default_vision_for_model(&short_lower) {
+            vec!["text".into(), "image".into()]
+        } else {
+            default_input_modalities()
+        };
+
         let model = CatalogModel {
             id: item.id.clone(),
             label,
             api,
+            input,
             base_url,
             levels: supported,
             context_window: item.context_window.unwrap_or(32_768),
