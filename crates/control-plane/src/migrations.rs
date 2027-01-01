@@ -90,6 +90,7 @@ pub fn initialize_with_options(
         create_business_definition_and_rules_tables(&tx)?;
         create_file_catalogue_knowledge_and_analytics_tables(&tx)?;
         create_business_assistant_tables(&tx)?;
+        create_upload_session_tables(&tx)?;
         let instance_id = seed_metadata(&tx, &options)?;
         tx.commit()?;
         instance_id
@@ -2327,6 +2328,45 @@ fn create_business_assistant_tables(tx: &Transaction<'_>) -> rusqlite::Result<()
         );
         CREATE INDEX IF NOT EXISTS idx_bam_session_created
             ON business_assistant_messages(session_id, created_at ASC);
+        "#,
+    )
+}
+
+/// 2 additive resumable chunked upload session tables (Issue #8 M3/M4).
+fn create_upload_session_tables(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS upload_sessions (
+            session_id TEXT PRIMARY KEY,
+            owner_id TEXT NOT NULL,
+            room_id TEXT,
+            filename TEXT NOT NULL,
+            declared_mime TEXT NOT NULL,
+            total_bytes INTEGER NOT NULL,
+            chunk_size INTEGER NOT NULL,
+            total_chunks INTEGER NOT NULL,
+            expected_sha256 TEXT,
+            status TEXT NOT NULL DEFAULT 'open',
+            file_id TEXT,
+            version_id TEXT,
+            expires_at INTEGER NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_upload_sessions_owner_status
+            ON upload_sessions(owner_id, status, expires_at);
+
+        CREATE TABLE IF NOT EXISTS upload_session_chunks (
+            session_id TEXT NOT NULL,
+            chunk_index INTEGER NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            sha256 TEXT NOT NULL,
+            staged_path TEXT NOT NULL,
+            uploaded_at INTEGER NOT NULL,
+            PRIMARY KEY (session_id, chunk_index)
+        );
+        CREATE INDEX IF NOT EXISTS idx_upload_chunks_session
+            ON upload_session_chunks(session_id);
         "#,
     )
 }

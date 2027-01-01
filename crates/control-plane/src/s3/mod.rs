@@ -4,7 +4,13 @@ pub mod sigv4;
 #[cfg(test)]
 mod tests;
 
-use std::{env, fmt, io, path::Path, pin::Pin, time::Duration};
+use std::{
+    env, fmt,
+    io::{self, SeekFrom},
+    path::Path,
+    pin::Pin,
+    time::Duration,
+};
 
 use axum::{
     Router,
@@ -14,10 +20,14 @@ use axum::{
 use chrono::Utc;
 use futures_util::{Stream, StreamExt};
 use reqwest::Client;
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
 use crate::Snapshot;
-use sigv4::{EMPTY_PAYLOAD_SHA256, sha256_hex, sign_request_with_payload_hash};
+use sigv4::{
+    EMPTY_PAYLOAD_SHA256, SigV4Credentials, presign_url, sha256_hex, sign_request_with_payload_hash,
+};
 
 const STREAM_CHUNK_SIZE: usize = 64 * 1024;
 
@@ -275,8 +285,28 @@ impl S3Client {
         extra_headers: &[(String, String)],
         payload_sha256: &str,
     ) -> Result<reqwest::RequestBuilder, S3Error> {
+        self.build_signed_request_with_query(method, key, &[], extra_headers, payload_sha256)
+    }
+
+    fn build_signed_request_with_query(
+        &self,
+        method: reqwest::Method,
+        key: &str,
+        query: &[(&str, &str)],
+        extra_headers: &[(String, String)],
+        payload_sha256: &str,
+    ) -> Result<reqwest::RequestBuilder, S3Error> {
         let path = self.object_path(key);
-        let url = format!("{}{}", self.config.endpoint, sigv4::canonical_uri(&path));
+        let url = if query.is_empty() {
+            format!("{}{}", self.config.endpoint, sigv4::canonical_uri(&path))
+        } else {
+            format!(
+                "{}{}?{}",
+                self.config.endpoint,
+                sigv4::canonical_uri(&path),
+                sigv4::canonical_query_string(query)
+            )
+        };
         let mut sign_headers: Vec<(&str, &str)> = Vec::with_capacity(extra_headers.len() + 1);
         sign_headers.push(("host", &self.host));
         for (k, v) in extra_headers {
@@ -285,7 +315,7 @@ impl S3Client {
         let signed = sign_request_with_payload_hash(
             method.as_str(),
             &path,
-            &[],
+            query,
             &sign_headers,
             payload_sha256,
             &self.config.access_key_id,
@@ -317,6 +347,18 @@ impl S3Client {
         extra_headers: Vec<(String, String)>,
         body: Bytes,
     ) -> Result<reqwest::Response, S3Error> {
+        self.send_signed_with_query(method, key, &[], extra_headers, body)
+            .await
+    }
+
+    async fn send_signed_with_query(
+        &self,
+        method: reqwest::Method,
+        key: &str,
+        query: &[(&str, &str)],
+        extra_headers: Vec<(String, String)>,
+        body: Bytes,
+    ) -> Result<reqwest::Response, S3Error> {
         let payload_sha256 = if body.is_empty() {
             EMPTY_PAYLOAD_SHA256.to_owned()
         } else {
@@ -324,13 +366,17 @@ impl S3Client {
         };
         let mut last_err = None;
         for attempt in 0..2 {
-            let mut req = self.build_signed_request(
+            let mut req = self.build_signed_request_with_query(
                 method.clone(),
                 key,
+                query,
                 &extra_headers,
                 &payload_sha256,
             )?;
-            if !body.is_empty() || method == reqwest::Method::PUT {
+            if !body.is_empty()
+                || method == reqwest::Method::PUT
+                || method == reqwest::Method::POST
+            {
                 req = req.body(body.clone());
             }
             match req.send().await {
@@ -679,6 +725,338 @@ impl S3Client {
         let key = Self::attachment_key(id)?;
         self.delete_object(&key).await
     }
+
+    /// Initiate an S3 Multipart Upload (`POST /{bucket}/{key}?uploads=`) and return `<UploadId>`.
+    pub async fn create_multipart_upload(
+        &self,
+        key: &str,
+        content_type: &str,
+    ) -> Result<String, S3Error> {
+        self.create_multipart_upload_with_headers(key, content_type, None, None)
+            .await
+    }
+
+    async fn create_multipart_upload_with_headers(
+        &self,
+        key: &str,
+        content_type: &str,
+        sha256_meta: Option<&str>,
+        cache_control: Option<&str>,
+    ) -> Result<String, S3Error> {
+        let mut headers = vec![("content-type".to_owned(), content_type.to_owned())];
+        if let Some(cc) = cache_control {
+            headers.push(("cache-control".to_owned(), cc.to_owned()));
+        }
+        if let Some(digest) = sha256_meta {
+            headers.push(("x-amz-meta-sha256".to_owned(), digest.to_owned()));
+        }
+        let resp = self
+            .send_signed_with_query(
+                reqwest::Method::POST,
+                key,
+                &[("uploads", "")],
+                headers,
+                Bytes::new(),
+            )
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(S3Error::Status(status.as_u16(), text));
+        }
+        extract_xml_tag(&text, "UploadId")
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| S3Error::Integrity("S3 CreateMultipartUpload missing <UploadId>".into()))
+    }
+
+    /// Upload a single multipart part stream (`PUT /{bucket}/{key}?partNumber=N&uploadId=ID`)
+    /// with exact `Content-Length` and `x-amz-content-sha256`. Returns the part `ETag`.
+    pub async fn upload_part_stream(
+        &self,
+        key: &str,
+        upload_id: &str,
+        part_number: u32,
+        body: reqwest::Body,
+        content_length: u64,
+        content_sha256: &str,
+    ) -> Result<String, S3Error> {
+        if !(1..=10_000).contains(&part_number) || upload_id.is_empty() {
+            return Err(S3Error::Integrity(
+                "invalid multipart part number or upload id".into(),
+            ));
+        }
+        let part_str = part_number.to_string();
+        let query = [("partNumber", part_str.as_str()), ("uploadId", upload_id)];
+        let headers = vec![("content-length".to_owned(), content_length.to_string())];
+        let req = self
+            .build_signed_request_with_query(
+                reqwest::Method::PUT,
+                key,
+                &query,
+                &headers,
+                content_sha256,
+            )?
+            .body(body);
+        let resp = req.send().await.map_err(|e| S3Error::Http(e.to_string()))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(S3Error::Status(status.as_u16(), text));
+        }
+        let etag = resp
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| S3Error::Integrity("S3 UploadPart response missing ETag".into()))?;
+        Ok(etag)
+    }
+
+    /// Complete an S3 Multipart Upload (`POST /{bucket}/{key}?uploadId=ID`) by submitting
+    /// `<CompleteMultipartUpload>` XML with all `(part_number, etag)` pairs in ascending order.
+    pub async fn complete_multipart_upload(
+        &self,
+        key: &str,
+        upload_id: &str,
+        parts: &[(u32, String)],
+    ) -> Result<(), S3Error> {
+        if upload_id.is_empty() || parts.is_empty() {
+            return Err(S3Error::Integrity(
+                "cannot complete multipart upload with empty upload id or parts".into(),
+            ));
+        }
+        let mut sorted = parts.to_vec();
+        sorted.sort_by_key(|(num, _)| *num);
+        let mut xml = String::from(
+            r#"<CompleteMultipartUpload xmlns="http://s3.amazonaws.com/doc/2006-03-01/">"#,
+        );
+        for (part_number, etag) in sorted {
+            xml.push_str("<Part><PartNumber>");
+            xml.push_str(&part_number.to_string());
+            xml.push_str("</PartNumber><ETag>");
+            xml.push_str(&escape_xml_text(&etag));
+            xml.push_str("</ETag></Part>");
+        }
+        xml.push_str("</CompleteMultipartUpload>");
+
+        let body = Bytes::from(xml);
+        let headers = vec![
+            ("content-type".to_owned(), "application/xml".to_owned()),
+            ("content-length".to_owned(), body.len().to_string()),
+        ];
+        let resp = self
+            .send_signed_with_query(
+                reqwest::Method::POST,
+                key,
+                &[("uploadId", upload_id)],
+                headers,
+                body,
+            )
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() || text.contains("<Error>") {
+            return Err(S3Error::Status(status.as_u16(), text));
+        }
+        Ok(())
+    }
+
+    /// Abort an in-progress S3 Multipart Upload (`DELETE /{bucket}/{key}?uploadId=ID`).
+    pub async fn abort_multipart_upload(&self, key: &str, upload_id: &str) -> Result<(), S3Error> {
+        if upload_id.is_empty() {
+            return Ok(());
+        }
+        let resp = self
+            .send_signed_with_query(
+                reqwest::Method::DELETE,
+                key,
+                &[("uploadId", upload_id)],
+                Vec::new(),
+                Bytes::new(),
+            )
+            .await?;
+        let status = resp.status();
+        if status.is_success() || status == StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        let text = resp.text().await.unwrap_or_default();
+        Err(S3Error::Status(status.as_u16(), text))
+    }
+
+    /// Generate an AWS SigV4 presigned GET URL for an object key.
+    pub fn presign_get_url(&self, key: &str, expires_secs: u64) -> Result<String, S3Error> {
+        self.presign_url_at("GET", key, expires_secs, Utc::now().timestamp())
+    }
+
+    /// Generate an AWS SigV4 presigned PUT URL for an object key.
+    pub fn presign_put_url(&self, key: &str, expires_secs: u64) -> Result<String, S3Error> {
+        self.presign_url_at("PUT", key, expires_secs, Utc::now().timestamp())
+    }
+
+    /// Generate a deterministic SigV4 presigned URL at an explicit UNIX timestamp.
+    pub fn presign_url_at(
+        &self,
+        method: &str,
+        key: &str,
+        expires_secs: u64,
+        now_secs: i64,
+    ) -> Result<String, S3Error> {
+        let path = self.object_path(key);
+        let url = format!("{}{}", self.config.endpoint, sigv4::canonical_uri(&path));
+        let creds = SigV4Credentials {
+            access_key_id: &self.config.access_key_id,
+            secret_access_key: &self.config.secret_access_key,
+            region: &self.config.region,
+            service: "s3",
+        };
+        presign_url(&creds, method, &url, expires_secs, now_secs).map_err(S3Error::Config)
+    }
+
+    /// Stream a staged file into S3 using S3 Multipart Upload in bounded `part_size` slices
+    /// (O(64 KiB) RAM per part), guaranteeing `abort_multipart_upload` if any part or
+    /// completion request fails.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn put_object_multipart_from_file(
+        &self,
+        key: &str,
+        path: &Path,
+        total_size: u64,
+        sha256_meta: Option<&str>,
+        content_type: &str,
+        cache_control: Option<&str>,
+        part_size: u64,
+    ) -> Result<(), S3Error> {
+        if total_size == 0 || part_size == 0 {
+            return Err(S3Error::Integrity(
+                "multipart upload requires non-zero size and part size".into(),
+            ));
+        }
+        let upload_id = self
+            .create_multipart_upload_with_headers(key, content_type, sha256_meta, cache_control)
+            .await?;
+
+        let result: Result<(), S3Error> = async {
+            let mut parts: Vec<(u32, String)> = Vec::new();
+            let mut offset = 0u64;
+            let mut part_number = 1u32;
+            while offset < total_size {
+                if part_number > 10_000 {
+                    return Err(S3Error::Integrity(
+                        "multipart upload exceeds S3 10000-part limit".into(),
+                    ));
+                }
+                let len = (total_size - offset).min(part_size);
+                let part_sha256 = hash_file_slice(path, offset, len).await?;
+                let mut file = tokio::fs::File::open(path)
+                    .await
+                    .map_err(|e| S3Error::Http(e.to_string()))?;
+                file.seek(SeekFrom::Start(offset))
+                    .await
+                    .map_err(|e| S3Error::Http(e.to_string()))?;
+                let limited = file.take(len);
+                let stream = ReaderStream::with_capacity(limited, STREAM_CHUNK_SIZE);
+                let etag = self
+                    .upload_part_stream(
+                        key,
+                        &upload_id,
+                        part_number,
+                        reqwest::Body::wrap_stream(stream),
+                        len,
+                        &part_sha256,
+                    )
+                    .await?;
+                parts.push((part_number, etag));
+                offset += len;
+                part_number += 1;
+            }
+            self.complete_multipart_upload(key, &upload_id, &parts).await
+        }
+        .await;
+
+        if result.is_err() {
+            let _ = self.abort_multipart_upload(key, &upload_id).await;
+        }
+        result
+    }
+
+    /// Stream an attachment from a staged file using S3 Multipart Upload.
+    pub async fn put_attachment_multipart_from_file(
+        &self,
+        id: &str,
+        path: &Path,
+        size: u64,
+        digest: &str,
+        part_size: u64,
+    ) -> Result<(), S3Error> {
+        let key = Self::attachment_key(id)?;
+        self.put_object_multipart_from_file(
+            &key,
+            path,
+            size,
+            Some(digest),
+            "application/octet-stream",
+            Some("private, no-store"),
+            part_size,
+        )
+        .await
+    }
+}
+
+async fn hash_file_slice(path: &Path, offset: u64, len: u64) -> Result<String, S3Error> {
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(|e| S3Error::Http(e.to_string()))?;
+    file.seek(SeekFrom::Start(offset))
+        .await
+        .map_err(|e| S3Error::Http(e.to_string()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; STREAM_CHUNK_SIZE];
+    let mut remaining = len;
+    while remaining > 0 {
+        let to_read = (remaining as usize).min(buf.len());
+        let n = file
+            .read(&mut buf[..to_read])
+            .await
+            .map_err(|e| S3Error::Http(e.to_string()))?;
+        if n == 0 {
+            return Err(S3Error::Integrity("staged file truncated during hash".into()));
+        }
+        hasher.update(&buf[..n]);
+        remaining -= n as u64;
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn escape_xml_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
+    let open_prefix = format!("<{tag}");
+    let close_tag = format!("</{tag}>");
+    let start_idx = xml.find(&open_prefix)?;
+    let after_open = &xml[start_idx + open_prefix.len()..];
+    let gt_offset = after_open.find('>')?;
+    let content_start = start_idx + open_prefix.len() + gt_offset + 1;
+    let end_rel = xml[content_start..].find(&close_tag)?;
+    let raw = xml[content_start..content_start + end_rel].trim();
+    Some(
+        raw.replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'"),
+    )
 }
 
 /// Build the unified `/api/files` router backed by `S3Client`.

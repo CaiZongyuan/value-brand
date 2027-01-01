@@ -22,6 +22,8 @@ use super::{CORRUPT, Result, storage::object_path};
 use crate::s3::{ByteRange, S3Client};
 
 pub(crate) const STREAM_CHUNK_SIZE: usize = 64 * 1024;
+pub(crate) const MULTIPART_THRESHOLD_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const DEFAULT_MULTIPART_PART_SIZE_BYTES: u64 = 8 * 1024 * 1024;
 
 pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub(crate) type ByteStream = Pin<Box<dyn Stream<Item = io::Result<Bytes>> + Send + 'static>>;
@@ -234,11 +236,19 @@ pub(crate) trait StoragePort: Send + Sync {
         stream: ByteStream,
     ) -> BoxFuture<'a, Result<StagedObject>>;
 
-    fn put_staged<'a>(
+    fn commit_stage<'a>(
         &'a self,
         key: &'a str,
         staged: &'a mut StagedObject,
     ) -> BoxFuture<'a, Result<()>>;
+
+    fn put_staged<'a>(
+        &'a self,
+        key: &'a str,
+        staged: &'a mut StagedObject,
+    ) -> BoxFuture<'a, Result<()>> {
+        self.commit_stage(key, staged)
+    }
 
     fn delete<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<()>>;
 }
@@ -331,7 +341,7 @@ impl StoragePort for LocalFsStorage {
         Box::pin(async move { stage_stream_to_dir(&self.staging, stream).await })
     }
 
-    fn put_staged<'a>(
+    fn commit_stage<'a>(
         &'a self,
         key: &'a str,
         staged: &'a mut StagedObject,
@@ -358,12 +368,30 @@ impl StoragePort for LocalFsStorage {
 pub(crate) struct S3Storage {
     client: S3Client,
     staging: PathBuf,
+    multipart_threshold_bytes: u64,
+    multipart_part_size_bytes: u64,
 }
 
 impl S3Storage {
     pub(crate) fn new(client: S3Client, root: PathBuf) -> Self {
         let staging = root.join(".staging");
-        Self { client, staging }
+        Self {
+            client,
+            staging,
+            multipart_threshold_bytes: MULTIPART_THRESHOLD_BYTES,
+            multipart_part_size_bytes: DEFAULT_MULTIPART_PART_SIZE_BYTES,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_multipart_config(
+        mut self,
+        threshold_bytes: u64,
+        part_size_bytes: u64,
+    ) -> Self {
+        self.multipart_threshold_bytes = threshold_bytes;
+        self.multipart_part_size_bytes = part_size_bytes.max(1);
+        self
     }
 }
 
@@ -381,7 +409,7 @@ impl StoragePort for S3Storage {
             streaming_upload: true,
             streaming_download: true,
             range_reads: true,
-            presigned_urls: false,
+            presigned_urls: true,
         }
     }
 
@@ -443,16 +471,29 @@ impl StoragePort for S3Storage {
         Box::pin(async move { stage_stream_to_dir(&self.staging, stream).await })
     }
 
-    fn put_staged<'a>(
+    fn commit_stage<'a>(
         &'a self,
         key: &'a str,
         staged: &'a mut StagedObject,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            self.client
-                .put_attachment_from_file(key, staged.path(), staged.size, &staged.digest)
-                .await
-                .map_err(|_| CORRUPT)?;
+            if staged.size > self.multipart_threshold_bytes {
+                self.client
+                    .put_attachment_multipart_from_file(
+                        key,
+                        staged.path(),
+                        staged.size,
+                        &staged.digest,
+                        self.multipart_part_size_bytes,
+                    )
+                    .await
+                    .map_err(|_| CORRUPT)?;
+            } else {
+                self.client
+                    .put_attachment_from_file(key, staged.path(), staged.size, &staged.digest)
+                    .await
+                    .map_err(|_| CORRUPT)?;
+            }
             // Leave staged.committed = false so the temporary local .part file is removed on Drop.
             Ok(())
         })
