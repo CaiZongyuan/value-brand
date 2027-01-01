@@ -11,14 +11,14 @@
 
 <p align="center">
   基于 <strong>Value Brand</strong> 白标模板构建的自托管 AI 助手、人机混合群聊与本地优先轻应用平台。<br />
-  <strong>Rust/Axum 控制面 · 私有 Node/Hono AI 运行时 · 内嵌 SQLite WAL · 内置 SSE · 覆盖 Web / 桌面 / Android / iOS</strong>
+  <strong>独立纯 Rust/Axum 控制面（零 Hono）· 按需拉起 Pi IPC Worker · 内嵌 SQLite WAL · 内置 SSE · 零 Docker <code>systemd</code> 与瘦身 Docker · 覆盖 Web / 桌面 / Android / iOS</strong>
 </p>
 
 <p align="center">
   <a href="#为什么选择-fioly">为什么选择 Fioly</a> ·
   <a href="#架构设计">架构设计</a> ·
   <a href="#性能测试">性能测试</a> ·
-  <a href="#下载与升级">下载 v0.7.0</a> ·
+  <a href="#下载与升级">下载</a> ·
   <a href="#本地运行">本地运行</a> ·
   <a href="#部署与定制">自托管与定制</a> ·
   <a href="https://github.com/CaiZongyuan/value-brand/generate">使用此模板</a>
@@ -31,7 +31,7 @@
 
 你可以在手机上让个人助手 **Fio** 规划京都五日行，一键把回复保存为离线行李清单或交互式旅行账本；回到电脑接着聊；在群里邀请朋友和专属活动助手一起查票、投票；或者直接基于同一套模板换标部署属于你自己的 AI 产品。
 
-> **发行版与 `main` 说明**：下文安装包链接指向当前最新正式标签 `v0.7.0`。Rust/Axum 混合控制面、内置 SSE 默认通道、Android Jetpack Compose / iOS SwiftUI 原生预览及以下基准测试结果均已落地 `main` 分支，完整工程验证见[全仓审计报告](docs/audit-4.md)。
+> **发行版说明**：**服务端 `v0.9.1`**（独立 Rust/Axum 静态 musl 二进制 + `fioly` systemd CLI + Tier-1 瘦身 Docker 镜像）已在 [`server-v0.9.1`](https://github.com/CaiZongyuan/value-brand/releases/tag/server-v0.9.1) 与 [GHCR](https://github.com/CaiZongyuan/value-brand/pkgs/container/value-brand) 正式发布。下文桌面/Android 客户端安装包目前仍指向最近一次客户端正式标签 `v0.7.0`，待下个客户端版本一并更新。
 
 ---
 
@@ -41,33 +41,33 @@
 
 | 核心优势 | 你能直接获得什么 |
 | --- | --- |
-| **整套部署仅 ~116 MiB 内存，零外部数据库与消息中间件** | 内嵌 **SQLite WAL** + 内置 **SSE** 直接取代 Centrifugo、Redis 和独立数据库。开启同机 Caddy HTTPS 的完整社群栈在 10 RPS 稳态下仅占 **115.8 MiB 内存**、**1.85% 单核 CPU**，较 `v0.7.0` **下降 42.4%**。 |
-| **核心消息与数据不随 AI 运行时波动** | **Rust/Axum** 直接在 SQLite WAL 上承接登录、同步、SSE 推送、真人私聊/群聊、本地附件与协作清单。即便私有 Node AI 进程重启或停用模型，用户仍可正常登录、聊天和编辑清单。 |
-| **对话直接长出可离线使用的本地应用** | 在对话里生成清单、记账本或完整的多文件 React/TSX 轻应用，原位试用后一键保存并继承试用数据，**完全离线运行且日常零服务端成本**；按需开启 7 天链接分享、实时协作空间或个人多端同步。 |
+| **生产空闲仅 ~13.5 MiB RSS，零 Docker、零外部数据库与消息中间件** | 单一 **17 MB** 静态 musl Rust/Axum 二进制直接托管 Web SPA、认证、消息、协作数据空间、附件、SSE、计费与后台任务，底层为内嵌 **SQLite WAL**（1 写 Actor + 6 只读连接池）。生产空闲内存从 `199.2 MiB`（`v0.6.2`）→ `17.8 MiB`（`v0.9.0` Docker）→ **`13.45 MiB`**（`v0.9.1` 原生 `systemd`，**空闲 0 个 Node 进程**）。 |
+| **按需拉起 AI Worker，空闲缩容到 0** | 已彻底移除 Hono 与常驻 Node 服务（`pnpm run audit:no-hono`）。仅在发生真实 LLM 助手回合时通过 4 字节帧定界 JSON-RPC stdio 按需拉起单文件 `1.13 MiB` `pi-worker.min.mjs`，空闲超时自动回收；即使停用模型，登录、聊天、同步与协作应用照常运行。 |
+| **26.3 MB 极速原生升级与在线 WAL 备份** | 支持裸机 Linux `systemd` + [`deploy/fioly.sh`](deploy/fioly.sh)：`sudo fioly update` 每次仅拉取 **26.3 MB** 校验包，零停机执行 WAL 安全在线备份（`value-brand-control --backup`）、2 秒原子切链、自更新 CLI，启动失败自动回滚版本与数据；同时保留瘦身 Docker 镜像（GHCR 压缩仅 **98.3 MB**）。 |
+| **Web-first 统一轻应用平台与本地优先数据空间** | 在对话里生成清单、记账本或完整的多文件 React/TSX 轻应用（`window.app.*` 兼容器 `window.fioly.*`），四端均运行在严格 HTTP CSP 沙箱（`sandbox allow-scripts; frame-ancestors 'self'`）内，**完全离线零云端成本**；按需开启 7 天链接分享、实时协作 DataSpace（三路合并）或个人多端同步。 |
 | **跨设备执行与本机隐私审批** | 网页搜索、只读 MCP（令牌仅存本机内存）、设备日历、电脑本地文件与健康摘要均在**获准的用户设备**上执行，无需把个人密钥和私有资料交给第三方云端。 |
 | **人机同群，权限与预算边界清晰** | 助手在真人日常聊天中保持静默，仅在结构化 `@提及` 或直接回复时唤醒；成员进出群严格按可见窗口隔离历史；个人、社群公共与运营模型预算分账管理。 |
-| **端侧语音与低功耗克制界面** | 支持离线 TinyASR 听写与 Android 端侧 Q8 NeuTTS Mini 1 语音合成（重复句流式起播 **821 ms**）；交互式自然光花园静置 20 秒自动暂停（**空闲 CPU 0.04%**）并支持减少动效。 |
-| **开箱即用的白标模板** | 既可用 `MODULES=community` 跑完整 Fioly 社群套件，也可用 `MODULES=empty` + `VALUE_BRAND_PRODUCT=blank` 快速定制自己的多端产品，配套单命令 Docker 安装、预检、备份与自动回滚。 |
+| **端侧语音、克制界面与白标模板** | 支持离线 TinyASR 听写与 Android 端侧 Q8 NeuTTS Mini 1 语音合成（重复句起播 **821 ms**）；交互式自然光花园（**空闲 CPU 0.04%**）；支持 `MODULES=community` / `empty` 与 `VALUE_BRAND_PRODUCT=blank` 全套换标。 |
 
 ---
 
 ## 架构设计
 
-Fioly 围绕三条工程原则重构了后端与移动端架构：**（1）高并发、低延迟的核心读写与实时推送由 Rust 控制面直连 SQLite WAL 承担；（2）AI 编排、多渠道模型调度与领域插件隔离在私有回环 Node/Hono 进程中；（3）涉及用户隐私或外部网络的设备工具留在获准客户端执行**（[ADR 0019](docs/adr/0019-axum-control-plane.md) · [ADR 0023](docs/adr/0023-client-tools.md) · [ADR 0025](docs/adr/0025-optional-postgresql.md)）。
+Fioly 采用**独立纯 Rust 控制面架构**，围绕三条工程原则设计：**（1）100% HTTP 接口、认证、消息、统一 DataSpace、多渠道模型调度与计量、持久任务、本地/S3 附件、Web SPA 与内置 SSE 由单一 Rust/Axum 进程直连 SQLite WAL 承担；（2）真实 LLM Agent 回合隔离在按需拉起、空闲归零的 `pi-worker.min.mjs` 子进程中；（3）涉及用户隐私或外部网络的设备工具留在获准客户端执行**（[ADR 0019](docs/adr/0019-axum-control-plane.md) · [ADR 0023](docs/adr/0023-client-tools.md) · [ADR 0025](docs/adr/0025-optional-postgresql.md) · [ADR 0026](docs/adr/0026-unified-dataspace-and-runtime-lifecycle.md)）。
 
 ```mermaid
 flowchart LR
-  subgraph Clients["多端客户端（共享 TS 核心 + 原生壳）"]
-    Web["Web 端（React 19 + Worker + IndexedDB）"]
-    Desktop["Electron 桌面端（独立 Utility 进程 + 本地 SQLite）"]
-    Mobile["Android / iOS（Capacitor + Compose / SwiftUI 原生预览）"]
+  subgraph Clients["多端客户端（共享 TS 核心 + 平台原生 SQLite 宿主）"]
+    Web["Web 端（React 19 + Worker + IndexedDB + S2 沙箱）"]
+    Desktop["Electron 桌面端（本地 SQLite + Native Builder）"]
+    Mobile["Android / iOS（Capacitor + 原生 SQLite + 隔离沙箱）"]
     Guard["社群值守电脑（管理员配对设备）"]
   end
 
-  subgraph Server["单机服务端实例（端口 4310）"]
-    Axum["Rust / Axum 控制面（认证、同步、内置 SSE、真人消息、协作空间、本地附件）"]
-    Node["私有回环 Node / Hono 进程（Pi Durable、多渠道模型、排期、S3、社群模块）"]
-    SQLite[("内嵌 SQLite WAL（app.sqlite + Pi 状态 + 本地卷）")]
+  subgraph Server["单机服务端实例（127.0.0.1:4310）"]
+    Axum["Rust / Axum 独立控制面（17 MB 静态 musl：SPA、认证、消息、DataSpace、模型与计费、任务、S3/附件、SSE）"]
+    Pi["按需 Pi Worker（pi-worker.min.mjs，1.13 MiB，空闲 0 进程）"]
+    SQLite[("内嵌 SQLite WAL（1 写 Actor + 6 只读连接池）")]
   end
 
   subgraph Optional["可选外部服务（按需启用）"]
@@ -77,34 +77,46 @@ flowchart LR
   end
 
   Clients -->|"HTTPS + 内置 SSE"| Axum
-  Axum <-->|"直连 WAL 读写"| SQLite
-  Axum <-->|"回环代理 + 崩溃自拉起"| Node
-  Node <-->|"初始化、AI 与计量账本"| SQLite
-  Node --> Models
-  Node -.-> NewAPI
-  Node -.-> S3
+  Axum <-->|"WAL 读写"| SQLite
+  Axum <-.->|"4 字节帧定界 JSON-RPC stdio（仅 LLM 回合）"| Pi
+  Pi -.-> Models
+  Axum -.-> Models
+  Axum -.-> NewAPI
+  Axum -.-> S3
 ```
 
 ### 各层职责与故障隔离
 
-| 层级 | 技术栈 | 核心职责 | 容错与回退边界 |
+| 层级 | 技术栈 | 核心职责 | 容错与隔离边界 |
 | --- | --- | --- | --- |
-| **Rust 控制面**（[`crates/control-plane`](crates/control-plane/)） | Rust 2024、Axum 0.8、Tokio、内置 `rusqlite` | 登录/登出、邀请注册、`/api/me`、`/api/sync`、内置 SSE（`/api/realtime/events`）、`/api/health` 与 `/api/ready`、真人私聊/群聊、已读回执、协作轻应用空间（CAS）、本地附件读写 | 私有 Node 崩溃时仍可持续处理真人通信、同步与协作清单，并以 1–30 秒退避自动拉起 Node；设置 `VALUE_BRAND_SPACE_WRITER=hono` 可在同库无损回切单进程 Hono。 |
-| **AI 与领域运行时**（`apps/server`、`packages/`、`modules/`） | Node.js 24、Hono 5、Better Auth、Pi Durable / Pi AI | 数据库迁移与引导、Web 静态资源、人机混合群写入、Pi Agent 循环、多渠道直连与可选 New API 结算、持续计划调度、S3/RustFS 存储、社群业务模块（`modules/community`） | 容器 `--instance` 模式下仅监听本机临时回环端口，不直接对外暴露。 |
-| **数据存储**（[ADR 0025](docs/adr/0025-optional-postgresql.md)） | **SQLite WAL**（默认）+ 可选 S3/RustFS | 单文件 ACID 事务（`BEGIN IMMEDIATE`）、Pi 执行状态、附件索引与本地卷 | 经与本地 PostgreSQL 17 隔离原型对测后明确拍板**继续使用 SQLite WAL**，暂缓引入 PostgreSQL，以保持单机零额外持久服务和更低运维成本。 |
-| **实时推送**（[ADR 0021](docs/adr/0021-independent-instance.md)） | **内置 SSE**（默认） | 仅推送极简 `{seq}` 变更提示与 ~15 秒心跳，客户端凭游标按权限增量拉取（`GET /api/sync?after=...`） | 无活跃连接时自动停采；旧镜像（如 `v0.7.0`）或显式 `--centrifugo` 时自动启用兼容 WebSocket 通道，共享同一持久化游标。 |
-| **沙箱轻应用与设备工具**（[ADR 0017](docs/adr/0017-widget-runtime.md)、[ADR 0020](docs/adr/0020-app-contract-and-renderers.md)、[ADR 0023](docs/adr/0023-client-tools.md)） | QuickJS WASM、`esbuild-wasm`、Web Worker / Utility 进程 | HTML 轻应用（128 KiB 源码 / 64 KiB 状态 / 8 MiB 堆 / 200 ms 超时）、多文件 React/TSX 项目（最多 48 文件，不透明来源 `iframe` 或无桥接移动 WebView 隔离）、本机搜索、只读 HTTP MCP、日历/文件/健康预览 | 轻应用日常使用**零服务端计算、存储与模型费用**；所有私有设备数据均需原设备预览并逐项确认。 |
-| **移动端原生层**（[ADR 0018](docs/adr/0018-native-mobile.md)） | Capacitor 9.2 + Android Jetpack Compose / iOS SwiftUI | 正式渠道使用 Capacitor WebView + 原生安全凭据（Keystore/Keychain）、原生语音 JNI NeuTTS、日历与健康桥接；**原生预览版**（`VITE_NATIVE_CHAT=1`）已用 Compose / SwiftUI 实现花园首页、对话、输入栏、清单、语音通话与导航，并配合原生 SQLite 保存草稿与游标 | 四端共享认证、游标同步与应用契约（`packages/contracts`）。 |
+| **独立 Rust 控制面**（[`crates/control-plane`](crates/control-plane/)） | Rust 2024、Axum 0.8、Tokio、内置 `rusqlite` | 预压缩 Web SPA 与 `/fioly-sandbox.html` S2 CSP、认证（scrypt）、同步、内置 SSE（`/api/realtime/events`）、真人与人机群聊、统一 DataSpace（主体隔离 ACL + CAS + 三路合并）、多渠道直连与 New API 网关及计量、单唤醒持久任务调度、本地/S3 附件、APNs/FCM 推送、运维子命令（`--instance` / `--bootstrap` / `--backup` / `--healthcheck` / `--version`） | 单一静态 musl 二进制，零 Hono 依赖（`pnpm run audit:no-hono`）；即使停用模型或缺少 `pi-worker`，登录、消息、同步与协作空间仍完整可用。 |
+| **按需 Pi Worker**（[`apps/runtime-worker`](apps/runtime-worker/)） | 单文件 `dist/pi-worker.min.mjs`（`1.13 MiB`）+ 私有 Node 24 | 承载真实 LLM Agent 回合流式执行（`turn.stream` / `run.start` / `run.cancel` / `catalog.models` / 双向 `host.tool_call`） | 由 `PiSupervisor` 通过 4 字节大端长度前缀 JSON-RPC 2.0 stdio 按需拉起，空闲超时自动回收（**空闲 0 进程**）。 |
+| **数据存储**（[ADR 0025](docs/adr/0025-optional-postgresql.md)） | **SQLite WAL**（默认）+ 可选 S3/RustFS | 单文件 ACID 事务（91 张表、20 个触发器）、1 写 Actor（`wal_autocheckpoint=0` + 异步 `PASSIVE` checkpoint）+ 6 只读连接池、原生在线 `VACUUM INTO` 备份（`--backup`） | 明确坚持 SQLite WAL 单机零外部数据库运维方案；实测 `v0.6.2` 56 表旧库平滑升级至 91 表 100% 零数据丢失。 |
+| **实时推送**（[ADR 0021](docs/adr/0021-independent-instance.md)） | **内置 SSE**（默认） | 仅推送极简 `{seq}` 变更提示与 ~15 秒心跳，客户端凭游标按权限增量拉取（`GET /api/sync?after=...`） | 无活跃连接时自动停采；仅旧 Docker 镜像（如 `v0.7.0`）或显式 `VIVIAN_REALTIME=centrifugo` 时启用兼容 WebSocket 通道。 |
+| **Web-first 轻应用平台与设备工具**（[ADR 0020](docs/adr/0020-app-contract-and-renderers.md)、[ADR 0023](docs/adr/0023-client-tools.md)、[ADR 0026](docs/adr/0026-unified-dataspace-and-runtime-lifecycle.md)） | `packages/app-sdk`、`packages/app-runtime`、`packages/app-sync`、QuickJS WASM、`esbuild-wasm` | L1 零构建 HTML/JS 与 L2 React/TSX 轻应用（`window.app.*` 兼容 `window.fioly.*`），四端严格 S2/S6/S7 HTTP CSP 隔离（Web / Electron / Android `JavaScriptReplyProxy` / iOS `WKContentWorld` + `WKContentRuleList`），本机搜索、只读 HTTP MCP 与设备预览 | 轻应用日常使用**零服务端计算、存储与模型费用**；所有私有设备数据均需原设备预览并逐项确认。 |
+| **多端原生宿主**（[ADR 0018](docs/adr/0018-native-mobile.md)） | Electron + Capacitor 9.2 + Kotlin/Swift SQLite 宿主 + Jetpack Compose / SwiftUI 预览 | 共享契约（`packages/contracts`）、跨端 SQLite `AppDataStore`（Electron/Android/iOS）、Keystore/Keychain、日历/健康桥接、端侧 JNI NeuTTS 与 Play Store 合规风味 | 四端共享同一套 DataSpace、同步清单与沙箱安全契约。 |
 
-延伸阅读：[运行拓扑与路由归属](docs/audit-4/architecture.md) · [技术架构文档](docs/ARCHITECHTURE.md) · [全部架构决策 (ADR)](docs/adr/)
+延伸阅读：[技术架构文档](docs/ARCHITECHTURE.md) · [统一 DataSpace 与运行时 ADR 0026](docs/adr/0026-unified-dataspace-and-runtime-lifecycle.md) · [全部架构决策 (ADR)](docs/adr/) · [Audit-4 历史审计报告](docs/audit-4.md)
 
 ---
 
 ## 性能测试
 
-以下服务端数据均为**同机配对、可复现的实测结果**，来自 [Audit-4 性能报告](docs/audit-4/performance.md) 与 [466 项原始指标 CSV](docs/audit-4/measurements.csv)（Docker Desktop / WSL2 Linux x86_64、Intel i7-12700H、NVMe、4 vCPU / 4 GiB 配额、87 个独立全新数据卷、587,490 次计时请求，除注明外均为 3 轮中位数），客户端首包数据为当前 `main` 分支实测。
+### 1. 生产实例演进实测（`v0.6.2` → `v0.9.0` → `v0.9.1`）
 
-### 1. 整栈对比：`v0.7.0`（Hono + Centrifugo）vs. 重构版 `main`（Axum + Node + SSE）
+以下为腾讯云 4C4G Ubuntu 24.04 真实生产主机（`https://vivian.nayoukeji.site`，`MODULES=community`、`FILE_STORAGE=local`、Caddy 反代）连续演进实测数据：
+
+| 指标 | `v0.6.2`（Node/Hono + Docker + Centrifugo） | `v0.9.0`（独立 Axum + Docker） | **`v0.9.1`（独立 Axum + 原生 `systemd`）** |
+| --- | ---: | ---: | ---: |
+| **实时空闲内存（`VmRSS`）** | `199.2 MiB` | `17.8 MiB` | **`13.45 MiB`（`13,776 kB`）** |
+| **空闲常驻 Node 进程数** | `1`（常驻） | `0`（按需） | **`0`（按需）** |
+| **服务端升级下载体积** | `879 MB` Docker 镜像 | `442 MB` Docker 镜像 | **`26.3 MB` 静态 musl 包**（瘦身 Docker 压缩 `98.3 MB`） |
+| **Rust 控制面二进制体积** | — | `27 MB`（未 strip glibc） | **`17 MB`（`strip + thin LTO` 静态 musl）** |
+| **SQLite 结构与热备** | 56 表 / 2 触发器 | 91 表 / 20 触发器 | **91 表 / 20 触发器（`--backup` 在线 `VACUUM INTO` 实测通过）** |
+
+### 2. 历史同机配对基准（Audit-4 基线）
+
+以下数据来自 [Audit-4 性能报告](docs/audit-4/performance.md) 与 [466 项原始指标 CSV](docs/audit-4/measurements.csv)（Docker Desktop / WSL2 Linux x86_64、Intel i7-12700H、NVMe、4 vCPU / 4 GiB 配额、87 个全新数据卷、587,490 次计时请求，3 轮中位数），用于记录 `v0.7.0`（Hono + Centrifugo）向 Axum + SSE 演进的阶段基线：
 
 社群模板 + 同机 Caddy 2 HTTPS 代理，10 RPS 混合读取连续 5 分钟稳态：
 
@@ -140,7 +152,7 @@ flowchart LR
 
 </details>
 
-### 2. 客户端、界面与端侧语音实测
+### 3. 客户端、界面与端侧语音实测
 
 | 维度 | 指标 | 实测结果 | 来源 |
 | --- | --- | --- | --- |
@@ -203,18 +215,19 @@ macOS Intel 和 Apple Silicon 已通过打包演练，正式版等待 Apple 签�
 
 ## 本地运行
 
-准备 **Node.js 24.18+** 和 **pnpm 11**（若需本地运行 Rust 控制面，另备 [huacnlee/cargo](https://huacnlee.github.io/cargo/) 或标准 Cargo）。在仓库根目录执行：
+准备 **Node.js 24.18+**、**pnpm 11** 与 Rust（[huacnlee/cargo](https://huacnlee.github.io/cargo/) 或标准 Cargo）。在仓库根目录执行：
 
 ~~~sh
 pnpm install --frozen-lockfile
 node scripts/setup.mjs
+pnpm run build:worker
 pnpm build
 pnpm dev
 ~~~
 
 打开 [http://127.0.0.1:4310](http://127.0.0.1:4310)，点「用户一」填入开发账号后登录。发消息即可看到开发回显；未配模型时也可直接体验「应用 → 新建清单」，或另开浏览器配置文件登录「用户二」体验邀请与群聊。[开发账号](docs/connection-and-auth.md#开发阶段用邮箱和密码)
 
-初始化脚本首次运行会生成 `.env`，再次运行保留已有配置。本地 `pnpm dev` 在单进程内提供 Web、API 与 SSE，数据存于 `.data/app.sqlite`。如需本地运行 Rust/Axum 控制面，可执行 `cargo build --locked` 后启动 `value-brand-control --instance`（或设置 `VALUE_BRAND_SPACE_WRITER=rust`）。测试旧版 WebSocket 时，可用 `node scripts/setup.mjs --centrifugo` 并启动 `docker compose up -d realtime`。
+初始化脚本首次运行会生成 `.env`，再次运行保留已有配置。`pnpm dev` 直接启动独立 Rust/Axum 控制面（`value-brand-control --instance --dev`），底层连接 `.data/app.sqlite`，内置 SSE 并按需拉起 `dist/pi-worker.min.mjs`。测试旧版 WebSocket 时，可用 `node scripts/setup.mjs --centrifugo` 并启动 `docker compose up -d realtime`。
 
 ### 接入模型
 
@@ -263,15 +276,36 @@ Android 正式版支持内置端侧 **Q8 NeuTTS Mini 1**（`VALUE_BRAND_ANDROID_
 
 ## 部署与定制
 
-在具备 Docker 与 HTTPS 的 Linux amd64 主机上，于仓库根目录执行：
+Fioly 为 Linux amd64 主机提供**两种一等生产部署形态**，均监听回环端口 `127.0.0.1:4310` 并共用同一套 [Caddy 站点配置](deploy/Caddyfile)：
+
+### 方案一：零 Docker 裸机 `systemd` + `fioly` CLI（推荐）
 
 ~~~sh
-bash deploy/vivian.sh install        # 安装最新稳定版（镜像支持时默认内置 SSE）
-bash deploy/vivian.sh install v0.7.0 # 安装指定版本（v0.7.0 自动启用 Centrifugo）
+curl -fsSL https://github.com/CaiZongyuan/value-brand/releases/latest/download/fioly.sh -o /tmp/fioly.sh
+sudo bash /tmp/fioly.sh install
+fioly status
+
+# 日常运维（每次增量仅 ~26.3 MB，2 秒原子切链，失败自动回滚）
+sudo fioly update
+sudo fioly backup
+sudo fioly rollback
+fioly logs -f -n 100
+
+# 从既有 deploy/vivian.sh Docker 实例一键无损迁移
+sudo bash /tmp/fioly.sh migrate-from-docker
+~~~
+
+自动安装静态 `musl` 二进制至 `/opt/fioly/releases/vX.Y.Z`，在 `/opt/fioly/runtime/node` 一次性准备好独立私有 Node 24（支持 `npmmirror` 镜像回退，不污染全局 Node），以零 Node 方式初始化数据库（`value-brand-control --bootstrap`）并托管为加固版 `fioly.service`（`User=fioly`、`ProtectSystem=strict`）。[原生发行版 `server-v0.9.1`](https://github.com/CaiZongyuan/value-brand/releases/tag/server-v0.9.1) · [自托管与恢复指南](docs/self-hosting.md)
+
+### 方案二：Docker Compose（`deploy/vivian.sh`）
+
+~~~sh
+bash deploy/vivian.sh install        # 安装最新稳定版（Tier-1 瘦身镜像，压缩约 98.3 MB，内置 SSE）
+bash deploy/vivian.sh install v0.9.1 # 安装指定服务端版本
 bash deploy/vivian.sh update         # 升级并沿用原通道，异常自动回滚
 ~~~
 
-按提示输入站点 HTTPS 地址（支持域名或 `TRUSTED_ORIGINS` 直连 IP）和首位管理员账号。部署脚本会先探测镜像能力、校验新配置，启动异常时自动回退且不影响原容器。[自托管与恢复](docs/self-hosting.md) · [服务端镜像](https://github.com/CaiZongyuan/value-brand/pkgs/container/value-brand)
+按提示输入站点 HTTPS 地址（支持域名或 `TRUSTED_ORIGINS` 直连 IP）和首位管理员账号。部署脚本会先探测镜像能力、校验新配置，启动异常时自动回退且不影响原容器。[自托管与恢复](docs/self-hosting.md) · [服务端镜像 (GHCR)](https://github.com/CaiZongyuan/value-brand/pkgs/container/value-brand)
 
 **基于模板打造自己的产品：** 点击 GitHub 上的 [Use this template](https://github.com/CaiZongyuan/value-brand/generate)。`MODULES=community` 加载完整 Fioly 社群套件，`MODULES=empty` 配合独立 `DATA_DIR` 则运行纯净个人助手 + 消息 + 轻应用内核。修改空白产品配置并在各端构建时设置 `VALUE_BRAND_PRODUCT=blank` 即可全套换标。[配置品牌与签名](docs/release.md#选择构建产品) · [模块分工](docs/ARCHITECHTURE.md#a2-模块分工)
 
@@ -319,33 +353,32 @@ pnpm fioly search "Node.js 官方文档" --demo user1
 ## 工程验证
 
 ~~~sh
-# TypeScript、Web 构建与 Vitest 单元测试
+# TypeScript、零 Hono 审计、Pi Worker 构建、Web 产物与 Vitest 单元测试
 pnpm typecheck
+pnpm run audit:no-hono
+pnpm run build:worker
 pnpm build
 pnpm test
 
-# Rust 控制面（格式、Clippy 与全部测试）
+# Rust 控制面（格式、Clippy 与全部单元/集成测试）
 cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 
-# Hono CLI 与 Rust/Hono 跨进程一致性检查
-pnpm exec hono --help
-pnpm exec hono request /api/health --trace
-pnpm smoke
-node scripts/check-api.mjs
-pnpm exec tsx tests/compat/instance.ts
+# 独立 Axum HTTP API 契约校验（冒烟测试与全量 14 套 / 375 步矩阵）
+pnpm run smoke
+pnpm run check:api
 ~~~
 
-设置 `CENTRIFUGO_TEST_DOCKER=1` 可运行旧版 Centrifugo 实时容器测试。[完整 CI 检查](.github/workflows/ci.yml) · [Hono CLI](https://hono.dev/docs/agents/cli)
+[完整 CI 检查](.github/workflows/ci.yml) · [服务端发布流水线（原生 musl + Docker）](.github/workflows/server-release.yml)
 
 ---
 
 ## 项目索引
 
-- **审计与性能实证：** [全仓审计摘要](docs/audit-4.md) · [运行拓扑与路由](docs/audit-4/architecture.md) · [性能基准报告](docs/audit-4/performance.md) · [部署与真机记录](docs/audit-4/delivery.md) · [SQLite 决策 (ADR 0025)](docs/adr/0025-optional-postgresql.md)
-- **产品与架构文档：** [产品范围 (P8/P9)](docs/PRODUCT.md#p8-模板与版本范围) · [技术架构](docs/ARCHITECHTURE.md) · [全部架构决策](docs/adr/) · [术语表](GLOSSARY.md) · [开发计划](docs/development-plan.md)
-- **平台与运维：** [自托管与恢复](docs/self-hosting.md) · [发版流程](docs/release.md) · [原生移动计划](docs/native-mobile-plan.md) · [跨端验证](docs/client-feasibility.md) · [群聊回归](docs/group-chat.md) · [历史性能记录](docs/performance.md)
+- **架构与决策：** [技术架构文档](docs/ARCHITECHTURE.md) · [统一 DataSpace 与运行时 (ADR 0026)](docs/adr/0026-unified-dataspace-and-runtime-lifecycle.md) · [SQLite 决策 (ADR 0025)](docs/adr/0025-optional-postgresql.md) · [全部架构决策](docs/adr/) · [产品范围 (P8/P9)](docs/PRODUCT.md#p8-模板与版本范围) · [术语表](GLOSSARY.md)
+- **审计与性能实证：** [全仓审计摘要](docs/audit-4.md) · [性能基准报告](docs/audit-4/performance.md) · [部署与真机记录](docs/audit-4/delivery.md) · [开发计划](docs/development-plan.md)
+- **平台与运维：** [自托管与恢复（`fioly` systemd + Docker）](docs/self-hosting.md) · [发版流程](docs/release.md) · [原生移动计划](docs/native-mobile-plan.md) · [跨端验证](docs/client-feasibility.md) · [群聊回归](docs/group-chat.md) · [历史性能记录](docs/performance.md)
 - **代理开发指南：** [AGENTS.md](AGENTS.md) · [技能目录](.agents/skills/) · [Claude 技能](.claude/skills/) · [技能版本锁](skills-lock.json)
 
 界面使用 [UI SDK](https://ui-sdk.dev) 和 [Kubai Line 图标](https://icons.kubai.design/)。示例图片来自 Unsplash：[登录页湖景](https://images.unsplash.com/photo-1470770841072-f978cf4d019e) · [社群展厅](https://images.unsplash.com/photo-1518998053901-5348d3961a04) · [许可](https://unsplash.com/license)。

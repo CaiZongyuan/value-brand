@@ -11,14 +11,14 @@
 
 <p align="center">
   A self-hosted AI assistant, human + agent messenger, and local-first mini-app platform built on the <strong>Value Brand</strong> white-label template.<br />
-  <strong>Rust/Axum control plane · Private Node/Hono AI runtime · Embedded SQLite WAL · Built-in SSE · Web, Desktop, Android &amp; iOS</strong>
+  <strong>Standalone Rust/Axum control plane (zero Hono) · On-demand Pi IPC worker · Embedded SQLite WAL · Built-in SSE · Zero-Docker <code>systemd</code> &amp; slim Docker · Web, Desktop, Android &amp; iOS</strong>
 </p>
 
 <p align="center">
   <a href="#why-fioly">Why Fioly</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#performance-benchmarks">Benchmarks</a> ·
-  <a href="#install-and-update">Download v0.7.0</a> ·
+  <a href="#install-and-update">Download</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#deploy-and-customize">Self-Host</a> ·
   <a href="https://github.com/CaiZongyuan/value-brand/generate">Use This Template</a>
@@ -31,7 +31,7 @@
 
 Ask your assistant **Fio** to plan a trip on your phone, turn the reply into an offline checklist or an interactive expense tracker in one tap, continue the conversation on your laptop, invite friends and specialized assistants into a group chat, or fork the template to ship your own branded product.
 
-> **Release vs. `main` note:** Prebuilt release downloads below point to the latest tagged release (`v0.7.0`). The Rust/Axum hybrid control plane, built-in SSE default, Jetpack Compose / SwiftUI native previews, and benchmark gains below are live on `main` and verified in the [Audit-4 engineering report](docs/audit-4.md).
+> **Release status:** **Server `v0.9.1`** (standalone Rust/Axum static musl binary + `fioly` systemd CLI + Tier-1 slim Docker image) is published in [`server-v0.9.1`](https://github.com/CaiZongyuan/value-brand/releases/tag/server-v0.9.1) and on [GHCR](https://github.com/CaiZongyuan/value-brand/pkgs/container/value-brand). Prebuilt Desktop/Android client binaries below currently point to client release `v0.7.0` until the next client release tag.
 
 ---
 
@@ -41,33 +41,33 @@ Most self-hosted AI wrappers are either fragile single-tab chat UIs or sprawling
 
 | Benefit | What you actually get |
 | --- | --- |
-| **~116 MiB single-box stack — zero external DB or broker** | Embedded **SQLite WAL** + built-in **SSE** replace Centrifugo, Redis, and external databases. A full HTTPS-fronted community instance holds steady at **115.8 MiB RAM** and **1.85% of one CPU core** at 10 RPS — **42.4% less memory** than `v0.7.0`. |
-| **Core chat & data survive AI runtime restarts** | **Rust/Axum** serves sign-in, sync, SSE push, human DMs/groups, local attachments, and collaborative lists directly on SQLite WAL. If the Node AI worker restarts or models are disabled, people still sign in, chat, and edit lists without interruption. |
-| **AI that creates offline-first local apps** | Generate checklists, travel ledgers, or multi-file React/TSX mini-apps inline in chat, try them immediately, save with trial data preserved, and use them **offline at zero cloud cost**. Share 7-day links, real-time collaborative spaces, or selective cross-device sync only when you opt in. |
+| **~13.5 MiB live idle RSS — zero Docker, zero external DB or broker** | A single **17 MB** statically linked Rust/Axum musl binary directly serves the Web SPA, auth, messaging, DataSpace, files, SSE, billing, and jobs on embedded **SQLite WAL** (1 Writer Actor + 6-conn RO pool). Production idle RSS dropped from **199.2 MiB** (`v0.6.2`) → **17.8 MiB** (`v0.9.0` Docker) → **13.45 MiB** (`v0.9.1` native `systemd`, **0 running Node processes**). |
+| **On-demand AI worker scales to zero** | Hono and always-on Node are completely gone (`pnpm run audit:no-hono`). Only active LLM turns spawn the single-file `1.13 MiB` `pi-worker.min.mjs` over framed JSON-RPC stdio and reclaim it after idle timeout; core sign-in, chat, sync, and apps stay up even if models are disabled. |
+| **26.3 MB native upgrades & zero-downtime WAL backups** | Deploy bare-metal Linux with `systemd` + [`deploy/fioly.sh`](deploy/fioly.sh): `sudo fioly update` downloads a **26.3 MB** SHA-256 verified tarball, runs online WAL-safe SQLite backup (`value-brand-control --backup`), atomically flips symlinks, self-updates the CLI, and auto-rolls back on failure. Tier-1 slim Docker (`98.3 MB` compressed on GHCR) is maintained in parallel. |
+| **Unified Web-first App Platform & offline-first DataSpace** | Generate checklists, travel ledgers, or multi-file React/TSX mini-apps inline in chat (`window.app.*` + `window.fioly.*`), run them in strict HTTP-CSP sandboxes (`sandbox allow-scripts; frame-ancestors 'self'`) on Web, Electron, Android, and iOS, and use them **offline at zero cloud cost** with opt-in 7-day links, real-time collaborative DataSpace (3-way merge), or selective personal sync. |
 | **Multi-device execution with local privacy approvals** | Web search, read-only MCP servers (tokens kept in memory only), device calendar, desktop files, and health previews run on **your authorized device** — never forcing personal credentials or private files onto a third-party cloud. |
 | **Human + AI group chat with strict boundaries** | Assistants stay quiet during human conversation and wake only on structured `@mention` or direct reply. Membership-epoch visibility prevents leaked history across joins/leaves, while personal, community, and operations model budgets remain strictly separated. |
-| **On-device speech & calm craft UI** | Offline TinyASR dictation and on-device Android Q8 NeuTTS Mini 1 synthesis (821 ms repeat streaming playback), paired with an interactive daylight garden that auto-pauses after 20 s (**0.04% idle CPU**) and honors reduced motion. |
-| **Turnkey white-label template** | Run Fioly's full community suite (`MODULES=community`), start from a clean slate (`MODULES=empty`), or rebrand the entire Web/Electron/Android/iOS toolchain (`VALUE_BRAND_PRODUCT=blank`) with one-command Docker deploy, backup, and auto-rollback. |
+| **On-device speech, calm craft UI & white-label template** | Offline TinyASR dictation and on-device Android Q8 NeuTTS Mini 1 synthesis (821 ms repeat streaming playback), an interactive daylight garden (**0.04% idle CPU**), and turnkey rebranding (`MODULES=community` / `empty`, `VALUE_BRAND_PRODUCT=blank`). |
 
 ---
 
 ## Architecture
 
-Fioly uses a **hybrid single-box architecture** designed around three invariants: **(1)** low-latency, high-concurrency state stays in Rust on embedded SQLite WAL; **(2)** AI orchestration, model adapters, and domain plugins stay isolated in a private Node/Hono worker; and **(3)** sensitive external tools execute on user-authorized client devices ([ADR 0019](docs/adr/0019-axum-control-plane.md), [ADR 0023](docs/adr/0023-client-tools.md), [ADR 0025](docs/adr/0025-optional-postgresql.md)).
+Fioly uses a **standalone Rust control-plane architecture** designed around three invariants: **(1)** 100% of HTTP APIs, auth, messaging, DataSpace, files/S3, metering, durable jobs, static Web SPA, and SSE live in a single Rust/Axum process on embedded SQLite WAL; **(2)** real LLM agent execution runs in an isolated, on-demand `pi-worker.min.mjs` subprocess over framed stdio IPC that scales to zero; and **(3)** sensitive external tools execute on user-authorized client devices ([ADR 0019](docs/adr/0019-axum-control-plane.md), [ADR 0023](docs/adr/0023-client-tools.md), [ADR 0025](docs/adr/0025-optional-postgresql.md), [ADR 0026](docs/adr/0026-unified-dataspace-and-runtime-lifecycle.md)).
 
 ```mermaid
 flowchart LR
-  subgraph Clients["Clients (Shared TS Core + Native Shells)"]
-    Web["Web App (React 19 + Worker + IndexedDB)"]
-    Desktop["Electron Desktop (Utility Process + Local SQLite)"]
-    Mobile["Android / iOS (Capacitor + Compose / SwiftUI Preview)"]
+  subgraph Clients["Clients (Shared TS Core + Native SQLite Hosts)"]
+    Web["Web App (React 19 + Worker + IndexedDB + S2 Sandbox)"]
+    Desktop["Electron Desktop (Local SQLite + Native Builder)"]
+    Mobile["Android / iOS (Capacitor + SQLite + Isolated Sandbox)"]
     Guard["Community Guard Device (Paired Admin Host)"]
   end
 
-  subgraph Server["Single-Box Server Instance (Port 4310)"]
-    Axum["Rust / Axum Control Plane (Auth, Sync, Built-in SSE, Human Chat, Spaces, Local Files)"]
-    Node["Private Loopback Node / Hono Worker (Pi Durable, Multi-Channel Models, Scheduler, S3, Modules)"]
-    SQLite[("Embedded SQLite WAL (app.sqlite + Pi State + Local Volume)")]
+  subgraph Server["Single-Box Server Instance (127.0.0.1:4310)"]
+    Axum["Rust / Axum Control Plane (17 MB static musl: SPA, Auth, Chat, DataSpace, Models, Jobs, S3/Files, SSE)"]
+    Pi["On-Demand Pi Worker (pi-worker.min.mjs, 1.13 MiB, 0 idle processes)"]
+    SQLite[("Embedded SQLite WAL (1 Writer Actor + 6-conn RO Pool)")]
   end
 
   subgraph Optional["Optional Add-ons (Opt-in Only)"]
@@ -77,34 +77,46 @@ flowchart LR
   end
 
   Clients -->|"HTTPS + Built-in SSE"| Axum
-  Axum <-->|"Direct WAL Read/Write"| SQLite
-  Axum <-->|"Loopback Proxy + Auto-Restart"| Node
-  Node <-->|"Migrations, AI & Billing Ledger"| SQLite
-  Node --> Models
-  Node -.-> NewAPI
-  Node -.-> S3
+  Axum <-->|"WAL Read/Write"| SQLite
+  Axum <-.->|"4-byte Framed JSON-RPC stdio (LLM turns only)"| Pi
+  Pi -.-> Models
+  Axum -.-> Models
+  Axum -.-> NewAPI
+  Axum -.-> S3
 ```
 
 ### Runtime & Responsibility Split
 
-| Layer | Technology | Owns | Fault & Escape Boundary |
+| Layer | Technology | Owns | Fault & Isolation Boundary |
 | --- | --- | --- | --- |
-| **Control Plane** ([`crates/control-plane`](crates/control-plane/)) | Rust 2024, Axum 0.8, Tokio, bundled `rusqlite` | Login/logout, invites, `/api/me`, `/api/sync`, built-in SSE (`/api/realtime/events`), `/api/health` & `/api/ready`, human DMs/groups, read receipts, collaborative light-app spaces (CAS), local file attachments | Continues serving core messaging, sync, and lists if the private Node worker crashes; supervises Node with 1–30 s backoff. Set `VALUE_BRAND_SPACE_WRITER=hono` to roll back to single-process Hono on the same `app.sqlite`. |
-| **AI & Domain Runtime** (`apps/server`, `packages/`, `modules/`) | Node.js 24, Hono 5, Better Auth, Pi Durable / Pi AI | Schema bootstrap, static web bundle, mixed human+AI rooms, Pi agent loop, multi-channel direct model routing & optional New API settlement, scheduled plans, S3/RustFS storage, community services (`modules/community`) | Bound to ephemeral loopback only; never exposed directly in `--instance` container deployments. |
-| **Storage** ([ADR 0025](docs/adr/0025-optional-postgresql.md)) | **SQLite WAL** (default) + optional S3/RustFS | Single-file ACID persistence (`BEGIN IMMEDIATE`), Pi execution store, attachment metadata | Deliberately retains SQLite WAL after isolated PG 17 benchmarking showed lower operational complexity and faster median writes for single-box deployments; PostgreSQL deferred. |
-| **Realtime Push** ([ADR 0021](docs/adr/0021-independent-instance.md)) | **Built-in SSE** (default) | Minimal `{seq}` change hints with ~15 s heartbeats; clients fetch authorized deltas via cursor (`GET /api/sync?after=...`) | Zero-connection idle stops sampling; legacy Centrifugo WebSocket auto-enabled only for older server images (`v0.7.0`) or explicit `--centrifugo` compatibility. |
-| **Sandboxed Apps & Client Tools** ([ADR 0017](docs/adr/0017-widget-runtime.md), [ADR 0020](docs/adr/0020-app-contract-and-renderers.md), [ADR 0023](docs/adr/0023-client-tools.md)) | QuickJS WASM, `esbuild-wasm`, Web Worker / Utility Process | HTML light widgets (`128 KiB` source / `64 KiB` state / `8 MiB` heap / `200 ms` limit), multi-file React/TSX projects (up to 48 files in opaque-origin `iframe` or bridge-less mobile WebView), local web search, read-only HTTP MCP, calendar/files/health previews | Zero server compute or model calls for daily app usage; private device tools require explicit per-action approval on the owning device. |
-| **Mobile Native Layer** ([ADR 0018](docs/adr/0018-native-mobile.md)) | Capacitor 9.2 + Jetpack Compose (Android) / SwiftUI (iOS) | Standard release uses Capacitor WebView + native Keystore/Keychain, Kotlin/Swift calendar, Health Connect/HealthKit, and on-device JNI NeuTTS; **Native Preview** (`VITE_NATIVE_CHAT=1`) renders garden, chat, composer, checklists, voice calls, and navigation natively backed by native SQLite drafts/cursors | Shares auth, sync, and app contracts (`packages/contracts`) across all four platforms. |
+| **Standalone Control Plane** ([`crates/control-plane`](crates/control-plane/)) | Rust 2024, Axum 0.8, Tokio, bundled `rusqlite` | Precompressed Web SPA & `/fioly-sandbox.html` S2 CSP, Auth (scrypt), Sync, Built-in SSE (`/api/realtime/events`), Human & Mixed Chat, Unified DataSpace (subject-scoped ACL + CAS + 3-way merge), Multi-channel Direct & New API Gateway + Metering, Single-wakeup Durable Jobs, Local/S3 Files, APNs/FCM Push, Ops CLIs (`--instance`, `--bootstrap`, `--backup`, `--healthcheck`, `--version`) | Single static musl binary with zero Hono dependencies (`pnpm run audit:no-hono`). Continues serving all core messaging, auth, sync, and DataSpace operations even if models are disabled or `pi-worker` is absent. |
+| **On-Demand Pi Worker** ([`apps/runtime-worker`](apps/runtime-worker/)) | Single-file `dist/pi-worker.min.mjs` (`1.13 MiB`) on private Node 24 | Active Pi AI / LLM turn streaming (`turn.stream`, `run.start`, `run.cancel`, `catalog.models`, bidirectional `host.tool_call`) | Spawned strictly on demand by `PiSupervisor` over 4-byte BE length-prefixed JSON-RPC 2.0 stdio; automatically reaped after idle timeout (**0 idle processes**). |
+| **Storage** ([ADR 0025](docs/adr/0025-optional-postgresql.md)) | **SQLite WAL** (default) + optional S3/RustFS | Single-file ACID persistence (91 tables, 20 triggers), 1 Writer Actor (`wal_autocheckpoint=0` + async `PASSIVE` checkpoint) + 6-conn RO WAL pool, online `VACUUM INTO` backups (`--backup`) | Deliberately retains SQLite WAL for single-box reliability and zero external database ops; verified live upgrade path from `v0.6.2` 56-table schemas preserving 100% of data. |
+| **Realtime Push** ([ADR 0021](docs/adr/0021-independent-instance.md)) | **Built-in SSE** (default) | Minimal `{seq}` change hints with ~15 s heartbeats; clients fetch authorized deltas via cursor (`GET /api/sync?after=...`) | Zero-connection idle stops sampling; legacy Centrifugo WebSocket supported only for older Docker images (`v0.7.0`) or explicit `VIVIAN_REALTIME=centrifugo`. |
+| **Unified Web-First App Platform & Client Tools** ([ADR 0020](docs/adr/0020-app-contract-and-renderers.md), [ADR 0023](docs/adr/0023-client-tools.md), [ADR 0026](docs/adr/0026-unified-dataspace-and-runtime-lifecycle.md)) | `packages/app-sdk`, `packages/app-runtime`, `packages/app-sync`, QuickJS WASM, `esbuild-wasm` | L1 zero-build HTML/JS & L2 React/TSX mini-apps (`window.app.*` + `window.fioly.*` compat), strict S2/S6/S7 HTTP CSP sandboxing on Web, Electron, Android (`JavaScriptReplyProxy`), and iOS (`WKContentWorld` + `WKContentRuleList`), plus local search, read-only HTTP MCP, and device previews | Zero server compute or model calls for daily app usage; private device tools require explicit per-action approval on the owning device. |
+| **Mobile & Desktop Native Hosts** ([ADR 0018](docs/adr/0018-native-mobile.md)) | Electron + Capacitor 9.2 + Kotlin/Swift SQLite Hosts + Jetpack Compose / SwiftUI Preview | Shared contracts (`packages/contracts`), platform SQLite `AppDataStore` (Electron/Android/iOS), native Keystore/Keychain, calendar, Health Connect/HealthKit, on-device JNI NeuTTS, and Play Store flavor compliance | All four platforms share the same DataSpace, sync manifest, and sandbox contract. |
 
-Deep dives: [Runtime Topology & Route Ownership](docs/audit-4/architecture.md) · [Full Architecture Specification](docs/ARCHITECHTURE.md) · [Architecture Decision Records](docs/adr/)
+Deep dives: [Full Architecture Specification](docs/ARCHITECHTURE.md) · [Unified DataSpace & Runtime ADR 0026](docs/adr/0026-unified-dataspace-and-runtime-lifecycle.md) · [All ADRs](docs/adr/) · [Audit-4 Historical Report](docs/audit-4.md)
 
 ---
 
 ## Performance Benchmarks
 
-All server comparisons below are **reproducible, paired, same-host measurements** from [Audit-4 Performance](docs/audit-4/performance.md) and [466 raw CSV metrics](docs/audit-4/measurements.csv) (Docker Desktop / WSL2 Linux x86_64, Intel i7-12700H, NVMe, 4 vCPU / 4 GiB stack quota, 3-round medians across 87 fresh volumes and 587,490 timed requests), plus post-audit client bundle measurements on `main`.
+### 1. Live Production Evolution (`v0.6.2` → `v0.9.0` → `v0.9.1`)
 
-### 1. Full Stack: `v0.7.0` (Hono + Centrifugo) vs. Refactored `main` (Axum + Node + SSE)
+Measured on a real Tencent Cloud 4 vCPU / 4 GiB Ubuntu 24.04 production host (`https://vivian.nayoukeji.site`, `MODULES=community`, `FILE_STORAGE=local`, behind Caddy):
+
+| Metric | `v0.6.2` (Node/Hono + Docker + Centrifugo) | `v0.9.0` (Standalone Axum + Docker) | **`v0.9.1` (Standalone Axum + Native `systemd`)** |
+| --- | ---: | ---: | ---: |
+| **Live Idle RSS (`VmRSS`)** | `199.2 MiB` | `17.8 MiB` | **`13.45 MiB` (`13,776 kB`)** |
+| **Idle Node.js Processes** | `1` (always-on) | `0` (on-demand) | **`0` (on-demand)** |
+| **Server Upgrade Download** | `879 MB` Docker image | `442 MB` Docker image | **`26.3 MB` static musl tarball** (`98.3 MB` compressed slim Docker) |
+| **Rust Control-Plane Binary** | — | `27 MB` (unstripped glibc) | **`17 MB` (`strip + thin LTO`, static musl)** |
+| **SQLite Schema & Integrity** | 56 tables / 2 triggers | 91 tables / 20 triggers | **91 tables / 20 triggers (`--backup` online `VACUUM INTO` verified)** |
+
+### 2. Historical Paired Stack Benchmark (Audit-4 Baseline)
+
+Reproducible, paired, same-host measurements from [Audit-4 Performance](docs/audit-4/performance.md) and [466 raw CSV metrics](docs/audit-4/measurements.csv) (Docker Desktop / WSL2 Linux x86_64, Intel i7-12700H, NVMe, 4 vCPU / 4 GiB stack quota, 3-round medians across 87 fresh volumes and 587,490 timed requests) comparing `v0.7.0` (Hono + Centrifugo) against the initial Axum + SSE cutover:
 
 Community template behind same-host Caddy 2 HTTPS, 5-minute steady load at 10 RPS mixed reads:
 
@@ -140,7 +152,7 @@ Community template behind same-host Caddy 2 HTTPS, 5-minute steady load at 10 RP
 
 </details>
 
-### 2. Client, UI & On-Device Speech Performance
+### 3. Client, UI & On-Device Speech Performance
 
 | Area | Metric | Result | Source |
 | --- | --- | --- | --- |
@@ -203,18 +215,19 @@ Ask Fio **“What should I pack for five days in Kyoto?”** or **“Build a sha
 
 ## Quick start
 
-Use **Node.js 24.18+** and **pnpm 11** (plus Rust via [huacnlee/cargo](https://huacnlee.github.io/cargo/) or standard Cargo if running the Rust control plane locally). Start in the repository root:
+Use **Node.js 24.18+**, **pnpm 11**, and Rust ([huacnlee/cargo](https://huacnlee.github.io/cargo/) or standard Cargo). Start in the repository root:
 
 ~~~sh
 pnpm install --frozen-lockfile
 node scripts/setup.mjs
+pnpm run build:worker
 pnpm build
 pnpm dev
 ~~~
 
 Open [http://127.0.0.1:4310](http://127.0.0.1:4310), switch language via **外观 · 中文 / EN → English**, select **User 1**, and click **Sign in**. Send a message to verify the development echo, try **Apps → New checklist** without any API key, or sign in as **User 2** in a second browser profile to test invitations and group chat. [Development accounts](docs/connection-and-auth.md#开发阶段用邮箱和密码)
 
-`node scripts/setup.mjs` creates `.env` on first run and preserves existing settings. Local `pnpm dev` runs the web app, API, and SSE in one process backed by `.data/app.sqlite`. To run the Rust/Axum control plane locally, build `crates/control-plane` (`cargo build --locked`) and launch `value-brand-control --instance` (or set `VALUE_BRAND_SPACE_WRITER=rust`). For legacy WebSocket testing, initialize with `node scripts/setup.mjs --centrifugo` and start `docker compose up -d realtime`.
+`node scripts/setup.mjs` creates `.env` on first run and preserves existing settings. `pnpm dev` launches the standalone Rust/Axum control plane (`value-brand-control --instance --dev`) backed by `.data/app.sqlite` with built-in SSE and on-demand `dist/pi-worker.min.mjs`. For legacy WebSocket testing, initialize with `node scripts/setup.mjs --centrifugo` and start `docker compose up -d realtime`.
 
 ### Connect a model
 
@@ -263,15 +276,36 @@ Android releases bundle on-device **Q8 NeuTTS Mini 1** synthesis (`VALUE_BRAND_A
 
 ## Deploy and customize
 
-On Linux amd64 with Docker and HTTPS, run from the repository root:
+Fioly ships **two first-class Linux amd64 server distributions** — both listen on `127.0.0.1:4310` behind your HTTPS reverse proxy ([Caddyfile](deploy/Caddyfile)):
+
+### Option 1: Zero-Docker Native `systemd` + `fioly` CLI (Recommended)
 
 ~~~sh
-bash deploy/vivian.sh install        # latest stable (built-in SSE when supported)
-bash deploy/vivian.sh install v0.7.0 # specific release (auto-enables Centrifugo for v0.7.0)
+curl -fsSL https://github.com/CaiZongyuan/value-brand/releases/latest/download/fioly.sh -o /tmp/fioly.sh
+sudo bash /tmp/fioly.sh install
+fioly status
+
+# Everyday lifecycle (~26.3 MB incremental updates, ~2 s atomic cutover, automatic rollback)
+sudo fioly update
+sudo fioly backup
+sudo fioly rollback
+fioly logs -f -n 100
+
+# Zero-loss migration from an existing deploy/vivian.sh Docker instance
+sudo bash /tmp/fioly.sh migrate-from-docker
+~~~
+
+Installs a static `musl` binary under `/opt/fioly/releases/vX.Y.Z`, sets up a one-time private Node 24 binary in `/opt/fioly/runtime/node` (with `npmmirror` fallback, never touching global Node), bootstraps SQLite with zero Node (`value-brand-control --bootstrap`), and runs a hardened `fioly.service` (`User=fioly`, `ProtectSystem=strict`). [Native Release `server-v0.9.1`](https://github.com/CaiZongyuan/value-brand/releases/tag/server-v0.9.1) · [Self-hosting & recovery guide](docs/self-hosting.md)
+
+### Option 2: Docker Compose (`deploy/vivian.sh`)
+
+~~~sh
+bash deploy/vivian.sh install        # latest stable (Tier-1 slim image, ~98.3 MB compressed, built-in SSE)
+bash deploy/vivian.sh install v0.9.1 # specific server release
 bash deploy/vivian.sh update         # upgrade preserving existing transport & rollback safety
 ~~~
 
-Enter your HTTPS origin (domain or direct IP via `TRUSTED_ORIGINS`) and the first administrator's credentials. `deploy/vivian.sh` probes image capabilities, validates config before touching the running container, and rolls back automatically on failed boot. [Self-hosting and recovery](docs/self-hosting.md) · [Server images](https://github.com/CaiZongyuan/value-brand/pkgs/container/value-brand)
+Enter your HTTPS origin (domain or direct IP via `TRUSTED_ORIGINS`) and the first administrator's credentials. `deploy/vivian.sh` probes image capabilities, validates config before touching the running container, and rolls back automatically on failed boot. [Self-hosting and recovery](docs/self-hosting.md) · [Server images (GHCR)](https://github.com/CaiZongyuan/value-brand/pkgs/container/value-brand)
 
 **Build your own branded product:** Click [Use this template](https://github.com/CaiZongyuan/value-brand/generate). Use `MODULES=community` for Fioly's full community suite, or `MODULES=empty` with a clean `DATA_DIR` for the base assistant + messaging + light-apps core. Edit the blank product manifest and set `VALUE_BRAND_PRODUCT=blank` across Web, Desktop, Android, and iOS builds. [Product identity and signing](docs/release.md#选择构建产品) · [Module boundaries](docs/ARCHITECHTURE.md#a2-模块分工)
 
@@ -319,8 +353,10 @@ For a remote instance, set `VIVIAN_SERVER` and `VIVIAN_TOKEN`. [CLI skill](.agen
 ## Verify changes
 
 ~~~sh
-# TypeScript, Web bundle, and Vitest suite
+# TypeScript, zero-Hono audit, Pi worker bundle, Web SPA, and Vitest suite
 pnpm typecheck
+pnpm run audit:no-hono
+pnpm run build:worker
 pnpm build
 pnpm test
 
@@ -329,23 +365,20 @@ cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 
-# Hono CLI & Rust/Hono cross-process parity checks
-pnpm exec hono --help
-pnpm exec hono request /api/health --trace
-pnpm smoke
-node scripts/check-api.mjs
-pnpm exec tsx tests/compat/instance.ts
+# Standalone Axum HTTP API contract verification (smoke & full 14-suite / 375-step matrix)
+pnpm run smoke
+pnpm run check:api
 ~~~
 
-Set `CENTRIFUGO_TEST_DOCKER=1` to include legacy Centrifugo container tests. [Full CI workflow](.github/workflows/ci.yml) · [Hono CLI](https://hono.dev/docs/agents/cli)
+[Full CI workflow](.github/workflows/ci.yml) · [Server Release workflow (native musl + Docker)](.github/workflows/server-release.yml)
 
 ---
 
 ## Project guide
 
-- **Engineering & Audit Evidence:** [Audit-4 Summary](docs/audit-4.md) · [Runtime Topology](docs/audit-4/architecture.md) · [Benchmark Report](docs/audit-4/performance.md) · [Delivery & Device Evidence](docs/audit-4/delivery.md) · [SQLite Decision (ADR 0025)](docs/adr/0025-optional-postgresql.md)
-- **Specs & Planning:** [Product Scope (P8/P9)](docs/PRODUCT.md#p8-模板与版本范围) · [Technical Architecture](docs/ARCHITECHTURE.md) · [All ADRs](docs/adr/) · [Glossary](GLOSSARY.md) · [Milestones](docs/development-plan.md)
-- **Platform & Ops:** [Self-Hosting & Recovery](docs/self-hosting.md) · [Release Process](docs/release.md) · [Native Mobile Plan](docs/native-mobile-plan.md) · [Client Validation](docs/client-feasibility.md) · [Group Chat Regressions](docs/group-chat.md) · [Performance Log](docs/performance.md)
+- **Architecture & Decisions:** [Technical Architecture](docs/ARCHITECHTURE.md) · [Unified DataSpace & Runtime (ADR 0026)](docs/adr/0026-unified-dataspace-and-runtime-lifecycle.md) · [SQLite Decision (ADR 0025)](docs/adr/0025-optional-postgresql.md) · [All ADRs](docs/adr/) · [Product Scope (P8/P9)](docs/PRODUCT.md#p8-模板与版本范围) · [Glossary](GLOSSARY.md)
+- **Engineering & Audit Evidence:** [Audit-4 Summary](docs/audit-4.md) · [Benchmark Report](docs/audit-4/performance.md) · [Delivery & Device Evidence](docs/audit-4/delivery.md) · [Milestones](docs/development-plan.md)
+- **Platform & Ops:** [Self-Hosting & Recovery (`fioly` systemd + Docker)](docs/self-hosting.md) · [Release Process](docs/release.md) · [Native Mobile Plan](docs/native-mobile-plan.md) · [Client Validation](docs/client-feasibility.md) · [Group Chat Regressions](docs/group-chat.md) · [Performance Log](docs/performance.md)
 - **Agent Workflows:** [AGENTS.md](AGENTS.md) · [Skills](.agents/skills/) · [Claude Skills](.claude/skills/) · [Skill Lock](skills-lock.json)
 
 Built with [UI SDK](https://ui-sdk.dev) and [Kubai Line icons](https://icons.kubai.design/). Photos from Unsplash · [Lake](https://images.unsplash.com/photo-1470770841072-f978cf4d019e) · [Gallery](https://images.unsplash.com/photo-1518998053901-5348d3961a04) · [License](https://unsplash.com/license).
