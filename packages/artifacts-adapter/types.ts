@@ -1,6 +1,6 @@
 export type ChartReportKind = 'table' | 'bar' | 'line' | 'pie' | 'metric'
 
-export type ArtifactExportFormat = 'csv' | 'html' | 'png' | 'pdf'
+export type ArtifactExportFormat = 'csv' | 'html' | 'png' | 'pdf' | 'xlsx'
 
 export interface ChartMetricItem {
   id: string

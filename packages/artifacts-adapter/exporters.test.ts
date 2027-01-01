@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest'
+import { exportToXlsx } from './exporters'
 import {
   computeResultDigest,
   exportToSafeCsv,
@@ -178,5 +179,79 @@ describe('Selectable Chinese CJK PDF Exporter (@openartifactsai/wasm-export@0.43
     expect(d1).toBe(d2)
     expect(d1).not.toBe(d3)
     expect(d1).toMatch(/^[0-9a-f]+$/)
+  })
+})
+
+describe('Lazy-Loaded Excel (.xlsx) Exporter (CJK UTF-8, Formula Escaping & _Meta Watermark)', () => {
+  test('generates valid PK\\x03\\x04 .xlsx with Chinese cells, escapes formula injection, and parses back with exceljs', async () => {
+    const xlsxBytes = await exportToXlsx(SAMPLE_SPEC, SAMPLE_COLUMNS, [
+      {
+        member_name: '林悦',
+        formula_note: '=SUM(A1)',
+        sessions: 18,
+        unauthorized_secret_phone: '139-SECRET-9999',
+      },
+      {
+        member_name: '张教练',
+        formula_note: '+1+1',
+        sessions: 42,
+      },
+      {
+        member_name: '陈朗',
+        formula_note: '-2+3',
+        sessions: 12,
+      },
+      {
+        member_name: '苏晴',
+        formula_note: '@HYPERLINK("https://evil.test")',
+        sessions: 9,
+      },
+    ])
+
+    expect(xlsxBytes).toBeInstanceOf(Uint8Array)
+    expect(xlsxBytes.byteLength).toBeGreaterThan(1000)
+    // Valid ZIP header (PK\x03\x04)
+    expect(xlsxBytes[0]).toBe(0x50)
+    expect(xlsxBytes[1]).toBe(0x4b)
+    expect(xlsxBytes[2]).toBe(0x03)
+    expect(xlsxBytes[3]).toBe(0x04)
+
+    const excelMod = await import('exceljs')
+    const ExcelJS = (excelMod as unknown as { default?: typeof import('exceljs') }).default ?? excelMod
+    const workbook = new ExcelJS.Workbook()
+    await workbook.xlsx.load(xlsxBytes.slice().buffer)
+
+    expect(workbook.worksheets.length).toBe(2)
+    const dataSheet = workbook.worksheets[0]
+    const metaSheet = workbook.getWorksheet('_Meta')
+    expect(metaSheet).toBeTruthy()
+
+    // Title + Watermark + Blank + Header + 4 data rows
+    expect(dataSheet.getRow(1).getCell(1).value).toBe('经营月报：会员留存分析')
+    expect(String(dataSheet.getRow(2).getCell(1).value)).toContain('Asia/Shanghai')
+    expect(dataSheet.getRow(4).getCell(1).value).toBe('会员姓名')
+    expect(dataSheet.getRow(4).getCell(2).value).toBe('备注')
+    expect(dataSheet.getRow(4).getCell(3).value).toBe('课时数')
+
+    expect(dataSheet.getRow(5).getCell(1).value).toBe('林悦')
+    expect(dataSheet.getRow(5).getCell(2).value).toBe("'=SUM(A1)")
+    expect(dataSheet.getRow(5).getCell(3).value).toBe(18)
+    // Extra unauthorized row key must never leak into column 4
+    expect(dataSheet.getRow(5).getCell(4).value).toBeNull()
+
+    expect(dataSheet.getRow(6).getCell(2).value).toBe("'+1+1")
+    expect(dataSheet.getRow(7).getCell(2).value).toBe("'-2+3")
+    expect(dataSheet.getRow(8).getCell(2).value).toBe(`'@HYPERLINK("https://evil.test")`)
+
+    // Verify _Meta watermark sheet
+    const metaMap = new Map<string, unknown>()
+    metaSheet!.eachRow((row) => {
+      const key = String(row.getCell(1).value ?? '')
+      if (key) metaMap.set(key, row.getCell(2).value)
+    })
+    expect(metaMap.get('Report Title')).toBe('经营月报：会员留存分析')
+    expect(metaMap.get('Timezone')).toBe('Asia/Shanghai')
+    expect(metaMap.get('Result Digest')).toBe('abcdef1234567890abcdef1234567890')
+    expect(metaMap.get('Rows Exported')).toBe(4)
   })
 })

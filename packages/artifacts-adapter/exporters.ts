@@ -133,6 +133,145 @@ export function exportToSafeCsv(
   return includeBom ? `\uFEFF${csv}` : csv
 }
 
+function sanitizeXlsxCellValue(value: unknown): string | number | boolean {
+  if (value === null || value === undefined) return ''
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'boolean') return value
+  return sanitizeCsvCell(value)
+}
+
+function sanitizeWorksheetName(rawTitle: string): string {
+  const cleaned = rawTitle
+    .replace(/[\\/?*[\]:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 31)
+  if (!cleaned || cleaned.toLowerCase() === '_meta') return 'Report'
+  return cleaned
+}
+
+function estimateDisplayWidth(text: string): number {
+  let width = 0
+  for (const ch of text) {
+    width += ch.charCodeAt(0) > 0x2e80 ? 2 : 1
+  }
+  return width
+}
+
+export async function exportToXlsx(
+  spec: ChartReportSpec,
+  columns: readonly ChartTabularColumn[],
+  rows: readonly ChartTabularRow[],
+): Promise<Uint8Array> {
+  const excelMod = (await import('exceljs')) as unknown as {
+    Workbook?: typeof import('exceljs').Workbook
+    default?: { Workbook?: typeof import('exceljs').Workbook }
+  }
+  const WorkbookCtor =
+    excelMod.Workbook ??
+    excelMod.default?.Workbook ??
+    (globalThis as unknown as { ExcelJS?: { Workbook?: typeof import('exceljs').Workbook } }).ExcelJS
+      ?.Workbook
+  if (!WorkbookCtor) {
+    throw new Error('Failed to load ExcelJS Workbook constructor.')
+  }
+
+  const workbook = new WorkbookCtor()
+  workbook.creator = 'Value Brand Local Analytics'
+  workbook.created = new Date(spec.asOfMs)
+  workbook.modified = new Date(spec.asOfMs)
+
+  const sheetName = sanitizeWorksheetName(spec.title)
+  const sheet = workbook.addWorksheet(sheetName)
+  const watermark = formatAsOfWatermark(spec.asOfMs, spec.timezone)
+  const citation = formatSourceCitation(spec.sourceCitation)
+
+  const titleRow = sheet.addRow([sanitizeCsvCell(spec.title)])
+  titleRow.font = { name: 'Inter', size: 13, color: { argb: 'FF1B2130' } }
+  titleRow.height = 24
+
+  const subtitleParts = [
+    'Executed Locally on Device',
+    `As of: ${watermark}`,
+    spec.subtitle ? sanitizeCsvCell(spec.subtitle) : '',
+  ].filter(Boolean)
+  const metaBannerRow = sheet.addRow([subtitleParts.join(' · ')])
+  metaBannerRow.font = { name: 'Inter', size: 10, color: { argb: 'FF586074' } }
+
+  sheet.addRow([])
+
+  const headerLabels = columns.map((col) => sanitizeCsvCell(col.label ?? col.name))
+  const headerRow = sheet.addRow(headerLabels)
+  headerRow.font = { name: 'Inter', size: 11, bold: true, color: { argb: 'FF1B2130' } }
+  headerRow.height = 22
+  headerRow.eachCell((cell) => {
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FFE6F0FE' },
+    }
+    cell.border = {
+      bottom: { style: 'thin', color: { argb: 'FFA9C8FA' } },
+    }
+  })
+
+  const maxWidths = headerLabels.map((label) => estimateDisplayWidth(label))
+
+  // Iterate strictly over declared columns so unauthorized extra row keys are never leaked.
+  for (const row of rows) {
+    const values = columns.map((col, idx) => {
+      const sanitized = sanitizeXlsxCellValue(row[col.name])
+      const w = estimateDisplayWidth(String(sanitized))
+      if (w > maxWidths[idx]) maxWidths[idx] = w
+      return sanitized
+    })
+    sheet.addRow(values)
+  }
+
+  columns.forEach((_col, idx) => {
+    const column = sheet.getColumn(idx + 1)
+    column.width = Math.max(12, Math.min(48, (maxWidths[idx] ?? 12) + 4))
+  })
+
+  const metaSheet = workbook.addWorksheet('_Meta')
+  const metaHeader = metaSheet.addRow(['Field', 'Value'])
+  metaHeader.font = { name: 'Inter', size: 11, bold: true, color: { argb: 'FF1B2130' } }
+  metaHeader.eachCell((cell) => {
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FFF2F4F8' },
+    }
+  })
+
+  const datasetsLine = spec.datasetRefs
+    .map((ref) => `${ref.tableName}${ref.snapshotVersion ? `@${ref.snapshotVersion}` : ''}`)
+    .join(', ')
+
+  const metaRows: Array<[string, string | number]> = [
+    ['Report Title', sanitizeCsvCell(spec.title)],
+    ['Subtitle', sanitizeCsvCell(spec.subtitle ?? '')],
+    ['Execution', 'Executed Locally on Device'],
+    ['As Of', sanitizeCsvCell(watermark)],
+    ['Timezone', sanitizeCsvCell(spec.timezone)],
+    ['As Of Epoch (ms)', spec.asOfMs],
+    ['Truncated', spec.truncated ? 'true' : 'false'],
+    ['Rows Exported', rows.length],
+    ['Result Digest', sanitizeCsvCell(spec.resultDigest)],
+    ['Datasets', sanitizeCsvCell(datasetsLine)],
+    ['Source Citation', sanitizeCsvCell(citation)],
+    ['SQL', sanitizeCsvCell(spec.sql)],
+  ]
+  for (const [k, v] of metaRows) {
+    metaSheet.addRow([k, v])
+  }
+  metaSheet.getColumn(1).width = 22
+  metaSheet.getColumn(2).width = 64
+
+  const buffer = await workbook.xlsx.writeBuffer()
+  return buffer instanceof Uint8Array ? new Uint8Array(buffer) : new Uint8Array(buffer as ArrayBuffer)
+}
+
 function escapeHtml(value: string): string {
   return value
     .replaceAll('&', '&amp;')
