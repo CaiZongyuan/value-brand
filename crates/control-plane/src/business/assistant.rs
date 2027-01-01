@@ -873,6 +873,40 @@ fn tool_risk_tier(name: &str) -> &'static str {
     }
 }
 
+fn tool_is_readonly(name: &str) -> bool {
+    tool_risk_tier(name) == "R0"
+}
+
+fn tool_display_label(name: &str) -> &'static str {
+    match name {
+        "biz_overview" => "读取经营概览",
+        "biz_member_search" => "检索会员档案",
+        "biz_employee_search" => "检索员工档案",
+        "biz_service_list" => "查询服务项目",
+        "biz_appointment_list" => "查询预约排班",
+        "biz_task_list" => "查询业务任务",
+        "biz_pending_approvals" => "查询待审批事项",
+        "biz_task_create" => "创建业务任务",
+        "biz_member_create" => "新建会员档案",
+        "biz_appointment_book" => "创建服务预约",
+        "biz_propose_high_risk" => "起草高风险 CSCAP 提案",
+        "kb_search" => "检索企业知识库",
+        "analytics_query" => "执行只读分析 SQL",
+        "ui_navigate" => "定位控制台视图",
+        _ => "调用业务工具",
+    }
+}
+
+fn tool_output_preview(data: &Value) -> String {
+    let serialized = serde_json::to_string_pretty(data).unwrap_or_else(|_| "{}".into());
+    if serialized.chars().count() > 1600 {
+        let truncated: String = serialized.chars().take(1600).collect();
+        format!("{truncated}\n…")
+    } else {
+        serialized
+    }
+}
+
 struct ToolExecResult {
     ok: bool,
     summary: String,
@@ -1725,6 +1759,7 @@ async fn execute_assistant_turn(
             "messageId": message_id,
             "mode": final_mode,
             "model": final_model,
+            "text": final_content,
             "content": final_content,
             "thinking": (!final_thinking.is_empty()).then_some(final_thinking),
             "toolCalls": recorded_tools,
@@ -1891,13 +1926,17 @@ async fn run_llm_engine(
             Box::pin(async move {
                 mcb();
                 let risk = tool_risk_tier(&params.name);
+                let label = tool_display_label(&params.name);
+                let read_only = tool_is_readonly(&params.name);
                 let _ = sse.send(sse_event(
                     "tool_call",
                     &json!({
                         "runId": rid,
                         "callId": params.call_id,
                         "name": params.name,
+                        "label": label,
                         "riskTier": risk,
+                        "readOnly": read_only,
                         "arguments": params.arguments,
                     }),
                 ));
@@ -1915,14 +1954,17 @@ async fn run_llm_engine(
                     proposals: vec![],
                 });
 
+                let preview = tool_output_preview(&res.data);
                 let _ = sse.send(sse_event(
                     "tool_result",
                     &json!({
                         "runId": rid,
                         "callId": params.call_id,
                         "name": params.name,
+                        "label": label,
                         "ok": res.ok,
                         "summary": res.summary,
+                        "outputPreview": preview,
                         "data": res.data,
                     }),
                 ));
@@ -1932,10 +1974,14 @@ async fn run_llm_engine(
                 rtools.lock().unwrap().push(json!({
                     "callId": params.call_id,
                     "name": params.name,
+                    "label": label,
                     "riskTier": risk,
+                    "readOnly": read_only,
+                    "status": if res.ok { "done" } else { "error" },
                     "arguments": params.arguments,
                     "ok": res.ok,
                     "summary": res.summary,
+                    "outputPreview": preview,
                 }));
                 rprops.lock().unwrap().extend(res.proposals.clone());
 
@@ -2228,6 +2274,8 @@ impl<'a> LocalRunnerCtx<'a> {
         self.call_seq += 1;
         let call_id = format!("tc_{}_{}", self.call_seq, &self.run_id[self.run_id.len().saturating_sub(6)..]);
         let risk = tool_risk_tier(name);
+        let label = tool_display_label(name);
+        let read_only = tool_is_readonly(name);
 
         let _ = self.sse_tx.send(sse_event(
             "tool_call",
@@ -2235,7 +2283,9 @@ impl<'a> LocalRunnerCtx<'a> {
                 "runId": self.run_id,
                 "callId": call_id,
                 "name": name,
+                "label": label,
                 "riskTier": risk,
+                "readOnly": read_only,
                 "arguments": args,
             }),
         ));
@@ -2258,14 +2308,17 @@ impl<'a> LocalRunnerCtx<'a> {
             proposals: vec![],
         });
 
+        let preview = tool_output_preview(&res.data);
         let _ = self.sse_tx.send(sse_event(
             "tool_result",
             &json!({
                 "runId": self.run_id,
                 "callId": call_id,
                 "name": name,
+                "label": label,
                 "ok": res.ok,
                 "summary": res.summary,
+                "outputPreview": preview,
                 "data": res.data,
             }),
         ));
@@ -2277,10 +2330,14 @@ impl<'a> LocalRunnerCtx<'a> {
         self.tool_calls.push(json!({
             "callId": call_id,
             "name": name,
+            "label": label,
             "riskTier": risk,
+            "readOnly": read_only,
+            "status": if res.ok { "done" } else { "error" },
             "arguments": args,
             "ok": res.ok,
             "summary": res.summary,
+            "outputPreview": preview,
         }));
         self.proposals.extend(res.proposals.clone());
         res
