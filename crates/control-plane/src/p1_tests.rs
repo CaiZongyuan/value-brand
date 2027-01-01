@@ -116,8 +116,8 @@ async fn fresh_db_migrates_and_serves_full_standalone_lifecycle_without_node() {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
-        // 80 existing tables + 11 DataSpace/Durable Jobs tables + 16 Business/CSCAP tables = 107 tables.
-        assert_eq!(tables.len(), 107, "expected 107 tables, got {}", tables.len());
+        // 80 existing tables + 11 DataSpace/Durable Jobs tables + 16 Business/CSCAP tables + 4 Zero-DDL/Rules tables = 111 tables.
+        assert_eq!(tables.len(), 111, "expected 111 tables, got {}", tables.len());
         for required in [
             "instance",
             "auth_local",
@@ -161,6 +161,10 @@ async fn fresh_db_migrates_and_serves_full_standalone_lifecycle_without_node() {
             "business_audit_log",
             "command_receipts",
             "salami_rate_buckets",
+            "business_field_index",
+            "business_record_links",
+            "business_rules",
+            "business_rule_runs",
         ] {
             assert!(tables.contains(required), "missing table: {required}");
         }
@@ -202,6 +206,9 @@ async fn fresh_db_migrates_and_serves_full_standalone_lifecycle_without_node() {
             "idx_jobs_due_queued",
             "idx_jobs_leased_expiry",
             "idx_jobs_space_inflight",
+            "idx_bfi_lookup",
+            "idx_bfi_num",
+            "idx_brl_target",
         ] {
             assert!(
                 indexes.contains(required_idx),
@@ -615,7 +622,7 @@ fn upgrades_simulated_v0_6_2_56_table_database_preserving_all_rows() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(table_count, 107);
+    assert_eq!(table_count, 111);
 
     let trigger_count: i64 = conn
         .query_row(

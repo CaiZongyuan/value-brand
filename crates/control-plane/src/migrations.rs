@@ -87,6 +87,7 @@ pub fn initialize_with_options(
         create_persistent_triggers(&tx)?;
         create_dataspace_and_jobs_tables(&tx)?;
         create_business_and_cscap_tables(&tx)?;
+        create_business_definition_and_rules_tables(&tx)?;
         let instance_id = seed_metadata(&tx, &options)?;
         tx.commit()?;
         instance_id
@@ -2030,6 +2031,82 @@ fn create_business_and_cscap_tables(tx: &Transaction<'_>) -> rusqlite::Result<()
             updated_at INTEGER NOT NULL,
             PRIMARY KEY(actor_id, origin_class, window_start)
         ) WITHOUT ROWID;
+        "#,
+    )
+}
+
+/// 4 additive Phase 2 Zero-DDL projection & cycle-proof rules engine tables (ADR 0027).
+fn create_business_definition_and_rules_tables(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS business_field_index (
+            space_id TEXT NOT NULL,
+            object_id TEXT NOT NULL,
+            field_id TEXT NOT NULL,
+            val_text TEXT,
+            val_num REAL,
+            record_id TEXT NOT NULL,
+            subject_id TEXT,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY(space_id, object_id, field_id, record_id)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS idx_bfi_lookup
+            ON business_field_index(space_id, object_id, field_id, val_text, updated_at DESC, record_id);
+        CREATE INDEX IF NOT EXISTS idx_bfi_num
+            ON business_field_index(space_id, object_id, field_id, val_num, updated_at DESC, record_id);
+
+        CREATE TABLE IF NOT EXISTS business_record_links (
+            space_id TEXT NOT NULL,
+            src_object TEXT NOT NULL,
+            src_id TEXT NOT NULL,
+            field_id TEXT NOT NULL,
+            dst_object TEXT NOT NULL,
+            dst_id TEXT NOT NULL,
+            on_delete TEXT NOT NULL DEFAULT 'restrict' CHECK(on_delete IN ('restrict', 'nullify', 'cascade_archive')),
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY(space_id, src_object, src_id, field_id, dst_id)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS idx_brl_target
+            ON business_record_links(space_id, dst_object, dst_id, src_object, src_id);
+
+        CREATE TABLE IF NOT EXISTS business_rules (
+            rule_id TEXT PRIMARY KEY,
+            definition_id TEXT NOT NULL DEFAULT 'workspace',
+            object_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            event_kind TEXT NOT NULL CHECK(event_kind IN ('record.created', 'record.updated', 'record.archived', 'record.upserted', 'record.deleted')),
+            watch_fields_json TEXT NOT NULL DEFAULT '[]',
+            filter_ast_json TEXT NOT NULL DEFAULT '{}',
+            action_command_id TEXT NOT NULL,
+            action_template_json TEXT NOT NULL DEFAULT '{}',
+            enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
+            revision INTEGER NOT NULL DEFAULT 1,
+            max_per_hour INTEGER NOT NULL DEFAULT 60 CHECK(max_per_hour > 0),
+            cycle_trips INTEGER NOT NULL DEFAULT 0,
+            paused_reason TEXT,
+            created_by TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_business_rules_object_enabled
+            ON business_rules(object_id, enabled);
+
+        CREATE TABLE IF NOT EXISTS business_rule_runs (
+            run_key TEXT PRIMARY KEY,
+            rule_id TEXT NOT NULL REFERENCES business_rules(rule_id) ON DELETE CASCADE,
+            rule_revision INTEGER NOT NULL,
+            event_id TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            depth INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL CHECK(status IN ('queued', 'executed', 'approval_created', 'skipped_disabled', 'skipped_cycle', 'skipped_rate_limit', 'failed')),
+            job_id TEXT,
+            error TEXT,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_business_rule_runs_rule_created
+            ON business_rule_runs(rule_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_business_rule_runs_rule_record_created
+            ON business_rule_runs(rule_id, record_id, created_at DESC);
         "#,
     )
 }
