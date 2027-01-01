@@ -45,6 +45,8 @@ android {
         if (deviceSpeech) ndk { abiFilters 'arm64-v8a' }
         buildConfigField 'boolean', 'DEVICE_SPEECH', deviceSpeech.toString()
         buildConfigField 'boolean', 'MOBILE_LINUX', 'false'
+        buildConfigField 'boolean', 'ALLOW_SELF_UPDATE', 'true'
+        buildConfigField 'boolean', 'PLAY_STORE', 'false'
         buildConfigField 'String', 'UPDATE_REPOSITORY', groovy.json.JsonOutput.toJson(product.repository)
         buildConfigField 'String', 'ASSET_PREFIX', groovy.json.JsonOutput.toJson(product.assetPrefix)
         buildConfigField 'int', 'NOTIFICATION_ICON', hasIconSet ? 'R.drawable.ic_flower' : 'R.drawable.ic_monogram'
@@ -54,13 +56,25 @@ android {
         versionCode = appVersion.versionCode
         versionName = appVersion.version
     }
+    flavorDimensions += 'distribution'
+    productFlavors {
+        direct {
+            dimension = 'distribution'
+            isDefault = true
+            if (mobileLinux) ndk { abiFilters 'arm64-v8a' }
+            buildConfigField 'boolean', 'ALLOW_SELF_UPDATE', 'true'
+            buildConfigField 'boolean', 'PLAY_STORE', 'false'
+        }
+        playStore {
+            dimension = 'distribution'
+            buildConfigField 'boolean', 'ALLOW_SELF_UPDATE', 'false'
+            buildConfigField 'boolean', 'PLAY_STORE', 'true'
+            buildConfigField 'boolean', 'MOBILE_LINUX', 'false'
+        }
+    }
     buildTypes {
         debug {
             if (previewSuffix) applicationIdSuffix = previewSuffix
-            if (mobileLinux) {
-                ndk { abiFilters 'arm64-v8a' }
-                buildConfigField 'boolean', 'MOBILE_LINUX', 'true'
-            }
         }
         messaging.each { variant, values ->
             def buildType = getByName(variant)
@@ -73,8 +87,9 @@ android {
     }
     sourceSets.main.assets.srcDir(layout.buildDirectory.dir('webAssets').get().asFile)
     if (mobileLinux) {
-        sourceSets.debug.assets.srcDir(layout.buildDirectory.dir('mobileLinux/assets').get().asFile)
-        sourceSets.debug.jniLibs.srcDir(layout.buildDirectory.dir('mobileLinux/libs').get().asFile)
+        def directDebugSources = sourceSets.maybeCreate('directDebug')
+        directDebugSources.assets.srcDir(layout.buildDirectory.dir('mobileLinux/assets').get().asFile)
+        directDebugSources.jniLibs.srcDir(layout.buildDirectory.dir('mobileLinux/libs').get().asFile)
         packaging.jniLibs.useLegacyPackaging = true
         packaging.jniLibs.keepDebugSymbols += ['**/libproot*.so']
     }
@@ -86,7 +101,14 @@ android {
 }
 
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
-    if (messaging.containsKey(variant.name)) {
+    def isPlayStore = variant.flavorName == 'playStore'
+    if (mobileLinux && !isPlayStore && variant.buildType == 'debug') {
+        variant.buildConfigFields.put(
+            'MOBILE_LINUX',
+            new com.android.build.api.variant.BuildConfigField('boolean', 'true', 'Direct debug mobile Linux'),
+        )
+    }
+    if (messaging.containsKey(variant.buildType)) {
         variant.sources.kotlin.addStaticSourceDirectory('src/fcm/kotlin')
         variant.sources.manifests.addStaticManifestFile('src/fcm/AndroidManifest.xml')
     } else {
@@ -156,4 +178,8 @@ tasks.named('preBuild') {
         def identity = new groovy.json.JsonSlurper().parse(new File(webDist, 'product.json'), 'UTF-8')
         if (identity != product + [version: appVersion.version]) throw new GradleException('Web product or version mismatch')
     }
+}
+
+tasks.register('testDebugUnitTest') {
+    dependsOn 'testDirectDebugUnitTest', 'testPlayStoreDebugUnitTest'
 }

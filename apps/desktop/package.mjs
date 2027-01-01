@@ -24,8 +24,8 @@ writeFileSync(path.join(app, 'package.json'), JSON.stringify({
   name: product.assetPrefix.toLowerCase(), version: manifest.version, main: 'main.cjs', product,
 }))
 for (const file of [
-  'main.cjs', 'preload.cjs', 'icons.cjs', 'device.cjs', 'device-preload.cjs', 'device-files.cjs',
-  'device-fetch.cjs', 'device-mcp.cjs', 'update.cjs',
+  'main.cjs', 'preload.cjs', 'icons.cjs', 'app-store.cjs', 'native-builder.cjs', 'device.cjs', 'device-preload.cjs',
+  'device-files.cjs', 'device-fetch.cjs', 'device-mcp.cjs', 'update.cjs',
 ]) {
   cpSync(path.join(import.meta.dirname, file), path.join(app, file))
 }

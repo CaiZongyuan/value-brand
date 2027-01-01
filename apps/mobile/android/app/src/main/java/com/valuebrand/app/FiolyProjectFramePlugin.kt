@@ -15,6 +15,7 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebStorageCompat
 import androidx.webkit.WebViewCompat
@@ -27,7 +28,6 @@ import com.getcapacitor.annotation.CapacitorPlugin
 
 private const val PROFILE = "FiolyProjectFrame"
 private const val PORT = "fiolyPort"
-private const val READY = "typeof window.fiolyReceive === 'function' && typeof window.fiolyPort?.postMessage === 'function'"
 
 @CapacitorPlugin(name = "FiolyProjectFrame")
 class FiolyProjectFramePlugin : Plugin() {
@@ -38,9 +38,38 @@ class FiolyProjectFramePlugin : Plugin() {
         context.assets.open("public/fioly-sandbox.html").bufferedReader().use { projectFramePage(it.readText()) }
     }
 
+    private fun inspectSupport(): WebViewSupportCheck {
+        val versionName = WebViewCompat.getCurrentWebViewPackage(context)?.versionName
+        return checkWebViewIsolationSupport(
+            versionName = versionName,
+            hasMultiProfile = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE),
+            hasDeleteBrowsingData = WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA),
+            hasDocumentStartScript = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT),
+            hasWebMessageListener = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER),
+        )
+    }
+
+    @PluginMethod
+    fun checkSupport(call: PluginCall) {
+        val check = inspectSupport()
+        call.resolve(
+            JSObject()
+                .put("supported", check.supported)
+                .put("minMajorVersion", MIN_WEBVIEW_MAJOR_VERSION)
+                .put("versionName", check.versionName)
+                .put("majorVersion", check.majorVersion)
+                .put("message", check.userMessage),
+        )
+    }
+
     @PluginMethod
     fun open(call: PluginCall) {
         val source = document
+        val support = inspectSupport()
+        if (!support.supported) {
+            // Fail closed: never fall back to the shared Capacitor WebView profile.
+            return call.reject(support.userMessage ?: "Android System WebView 119+ required", "WEBVIEW_UNSUPPORTED")
+        }
         val html = try {
             page
         } catch (_: Exception) {
@@ -65,11 +94,11 @@ class FiolyProjectFramePlugin : Plugin() {
     fun send(call: PluginCall) {
         val source = document
         val json = ProjectFrameChannel.message(call.data.opt("json")) ?: return call.reject("Invalid project message")
-        val script = ProjectFrameChannel.receiveScript(json)
         onUi(call, source) { id ->
             val frame = active(id)
             if (frame.opening != null) return@onUi call.reject("Project frame is still loading")
-            frame.view.evaluateJavascript(script, null)
+            val proxy = frame.replyProxy ?: return@onUi call.reject("Project reply channel unavailable")
+            proxy.postMessage(json)
             call.resolve()
         }
     }
@@ -78,6 +107,24 @@ class FiolyProjectFramePlugin : Plugin() {
     fun close(call: PluginCall) = onUi(call, document) { id ->
         current?.takeIf { it.channel.id == id }?.dispose("Project frame closed")
         call.resolve()
+    }
+
+    @PluginMethod
+    fun forceStop(call: PluginCall) {
+        val source = document
+        val targetId = call.data.opt("id") as? String
+        activity.runOnUiThread {
+            if (source != document || activity.isDestroyed || activity.isFinishing) {
+                return@runOnUiThread call.reject("Project host expired")
+            }
+            val frame = current
+            if (frame == null || (!targetId.isNullOrBlank() && frame.channel.id != targetId)) {
+                return@runOnUiThread call.resolve(JSObject().put("stopped", false))
+            }
+            val stoppedId = frame.channel.id
+            frame.dispose("Project frame force-stopped")
+            call.resolve(JSObject().put("stopped", true).put("id", stoppedId))
+        }
     }
 
     private fun active(id: String) = checkNotNull(current?.takeIf { it.channel.id == id })
@@ -110,27 +157,45 @@ class FiolyProjectFramePlugin : Plugin() {
 
     override fun handleOnPause() {
         paused = true
-        current?.view?.onPause()
+        current?.applyLifecycleState(paused = true)
     }
 
     override fun handleOnResume() {
         paused = false
-        current?.view?.onResume()
+        current?.applyLifecycleState(paused = false)
     }
 
     @SuppressLint("MissingOnRenderProcessGone") // Implemented below, missed for the Kotlin inner class.
     private inner class Frame(val channel: ProjectFrameChannel, var opening: PluginCall?, private val html: String) : WebViewClient() {
         val view = WebView(activity)
+        var replyProxy: JavaScriptReplyProxy? = null
+            private set
         private val content = activity.findViewById<FrameLayout>(android.R.id.content)
         private val timeout = Runnable { dispose("Project sandbox load timed out") }
         private var storage: WebStorage? = null
         private var started = false
+        private var pageFinished = false
+
+        fun applyLifecycleState(paused: Boolean) {
+            val policy = rendererPriorityFor(paused)
+            view.setRendererPriorityPolicy(policy.priority, policy.waivedWhenNotVisible)
+            if (paused) view.onPause() else view.onResume()
+        }
+
+        private fun finishOpenIfReady() {
+            if (current !== this || opening == null) return
+            if (!pageFinished || replyProxy == null) return
+            view.removeCallbacks(timeout)
+            val call = opening
+            opening = null
+            call?.resolve()
+        }
 
         @SuppressLint("SetJavaScriptEnabled")
         fun start(bounds: ProjectFrameBounds) {
-            if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) ||
-                !WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
-                return dispose("Project isolation requires a newer Android System WebView")
+            val support = inspectSupport()
+            if (!support.supported) {
+                return dispose(support.userMessage ?: "Android System WebView 119+ required")
             }
             WebViewCompat.setProfile(view, PROFILE)
             val profile = WebViewCompat.getProfile(view)
@@ -163,29 +228,33 @@ class FiolyProjectFramePlugin : Plugin() {
             view.webViewClient = this
             // Without a WebChromeClient, WebView denies windows, dialogs, file pickers and permission prompts.
             view.setDownloadListener { _, _, _, _, _ -> }
-            if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                return dispose("Project network isolation unavailable")
-            }
             // WebRTC can bypass both connect-src and WebView request interception, including in srcdoc.
             WebViewCompat.addDocumentStartJavaScript(view, """
                 for (const key of ['RTCPeerConnection', 'webkitRTCPeerConnection']) {
                     Object.defineProperty(window, key, { value: undefined, writable: false, configurable: false });
                 }
             """.trimIndent(), setOf("*"))
-            if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-                return dispose("Project message port unavailable")
-            }
-            WebViewCompat.addWebMessageListener(view, PORT, setOf(channel.origin)) { sender, message, origin, main, _ ->
+            // Wire JavaScriptReplyProxy host->guest channel solely in the trusted main-frame wrapper origin.
+            WebViewCompat.addDocumentStartJavaScript(view, channel.replyBridgeScript(PORT), setOf(channel.origin))
+            WebViewCompat.addWebMessageListener(view, PORT, setOf(channel.origin)) { sender, message, origin, main, proxy ->
                 if (current !== this || sender !== view || !channel.accepts(origin.toString(), main) ||
                     message.type != WebMessageCompat.TYPE_STRING || !message.ports.isNullOrEmpty()) {
                     return@addWebMessageListener
                 }
-                val json = ProjectFrameChannel.message(message.data) ?: return@addWebMessageListener
+                val payload = message.data
+                if (channel.isHandshake(payload)) {
+                    if (replyProxy == null) {
+                        replyProxy = proxy
+                        finishOpenIfReady()
+                    }
+                    return@addWebMessageListener
+                }
+                val json = ProjectFrameChannel.message(payload) ?: return@addWebMessageListener
                 notifyListeners("message", JSObject().put("id", channel.id).put("json", json))
             }
             content.addView(view)
             layout(bounds)
-            if (paused) view.onPause()
+            applyLifecycleState(paused)
             view.postDelayed(timeout, 15_000)
             view.loadUrl(channel.url)
         }
@@ -226,14 +295,8 @@ class FiolyProjectFramePlugin : Plugin() {
         override fun onPageFinished(view: WebView, url: String) {
             if (current !== this || opening == null) return
             if (url != channel.url) return dispose("Unexpected project navigation")
-            view.evaluateJavascript(READY) { ready ->
-                if (current !== this) return@evaluateJavascript
-                if (ready != "true") return@evaluateJavascript dispose("Project sandbox failed to initialize")
-                view.removeCallbacks(timeout)
-                val call = opening
-                opening = null
-                call?.resolve()
-            }
+            pageFinished = true
+            finishOpenIfReady()
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -241,14 +304,26 @@ class FiolyProjectFramePlugin : Plugin() {
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            val crashedId = channel.id
+            val didCrash = detail.didCrash()
+            val priority = detail.rendererPriorityAtExit()
             dispose("Project renderer stopped")
+            notifyListeners(
+                "renderProcessGone",
+                JSObject()
+                    .put("id", crashedId)
+                    .put("didCrash", didCrash)
+                    .put("rendererPriorityAtExit", priority),
+            )
             return true
         }
 
         fun dispose(reason: String) {
             if (current !== this) return
             current = null
+            replyProxy = null
             view.removeCallbacks(timeout)
+            runCatching { view.stopLoading() }
             (view.parent as? ViewGroup)?.removeView(view)
             view.destroy()
             opening?.reject(reason)

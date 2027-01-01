@@ -26,4 +26,38 @@ if (process.isMainFrame) {
       return () => ipcRenderer.removeListener('host:open-room', listener)
     },
   })
+  contextBridge.exposeInMainWorld('fiolyAppData', {
+    putRelease: payload => ipcRenderer.invoke('app-data:put-release', payload),
+    getRelease: releaseId => ipcRenderer.invoke('app-data:get-release', { releaseId }),
+    putInstallation: payload => ipcRenderer.invoke('app-data:put-installation', payload),
+    getInstallation: (partitionKey, installationId) =>
+      ipcRenderer.invoke('app-data:get-installation', { partitionKey, installationId }),
+    listInstallations: (partitionKey, options) =>
+      ipcRenderer.invoke('app-data:list-installations', { partitionKey, ...options }),
+    deleteInstallation: (partitionKey, installationId) =>
+      ipcRenderer.invoke('app-data:delete-installation', { partitionKey, installationId }),
+    getRecord: (partitionKey, installationId, collection, recordKey, options) =>
+      ipcRenderer.invoke('app-data:get-record', { partitionKey, installationId, collection, recordKey, ...options }),
+    putRecord: payload => ipcRenderer.invoke('app-data:put-record', payload),
+    deleteRecord: payload => ipcRenderer.invoke('app-data:delete-record', payload),
+    listRecords: (partitionKey, installationId, collection, options) =>
+      ipcRenderer.invoke('app-data:list-records', { partitionKey, installationId, collection, ...options }),
+    batchWrite: payload => ipcRenderer.invoke('app-data:batch-write', payload),
+    listChanges: (partitionKey, options) =>
+      ipcRenderer.invoke('app-data:list-changes', { partitionKey, ...options }),
+    enqueueOutbox: payload => ipcRenderer.invoke('app-data:enqueue-outbox', payload),
+    peekOutbox: (partitionKey, options) =>
+      ipcRenderer.invoke('app-data:peek-outbox', { partitionKey, ...options }),
+    ackOutbox: (partitionKey, outboxIds) =>
+      ipcRenderer.invoke('app-data:ack-outbox', { partitionKey, outboxIds }),
+    failOutbox: (partitionKey, outboxId, error) =>
+      ipcRenderer.invoke('app-data:fail-outbox', { partitionKey, outboxId, error }),
+    getPartition: partitionKey => ipcRenderer.invoke('app-data:get-partition', { partitionKey }),
+    stashRevoked: (partitionKey, reason) => ipcRenderer.invoke('app-data:stash-revoked', { partitionKey, reason }),
+    restorePartition: partitionKey => ipcRenderer.invoke('app-data:restore-partition', { partitionKey }),
+    wipeDeleted: partitionKey => ipcRenderer.invoke('app-data:wipe-deleted', { partitionKey }),
+  })
+  contextBridge.exposeInMainWorld('fiolyAppBuilder', {
+    build: request => ipcRenderer.invoke('app-builder:build', request),
+  })
 }

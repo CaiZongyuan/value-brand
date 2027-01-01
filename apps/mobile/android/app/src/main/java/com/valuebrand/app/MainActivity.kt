@@ -1,6 +1,7 @@
 package com.valuebrand.app
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -19,7 +20,14 @@ import org.json.JSONObject
 class MainActivity : BridgeActivity() {
     internal val chat = FiolyChatPlugin()
     internal val navigation = FiolyNavigationPlugin()
+    internal val appData = FiolyAppDataPlugin()
     private val linux = LinuxPlugin()
+
+    private fun handleAppDeepLinkIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val installationId = parseAppDeepLink(intent.dataString) ?: return
+        appData.onDeepLink(installationId)
+    }
 
     internal fun invalidatePages() {
         navigation.invalidate()
@@ -30,6 +38,7 @@ class MainActivity : BridgeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         bridgeBuilder.addPluginInstance(chat)
         bridgeBuilder.addPluginInstance(navigation)
+        bridgeBuilder.addPluginInstance(appData)
         bridgeBuilder.addPluginInstance(linux)
         val projectFrame = FiolyProjectFramePlugin()
         bridgeBuilder.addPluginInstance(projectFrame)
@@ -49,6 +58,7 @@ class MainActivity : BridgeActivity() {
         if (BuildConfig.DEVICE_SPEECH) registerPlugin(SpeechPlugin::class.java)
         super.onCreate(savedInstanceState)
         if (bridge == null) return
+        handleAppDeepLinkIntent(intent)
 
         if (BuildConfig.DEBUG && Build.VERSION.SDK_INT >= 37 &&
             checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {
@@ -102,5 +112,11 @@ class MainActivity : BridgeActivity() {
             .setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
             .create()
         super.load()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleAppDeepLinkIntent(intent)
     }
 }

@@ -21,7 +21,7 @@ import kotlinx.coroutines.withContext
 @CapacitorPlugin(name = "VivianUpdates")
 class UpdatesPlugin : Plugin() {
     private var current = UpdateVersion.parse(BuildConfig.VERSION_NAME).takeUnless {
-        BuildConfig.DEBUG || BuildConfig.UPDATE_REPOSITORY.isEmpty()
+        BuildConfig.DEBUG || !BuildConfig.ALLOW_SELF_UPDATE || BuildConfig.UPDATE_REPOSITORY.isEmpty()
     }
     private val source = "${BuildConfig.UPDATE_REPOSITORY}/${BuildConfig.ASSET_PREFIX}"
     private val prefs by lazy { context.getSharedPreferences("updates", Context.MODE_PRIVATE) }
