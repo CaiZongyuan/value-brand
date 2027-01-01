@@ -118,8 +118,8 @@ async fn fresh_db_migrates_and_serves_full_standalone_lifecycle_without_node() {
             .unwrap();
         // 80 existing tables + 11 DataSpace/Durable Jobs + 16 Business/CSCAP + 4 Zero-DDL/Rules
         // + 3 File Catalogue + 4 KB regular + 1 FTS5 virtual + 4 FTS5 shadow + 2 Analytics
-        // + 2 Business Assistant = 127 tables.
-        assert_eq!(tables.len(), 127, "expected 127 tables, got {}", tables.len());
+        // + 2 Business Assistant + 2 Resumable Upload Sessions = 129 tables.
+        assert_eq!(tables.len(), 129, "expected 129 tables, got {}", tables.len());
         for required in [
             "instance",
             "auth_local",
@@ -183,6 +183,8 @@ async fn fresh_db_migrates_and_serves_full_standalone_lifecycle_without_node() {
             "analytics_artifacts",
             "business_assistant_sessions",
             "business_assistant_messages",
+            "upload_sessions",
+            "upload_session_chunks",
         ] {
             assert!(tables.contains(required), "missing table: {required}");
         }
@@ -236,6 +238,8 @@ async fn fresh_db_migrates_and_serves_full_standalone_lifecycle_without_node() {
             "idx_analytics_artifacts_actor",
             "idx_bas_actor_updated",
             "idx_bam_session_created",
+            "idx_upload_sessions_owner_status",
+            "idx_upload_chunks_session",
         ] {
             assert!(
                 indexes.contains(required_idx),
@@ -649,7 +653,7 @@ fn upgrades_simulated_v0_6_2_56_table_database_preserving_all_rows() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(table_count, 127);
+    assert_eq!(table_count, 129);
 
     let upgraded_tables: HashSet<String> = conn
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
@@ -660,6 +664,8 @@ fn upgrades_simulated_v0_6_2_56_table_database_preserving_all_rows() {
         .unwrap();
     assert!(upgraded_tables.contains("business_assistant_sessions"));
     assert!(upgraded_tables.contains("business_assistant_messages"));
+    assert!(upgraded_tables.contains("upload_sessions"));
+    assert!(upgraded_tables.contains("upload_session_chunks"));
 
     let upgraded_indexes: HashSet<String> = conn
         .prepare("SELECT name FROM sqlite_master WHERE type='index' AND sql IS NOT NULL")
@@ -670,6 +676,8 @@ fn upgrades_simulated_v0_6_2_56_table_database_preserving_all_rows() {
         .unwrap();
     assert!(upgraded_indexes.contains("idx_bas_actor_updated"));
     assert!(upgraded_indexes.contains("idx_bam_session_created"));
+    assert!(upgraded_indexes.contains("idx_upload_sessions_owner_status"));
+    assert!(upgraded_indexes.contains("idx_upload_chunks_session"));
 
     let trigger_count: i64 = conn
         .query_row(

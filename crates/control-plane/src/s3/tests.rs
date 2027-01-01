@@ -9,7 +9,7 @@ use std::{
 use axum::{
     Router,
     body::{Body, Bytes, to_bytes},
-    extract::{Path, State},
+    extract::{Path, RawQuery, State},
     http::{HeaderMap, Request, StatusCode, header},
     response::Response,
     routing::put,
@@ -23,10 +23,15 @@ use tower::ServiceExt;
 use super::{
     ByteRange, S3Client, S3Config, router,
     sigv4::{
-        EMPTY_PAYLOAD_SHA256, canonical_request, derive_signing_key, sha256_hex, sign_request,
+        EMPTY_PAYLOAD_SHA256, SigV4Credentials, canonical_request, derive_signing_key, presign_url,
+        sha256_hex, sign_request,
     },
 };
-use crate::{AuthSession, Snapshot, User, VerifiedIdentity, migrations};
+use crate::{
+    AuthSession, Snapshot, User, VerifiedIdentity,
+    files::storage_port::{S3Storage, StagedObject, StoragePort},
+    migrations,
+};
 
 #[test]
 fn sigv4_matches_aws_s3_get_object_test_vector() {
@@ -744,4 +749,583 @@ async fn s3_storage_port_streams_without_readback_enforces_strict_mime_and_suppo
         to_bytes(fallback_resp.into_body(), 1024).await.unwrap().as_ref(),
         legacy
     );
+}
+
+#[test]
+fn sigv4_presign_url_matches_official_aws_vector_and_clamps_expiry() {
+    // Official AWS S3 SigV4 documentation test vector:
+    // "Authenticating Requests: Using Query Parameters (AWS Signature Version 4)"
+    let creds = SigV4Credentials {
+        access_key_id: "AKIAIOSFODNN7EXAMPLE",
+        secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        region: "us-east-1",
+        service: "s3",
+    };
+    let ts = Utc.with_ymd_and_hms(2013, 5, 24, 0, 0, 0).unwrap().timestamp();
+    let signed_url = presign_url(
+        &creds,
+        "GET",
+        "https://examplebucket.s3.amazonaws.com/test.txt",
+        86400,
+        ts,
+    )
+    .unwrap();
+
+    assert_eq!(
+        signed_url,
+        "https://examplebucket.s3.amazonaws.com/test.txt?\
+         X-Amz-Algorithm=AWS4-HMAC-SHA256&\
+         X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&\
+         X-Amz-Date=20130524T000000Z&\
+         X-Amz-Expires=86400&\
+         X-Amz-SignedHeaders=host&\
+         X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"
+    );
+
+    // Clamping: 0 -> 1s, > 604800 -> 604800s (7 days max).
+    let clamped_min = presign_url(
+        &creds,
+        "PUT",
+        "https://examplebucket.s3.amazonaws.com/test.txt",
+        0,
+        ts,
+    )
+    .unwrap();
+    assert!(clamped_min.contains("X-Amz-Expires=1&"));
+
+    let clamped_max = presign_url(
+        &creds,
+        "GET",
+        "https://examplebucket.s3.amazonaws.com/test.txt",
+        999_999,
+        ts,
+    )
+    .unwrap();
+    assert!(clamped_max.contains("X-Amz-Expires=604800&"));
+}
+
+#[derive(Clone)]
+struct MultipartUploadState {
+    key: String,
+    content_type: String,
+    sha256_meta: Option<String>,
+    parts: HashMap<u32, (String, Vec<u8>)>,
+}
+
+#[derive(Clone)]
+struct MockMultipartS3 {
+    access_key: String,
+    secret_key: String,
+    region: String,
+    objects: Arc<Mutex<HashMap<String, StoredObject>>>,
+    uploads: Arc<Mutex<HashMap<String, MultipartUploadState>>>,
+    next_upload_seq: Arc<AtomicUsize>,
+    upload_part_count: Arc<AtomicUsize>,
+    complete_count: Arc<AtomicUsize>,
+    abort_count: Arc<AtomicUsize>,
+    fail_part_number: Arc<AtomicUsize>,
+}
+
+fn verify_presigned_query(
+    mock: &MockMultipartS3,
+    method: &str,
+    bucket: &str,
+    key: &str,
+    host: &str,
+    query: &HashMap<String, String>,
+) -> bool {
+    let Some(sig) = query.get("X-Amz-Signature") else {
+        return false;
+    };
+    let Some(amz_date) = query.get("X-Amz-Date") else {
+        return false;
+    };
+    let Some(expires_str) = query.get("X-Amz-Expires") else {
+        return false;
+    };
+    let Ok(expires) = expires_str.parse::<u64>() else {
+        return false;
+    };
+    let Ok(dt) = chrono::NaiveDateTime::parse_from_str(amz_date, "%Y%m%dT%H%M%SZ") else {
+        return false;
+    };
+    let now_secs = dt.and_utc().timestamp();
+    let creds = SigV4Credentials {
+        access_key_id: &mock.access_key,
+        secret_access_key: &mock.secret_key,
+        region: &mock.region,
+        service: "s3",
+    };
+    let url = format!("http://{host}/{bucket}/{key}");
+    let Ok(expected_url) = presign_url(&creds, method, &url, expires, now_secs) else {
+        return false;
+    };
+    expected_url.ends_with(&format!("&X-Amz-Signature={sig}"))
+}
+
+fn parse_complete_xml_parts(xml: &str) -> Vec<(u32, String)> {
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<Part>") {
+        let after = &rest[start + 6..];
+        let Some(end) = after.find("</Part>") else {
+            break;
+        };
+        let block = &after[..end];
+        let pnum = block
+            .find("<PartNumber>")
+            .and_then(|s| block[s + 12..].find("</PartNumber>").map(|e| &block[s + 12..s + 12 + e]))
+            .and_then(|n| n.trim().parse::<u32>().ok());
+        let etag = block
+            .find("<ETag>")
+            .and_then(|s| block[s + 6..].find("</ETag>").map(|e| &block[s + 6..s + 6 + e]))
+            .map(|e| e.trim().to_owned());
+        if let (Some(n), Some(e)) = (pnum, etag) {
+            out.push((n, e));
+        }
+        rest = &after[end + 7..];
+    }
+    out
+}
+
+fn parse_query_map(raw: Option<&str>) -> HashMap<String, String> {
+    raw.map(|q| {
+        form_urlencoded::parse(q.as_bytes())
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+async fn spawn_mock_multipart_s3(
+    access_key: &str,
+    secret_key: &str,
+    region: &str,
+) -> (String, MockMultipartS3) {
+    let mock = MockMultipartS3 {
+        access_key: access_key.to_owned(),
+        secret_key: secret_key.to_owned(),
+        region: region.to_owned(),
+        objects: Arc::new(Mutex::new(HashMap::new())),
+        uploads: Arc::new(Mutex::new(HashMap::new())),
+        next_upload_seq: Arc::new(AtomicUsize::new(1)),
+        upload_part_count: Arc::new(AtomicUsize::new(0)),
+        complete_count: Arc::new(AtomicUsize::new(0)),
+        abort_count: Arc::new(AtomicUsize::new(0)),
+        fail_part_number: Arc::new(AtomicUsize::new(0)),
+    };
+
+    let app = Router::new()
+        .route(
+            "/{bucket}/{*key}",
+            put(
+                |State(mock): State<MockMultipartS3>,
+                 Path((bucket, key)): Path<(String, String)>,
+                 RawQuery(raw_query): RawQuery,
+                 headers: HeaderMap,
+                 body: Bytes| async move {
+                    let query = parse_query_map(raw_query.as_deref());
+                    let host = headers
+                        .get(header::HOST)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default();
+                    let header_auth = headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned();
+                    let authed = header_auth.starts_with("AWS4-HMAC-SHA256 Credential=")
+                        || verify_presigned_query(&mock, "PUT", &bucket, &key, host, &query);
+                    if !authed {
+                        return Response::builder()
+                            .status(StatusCode::FORBIDDEN)
+                            .body(Body::from("invalid sigv4"))
+                            .unwrap();
+                    }
+
+                    // UploadPart: PUT ?partNumber=N&uploadId=ID
+                    if let (Some(part_str), Some(upload_id)) =
+                        (query.get("partNumber"), query.get("uploadId"))
+                    {
+                        let part_num: u32 = part_str.parse().unwrap_or(0);
+                        let fail_num = mock.fail_part_number.load(Ordering::SeqCst) as u32;
+                        if fail_num != 0 && part_num == fail_num {
+                            return Response::builder()
+                                .status(StatusCode::INTERNAL_SERVER_ERROR)
+                                .body(Body::from("injected part failure"))
+                                .unwrap();
+                        }
+                        let expected_sha = headers
+                            .get("x-amz-content-sha256")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default();
+                        if !expected_sha.is_empty() && sha256_hex(&body) != expected_sha {
+                            return Response::builder()
+                                .status(StatusCode::BAD_REQUEST)
+                                .body(Body::from("part sha256 mismatch"))
+                                .unwrap();
+                        }
+                        let etag = format!("\"{}\"", &sha256_hex(&body)[..16]);
+                        let mut uploads = mock.uploads.lock().unwrap();
+                        let Some(up) = uploads.get_mut(upload_id) else {
+                            return Response::builder()
+                                .status(StatusCode::NOT_FOUND)
+                                .body(Body::from("NoSuchUpload"))
+                                .unwrap();
+                        };
+                        up.parts.insert(part_num, (etag.clone(), body.to_vec()));
+                        mock.upload_part_count.fetch_add(1, Ordering::SeqCst);
+                        return Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::ETAG, etag)
+                            .body(Body::empty())
+                            .unwrap();
+                    }
+
+                    // Regular PUT object (header SigV4 or presigned PUT)
+                    let sha256_meta = headers
+                        .get("x-amz-meta-sha256")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    let content_type = headers
+                        .get(header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("application/octet-stream")
+                        .to_owned();
+                    mock.objects.lock().unwrap().insert(
+                        format!("{bucket}/{key}"),
+                        StoredObject {
+                            data: body.to_vec(),
+                            sha256_meta,
+                            content_type,
+                            last_auth: header_auth,
+                        },
+                    );
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .body(Body::empty())
+                        .unwrap()
+                },
+            )
+            .post(
+                |State(mock): State<MockMultipartS3>,
+                 Path((bucket, key)): Path<(String, String)>,
+                 RawQuery(raw_query): RawQuery,
+                 headers: HeaderMap,
+                 body: Bytes| async move {
+                    let query = parse_query_map(raw_query.as_deref());
+                    let header_auth = headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned();
+                    if !header_auth.starts_with("AWS4-HMAC-SHA256 Credential=") {
+                        return Response::builder()
+                            .status(StatusCode::FORBIDDEN)
+                            .body(Body::from("missing sigv4"))
+                            .unwrap();
+                    }
+                    // CreateMultipartUpload: POST ?uploads=
+                    if query.contains_key("uploads") {
+                        let seq = mock.next_upload_seq.fetch_add(1, Ordering::SeqCst);
+                        let upload_id = format!("mp-upload-{seq}");
+                        let content_type = headers
+                            .get(header::CONTENT_TYPE)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("application/octet-stream")
+                            .to_owned();
+                        let sha256_meta = headers
+                            .get("x-amz-meta-sha256")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned);
+                        mock.uploads.lock().unwrap().insert(
+                            upload_id.clone(),
+                            MultipartUploadState {
+                                key: format!("{bucket}/{key}"),
+                                content_type,
+                                sha256_meta,
+                                parts: HashMap::new(),
+                            },
+                        );
+                        let xml = format!(
+                            r#"<?xml version="1.0" encoding="UTF-8"?><InitiateMultipartUploadResult><Bucket>{bucket}</Bucket><Key>{key}</Key><UploadId>{upload_id}</UploadId></InitiateMultipartUploadResult>"#
+                        );
+                        return Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, "application/xml")
+                            .body(Body::from(xml))
+                            .unwrap();
+                    }
+                    // CompleteMultipartUpload: POST ?uploadId=ID
+                    if let Some(upload_id) = query.get("uploadId") {
+                        let xml = String::from_utf8_lossy(&body);
+                        let req_parts = parse_complete_xml_parts(&xml);
+                        let up = mock.uploads.lock().unwrap().remove(upload_id);
+                        let Some(up) = up else {
+                            return Response::builder()
+                                .status(StatusCode::NOT_FOUND)
+                                .body(Body::from("<Error><Code>NoSuchUpload</Code></Error>"))
+                                .unwrap();
+                        };
+                        let mut assembled = Vec::new();
+                        for (part_num, req_etag) in req_parts {
+                            let Some((stored_etag, part_bytes)) = up.parts.get(&part_num) else {
+                                return Response::builder()
+                                    .status(StatusCode::BAD_REQUEST)
+                                    .body(Body::from("<Error><Code>InvalidPart</Code></Error>"))
+                                    .unwrap();
+                            };
+                            if stored_etag != &req_etag {
+                                return Response::builder()
+                                    .status(StatusCode::BAD_REQUEST)
+                                    .body(Body::from("<Error><Code>InvalidPart</Code></Error>"))
+                                    .unwrap();
+                            }
+                            assembled.extend_from_slice(part_bytes);
+                        }
+                        mock.objects.lock().unwrap().insert(
+                            up.key,
+                            StoredObject {
+                                data: assembled,
+                                sha256_meta: up.sha256_meta,
+                                content_type: up.content_type,
+                                last_auth: header_auth,
+                            },
+                        );
+                        mock.complete_count.fetch_add(1, Ordering::SeqCst);
+                        return Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, "application/xml")
+                            .body(Body::from(
+                                "<CompleteMultipartUploadResult><ETag>\"assembled\"</ETag></CompleteMultipartUploadResult>",
+                            ))
+                            .unwrap();
+                    }
+                    Response::builder()
+                        .status(StatusCode::BAD_REQUEST)
+                        .body(Body::empty())
+                        .unwrap()
+                },
+            )
+            .get(
+                |State(mock): State<MockMultipartS3>,
+                 Path((bucket, key)): Path<(String, String)>,
+                 RawQuery(raw_query): RawQuery,
+                 headers: HeaderMap| async move {
+                    let query = parse_query_map(raw_query.as_deref());
+                    let host = headers
+                        .get(header::HOST)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default();
+                    let header_auth = headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default();
+                    let authed = header_auth.starts_with("AWS4-HMAC-SHA256 Credential=")
+                        || verify_presigned_query(&mock, "GET", &bucket, &key, host, &query);
+                    if !authed {
+                        return Response::builder()
+                            .status(StatusCode::FORBIDDEN)
+                            .body(Body::empty())
+                            .unwrap();
+                    }
+                    let Some(obj) = mock
+                        .objects
+                        .lock()
+                        .unwrap()
+                        .get(&format!("{bucket}/{key}"))
+                        .cloned()
+                    else {
+                        return Response::builder()
+                            .status(StatusCode::NOT_FOUND)
+                            .body(Body::empty())
+                            .unwrap();
+                    };
+                    let mut b = Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_LENGTH, obj.data.len())
+                        .header(header::CONTENT_TYPE, obj.content_type);
+                    if let Some(meta) = obj.sha256_meta {
+                        b = b.header("x-amz-meta-sha256", meta);
+                    }
+                    b.body(Body::from(obj.data)).unwrap()
+                },
+            )
+            .delete(
+                |State(mock): State<MockMultipartS3>,
+                 Path((bucket, key)): Path<(String, String)>,
+                 RawQuery(raw_query): RawQuery| async move {
+                    let query = parse_query_map(raw_query.as_deref());
+                    if let Some(upload_id) = query.get("uploadId") {
+                        mock.uploads.lock().unwrap().remove(upload_id);
+                        mock.abort_count.fetch_add(1, Ordering::SeqCst);
+                        return Response::builder()
+                            .status(StatusCode::NO_CONTENT)
+                            .body(Body::empty())
+                            .unwrap();
+                    }
+                    mock.objects.lock().unwrap().remove(&format!("{bucket}/{key}"));
+                    Response::builder()
+                        .status(StatusCode::NO_CONTENT)
+                        .body(Body::empty())
+                        .unwrap()
+                },
+            ),
+        )
+        .with_state(mock.clone());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), mock)
+}
+
+#[tokio::test]
+async fn s3_presigned_put_and_get_urls_authenticate_via_query_sigv4() {
+    let (endpoint, mock) = spawn_mock_multipart_s3("ak-pre", "sk-pre-secret", "auto").await;
+    let client = S3Client::new(S3Config {
+        endpoint,
+        bucket: "presign-bkt".into(),
+        region: "auto".into(),
+        access_key_id: "ak-pre".into(),
+        secret_access_key: "sk-pre-secret".into(),
+    })
+    .unwrap();
+
+    let put_url = client.presign_put_url("attachments/pre-01", 300).unwrap();
+    assert!(put_url.contains("X-Amz-Algorithm=AWS4-HMAC-SHA256"));
+    assert!(put_url.contains("X-Amz-Expires=300"));
+    assert!(put_url.contains("X-Amz-SignedHeaders=host"));
+    assert!(put_url.contains("X-Amz-Signature="));
+
+    let payload = b"presigned-put-payload-ok";
+    let http = reqwest::Client::new();
+    let put_resp = http
+        .put(&put_url)
+        .body(Bytes::from_static(payload))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_resp.status(), StatusCode::OK);
+
+    // Tampering with signature must be rejected with 403!
+    let tampered_put = format!("{put_url}dead");
+    let bad_resp = http
+        .put(&tampered_put)
+        .body(Bytes::from_static(payload))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status(), StatusCode::FORBIDDEN);
+
+    let get_url = client.presign_get_url("attachments/pre-01", 300).unwrap();
+    let get_resp = http.get(&get_url).send().await.unwrap();
+    assert_eq!(get_resp.status(), StatusCode::OK);
+    assert_eq!(get_resp.bytes().await.unwrap().as_ref(), payload);
+    assert!(mock.objects.lock().unwrap().contains_key("presign-bkt/attachments/pre-01"));
+}
+
+#[tokio::test]
+async fn s3_storage_commit_stage_uses_3_part_multipart_and_aborts_on_part_failure() {
+    let (endpoint, mock) = spawn_mock_multipart_s3("ak-mp", "sk-mp-secret", "auto").await;
+    let client = S3Client::new(S3Config {
+        endpoint,
+        bucket: "mp-bucket".into(),
+        region: "auto".into(),
+        access_key_id: "ak-mp".into(),
+        secret_access_key: "sk-mp-secret".into(),
+    })
+    .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    // Override threshold to 100 KiB & part size to 64 KiB so a 150 KiB payload splits into 3 parts:
+    // Part 1 = 64 KiB, Part 2 = 64 KiB, Part 3 = 22 KiB.
+    let storage = S3Storage::new(client.clone(), dir.path().to_path_buf())
+        .with_multipart_config(100 * 1024, 64 * 1024);
+    assert!(storage.capabilities().presigned_urls);
+
+    let payload: Vec<u8> = (0..(150 * 1024)).map(|i| ((i * 31) % 251) as u8).collect();
+    let expected_digest = sha256_hex(&payload);
+
+    let stage_path = dir.path().join("staged-3part.part");
+    tokio::fs::write(&stage_path, &payload).await.unwrap();
+    let mut staged = StagedObject::new(stage_path, payload.len() as u64, expected_digest.clone());
+
+    storage.commit_stage("mp-file-01", &mut staged).await.unwrap();
+    assert_eq!(mock.upload_part_count.load(Ordering::SeqCst), 3);
+    assert_eq!(mock.complete_count.load(Ordering::SeqCst), 1);
+    assert_eq!(mock.abort_count.load(Ordering::SeqCst), 0);
+
+    // Download via S3Client::get_attachment to verify assembled bytes + x-amz-meta-sha256!
+    let fetched = client
+        .get_attachment("mp-file-01", payload.len(), &expected_digest, None)
+        .await
+        .unwrap();
+    assert_eq!(fetched.as_ref(), payload.as_slice());
+
+    // Now inject a failure on part 2 and verify guaranteed automatic abort_multipart_upload!
+    mock.fail_part_number.store(2, Ordering::SeqCst);
+    let fail_path = dir.path().join("staged-fail.part");
+    tokio::fs::write(&fail_path, &payload).await.unwrap();
+    let mut staged_fail =
+        StagedObject::new(fail_path, payload.len() as u64, expected_digest.clone());
+
+    let err = storage.commit_stage("mp-file-02", &mut staged_fail).await;
+    assert!(err.is_err(), "expected part-2 failure to bubble up");
+    assert_eq!(
+        mock.abort_count.load(Ordering::SeqCst),
+        1,
+        "failed multipart upload MUST automatically invoke abort_multipart_upload"
+    );
+    assert!(
+        !mock
+            .objects
+            .lock()
+            .unwrap()
+            .contains_key("mp-bucket/attachments/mp-file-02"),
+        "aborted multipart upload must not commit object"
+    );
+    assert!(
+        mock.uploads.lock().unwrap().is_empty(),
+        "aborted multipart upload state must be cleaned up on S3"
+    );
+
+    // Direct S3Client multipart helper check: create -> upload_part_stream -> complete.
+    mock.fail_part_number.store(0, Ordering::SeqCst);
+    let upload_id = client
+        .create_multipart_upload("direct/mp-obj.bin", "application/octet-stream")
+        .await
+        .unwrap();
+    let p1 = b"alpha-part-1";
+    let p2 = b"beta-part-2";
+    let etag1 = client
+        .upload_part_stream(
+            "direct/mp-obj.bin",
+            &upload_id,
+            1,
+            reqwest::Body::from(p1.as_slice()),
+            p1.len() as u64,
+            &sha256_hex(p1),
+        )
+        .await
+        .unwrap();
+    let etag2 = client
+        .upload_part_stream(
+            "direct/mp-obj.bin",
+            &upload_id,
+            2,
+            reqwest::Body::from(p2.as_slice()),
+            p2.len() as u64,
+            &sha256_hex(p2),
+        )
+        .await
+        .unwrap();
+    client
+        .complete_multipart_upload("direct/mp-obj.bin", &upload_id, &[(1, etag1), (2, etag2)])
+        .await
+        .unwrap();
+    let assembled = client.get_object("direct/mp-obj.bin", None).await.unwrap();
+    assert_eq!(assembled.bytes.as_ref(), b"alpha-part-1beta-part-2");
 }

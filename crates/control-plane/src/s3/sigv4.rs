@@ -1,12 +1,25 @@
 //! Pure Rust AWS Signature Version 4 (SigV4) request signer for path-style S3 (RustFS / Cloudflare R2 / S3).
+use axum::http::Uri;
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, KeyInit, Mac};
+use percent_encoding::percent_decode_str;
 use sha2::{Digest, Sha256};
 
 type HmacSha256 = Hmac<Sha256>;
 
 pub const EMPTY_PAYLOAD_SHA256: &str =
     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+pub const UNSIGNED_PAYLOAD: &str = "UNSIGNED-PAYLOAD";
+pub const MAX_PRESIGN_EXPIRES_SECS: u64 = 604_800;
+
+/// Credentials and scope parameters for AWS SigV4 signing and presigned URLs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SigV4Credentials<'a> {
+    pub access_key_id: &'a str,
+    pub secret_access_key: &'a str,
+    pub region: &'a str,
+    pub service: &'a str,
+}
 
 /// Compute lowercase hex SHA-256 digest of bytes.
 pub fn sha256_hex(data: &[u8]) -> String {
@@ -272,4 +285,116 @@ pub fn sign_request(
         service,
         timestamp,
     )
+}
+
+/// Generate an AWS SigV4 Query-String Presigned URL (`X-Amz-Algorithm=AWS4-HMAC-SHA256`,
+/// `X-Amz-SignedHeaders=host`, `UNSIGNED-PAYLOAD`, expiry clamped to `1..=604800` seconds).
+pub fn presign_url(
+    creds: &SigV4Credentials<'_>,
+    method: &str,
+    url: &str,
+    expires_secs: u64,
+    now_secs: i64,
+) -> Result<String, String> {
+    if creds.access_key_id.is_empty()
+        || creds.secret_access_key.is_empty()
+        || creds.region.trim().is_empty()
+        || creds.service.trim().is_empty()
+    {
+        return Err("missing SigV4 credentials".to_owned());
+    }
+    let method_upper = method.trim().to_ascii_uppercase();
+    if method_upper.is_empty() {
+        return Err("missing HTTP method".to_owned());
+    }
+
+    let uri: Uri = url.parse().map_err(|_| "invalid presign URL".to_owned())?;
+    let scheme = uri
+        .scheme_str()
+        .filter(|s| matches!(*s, "http" | "https"))
+        .ok_or_else(|| "presign URL must use http or https".to_owned())?;
+    let authority = uri
+        .authority()
+        .ok_or_else(|| "presign URL missing authority".to_owned())?;
+    if authority.as_str().contains('@') {
+        return Err("presign URL must not contain userinfo".to_owned());
+    }
+
+    let host_header = match authority.port_u16() {
+        Some(80) if scheme == "http" => authority.host().to_owned(),
+        Some(443) if scheme == "https" => authority.host().to_owned(),
+        Some(port) => format!("{}:{port}", authority.host()),
+        None => authority.host().to_owned(),
+    };
+
+    let raw_path = uri.path();
+    let decoded_path = percent_decode_str(raw_path)
+        .decode_utf8()
+        .map(|s| s.into_owned())
+        .unwrap_or_else(|_| raw_path.to_owned());
+    let encoded_path = canonical_uri(&decoded_path);
+
+    let expires = expires_secs.clamp(1, MAX_PRESIGN_EXPIRES_SECS);
+    let expires_str = expires.to_string();
+    let timestamp = DateTime::<Utc>::from_timestamp(now_secs, 0)
+        .ok_or_else(|| "invalid presign timestamp".to_owned())?;
+    let amz_date = timestamp.format("%Y%m%dT%H%M%SZ").to_string();
+    let date_stamp = timestamp.format("%Y%m%d").to_string();
+    let scope = format!(
+        "{date_stamp}/{}/{}/aws4_request",
+        creds.region, creds.service
+    );
+    let credential = format!("{}/{scope}", creds.access_key_id);
+
+    let mut owned_query: Vec<(String, String)> = uri
+        .query()
+        .map(|q| {
+            form_urlencoded::parse(q.as_bytes())
+                .filter(|(k, _)| {
+                    !matches!(
+                        k.to_ascii_lowercase().as_str(),
+                        "x-amz-algorithm"
+                            | "x-amz-credential"
+                            | "x-amz-date"
+                            | "x-amz-expires"
+                            | "x-amz-signedheaders"
+                            | "x-amz-signature"
+                    )
+                })
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    owned_query.push(("X-Amz-Algorithm".to_owned(), "AWS4-HMAC-SHA256".to_owned()));
+    owned_query.push(("X-Amz-Credential".to_owned(), credential));
+    owned_query.push(("X-Amz-Date".to_owned(), amz_date.clone()));
+    owned_query.push(("X-Amz-Expires".to_owned(), expires_str));
+    owned_query.push(("X-Amz-SignedHeaders".to_owned(), "host".to_owned()));
+
+    let query_refs: Vec<(&str, &str)> = owned_query
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+
+    let (canon_req, _signed_headers) = canonical_request(
+        &method_upper,
+        &decoded_path,
+        &query_refs,
+        &[("host", &host_header)],
+        UNSIGNED_PAYLOAD,
+    );
+    let sts = string_to_sign(&amz_date, &scope, &canon_req);
+    let signing_key = derive_signing_key(
+        creds.secret_access_key,
+        &date_stamp,
+        creds.region,
+        creds.service,
+    );
+    let signature = hex::encode(hmac_sha256(&signing_key, sts.as_bytes()));
+    let canon_qs = canonical_query_string(&query_refs);
+
+    Ok(format!(
+        "{scheme}://{authority}{encoded_path}?{canon_qs}&X-Amz-Signature={signature}"
+    ))
 }
