@@ -69,7 +69,7 @@ fn shared(db: &Connection, caller: &Caller, id: &str, owner: &str) -> Result<boo
 
 pub(super) fn authorize(caller: &Caller, id: &str) -> Result<Object> {
     let user = &caller.session.user_id;
-    caller.transaction(TransactionBehavior::Deferred, |tx| {
+    let (file, refresh_due) = caller.transaction(TransactionBehavior::Deferred, |tx| {
         let (file, owner, due) = tx.query_row(
             "SELECT name, mime, size, digest, storage='local', length(data)=size, owner_id, due_at
              FROM files_attachments WHERE id=? AND state='ready' AND storage IN ('local','sqlite')",
@@ -89,21 +89,29 @@ pub(super) fn authorize(caller: &Caller, id: &str) -> Result<Object> {
                 Ok((file, row.get::<_, String>(6)?, row.get::<_, Option<i64>>(7)?))
             },
         ).optional()?.ok_or(MISSING)?;
+        let mut refresh_due = None;
         if owner != *user {
             if !shared(tx, caller, id, &owner)? {
                 return Err(MISSING.into());
             }
         } else if file.local && due.is_some_and(|at| at < now() + LIFETIME - HOUR) {
-            tx.execute(
-                "UPDATE files_attachments SET due_at=? WHERE id=? AND due_at=? AND state='ready'",
-                params![now() + LIFETIME, id, due],
-            )?;
+            refresh_due = due;
         }
         if !(1..=MAX_BYTES).contains(&file.attachment.size) {
             return Err(CORRUPT.into());
         }
-        Ok(file)
-    })
+        Ok((file, refresh_due))
+    })?;
+    if let Some(due) = refresh_due {
+        caller.transaction(TransactionBehavior::Immediate, |tx| {
+            tx.execute(
+                "UPDATE files_attachments SET due_at=? WHERE id=? AND due_at=? AND state='ready'",
+                params![now() + LIFETIME, id, due],
+            )?;
+            Ok(())
+        })?;
+    }
+    Ok(file)
 }
 
 pub(super) fn object_path(root: &Path, id: &str) -> Result<PathBuf> {
@@ -189,7 +197,7 @@ impl Object {
             return Ok(Vec::new());
         }
         let data = {
-            let db = caller.state.connection()?;
+            let db = caller.state.read_connection()?;
             original(&db, &file.id)?
         };
         if data.len() != file.size {
@@ -282,7 +290,7 @@ pub(super) fn save(
     });
     if let Err(error) = published {
         // The reservation remains due for recovery if the cleanup itself is interrupted.
-        let _ = super::maintenance::discard_write(root, &caller.state.db, &id);
+        let _ = super::maintenance::discard_write(root, caller.state.db.writer(), &id);
         return Err(error);
     }
     Ok(Attachment {

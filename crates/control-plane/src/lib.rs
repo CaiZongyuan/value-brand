@@ -1,13 +1,18 @@
 mod auth;
 mod compat;
+mod db;
 mod events;
 mod files;
 mod messaging;
+pub mod migrations;
 mod receipt;
 mod registration;
 pub mod server;
 mod spaces;
+mod static_files;
 mod sync;
+#[cfg(test)]
+mod p1_tests;
 #[cfg(test)]
 mod tests;
 mod worker;
@@ -18,8 +23,6 @@ pub use spaces::run_space_writer;
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     path::Path,
-    sync::{Arc, Mutex, MutexGuard},
-    time::Duration,
 };
 
 use axum::{
@@ -30,9 +33,13 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+#[cfg(test)]
+use rusqlite::Connection;
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+
+use crate::db::{Database, ReadGuard, WriteGuard};
 
 /// Supplied by the HTTP session middleware or by Hono's private offline replay.
 #[derive(Clone, Deserialize)]
@@ -44,40 +51,63 @@ pub struct VerifiedIdentity {
 
 #[derive(Clone)]
 struct Snapshot {
-    db: Arc<Mutex<Connection>>,
+    db: Database,
     instance_id: String,
     community: bool,
 }
 
 impl Snapshot {
     fn open(path: &Path, community: bool) -> rusqlite::Result<Self> {
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        // Pin one read transaction for the entire offline replay, including authorization.
-        db.execute_batch("PRAGMA query_only = ON; BEGIN")?;
-        Self::from_connection(db, community)
-    }
-
-    fn writable(path: &Path, community: bool) -> rusqlite::Result<Self> {
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        if db.is_readonly("main")? {
-            return Err(rusqlite::Error::InvalidPath(path.into()));
-        }
-        db.busy_timeout(Duration::from_secs(5))?;
-        db.pragma_update(None, "foreign_keys", true)?;
-        Self::from_connection(db, community)
-    }
-
-    fn from_connection(db: Connection, community: bool) -> rusqlite::Result<Self> {
-        let instance_id = db.query_row("SELECT id FROM instance", [], |row| row.get(0))?;
+        let db = Database::open_read_only_snapshot(path)?;
+        let instance_id = {
+            let conn = db
+                .read()
+                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            conn.query_row("SELECT id FROM instance", [], |row| row.get(0))?
+        };
         Ok(Self {
-            db: Arc::new(Mutex::new(db)),
+            db,
             instance_id,
             community,
         })
     }
 
-    fn connection(&self) -> Result<MutexGuard<'_, Connection>, ApiError> {
-        self.db.lock().map_err(|_| INTERNAL_ERROR)
+    fn writable(path: &Path, community: bool) -> rusqlite::Result<Self> {
+        let db = Database::open_writable(path)?;
+        let instance_id = {
+            let conn = db
+                .read()
+                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            conn.query_row("SELECT id FROM instance", [], |row| row.get(0))?
+        };
+        Ok(Self {
+            db,
+            instance_id,
+            community,
+        })
+    }
+
+    #[cfg(test)]
+    fn from_connection(conn: Connection, community: bool) -> rusqlite::Result<Self> {
+        let instance_id = conn.query_row("SELECT id FROM instance", [], |row| row.get(0))?;
+        Ok(Self {
+            db: Database::from_connection(conn),
+            instance_id,
+            community,
+        })
+    }
+
+    fn read_connection(&self) -> Result<ReadGuard<'_>, ApiError> {
+        self.db.read()
+    }
+
+    fn write_connection(&self) -> Result<WriteGuard<'_>, ApiError> {
+        self.db.write()
+    }
+
+    #[cfg(test)]
+    fn connection(&self) -> Result<WriteGuard<'_>, ApiError> {
+        self.write_connection()
     }
 }
 
@@ -158,7 +188,7 @@ impl FromRequestParts<Snapshot> for User {
                 .ok_or(UNAUTHORIZED);
         }
 
-        let db = state.connection()?;
+        let db = state.read_connection()?;
         db.query_row(
             "SELECT id, name, email, CASE WHEN role='admin' THEN 'admin' ELSE 'user' END
              FROM auth_user WHERE id=?",

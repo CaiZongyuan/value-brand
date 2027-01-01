@@ -63,7 +63,7 @@ fn read_page(
     after: i64,
     compact: bool,
 ) -> Result<Json<Page>, ApiError> {
-    let db = state.connection()?;
+    let db = state.read_connection()?;
     if after != 0
         && !db
             .prepare_cached("SELECT 1 FROM auth_changes WHERE user_id=? AND seq=?")?

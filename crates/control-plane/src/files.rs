@@ -112,7 +112,7 @@ struct Files {
     download: Arc<Transfers>,
 }
 
-fn local() -> bool {
+pub(crate) fn local() -> bool {
     env::var_os("FILE_STORAGE").is_none_or(|mode| mode.is_empty() || mode == "local")
 }
 
@@ -149,22 +149,31 @@ impl Caller {
         behavior: TransactionBehavior,
         work: impl FnOnce(&Transaction<'_>) -> Result<T>,
     ) -> Result<T> {
-        let mut db = self.state.connection()?;
-        let tx = db.transaction_with_behavior(behavior)?;
-        let session = &self.session;
-        let valid = tx
-            .prepare_cached(
-                "SELECT 1 FROM auth_session s JOIN auth_user u ON u.id=s.userId
-             WHERE s.id=? AND s.userId=? AND julianday(s.expiresAt)>julianday('now')
-               AND (SELECT id FROM instance)=?",
-            )?
-            .exists([&session.session_id, &session.user_id, &session.instance_id])?;
-        if !valid {
-            return Err(UNAUTHORIZED.into());
+        let run = |tx: Transaction<'_>| -> Result<T> {
+            let session = &self.session;
+            let valid = tx
+                .prepare_cached(
+                    "SELECT 1 FROM auth_session s JOIN auth_user u ON u.id=s.userId
+                 WHERE s.id=? AND s.userId=? AND julianday(s.expiresAt)>julianday('now')
+                   AND (SELECT id FROM instance)=?",
+                )?
+                .exists([&session.session_id, &session.user_id, &session.instance_id])?;
+            if !valid {
+                return Err(UNAUTHORIZED.into());
+            }
+            let result = work(&tx)?;
+            tx.commit()?;
+            Ok(result)
+        };
+        if matches!(behavior, TransactionBehavior::Deferred) {
+            let mut db = self.state.read_connection()?;
+            let tx = db.transaction_with_behavior(behavior)?;
+            run(tx)
+        } else {
+            let mut db = self.state.write_connection()?;
+            let tx = db.transaction_with_behavior(behavior)?;
+            run(tx)
         }
-        let result = work(&tx)?;
-        tx.commit()?;
-        Ok(result)
     }
 }
 

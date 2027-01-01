@@ -1,7 +1,6 @@
 use std::{
     io::{Read, Write},
     net::TcpStream,
-    sync::{Arc, Mutex},
 };
 
 use axum::{
@@ -58,11 +57,7 @@ impl Fixture {
                  ON CONFLICT(user_id) DO UPDATE SET seq=excluded.seq;
              END;",
         ).unwrap();
-        let state = Snapshot {
-            db: Arc::new(Mutex::new(db)),
-            instance_id: "here".into(),
-            community: false,
-        };
+        let state = Snapshot::from_connection(db, false).unwrap();
         let app = super::routes()
             .route("/api/sync", get(crate::sync::page))
             .with_state(state.clone());

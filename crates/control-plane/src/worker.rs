@@ -54,7 +54,7 @@ async fn core_message(method: &Method, uri: &Uri, authenticated: bool, state: Sn
 }
 
 fn human_only(state: &Snapshot, room: &str) -> bool {
-    let Ok(db) = state.connection() else {
+    let Ok(db) = state.read_connection() else {
         return true;
     };
     db.prepare_cached(

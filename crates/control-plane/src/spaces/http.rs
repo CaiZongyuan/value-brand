@@ -86,17 +86,32 @@ impl Caller {
         let snapshot = self.snapshot.clone();
         let session = self.session.clone();
         tokio::task::spawn_blocking(move || {
-            let mut db = snapshot.connection()?;
-            let tx = transaction(
-                &mut db,
-                behavior,
-                &session.instance_id,
-                &session.user_id,
-                &session.session_id,
-            )?;
-            let result = operation(&tx, &session.user_id)?;
-            tx.commit()?;
-            Ok(result)
+            let execute = |tx: Transaction<'_>| -> Result<T, ApiError> {
+                let result = operation(&tx, &session.user_id)?;
+                tx.commit()?;
+                Ok(result)
+            };
+            if matches!(behavior, TransactionBehavior::Deferred) {
+                let mut db = snapshot.read_connection()?;
+                let tx = transaction(
+                    &mut db,
+                    behavior,
+                    &session.instance_id,
+                    &session.user_id,
+                    &session.session_id,
+                )?;
+                execute(tx)
+            } else {
+                let mut db = snapshot.write_connection()?;
+                let tx = transaction(
+                    &mut db,
+                    behavior,
+                    &session.instance_id,
+                    &session.user_id,
+                    &session.session_id,
+                )?;
+                execute(tx)
+            }
         })
         .await
         .map_err(|_| INTERNAL_ERROR)?

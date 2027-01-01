@@ -82,31 +82,40 @@ impl Account {
         behavior: TransactionBehavior,
         operation: impl FnOnce(&Chat<'_>) -> Result<Value, ApiError>,
     ) -> Response {
-        let mut db = self.state.connection()?;
-        let tx = db.transaction_with_behavior(behavior)?;
-        // Reading a slow body can outlive the session. Check it and the role in the same
-        // snapshot that authorizes the membership interval and commits the receipt.
-        let mut user = self.user;
-        (user.name, user.role) = tx
-            .prepare_cached(
-                "SELECT u.name, CASE WHEN u.role='admin' THEN 'admin' ELSE 'user' END
-                 FROM auth_session s JOIN auth_user u ON u.id=s.userId
-                 WHERE s.id=? AND s.userId=? AND julianday(s.expiresAt)>julianday('now')
-                   AND (SELECT id FROM instance)=?",
-            )?
-            .query_row(
-                params![self.session.session_id, user.id, self.state.instance_id],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()?
-            .ok_or(UNAUTHORIZED)?;
-        let result = operation(&Chat {
-            db: &tx,
-            user: &user,
-            community: self.state.community,
-        })?;
-        tx.commit()?;
-        Ok(Json(result))
+        let execute = |tx: rusqlite::Transaction<'_>| -> Response {
+            // Reading a slow body can outlive the session. Check it and the role in the same
+            // snapshot that authorizes the membership interval and commits the receipt.
+            let mut user = self.user;
+            (user.name, user.role) = tx
+                .prepare_cached(
+                    "SELECT u.name, CASE WHEN u.role='admin' THEN 'admin' ELSE 'user' END
+                     FROM auth_session s JOIN auth_user u ON u.id=s.userId
+                     WHERE s.id=? AND s.userId=? AND julianday(s.expiresAt)>julianday('now')
+                       AND (SELECT id FROM instance)=?",
+                )?
+                .query_row(
+                    params![self.session.session_id, user.id, self.state.instance_id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()?
+                .ok_or(UNAUTHORIZED)?;
+            let result = operation(&Chat {
+                db: &tx,
+                user: &user,
+                community: self.state.community,
+            })?;
+            tx.commit()?;
+            Ok(Json(result))
+        };
+        if matches!(behavior, TransactionBehavior::Deferred) {
+            let mut db = self.state.read_connection()?;
+            let tx = db.transaction_with_behavior(behavior)?;
+            execute(tx)
+        } else {
+            let mut db = self.state.write_connection()?;
+            let tx = db.transaction_with_behavior(behavior)?;
+            execute(tx)
+        }
     }
 }
 
