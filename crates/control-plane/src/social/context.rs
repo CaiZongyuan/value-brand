@@ -89,7 +89,10 @@ fn parse_context_change(bytes: &[u8]) -> Result<ContextChange, DomainError> {
     })
 }
 
-pub(crate) fn read_context_policy(db: &Connection, room_id: &str) -> Result<ContextPolicy, DomainError> {
+pub(crate) fn read_context_policy(
+    db: &Connection,
+    room_id: &str,
+) -> Result<ContextPolicy, DomainError> {
     let row = db
         .prepare_cached(
             "SELECT historyLimit,memoryEnabled,afterSeq,version FROM chat_context WHERE roomId=?1",
@@ -279,8 +282,8 @@ fn valid_tool_name(name: &str) -> bool {
 }
 
 fn public_run(progress_json: &str, started_at: i64, details: bool) -> Result<Value, DomainError> {
-    let raw: Value =
-        serde_json::from_str(progress_json).map_err(|_| DomainError::from(crate::INTERNAL_ERROR))?;
+    let raw: Value = serde_json::from_str(progress_json)
+        .map_err(|_| DomainError::from(crate::INTERNAL_ERROR))?;
     let now = now_ms();
     let status = raw["status"].as_str().unwrap_or("failed");
     let duration_ms = if status == "running" {
@@ -372,7 +375,11 @@ fn public_run(progress_json: &str, started_at: i64, details: bool) -> Result<Val
                         out.insert(key.into(), json!(v));
                     }
                 }
-                if let Some(cost) = r.get("costUsd").and_then(Value::as_f64).filter(|&c| c >= 0.0) {
+                if let Some(cost) = r
+                    .get("costUsd")
+                    .and_then(Value::as_f64)
+                    .filter(|&c| c >= 0.0)
+                {
                     out.insert("costUsd".into(), json!(cost));
                 }
                 Value::Object(out)
@@ -427,7 +434,10 @@ fn reconcile_reviewed_calls(
         .get("errorCode")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    if !matches!(error_code.as_deref(), Some("settlement_unknown" | "model_error")) {
+    if !matches!(
+        error_code.as_deref(),
+        Some("settlement_unknown" | "model_error")
+    ) {
         return Ok(());
     }
     let Some(run_id) = info["runId"].as_str().map(str::to_owned) else {
@@ -528,9 +538,10 @@ fn inflate_json(blob: &[u8]) -> Option<Value> {
 }
 
 fn merge_thinking(round: &mut Value, thinking_raw: &str) {
-    if let (Some(round_obj), Ok(Value::Object(t_obj))) =
-        (round.as_object_mut(), serde_json::from_str::<Value>(thinking_raw))
-    {
+    if let (Some(round_obj), Ok(Value::Object(t_obj))) = (
+        round.as_object_mut(),
+        serde_json::from_str::<Value>(thinking_raw),
+    ) {
         for key in ["thinkingText", "thinkingTruncated", "thinkingWithheld"] {
             if let Some(val) = t_obj.get(key) {
                 round_obj.insert(key.to_owned(), val.clone());
@@ -588,7 +599,10 @@ fn attach_round_details(
         .collect::<rusqlite::Result<_>>()?;
     if let Some(rounds) = info.get_mut("rounds").and_then(Value::as_array_mut) {
         for r in rows {
-            if let Some(round) = rounds.iter_mut().find(|x| x["index"].as_i64() == Some(r.pos)) {
+            if let Some(round) = rounds
+                .iter_mut()
+                .find(|x| x["index"].as_i64() == Some(r.pos))
+            {
                 if let Some(items) = inflate_json(&r.req_blob) {
                     round["items"] = items;
                 }

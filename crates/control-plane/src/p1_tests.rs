@@ -39,7 +39,10 @@ async fn send_json(
     token: Option<&str>,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
-    let mut builder = Request::builder().method(method).uri(path).extension(peer());
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .extension(peer());
     if let Some(token) = token {
         builder = builder.header(AUTHORIZATION, format!("Bearer {token}"));
     }
@@ -105,7 +108,9 @@ async fn fresh_db_migrates_and_serves_full_standalone_lifecycle_without_node() {
         assert_eq!(journal.to_lowercase(), "wal");
 
         let tables: HashSet<String> = conn
-            .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+            )
             .unwrap()
             .query_map([], |r| r.get(0))
             .unwrap()
@@ -182,7 +187,10 @@ async fn fresh_db_migrates_and_serves_full_standalone_lifecycle_without_node() {
             "idx_jobs_leased_expiry",
             "idx_jobs_space_inflight",
         ] {
-            assert!(indexes.contains(required_idx), "missing index: {required_idx}");
+            assert!(
+                indexes.contains(required_idx),
+                "missing index: {required_idx}"
+            );
         }
 
         // Open registration so /api/register can be exercised end-to-end.
@@ -277,8 +285,14 @@ async fn fresh_db_migrates_and_serves_full_standalone_lifecycle_without_node() {
     assert_eq!(me["role"], "user");
 
     // 8. /api/light-apps/spaces (GET + POST + GET)
-    let (status, spaces) =
-        send_json(&app, "GET", "/api/light-apps/spaces", Some(&user_token), None).await;
+    let (status, spaces) = send_json(
+        &app,
+        "GET",
+        "/api/light-apps/spaces",
+        Some(&user_token),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(spaces, json!([]));
 
@@ -624,13 +638,22 @@ fn upgrades_simulated_v0_6_2_56_table_database_preserving_all_rows() {
             )),
         )
         .unwrap(),
-        ("note.txt".into(), "sqlite".into(), "ready".into(), b"hello".to_vec())
+        (
+            "note.txt".into(),
+            "sqlite".into(),
+            "ready".into(),
+            b"hello".to_vec()
+        )
     );
     assert_eq!(
         conn.query_row(
             "SELECT text, voiceCall, localApp FROM chat_messages WHERE id='msg-legacy'",
             [],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
+            |r| Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?
+            )),
         )
         .unwrap(),
         ("keep me".into(), 0, 0)
@@ -730,7 +753,10 @@ async fn serves_static_spa_with_compression_cache_fallback_and_sandbox_csp() {
         .unwrap();
     assert_eq!(br_resp.status(), StatusCode::OK);
     assert_eq!(br_resp.headers()[CONTENT_ENCODING], "br");
-    assert_eq!(br_resp.headers()[CONTENT_TYPE], "text/javascript; charset=utf-8");
+    assert_eq!(
+        br_resp.headers()[CONTENT_TYPE],
+        "text/javascript; charset=utf-8"
+    );
     assert_eq!(br_resp.headers()[VARY], "Accept-Encoding");
     assert_eq!(
         br_resp.headers()[CACHE_CONTROL],

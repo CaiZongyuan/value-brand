@@ -87,7 +87,10 @@ pub trait CommunityRunHooks: Send + Sync {
     }
 
     fn terminate_run(&self, db: &Connection, run_id: &str, error: Option<&str>) {
-        let _ = db.execute("UPDATE chat_runs SET status='failed' WHERE id=? AND status='queued'", [run_id]);
+        let _ = db.execute(
+            "UPDATE chat_runs SET status='failed' WHERE id=? AND status='queued'",
+            [run_id],
+        );
         if let Some(text) = error {
             let _ = db.execute(
                 "UPDATE chat_messages SET status='failed', text=?1, version=version+1 WHERE runId=?2 AND status='streaming'",
@@ -137,8 +140,17 @@ impl CommunityQueue {
             .join("\n");
         let compact: String = unquoted.chars().filter(|c| !c.is_whitespace()).collect();
         let zh_direct = [
-            "查票", "余票", "余位", "余座", "剩余席位", "剩下席位", "剩席位", "票还", "票够",
-            "几张票", "票务",
+            "查票",
+            "余票",
+            "余位",
+            "余座",
+            "剩余席位",
+            "剩下席位",
+            "剩席位",
+            "票还",
+            "票够",
+            "几张票",
+            "票务",
         ];
         if zh_direct.iter().any(|kw| compact.contains(kw)) {
             return true;
@@ -154,8 +166,21 @@ impl CommunityQueue {
                         if between.chars().all(|c| {
                             matches!(
                                 c,
-                                '多' | '少' | '几' | '一' | '二' | '两' | '三' | '四' | '五'
-                                    | '六' | '七' | '八' | '九' | '十' | '张' | '个'
+                                '多' | '少'
+                                    | '几'
+                                    | '一'
+                                    | '二'
+                                    | '两'
+                                    | '三'
+                                    | '四'
+                                    | '五'
+                                    | '六'
+                                    | '七'
+                                    | '八'
+                                    | '九'
+                                    | '十'
+                                    | '张'
+                                    | '个'
                             ) || c.is_ascii_digit()
                         }) {
                             return true;
@@ -266,7 +291,12 @@ impl CommunityQueue {
 
     /// Verify that the grant backing a job's latest attempt is still active and valid.
     #[allow(private_interfaces)]
-    pub fn current_grant(&self, db: &Connection, community_id: &str, run_id: &str) -> Result<bool, ApiError> {
+    pub fn current_grant(
+        &self,
+        db: &Connection,
+        community_id: &str,
+        run_id: &str,
+    ) -> Result<bool, ApiError> {
         let now = now_ms();
         Ok(db
             .prepare_cached(
@@ -294,7 +324,8 @@ fn contains_ascii_word(haystack: &str, needle: &str) -> bool {
     for (idx, _) in haystack.match_indices(needle) {
         let before_ok = idx == 0 || !haystack.as_bytes()[idx - 1].is_ascii_alphanumeric();
         let after = idx + needle.len();
-        let after_ok = after == haystack.len() || !haystack.as_bytes()[after].is_ascii_alphanumeric();
+        let after_ok =
+            after == haystack.len() || !haystack.as_bytes()[after].is_ascii_alphanumeric();
         if before_ok && after_ok {
             return true;
         }
@@ -547,10 +578,7 @@ fn require_community_admin(
 
 // ---------- Community Device Endpoints (Independent Bearer Token Auth — ADR 0024) ----------
 
-async fn pair_device(
-    State(state): State<Snapshot>,
-    body: Bytes,
-) -> Result<Json<Value>, ApiError> {
+async fn pair_device(State(state): State<Snapshot>, body: Bytes) -> Result<Json<Value>, ApiError> {
     if !state.community {
         return Err(DISABLED_ERR);
     }
@@ -818,7 +846,9 @@ async fn ping_job(
             [&input.run_id],
             |r| r.get(0),
         )?;
-        let until = (now_ms() + LEASE_TTL_MS).min(deadline).min(device.expires_at);
+        let until = (now_ms() + LEASE_TTL_MS)
+            .min(deadline)
+            .min(device.expires_at);
         tx.execute(
             "UPDATE community_device_attempts SET leaseUntil=?1 WHERE lease=?2",
             params![until, &input.lease],
@@ -932,17 +962,16 @@ async fn admin_overview(
         require_community_admin(&db, &state, &session, &user)?;
         let now = now_ms();
 
-        let mut dev_stmt = db.prepare(
-            "SELECT * FROM community_devices WHERE communityId=? ORDER BY rowid DESC",
-        )?;
+        let mut dev_stmt =
+            db.prepare("SELECT * FROM community_devices WHERE communityId=? ORDER BY rowid DESC")?;
         let device_rows: Vec<DeviceRow> = dev_stmt
             .query_map([&state.instance_id], DeviceRow::from_row)?
             .collect::<rusqlite::Result<_>>()?;
         let devices: Vec<Value> = device_rows
             .into_iter()
             .map(|row| {
-                let expired = row.expires_at <= now
-                    || (row.state == "pairing" && row.pair_until <= now);
+                let expired =
+                    row.expires_at <= now || (row.state == "pairing" && row.pair_until <= now);
                 let visible_state = if expired && row.state != "revoked" {
                     "expired"
                 } else {

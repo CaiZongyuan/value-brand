@@ -24,8 +24,8 @@ jobs:
       - run: node --test scripts/release/*.test.mjs
       - run: pnpm typecheck
       - run: pnpm test
-      - run: pnpm exec hono --help
-      - run: node scripts/check-api.mjs
+      - run: pnpm run audit:no-hono
+      - run: pnpm run build:worker
       - run: pnpm build
 
   compatibility:
@@ -40,12 +40,11 @@ jobs:
           node-version: 24.18.0
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
+      - run: pnpm run audit:no-hono
+      - run: pnpm run build:worker
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked -p value-brand-control
-      - name: Replay Hono and Axum contracts and check private worker recovery
-        run: |
-          for scenario in compare auth-http registration message-http files-http family instance; do
-            pnpm exec tsx "tests/compat/$scenario.ts"
-          done
+      - name: Run full 14-suite (375-step) standalone Axum API contract verification
+        run: node scripts/check-api.mjs

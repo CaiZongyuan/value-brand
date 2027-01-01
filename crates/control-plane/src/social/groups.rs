@@ -447,7 +447,8 @@ struct EnqueueOptions<'a> {
     device: Option<&'a DeviceGrant>,
 }
 
-const SELECT_RUN: &str = "SELECT id,roomId,requesterId,agentId,sourceId,replyId,audienceVersion,status,historyIds
+const SELECT_RUN: &str =
+    "SELECT id,roomId,requesterId,agentId,sourceId,replyId,audienceVersion,status,historyIds
     FROM chat_runs";
 
 impl SocialDb<'_> {
@@ -499,7 +500,11 @@ impl SocialDb<'_> {
             .ok_or_else(|| DomainError::forbidden(NOT_VISIBLE))
     }
 
-    pub(crate) fn list_messages(&self, access: &Access, page: &PageQuery) -> Result<Value, DomainError> {
+    pub(crate) fn list_messages(
+        &self,
+        access: &Access,
+        page: &PageQuery,
+    ) -> Result<Value, DomainError> {
         let direction = if page.after.is_some() { "ASC" } else { "DESC" };
         let after = page.after.unwrap_or(0);
         let before = page.before.unwrap_or(access.room.last_seq + 1);
@@ -535,7 +540,12 @@ impl SocialDb<'_> {
         Ok(Value::Array(messages))
     }
 
-    fn preview(&self, room: &Room, start_seq: i64, topic_hint: bool) -> Result<String, DomainError> {
+    fn preview(
+        &self,
+        room: &Room,
+        start_seq: i64,
+        topic_hint: bool,
+    ) -> Result<String, DomainError> {
         let end = if topic_hint { 1 } else { room.last_seq };
         let latest = self
             .db
@@ -651,7 +661,10 @@ impl SocialDb<'_> {
         Ok(Value::Array(rooms))
     }
 
-    pub(crate) fn inviter_participant(&self, delegate_id: Option<&str>) -> Result<Value, DomainError> {
+    pub(crate) fn inviter_participant(
+        &self,
+        delegate_id: Option<&str>,
+    ) -> Result<Value, DomainError> {
         if let Some(delegate) = delegate_id {
             if delegate != format!("agent:{}", self.user.id) {
                 return Err(DomainError::forbidden("只能委托自己的个人助手"));
@@ -830,7 +843,11 @@ impl SocialDb<'_> {
         let sender_id = sender["id"]
             .as_str()
             .ok_or_else(|| DomainError::from(INTERNAL_ERROR))?;
-        let status = if run_id.is_some() { "streaming" } else { "sent" };
+        let status = if run_id.is_some() {
+            "streaming"
+        } else {
+            "sent"
+        };
         let sender_json =
             serde_json::to_string(sender).map_err(|_| DomainError::from(INTERNAL_ERROR))?;
         let mentions_json =
@@ -913,7 +930,8 @@ impl SocialDb<'_> {
         if files.len() > 6 {
             return Err(DomainError::bad_request("每条消息最多可附 6 个文件。"));
         }
-        let unavailable = || DomainError::not_found("附件不存在、已过期或无权读取，请重新选择附件。");
+        let unavailable =
+            || DomainError::not_found("附件不存在、已过期或无权读取，请重新选择附件。");
         let mut seen = HashSet::new();
         for file in files {
             if file.id.encode_utf16().count() != 36 || !seen.insert(file.id.as_str()) {
@@ -1202,7 +1220,11 @@ impl SocialDb<'_> {
 
         // Structured @mentions MUST match active room members.
         for mentioned in &draft.mentions {
-            if !access.members.iter().any(|m| m.participant_id == *mentioned) {
+            if !access
+                .members
+                .iter()
+                .any(|m| m.participant_id == *mentioned)
+            {
                 return Err(DomainError::forbidden("提及对象不在当前会话中"));
             }
         }
@@ -1431,7 +1453,8 @@ impl SocialDb<'_> {
         if !refreshing && access.room.audience_version != work.audience_version {
             return Ok(false);
         }
-        let Ok(source) = self.message_view(&work.room_id, &work.source_id, access.shared_from) else {
+        let Ok(source) = self.message_view(&work.room_id, &work.source_id, access.shared_from)
+        else {
             return Ok(false);
         };
         if source["sender"]["id"].as_str() != Some(work.requester_id.as_str())
@@ -1546,7 +1569,11 @@ impl SocialDb<'_> {
             } else {
                 None
             };
-            if !access.members.iter().any(|m| m.participant_id == work.agent_id) {
+            if !access
+                .members
+                .iter()
+                .any(|m| m.participant_id == work.agent_id)
+            {
                 return Err(DomainError::forbidden("助手已退出会话"));
             }
             let agent = self.available(&work.agent_id)?;
@@ -1590,7 +1617,9 @@ impl SocialDb<'_> {
         if let Some(audience_version) = member_request {
             if let Some(expected) = audience_version {
                 if expected != room.audience_version {
-                    return Err(DomainError::conflict("群成员已变化，请刷新成员列表后重新确认"));
+                    return Err(DomainError::conflict(
+                        "群成员已变化，请刷新成员列表后重新确认",
+                    ));
                 }
             } else {
                 let rejoined = self
@@ -1661,7 +1690,9 @@ impl SocialDb<'_> {
                 .iter()
                 .any(|m| m.kind == "agent" && m.participant_id == format!("agent:{}", self.user.id))
         {
-            return Err(DomainError::forbidden("请在本人的私人助手对话中处理群聊事务"));
+            return Err(DomainError::forbidden(
+                "请在本人的私人助手对话中处理群聊事务",
+            ));
         }
         Ok(access.room)
     }
@@ -1814,7 +1845,9 @@ impl SocialDb<'_> {
                 let pname = person["name"].as_str().unwrap_or_default();
                 let current = contacts.iter().find(|c| c["id"].as_str() == Some(pid));
                 if current.and_then(|c| c["name"].as_str()) != Some(pname) {
-                    return Err(DomainError::conflict("邀请对象已变更，请重新核对名单并发起建群。"));
+                    return Err(DomainError::conflict(
+                        "邀请对象已变更，请重新核对名单并发起建群。",
+                    ));
                 }
                 member_ids.push(pid.to_owned());
             }
@@ -1941,7 +1974,9 @@ pub(super) async fn read_handler(
     account
         .run_write(move |ctx| {
             let access = ctx.access(&id)?;
-            let until = seq.unwrap_or(access.room.last_seq).min(access.room.last_seq);
+            let until = seq
+                .unwrap_or(access.room.last_seq)
+                .min(access.room.last_seq);
             let changed = ctx
                 .db
                 .prepare_cached(

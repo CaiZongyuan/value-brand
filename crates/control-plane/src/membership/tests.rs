@@ -11,8 +11,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::{
-    CatalogModel, ModelCatalog, StaticCatalogProvider, daily_totals, day_start,
-    router_with_catalog,
+    CatalogModel, ModelCatalog, StaticCatalogProvider, daily_totals, day_start, router_with_catalog,
 };
 use crate::{AuthSession, Snapshot, User, VerifiedIdentity, migrations};
 
@@ -91,7 +90,11 @@ async fn call_api(
         }
         None => Body::empty(),
     };
-    let resp = app.clone().oneshot(builder.body(body).unwrap()).await.unwrap();
+    let resp = app
+        .clone()
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap();
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
     let val = if bytes.is_empty() {
@@ -131,8 +134,15 @@ async fn reproduces_full_membership_jsonl_lifecycle_and_cancel_decline_usage() {
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 
     // Step 5: admin GET /api/admin/membership -> 200
-    let (st, overview) =
-        call_api(&app, &instance_id, admin, "GET", "/api/admin/membership", None).await;
+    let (st, overview) = call_api(
+        &app,
+        &instance_id,
+        admin,
+        "GET",
+        "/api/admin/membership",
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(overview["policy"]["version"], 0);
     assert_eq!(overview["members"].as_array().unwrap().len(), 1);

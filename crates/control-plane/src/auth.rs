@@ -146,11 +146,9 @@ impl Auth {
         let refresh = refresh && !self.cookies.temporary(headers);
         let state = self.state.clone();
         let headers = headers.clone();
-        spawn_blocking(move || {
-            store::resolve_with_pool(&state, &token, &headers, refresh)
-        })
-        .await
-        .map_err(|_| INTERNAL_ERROR)?
+        spawn_blocking(move || store::resolve_with_pool(&state, &token, &headers, refresh))
+            .await
+            .map_err(|_| INTERNAL_ERROR)?
     }
 }
 

@@ -187,9 +187,17 @@ async fn single_wakeup_scheduler_claims_due_and_wakes_on_notify() {
     {
         let mut db = state.write_connection().unwrap();
         sched
-            .enqueue(&mut db, &u1, &enqueue_input("space-wake", "delayed-1", delayed_due), now)
+            .enqueue(
+                &mut db,
+                &u1,
+                &enqueue_input("space-wake", "delayed-1", delayed_due),
+                now,
+            )
             .unwrap();
-        assert_eq!(JobScheduler::next_wakeup_at(&db).unwrap(), Some(delayed_due));
+        assert_eq!(
+            JobScheduler::next_wakeup_at(&db).unwrap(),
+            Some(delayed_due)
+        );
     }
     assert_eq!(ran.load(Ordering::Acquire), 0);
 
@@ -197,7 +205,12 @@ async fn single_wakeup_scheduler_claims_due_and_wakes_on_notify() {
     {
         let mut db = state.write_connection().unwrap();
         sched
-            .enqueue(&mut db, &u1, &enqueue_input("space-wake", "immediate-1", now), now)
+            .enqueue(
+                &mut db,
+                &u1,
+                &enqueue_input("space-wake", "immediate-1", now),
+                now,
+            )
             .unwrap();
     }
 
@@ -235,20 +248,39 @@ fn fair_claim_enforces_per_space_cap_without_starving_other_spaces() {
     // Enqueue 5 due jobs in space-busy and 2 due jobs in space-quiet
     for i in 0..5 {
         sched
-            .enqueue(&mut db, &u1, &enqueue_input("space-busy", &format!("b-{i}"), now - 10 + i), now)
+            .enqueue(
+                &mut db,
+                &u1,
+                &enqueue_input("space-busy", &format!("b-{i}"), now - 10 + i),
+                now,
+            )
             .unwrap();
     }
     for i in 0..2 {
         sched
-            .enqueue(&mut db, &u1, &enqueue_input("space-quiet", &format!("q-{i}"), now - 5 + i), now)
+            .enqueue(
+                &mut db,
+                &u1,
+                &enqueue_input("space-quiet", &format!("q-{i}"), now - 5 + i),
+                now,
+            )
             .unwrap();
     }
 
     let claimed = sched.claim_batch(&mut db, now).unwrap();
     assert_eq!(claimed.len(), 4);
-    let busy_count = claimed.iter().filter(|j| j.space_id == "space-busy").count();
-    let quiet_count = claimed.iter().filter(|j| j.space_id == "space-quiet").count();
-    assert_eq!(busy_count, 2, "must cap space-busy at max_inflight_per_space=2");
+    let busy_count = claimed
+        .iter()
+        .filter(|j| j.space_id == "space-busy")
+        .count();
+    let quiet_count = claimed
+        .iter()
+        .filter(|j| j.space_id == "space-quiet")
+        .count();
+    assert_eq!(
+        busy_count, 2,
+        "must cap space-busy at max_inflight_per_space=2"
+    );
     assert_eq!(quiet_count, 2, "must not starve space-quiet");
 
     // Claiming again while 2 inflight in each space claims 0!
@@ -276,7 +308,12 @@ fn stale_worker_rejected_by_fencing_token_on_job_commit_and_dataspace_mutation()
     let mut db = state.write_connection().unwrap();
 
     let created = sched
-        .enqueue(&mut db, &u1, &enqueue_input("space-fenced", "k-fence", t0), t0)
+        .enqueue(
+            &mut db,
+            &u1,
+            &enqueue_input("space-fenced", "k-fence", t0),
+            t0,
+        )
         .unwrap();
     assert_eq!(created.fencing_token, 0);
 
@@ -302,8 +339,11 @@ fn stale_worker_rejected_by_fencing_token_on_job_commit_and_dataspace_mutation()
 
     // Stale Worker 1 attempts downstream DataSpace mutation with token=1 -> REJECTED!
     {
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
-        let fence_err = assert_fencing_token(&tx, &w1_job.job_id, w1_job.fencing_token).unwrap_err();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let fence_err =
+            assert_fencing_token(&tx, &w1_job.job_id, w1_job.fencing_token).unwrap_err();
         assert_eq!(fence_err, JobError::StaleFencingToken);
 
         let mut_err = upsert_dataspace_record_fenced(
@@ -337,13 +377,19 @@ fn stale_worker_rejected_by_fencing_token_on_job_commit_and_dataspace_mutation()
 
     // Confirm NO stale data entered app_records!
     let count: i64 = db
-        .query_row("SELECT COUNT(*) FROM app_records WHERE space_id='space-fenced'", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM app_records WHERE space_id='space-fenced'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(count, 0);
 
     // Fresh Worker 2 succeeds on BOTH downstream DataSpace mutation AND job commit with token=3!
     {
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
         let rev = upsert_dataspace_record_fenced(
             &tx,
             &w2_job.job_id,
@@ -439,12 +485,33 @@ async fn uncertain_never_retried_idempotent_dedup_and_acl_routes() {
     assert_eq!(st, StatusCode::CONFLICT);
 
     // Pause -> Resume flow (viewer forbidden 403, owner succeeds 200)
-    let (st, _) = send_req(&app, "POST", &format!("/api/jobs/{job_id}/pause"), Some(&s2), None).await;
+    let (st, _) = send_req(
+        &app,
+        "POST",
+        &format!("/api/jobs/{job_id}/pause"),
+        Some(&s2),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
-    let (st, paused) = send_req(&app, "POST", &format!("/api/jobs/{job_id}/pause"), Some(&s1), None).await;
+    let (st, paused) = send_req(
+        &app,
+        "POST",
+        &format!("/api/jobs/{job_id}/pause"),
+        Some(&s1),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(paused["state"], "paused");
-    let (st, resumed) = send_req(&app, "POST", &format!("/api/jobs/{job_id}/resume"), Some(&s1), None).await;
+    let (st, resumed) = send_req(
+        &app,
+        "POST",
+        &format!("/api/jobs/{job_id}/resume"),
+        Some(&s1),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(resumed["state"], "queued");
 
@@ -472,7 +539,14 @@ async fn uncertain_never_retried_idempotent_dedup_and_acl_routes() {
     }
 
     // Resume on `uncertain` job MUST be refused with 409 (`uncertain_job_protected`)!
-    let (st, err_body) = send_req(&app, "POST", &format!("/api/jobs/{job_id}/resume"), Some(&s1), None).await;
+    let (st, err_body) = send_req(
+        &app,
+        "POST",
+        &format!("/api/jobs/{job_id}/resume"),
+        Some(&s1),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::CONFLICT);
     assert_eq!(err_body["code"], "uncertain_job_protected");
 
@@ -492,7 +566,14 @@ async fn uncertain_never_retried_idempotent_dedup_and_acl_routes() {
     .await;
     assert_eq!(st, StatusCode::OK);
     let job2_id = created2["jobId"].as_str().unwrap().to_owned();
-    let (st, cancelled) = send_req(&app, "POST", &format!("/api/jobs/{job2_id}/cancel"), Some(&s_admin), None).await;
+    let (st, cancelled) = send_req(
+        &app,
+        "POST",
+        &format!("/api/jobs/{job2_id}/cancel"),
+        Some(&s_admin),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(cancelled["state"], "cancelled");
 

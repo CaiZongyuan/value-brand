@@ -116,7 +116,9 @@ pub(crate) fn require_change(changes: usize) -> Result<(), DomainError> {
     Ok(())
 }
 
-pub(crate) fn parse_json_object(bytes: &[u8]) -> Result<serde_json::Map<String, Value>, DomainError> {
+pub(crate) fn parse_json_object(
+    bytes: &[u8],
+) -> Result<serde_json::Map<String, Value>, DomainError> {
     let val: Value =
         serde_json::from_slice(bytes).map_err(|_| DomainError::bad_request(BAD_INPUT))?;
     match val {
@@ -388,7 +390,9 @@ pub(crate) fn membership(
     user_id: &str,
 ) -> Result<(String, Option<String>, i64), DomainError> {
     let row = db
-        .prepare_cached("SELECT groupName, advisorId, version FROM community_members WHERE userId=?1")?
+        .prepare_cached(
+            "SELECT groupName, advisorId, version FROM community_members WHERE userId=?1",
+        )?
         .query_row([user_id], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -562,7 +566,10 @@ fn verify_community_user(
         )
         .optional()?;
     let Some((name, role)) = row else {
-        return Err(DomainError::new(axum::http::StatusCode::UNAUTHORIZED, "请重新登录。"));
+        return Err(DomainError::new(
+            axum::http::StatusCode::UNAUTHORIZED,
+            "请重新登录。",
+        ));
     };
     if admin && (account.user.role != "admin" || role != "admin") {
         return Err(DomainError::forbidden("仅管理员可访问。"));
@@ -598,7 +605,11 @@ impl AssistantTemplate {
     }
 }
 
-fn read_template(db: &Connection, scope: &str, target: &str) -> Result<AssistantTemplate, DomainError> {
+fn read_template(
+    db: &Connection,
+    scope: &str,
+    target: &str,
+) -> Result<AssistantTemplate, DomainError> {
     let row = db
         .prepare_cached(
             "SELECT assistant,tone,instructions,groups,version FROM community_assistants
@@ -657,7 +668,12 @@ fn resolve_template(
     });
     if let Some(pg) = primary_group {
         let mut seen = HashSet::new();
-        for name in tpl.groups.iter().map(String::as_str).chain(std::iter::once(pg)) {
+        for name in tpl
+            .groups
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::once(pg))
+        {
             if seen.insert(name) {
                 layers.push(read_template(db, "group", name)?);
             }
@@ -978,7 +994,9 @@ async fn update_member_handler(
     run_community_write(account, true, move |ctx| {
         let accounts = ctx.all_users()?;
         if !accounts.iter().any(|u| u.role == "user" && u.id == id)
-            || !accounts.iter().any(|u| u.role == "admin" && u.id == advisor_id)
+            || !accounts
+                .iter()
+                .any(|u| u.role == "admin" && u.id == advisor_id)
         {
             return Err(DomainError::bad_request("请选择有效的会员和顾问。"));
         }
@@ -1010,7 +1028,15 @@ async fn save_entry_handler(account: Account, body: Bytes) -> JsonResult {
     let obj = parse_json_object(&body)?;
     check_keys(
         &obj,
-        &["id", "version", "kind", "title", "body", "audience", "groupName"],
+        &[
+            "id",
+            "version",
+            "kind",
+            "title",
+            "body",
+            "audience",
+            "groupName",
+        ],
     )?;
     let id = obj
         .get("id")
@@ -1093,10 +1119,7 @@ pub(crate) fn router_when(enabled: bool) -> Router<Snapshot> {
             "/api/community/admin/assistants",
             get(get_assistants_handler).post(save_assistant_handler),
         )
-        .route(
-            "/api/community/admin/usage",
-            get(reports::usage_handler),
-        )
+        .route("/api/community/admin/usage", get(reports::usage_handler))
         .route(
             "/api/community/admin/usage/trends",
             get(reports::usage_trends_handler),

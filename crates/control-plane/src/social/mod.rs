@@ -234,10 +234,9 @@ pub(crate) fn verify_session(
              WHERE s.id=?1 AND s.userId=?2 AND julianday(s.expiresAt)>julianday('now')
                AND (SELECT id FROM instance)=?3",
         )?
-        .query_row(
-            params![session.session_id, user.id, instance_id],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )
+        .query_row(params![session.session_id, user.id, instance_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
         .optional()?
         .ok_or_else(|| DomainError::from(UNAUTHORIZED))?;
     Ok(user)
@@ -306,7 +305,12 @@ impl CommunityAssistants {
     }
 }
 
-pub(crate) fn notify_user(db: &Connection, user_id: &str, kind: &str, key: &str) -> Result<(), DomainError> {
+pub(crate) fn notify_user(
+    db: &Connection,
+    user_id: &str,
+    kind: &str,
+    key: &str,
+) -> Result<(), DomainError> {
     let seq: i64 = db
         .prepare_cached(
             "INSERT INTO auth_changes(user_id,seq,kind,key)
@@ -735,7 +739,10 @@ pub(crate) fn ensure_main_room(
 }
 
 /// Trusted cross-module helper returning active human group readers `userId -> startSeq`.
-pub(crate) fn group_readers(db: &Connection, room_id: &str) -> Result<HashMap<String, i64>, DomainError> {
+pub(crate) fn group_readers(
+    db: &Connection,
+    room_id: &str,
+) -> Result<HashMap<String, i64>, DomainError> {
     let exists = db
         .prepare_cached("SELECT 1 FROM chat_rooms WHERE id=?1 AND kind='group' AND closed=0")?
         .exists([room_id])?;
@@ -798,24 +805,15 @@ pub(crate) fn router() -> Router<Snapshot> {
             "/api/conversations/{id}/invite",
             post(invitations::invite_handler),
         )
-        .route(
-            "/api/conversations/{id}/leave",
-            post(groups::leave_handler),
-        )
+        .route("/api/conversations/{id}/leave", post(groups::leave_handler))
         .route(
             "/api/conversations/{id}/remove",
             post(groups::remove_handler),
         )
-        .route(
-            "/api/conversations/{id}/close",
-            post(groups::close_handler),
-        )
+        .route("/api/conversations/{id}/close", post(groups::close_handler))
         .route(
             "/api/conversations/{id}/insights",
             get(context::insights_handler),
         )
-        .route(
-            "/api/agent/runs/{runId}",
-            get(context::agent_run_handler),
-        )
+        .route("/api/agent/runs/{runId}", get(context::agent_run_handler))
 }

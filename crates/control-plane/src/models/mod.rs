@@ -3,9 +3,9 @@
 pub mod channels;
 pub mod metering;
 pub mod new_api;
-pub mod vault;
 #[cfg(test)]
 mod tests;
+pub mod vault;
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -42,11 +42,7 @@ impl ModelRuntime {
     /// Open from current process environment variables.
     #[allow(private_interfaces)]
     pub fn open_from_env(state: &Snapshot) -> Result<Arc<Self>, ModelError> {
-        let dir = state
-            .db
-            .path()
-            .and_then(|p| p.parent())
-            .map(PathBuf::from);
+        let dir = state.db.path().and_then(|p| p.parent()).map(PathBuf::from);
         Self::open_with_config(state, dir, ModelEnvConfig::from_env(), false)
     }
 
@@ -79,9 +75,7 @@ impl ModelRuntime {
             Err(err) => Err(err),
         };
 
-        let is_new_api = initial_catalog
-            .as_ref()
-            .is_ok_and(|c| c.mode == "new-api");
+        let is_new_api = initial_catalog.as_ref().is_ok_and(|c| c.mode == "new-api");
         let catalog = LiveCatalogProvider::new(initial_catalog);
         let metering = MeteringService::new(catalog.clone());
         let new_api_gateway = if is_new_api {

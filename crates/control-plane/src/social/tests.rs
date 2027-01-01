@@ -72,7 +72,13 @@ impl Harness {
         };
         let alice = make_user("alice", "安然", "alice@example.test", "user", "sess-alice");
         let bob = make_user("bob", "小夏", "bob@example.test", "user", "sess-bob");
-        let admin = make_user("admin", "林顾问", "admin@example.test", "admin", "sess-admin");
+        let admin = make_user(
+            "admin",
+            "林顾问",
+            "admin@example.test",
+            "admin",
+            "sess-admin",
+        );
         let app = router().with_state(state.clone());
         Self {
             _dir: dir,
@@ -133,16 +139,22 @@ async fn group_invites_audience_version_and_rejoin_start_seq_isolation() {
         "clientRequestId": "grp-1",
     });
     // Bob cannot delegate Alice's assistant
-    let (st, _) = h.post(&h.bob, "/api/conversations", create_body.clone()).await;
+    let (st, _) = h
+        .post(&h.bob, "/api/conversations", create_body.clone())
+        .await;
     assert_eq!(st, 403);
 
-    let (st, group) = h.post(&h.alice, "/api/conversations", create_body.clone()).await;
+    let (st, group) = h
+        .post(&h.alice, "/api/conversations", create_body.clone())
+        .await;
     assert_eq!(st, 200);
     let gid = group["id"].as_str().unwrap().to_owned();
     let v1 = group["audienceVersion"].as_i64().unwrap();
     assert_eq!(group["ownerId"], "alice");
     // Idempotent replay with same clientRequestId
-    let (st, replay) = h.post(&h.alice, "/api/conversations", create_body.clone()).await;
+    let (st, replay) = h
+        .post(&h.alice, "/api/conversations", create_body.clone())
+        .await;
     assert_eq!(st, 200);
     assert_eq!(replay["id"], gid);
     // Conflicting payload with same clientRequestId -> 409
@@ -177,7 +189,9 @@ async fn group_invites_audience_version_and_rejoin_start_seq_isolation() {
 
     // Bob cannot view messages before accepting
     assert_eq!(
-        h.get(&h.bob, &format!("/api/conversations/{gid}/messages")).await.0,
+        h.get(&h.bob, &format!("/api/conversations/{gid}/messages"))
+            .await
+            .0,
         403
     );
 
@@ -186,10 +200,7 @@ async fn group_invites_audience_version_and_rejoin_start_seq_isolation() {
     assert_eq!(st, 200);
     let invs = invs.as_array().unwrap();
     assert_eq!(invs.len(), 2);
-    let bob_inv = invs
-        .iter()
-        .find(|i| i["participantId"] == "bob")
-        .unwrap()["id"]
+    let bob_inv = invs.iter().find(|i| i["participantId"] == "bob").unwrap()["id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -203,36 +214,56 @@ async fn group_invites_audience_version_and_rejoin_start_seq_isolation() {
 
     // Admin cannot accept Bob's invitation
     assert_eq!(
-        h.post(&h.admin, &format!("/api/invitations/{bob_inv}"), json!({ "accept": true }))
-            .await
-            .0,
+        h.post(
+            &h.admin,
+            &format!("/api/invitations/{bob_inv}"),
+            json!({ "accept": true })
+        )
+        .await
+        .0,
         403
     );
 
     // Bob accepts his invite (idempotent) and declines agent:bob once
     assert_eq!(
-        h.post(&h.bob, &format!("/api/invitations/{bob_inv}"), json!({ "accept": true }))
-            .await
-            .0,
+        h.post(
+            &h.bob,
+            &format!("/api/invitations/{bob_inv}"),
+            json!({ "accept": true })
+        )
+        .await
+        .0,
         200
     );
     assert_eq!(
-        h.post(&h.bob, &format!("/api/invitations/{bob_inv}"), json!({ "accept": true }))
-            .await
-            .0,
+        h.post(
+            &h.bob,
+            &format!("/api/invitations/{bob_inv}"),
+            json!({ "accept": true })
+        )
+        .await
+        .0,
         200
     );
     // Changing accepted -> declined returns 409
     assert_eq!(
-        h.post(&h.bob, &format!("/api/invitations/{bob_inv}"), json!({ "accept": false }))
-            .await
-            .0,
+        h.post(
+            &h.bob,
+            &format!("/api/invitations/{bob_inv}"),
+            json!({ "accept": false })
+        )
+        .await
+        .0,
         409
     );
     assert_eq!(
-        h.post(&h.bob, &format!("/api/invitations/{bot_inv}"), json!({ "accept": false }))
-            .await
-            .0,
+        h.post(
+            &h.bob,
+            &format!("/api/invitations/{bot_inv}"),
+            json!({ "accept": false })
+        )
+        .await
+        .0,
         200
     );
 
@@ -345,9 +376,13 @@ async fn group_invites_audience_version_and_rejoin_start_seq_isolation() {
     let (_, new_invs) = h.get(&h.bob, "/api/invitations").await;
     let rejoin_inv = new_invs[0]["id"].as_str().unwrap().to_owned();
     assert_eq!(
-        h.post(&h.bob, &format!("/api/invitations/{rejoin_inv}"), json!({ "accept": true }))
-            .await
-            .0,
+        h.post(
+            &h.bob,
+            &format!("/api/invitations/{rejoin_inv}"),
+            json!({ "accept": true })
+        )
+        .await
+        .0,
         200
     );
 
@@ -379,9 +414,13 @@ async fn group_invites_audience_version_and_rejoin_start_seq_isolation() {
 
     // Omitting audienceVersion after rejoin is rejected with 409!
     assert_eq!(
-        h.post(&h.bob, &format!("/api/conversations/{gid}/leave"), json!({}))
-            .await
-            .0,
+        h.post(
+            &h.bob,
+            &format!("/api/conversations/{gid}/leave"),
+            json!({})
+        )
+        .await
+        .0,
         409
     );
     assert_eq!(
@@ -410,15 +449,21 @@ async fn owner_withdraws_separately_invited_assistant_without_joining_group() {
     let (_, invs) = h.get(&h.bob, "/api/invitations").await;
     let first_inv = invs[0]["id"].as_str().unwrap().to_owned();
     assert_eq!(
-        h.post(&h.bob, &format!("/api/invitations/{first_inv}"), json!({ "accept": true }))
-            .await
-            .0,
+        h.post(
+            &h.bob,
+            &format!("/api/invitations/{first_inv}"),
+            json!({ "accept": true })
+        )
+        .await
+        .0,
         200
     );
 
     // Bob is NOT a member of the group (cannot read messages)
     assert_eq!(
-        h.get(&h.bob, &format!("/api/conversations/{gid}/messages")).await.0,
+        h.get(&h.bob, &format!("/api/conversations/{gid}/messages"))
+            .await
+            .0,
         403
     );
     // History shows assistantActive = true
@@ -427,16 +472,24 @@ async fn owner_withdraws_separately_invited_assistant_without_joining_group() {
 
     // Alice cannot withdraw Bob's assistant via Bob's invitation
     assert_eq!(
-        h.post(&h.alice, &format!("/api/invitations/{first_inv}/withdraw"), json!({}))
-            .await
-            .0,
+        h.post(
+            &h.alice,
+            &format!("/api/invitations/{first_inv}/withdraw"),
+            json!({})
+        )
+        .await
+        .0,
         403
     );
     // Bob withdraws his personal assistant without ever joining the group!
     assert_eq!(
-        h.post(&h.bob, &format!("/api/invitations/{first_inv}/withdraw"), json!({}))
-            .await
-            .0,
+        h.post(
+            &h.bob,
+            &format!("/api/invitations/{first_inv}/withdraw"),
+            json!({})
+        )
+        .await
+        .0,
         200
     );
     let (_, all_invs) = h.get(&h.bob, "/api/invitations?all=1").await;
@@ -456,21 +509,33 @@ async fn owner_withdraws_separately_invited_assistant_without_joining_group() {
     let (_, invs2) = h.get(&h.bob, "/api/invitations").await;
     let second_inv = invs2[0]["id"].as_str().unwrap().to_owned();
     assert_eq!(
-        h.post(&h.bob, &format!("/api/invitations/{second_inv}"), json!({ "accept": true }))
-            .await
-            .0,
+        h.post(
+            &h.bob,
+            &format!("/api/invitations/{second_inv}"),
+            json!({ "accept": true })
+        )
+        .await
+        .0,
         200
     );
     assert_eq!(
-        h.post(&h.bob, &format!("/api/invitations/{first_inv}/withdraw"), json!({}))
-            .await
-            .0,
+        h.post(
+            &h.bob,
+            &format!("/api/invitations/{first_inv}/withdraw"),
+            json!({})
+        )
+        .await
+        .0,
         409
     );
     assert_eq!(
-        h.post(&h.bob, &format!("/api/invitations/{second_inv}/withdraw"), json!({}))
-            .await
-            .0,
+        h.post(
+            &h.bob,
+            &format!("/api/invitations/{second_inv}/withdraw"),
+            json!({})
+        )
+        .await
+        .0,
         200
     );
 }
@@ -502,9 +567,13 @@ async fn structured_mentions_same_name_disambiguation_silent_chat_and_wakeup_hoo
     for inv in invs.as_array().unwrap() {
         let iid = inv["id"].as_str().unwrap();
         assert_eq!(
-            h.post(&h.bob, &format!("/api/invitations/{iid}"), json!({ "accept": true }))
-                .await
-                .0,
+            h.post(
+                &h.bob,
+                &format!("/api/invitations/{iid}"),
+                json!({ "accept": true })
+            )
+            .await
+            .0,
             200
         );
     }
@@ -542,7 +611,16 @@ async fn structured_mentions_same_name_disambiguation_silent_chat_and_wakeup_hoo
     // Trusted agent message (e.g. from agent:bob) does NOT trigger agent-to-agent loops
     let agent_msg = {
         let db = h.state.write_connection().unwrap();
-        post_trusted(&db, true, &gid, "agent:bob", "agent", "@Fio 你好", "trusted-1").unwrap()
+        post_trusted(
+            &db,
+            true,
+            &gid,
+            "agent:bob",
+            "agent",
+            "@Fio 你好",
+            "trusted-1",
+        )
+        .unwrap()
     };
     assert!(captured.lock().unwrap().iter().all(|w| w.room_id != gid));
 
@@ -601,7 +679,10 @@ async fn structured_mentions_same_name_disambiguation_silent_chat_and_wakeup_hoo
         .filter(|w| w.room_id == gid)
         .map(|w| w.agent_id.clone())
         .collect();
-    assert_eq!(all_room_wakeups, vec!["agent:bob", "agent:alice", "agent:bob"]);
+    assert_eq!(
+        all_room_wakeups,
+        vec!["agent:bob", "agent:alice", "agent:bob"]
+    );
 
     // Stop run and retry
     let first_run_id = wakeups[0].run_id.clone();
@@ -612,7 +693,11 @@ async fn structured_mentions_same_name_disambiguation_silent_chat_and_wakeup_hoo
         403
     );
     let (st, stopped_reply) = h
-        .post(&h.alice, &format!("/api/runs/{first_run_id}/stop"), json!({}))
+        .post(
+            &h.alice,
+            &format!("/api/runs/{first_run_id}/stop"),
+            json!({}),
+        )
         .await;
     assert_eq!(st, 200);
     assert_eq!(stopped_reply["status"], "stopped");
@@ -644,7 +729,9 @@ async fn context_policy_reset_restore_and_insights_privacy() {
 
     // Non-owner and group chats cannot access context policy
     assert_eq!(
-        h.get(&h.bob, &format!("/api/conversations/{main_id}/context")).await.0,
+        h.get(&h.bob, &format!("/api/conversations/{main_id}/context"))
+            .await
+            .0,
         403
     );
     assert_eq!(
@@ -780,7 +867,11 @@ async fn context_policy_reset_restore_and_insights_privacy() {
         db.execute(
             "INSERT INTO agent_round_content(runId,position,request,thinking)
              VALUES (?1,1,?2,?3)",
-            params![run_id, req_blob, json!({ "thinkingText": "先想一下" }).to_string()],
+            params![
+                run_id,
+                req_blob,
+                json!({ "thinkingText": "先想一下" }).to_string()
+            ],
         )
         .unwrap();
     }
@@ -863,9 +954,13 @@ async fn collaborations_chain_group_proposals_and_group_close() {
         "text": "安排看展"
     });
     assert_eq!(
-        h.post(&h.alice, &format!("/api/conversations/{gid}/collaborations"), bad_same)
-            .await
-            .0,
+        h.post(
+            &h.alice,
+            &format!("/api/conversations/{gid}/collaborations"),
+            bad_same
+        )
+        .await
+        .0,
         400
     );
     let task = json!({
@@ -874,25 +969,40 @@ async fn collaborations_chain_group_proposals_and_group_close() {
         "text": "安排周末看展"
     });
     assert_eq!(
-        h.post(&h.bob, &format!("/api/conversations/{gid}/collaborations"), task.clone())
-            .await
-            .0,
+        h.post(
+            &h.bob,
+            &format!("/api/conversations/{gid}/collaborations"),
+            task.clone()
+        )
+        .await
+        .0,
         403
     );
 
     // Valid collaboration creates source + 2 chained replies + 1 chat_collaborations row
     let (st, src) = h
-        .post(&h.alice, &format!("/api/conversations/{gid}/collaborations"), task.clone())
+        .post(
+            &h.alice,
+            &format!("/api/conversations/{gid}/collaborations"),
+            task.clone(),
+        )
         .await;
     assert_eq!(st, 200);
     assert_eq!(
-        h.post(&h.alice, &format!("/api/conversations/{gid}/collaborations"), task)
-            .await
-            .1["id"],
+        h.post(
+            &h.alice,
+            &format!("/api/conversations/{gid}/collaborations"),
+            task
+        )
+        .await
+        .1["id"],
         src["id"]
     );
     let (st, active) = h
-        .get(&h.alice, &format!("/api/conversations/{gid}/collaborations"))
+        .get(
+            &h.alice,
+            &format!("/api/conversations/{gid}/collaborations"),
+        )
         .await;
     assert_eq!(st, 200);
     assert_eq!(active.as_array().unwrap().len(), 1);
@@ -913,13 +1023,19 @@ async fn collaborations_chain_group_proposals_and_group_close() {
         200
     );
     let (_, active_after) = h
-        .get(&h.alice, &format!("/api/conversations/{gid}/collaborations"))
+        .get(
+            &h.alice,
+            &format!("/api/conversations/{gid}/collaborations"),
+        )
         .await;
     assert_eq!(active_after, json!([]));
 
     // Pagination with ?after= preserves replyTo pointing to earlier visible message!
     let (_, after_msgs) = h
-        .get(&h.alice, &format!("/api/conversations/{gid}/messages?after=1"))
+        .get(
+            &h.alice,
+            &format!("/api/conversations/{gid}/messages?after=1"),
+        )
         .await;
     let first_reply = &after_msgs.as_array().unwrap()[0];
     assert_eq!(first_reply["replyTo"], src["id"]);
@@ -958,7 +1074,10 @@ async fn collaborations_chain_group_proposals_and_group_close() {
         rid
     };
     let (st, card) = h
-        .get(&h.alice, &format!("/api/conversations/{main_id}/group-proposal"))
+        .get(
+            &h.alice,
+            &format!("/api/conversations/{main_id}/group-proposal"),
+        )
         .await;
     assert_eq!(st, 200);
     assert_eq!(card["status"], "pending");
@@ -975,15 +1094,23 @@ async fn collaborations_chain_group_proposals_and_group_close() {
 
     // Only owner can close group; after close, messages return 404
     assert_eq!(
-        h.post(&h.admin, &format!("/api/conversations/{gid}/close"), json!({}))
-            .await
-            .0,
+        h.post(
+            &h.admin,
+            &format!("/api/conversations/{gid}/close"),
+            json!({})
+        )
+        .await
+        .0,
         403
     );
     assert_eq!(
-        h.post(&h.alice, &format!("/api/conversations/{gid}/close"), json!({}))
-            .await
-            .0,
+        h.post(
+            &h.alice,
+            &format!("/api/conversations/{gid}/close"),
+            json!({})
+        )
+        .await
+        .0,
         200
     );
     assert_eq!(

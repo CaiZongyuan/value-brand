@@ -495,8 +495,8 @@ fn build_app(
     }
 
     // 8. Static SPA serving (with S2 `/fioly-sandbox.html` CSP) and JSON 404 fallback for `/api/*`.
-    let api_not_found =
-        Router::new().fallback(|| async { ApiError(StatusCode::NOT_FOUND, "请求的接口不存在") });
+    let api_not_found = Router::new()
+        .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "请求的接口不存在") });
     let static_site = web_dist.as_deref().and_then(StaticSite::open);
     let fallback = match static_site {
         Some(site) => Router::new().fallback(move |request: Request| {

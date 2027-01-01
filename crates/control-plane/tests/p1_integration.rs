@@ -29,7 +29,11 @@ fn free_port() -> u16 {
 fn prepare_web_dist(root: &Path) -> std::path::PathBuf {
     let dist = root.join("web-dist");
     fs::create_dir_all(&dist).unwrap();
-    fs::write(dist.join("index.html"), "<!doctype html><div id=app>SPA</div>").unwrap();
+    fs::write(
+        dist.join("index.html"),
+        "<!doctype html><div id=app>SPA</div>",
+    )
+    .unwrap();
     fs::write(
         dist.join("fioly-sandbox.html"),
         "<!doctype html><script>/* sandbox */</script>",
@@ -216,7 +220,8 @@ fn standalone_serve_and_healthcheck_cli_work_without_node() {
     let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
     let mut line = String::new();
     stdout.read_line(&mut line).unwrap();
-    let announced: Value = serde_json::from_str(&line).expect("server should announce JSON address");
+    let announced: Value =
+        serde_json::from_str(&line).expect("server should announce JSON address");
     let address = announced["address"].as_str().unwrap();
     let port: u16 = address.rsplit_once(':').unwrap().1.parse().unwrap();
 
@@ -226,7 +231,10 @@ fn standalone_serve_and_healthcheck_cli_work_without_node() {
         .env("PORT", port.to_string())
         .status()
         .unwrap();
-    assert!(healthy.success(), "--healthcheck must exit 0 on live server");
+    assert!(
+        healthy.success(),
+        "--healthcheck must exit 0 on live server"
+    );
     assert!(db_path.exists(), "--serve must auto-create app.sqlite");
 }
 
@@ -252,8 +260,8 @@ async fn instance_mode_boots_zero_node_on_v062_schema_fixture_with_pi_worker_dis
         .join("tests")
         .join("fixtures")
         .join("v062-schema.sql");
-    let fixture_sql = fs::read_to_string(&fixture_path)
-        .expect("tests/fixtures/v062-schema.sql should exist");
+    let fixture_sql =
+        fs::read_to_string(&fixture_path).expect("tests/fixtures/v062-schema.sql should exist");
     {
         let conn = Connection::open(&db_path).unwrap();
         conn.execute_batch(&fixture_sql).unwrap();

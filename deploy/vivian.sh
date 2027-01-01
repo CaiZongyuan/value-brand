@@ -383,7 +383,7 @@ sync_models() {
   [[ -d $current ]] || die 'Install this instance first.'
   if edited; then die 'Apply app.env first with bash deploy/vivian.sh install.'; fi
   grep -qx 'MODEL_GATEWAY=new-api' "$current/app.env" || die 'Enable New API before synchronizing models.'
-  catalog=$(compose "$current" exec -T app node --import tsx --input-type=module - "$argument" < "$deploy/new-api-models.mjs")
+  catalog=$(compose "$current" exec -T app node --input-type=module - "$argument" < "$deploy/new-api-models.mjs")
   [[ -n $catalog ]] || return 0
   [[ $catalog == "$(grep -E '^(MODEL_ID|MODEL_CATALOG)=' "$current/app.env")" ]] && return 0
   candidate=$(mktemp "$current/.catalog.XXXXXXXX")

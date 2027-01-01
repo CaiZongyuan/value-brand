@@ -54,10 +54,8 @@ fn multipart_voice(id: &str, name: &str, transcript: &str, wav: &[u8]) -> (Strin
     let mut body = Vec::new();
     for (k, v) in [("id", id), ("name", name), ("transcript", transcript)] {
         body.extend_from_slice(
-            format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n"
-            )
-            .as_bytes(),
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n")
+                .as_bytes(),
         );
     }
     body.extend_from_slice(
@@ -80,13 +78,22 @@ fn wav_and_language_validation_match_contract() {
     assert!(validate_wav_sample(&good).is_ok());
 
     let silent = make_valid_wav(1, 50);
-    assert_eq!(validate_wav_sample(&silent).unwrap_err().0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        validate_wav_sample(&silent).unwrap_err().0,
+        StatusCode::BAD_REQUEST
+    );
 
     let too_long = make_valid_wav(21, 500);
-    assert_eq!(validate_wav_sample(&too_long).unwrap_err().0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        validate_wav_sample(&too_long).unwrap_err().0,
+        StatusCode::BAD_REQUEST
+    );
 
     let bad_header = b"NOT A WAV FILE AT ALL";
-    assert_eq!(validate_wav_sample(bad_header).unwrap_err().0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        validate_wav_sample(bad_header).unwrap_err().0,
+        StatusCode::BAD_REQUEST
+    );
 }
 
 #[tokio::test]
@@ -196,9 +203,11 @@ async fn voice_crud_idempotency_conflict_and_synthesis_with_single_flight_guard(
     let create = app
         .clone()
         .oneshot(
-            attach_auth(Request::post("/api/speech/voices").header(header::CONTENT_TYPE, ct.clone()))
-                .body(Body::from(body.clone()))
-                .unwrap(),
+            attach_auth(
+                Request::post("/api/speech/voices").header(header::CONTENT_TYPE, ct.clone()),
+            )
+            .body(Body::from(body.clone()))
+            .unwrap(),
         )
         .await
         .unwrap();
@@ -284,11 +293,10 @@ async fn voice_crud_idempotency_conflict_and_synthesis_with_single_flight_guard(
 
     // 7. Single-flight per-account concurrency guard -> second concurrent request returns 429
     let app_bg = app.clone();
-    let req1 = attach_auth(
-        Request::post("/api/speech").header(header::CONTENT_TYPE, "application/json"),
-    )
-    .body(Body::from(json!({ "text": "slow turn" }).to_string()))
-    .unwrap();
+    let req1 =
+        attach_auth(Request::post("/api/speech").header(header::CONTENT_TYPE, "application/json"))
+            .body(Body::from(json!({ "text": "slow turn" }).to_string()))
+            .unwrap();
     let first = tokio::spawn(async move { app_bg.oneshot(req1).await.unwrap() });
     hold_start.notified().await;
 

@@ -19,7 +19,9 @@ use tower::ServiceExt;
 
 use super::{
     ByteRange, S3Client, S3Config, router,
-    sigv4::{EMPTY_PAYLOAD_SHA256, canonical_request, derive_signing_key, sha256_hex, sign_request},
+    sigv4::{
+        EMPTY_PAYLOAD_SHA256, canonical_request, derive_signing_key, sha256_hex, sign_request,
+    },
 };
 use crate::{AuthSession, Snapshot, User, VerifiedIdentity, migrations};
 
@@ -152,128 +154,141 @@ type MockStore = Arc<Mutex<HashMap<String, StoredObject>>>;
 
 async fn spawn_mock_s3() -> (String, MockStore) {
     let store: MockStore = Arc::new(Mutex::new(HashMap::new()));
-    let app = Router::new()
-        .route(
-            "/{bucket}/{*key}",
-            put(
-                |State(store): State<MockStore>,
-                 Path((bucket, key)): Path<(String, String)>,
-                 headers: HeaderMap,
-                 body: Bytes| async move {
-                    let auth = headers
-                        .get(header::AUTHORIZATION)
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or_default()
-                        .to_owned();
-                    if !auth.starts_with("AWS4-HMAC-SHA256 Credential=") {
-                        return Response::builder()
-                            .status(StatusCode::FORBIDDEN)
-                            .body(Body::from("missing sigv4"))
-                            .unwrap();
-                    }
-                    let sha256_meta = headers
-                        .get("x-amz-meta-sha256")
-                        .and_then(|v| v.to_str().ok())
-                        .map(str::to_owned);
-                    let content_type = headers
-                        .get(header::CONTENT_TYPE)
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("application/octet-stream")
-                        .to_owned();
-                    store.lock().unwrap().insert(
-                        format!("{bucket}/{key}"),
-                        StoredObject {
-                            data: body.to_vec(),
-                            sha256_meta,
-                            content_type,
-                            last_auth: auth,
-                        },
-                    );
-                    Response::builder()
-                        .status(StatusCode::OK)
-                        .body(Body::empty())
-                        .unwrap()
-                },
-            )
-            .get(
-                |State(store): State<MockStore>,
-                 Path((bucket, key)): Path<(String, String)>,
-                 headers: HeaderMap| async move {
-                    let auth = headers
-                        .get(header::AUTHORIZATION)
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or_default();
-                    if !auth.starts_with("AWS4-HMAC-SHA256 Credential=") {
-                        return Response::builder()
-                            .status(StatusCode::FORBIDDEN)
+    let app =
+        Router::new()
+            .route(
+                "/{bucket}/{*key}",
+                put(
+                    |State(store): State<MockStore>,
+                     Path((bucket, key)): Path<(String, String)>,
+                     headers: HeaderMap,
+                     body: Bytes| async move {
+                        let auth = headers
+                            .get(header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default()
+                            .to_owned();
+                        if !auth.starts_with("AWS4-HMAC-SHA256 Credential=") {
+                            return Response::builder()
+                                .status(StatusCode::FORBIDDEN)
+                                .body(Body::from("missing sigv4"))
+                                .unwrap();
+                        }
+                        let sha256_meta = headers
+                            .get("x-amz-meta-sha256")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned);
+                        let content_type = headers
+                            .get(header::CONTENT_TYPE)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("application/octet-stream")
+                            .to_owned();
+                        store.lock().unwrap().insert(
+                            format!("{bucket}/{key}"),
+                            StoredObject {
+                                data: body.to_vec(),
+                                sha256_meta,
+                                content_type,
+                                last_auth: auth,
+                            },
+                        );
+                        Response::builder()
+                            .status(StatusCode::OK)
                             .body(Body::empty())
-                            .unwrap();
-                    }
-                    let Some(obj) = store.lock().unwrap().get(&format!("{bucket}/{key}")).cloned()
-                    else {
-                        return Response::builder()
-                            .status(StatusCode::NOT_FOUND)
-                            .body(Body::empty())
-                            .unwrap();
-                    };
-                    if let Some(range) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
-                        let spec = range.strip_prefix("bytes=").unwrap();
-                        let (s, e) = spec.split_once('-').unwrap();
-                        let start: usize = s.parse().unwrap();
-                        let end: usize = e.parse().unwrap();
-                        let slice = obj.data[start..=end].to_vec();
+                            .unwrap()
+                    },
+                )
+                .get(
+                    |State(store): State<MockStore>,
+                     Path((bucket, key)): Path<(String, String)>,
+                     headers: HeaderMap| async move {
+                        let auth = headers
+                            .get(header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default();
+                        if !auth.starts_with("AWS4-HMAC-SHA256 Credential=") {
+                            return Response::builder()
+                                .status(StatusCode::FORBIDDEN)
+                                .body(Body::empty())
+                                .unwrap();
+                        }
+                        let Some(obj) = store
+                            .lock()
+                            .unwrap()
+                            .get(&format!("{bucket}/{key}"))
+                            .cloned()
+                        else {
+                            return Response::builder()
+                                .status(StatusCode::NOT_FOUND)
+                                .body(Body::empty())
+                                .unwrap();
+                        };
+                        if let Some(range) =
+                            headers.get(header::RANGE).and_then(|v| v.to_str().ok())
+                        {
+                            let spec = range.strip_prefix("bytes=").unwrap();
+                            let (s, e) = spec.split_once('-').unwrap();
+                            let start: usize = s.parse().unwrap();
+                            let end: usize = e.parse().unwrap();
+                            let slice = obj.data[start..=end].to_vec();
+                            let mut b = Response::builder()
+                                .status(StatusCode::PARTIAL_CONTENT)
+                                .header(header::CONTENT_LENGTH, slice.len())
+                                .header(
+                                    header::CONTENT_RANGE,
+                                    format!("bytes {start}-{end}/{}", obj.data.len()),
+                                )
+                                .header(header::CONTENT_TYPE, obj.content_type);
+                            if let Some(meta) = obj.sha256_meta {
+                                b = b.header("x-amz-meta-sha256", meta);
+                            }
+                            return b.body(Body::from(slice)).unwrap();
+                        }
                         let mut b = Response::builder()
-                            .status(StatusCode::PARTIAL_CONTENT)
-                            .header(header::CONTENT_LENGTH, slice.len())
-                            .header(
-                                header::CONTENT_RANGE,
-                                format!("bytes {start}-{end}/{}", obj.data.len()),
-                            )
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_LENGTH, obj.data.len())
                             .header(header::CONTENT_TYPE, obj.content_type);
                         if let Some(meta) = obj.sha256_meta {
                             b = b.header("x-amz-meta-sha256", meta);
                         }
-                        return b.body(Body::from(slice)).unwrap();
-                    }
-                    let mut b = Response::builder()
-                        .status(StatusCode::OK)
-                        .header(header::CONTENT_LENGTH, obj.data.len())
-                        .header(header::CONTENT_TYPE, obj.content_type);
-                    if let Some(meta) = obj.sha256_meta {
-                        b = b.header("x-amz-meta-sha256", meta);
-                    }
-                    b.body(Body::from(obj.data)).unwrap()
-                },
-            )
-            .head(
-                |State(store): State<MockStore>, Path((bucket, key)): Path<(String, String)>| async move {
-                    let Some(obj) = store.lock().unwrap().get(&format!("{bucket}/{key}")).cloned()
-                    else {
-                        return Response::builder()
-                            .status(StatusCode::NOT_FOUND)
+                        b.body(Body::from(obj.data)).unwrap()
+                    },
+                )
+                .head(
+                    |State(store): State<MockStore>,
+                     Path((bucket, key)): Path<(String, String)>| async move {
+                        let Some(obj) = store
+                            .lock()
+                            .unwrap()
+                            .get(&format!("{bucket}/{key}"))
+                            .cloned()
+                        else {
+                            return Response::builder()
+                                .status(StatusCode::NOT_FOUND)
+                                .body(Body::empty())
+                                .unwrap();
+                        };
+                        let mut b = Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_LENGTH, obj.data.len());
+                        if let Some(meta) = obj.sha256_meta {
+                            b = b.header("x-amz-meta-sha256", meta);
+                        }
+                        b.body(Body::empty()).unwrap()
+                    },
+                )
+                .delete(
+                    |State(store): State<MockStore>,
+                     Path((bucket, key)): Path<(String, String)>| async move {
+                        store.lock().unwrap().remove(&format!("{bucket}/{key}"));
+                        Response::builder()
+                            .status(StatusCode::NO_CONTENT)
                             .body(Body::empty())
-                            .unwrap();
-                    };
-                    let mut b = Response::builder()
-                        .status(StatusCode::OK)
-                        .header(header::CONTENT_LENGTH, obj.data.len());
-                    if let Some(meta) = obj.sha256_meta {
-                        b = b.header("x-amz-meta-sha256", meta);
-                    }
-                    b.body(Body::empty()).unwrap()
-                },
+                            .unwrap()
+                    },
+                ),
             )
-            .delete(
-                |State(store): State<MockStore>, Path((bucket, key)): Path<(String, String)>| async move {
-                    store.lock().unwrap().remove(&format!("{bucket}/{key}"));
-                    Response::builder()
-                        .status(StatusCode::NO_CONTENT)
-                        .body(Body::empty())
-                        .unwrap()
-                },
-            ),
-        )
-        .with_state(store.clone());
+            .with_state(store.clone());
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -447,7 +462,10 @@ async fn s3_files_router_uploads_downloads_range_and_enforces_attachment_access(
     assert_eq!(range_resp.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(range_resp.headers()[header::CONTENT_RANGE], "bytes 6-7/15");
     assert_eq!(
-        to_bytes(range_resp.into_body(), 1024).await.unwrap().as_ref(),
+        to_bytes(range_resp.into_body(), 1024)
+            .await
+            .unwrap()
+            .as_ref(),
         b"s3"
     );
 

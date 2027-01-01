@@ -8,8 +8,8 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{
-    BAD_INPUT, CONFLICT_MSG, CommunityCtx, check_keys, membership, parse_json_object, req_int_range,
-    req_nonneg_int, require_change, run_community_read, run_community_write,
+    BAD_INPUT, CONFLICT_MSG, CommunityCtx, check_keys, membership, parse_json_object,
+    req_int_range, req_nonneg_int, require_change, run_community_read, run_community_write,
 };
 use crate::{
     INTERNAL_ERROR, User,
@@ -104,7 +104,11 @@ fn parse_start_ms(obj: &serde_json::Map<String, Value>, key: &str) -> Result<i64
     Ok(v)
 }
 
-fn parse_id_str(obj: &serde_json::Map<String, Value>, key: &str, max: usize) -> Result<String, DomainError> {
+fn parse_id_str(
+    obj: &serde_json::Map<String, Value>,
+    key: &str,
+    max: usize,
+) -> Result<String, DomainError> {
     let s = obj
         .get(key)
         .and_then(Value::as_str)
@@ -268,7 +272,10 @@ fn open_slot(db: &Connection, pub_state: &Publication, grant: &Grant) -> Result<
     Ok(!busy)
 }
 
-fn notify_many(ctx: &CommunityCtx<'_>, ids: impl IntoIterator<Item = String>) -> Result<(), DomainError> {
+fn notify_many(
+    ctx: &CommunityCtx<'_>,
+    ids: impl IntoIterator<Item = String>,
+) -> Result<(), DomainError> {
     let mut seen = HashSet::new();
     for id in ids {
         if seen.insert(id.clone()) {
@@ -298,7 +305,9 @@ fn build_page(ctx: &CommunityCtx<'_>) -> Result<Value, DomainError> {
     let grants: Vec<Grant> = grants_for(ctx.db, &ctx.user.id)?
         .into_iter()
         .filter(|g| {
-            users.get(&g.member_id).is_some_and(|(_, role)| role == "user")
+            users
+                .get(&g.member_id)
+                .is_some_and(|(_, role)| role == "user")
                 && users.contains_key(&g.coach_id)
         })
         .collect();
@@ -380,10 +389,7 @@ fn build_page(ctx: &CommunityCtx<'_>) -> Result<Value, DomainError> {
         } else {
             &row.member_id
         };
-        let counterpart = users
-            .get(other_id)
-            .map(|(n, _)| n.as_str())
-            .unwrap_or("");
+        let counterpart = users.get(other_id).map(|(n, _)| n.as_str()).unwrap_or("");
         records.push(json!({
             "id": row.id,
             "start": row.start,
@@ -648,9 +654,9 @@ pub(super) async fn admin_get_handler(account: Account) -> JsonResult {
     run_community_read(account, true, |ctx| {
         let plugin = read_publication(ctx.db)?;
         let users = ctx.all_users()?;
-        let mut stmt = ctx
-            .db
-            .prepare_cached("SELECT memberId, coachId, version FROM community_appointment_grants")?;
+        let mut stmt = ctx.db.prepare_cached(
+            "SELECT memberId, coachId, version FROM community_appointment_grants",
+        )?;
         let mut by_member: HashMap<String, (Option<String>, i64)> = HashMap::new();
         let mut rows = stmt.query([])?;
         while let Some(r) = rows.next()? {
@@ -664,10 +670,7 @@ pub(super) async fn admin_get_handler(account: Account) -> JsonResult {
             .iter()
             .filter(|u| u.role == "user")
             .map(|u| {
-                let (coach_id, version) = by_member
-                    .get(&u.id)
-                    .cloned()
-                    .unwrap_or((None, 0));
+                let (coach_id, version) = by_member.get(&u.id).cloned().unwrap_or((None, 0));
                 json!({
                     "id": u.id,
                     "name": u.name,

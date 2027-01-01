@@ -136,7 +136,9 @@ fn vault_aes_256_gcm_roundtrip_aad_binding_and_node_crypto_parity() {
     assert_eq!(opened, secret);
 
     // Tampering with AAD (baseUrl/api/id) MUST fail authentication!
-    assert!(open_direct_credential(&key, &id, api, "https://evil.example.com/v1", &sealed).is_err());
+    assert!(
+        open_direct_credential(&key, &id, api, "https://evil.example.com/v1", &sealed).is_err()
+    );
     assert!(open_direct_credential(&key, &id, "anthropic-messages", base_url, &sealed).is_err());
 
     // New API secrets vault + key rotation
@@ -146,12 +148,35 @@ fn vault_aes_256_gcm_roundtrip_aad_binding_and_node_crypto_parity() {
         password: "pw-secret-xyz".into(),
         api_key: Some("sk-gateway-key-0000111122223333".into()),
     };
-    let blob = seal_new_api_secrets(&[key1], "http://127.0.0.1:3000", r#"["user","u1"]"#, "vb1234", &orig_secrets).unwrap();
+    let blob = seal_new_api_secrets(
+        &[key1],
+        "http://127.0.0.1:3000",
+        r#"["user","u1"]"#,
+        "vb1234",
+        &orig_secrets,
+    )
+    .unwrap();
     // Rotation: new primary key2, previous key1 -> decrypts cleanly!
-    let opened_rot = open_new_api_secrets(&[key2, key1], "http://127.0.0.1:3000", r#"["user","u1"]"#, "vb1234", &blob).unwrap();
+    let opened_rot = open_new_api_secrets(
+        &[key2, key1],
+        "http://127.0.0.1:3000",
+        r#"["user","u1"]"#,
+        "vb1234",
+        &blob,
+    )
+    .unwrap();
     assert_eq!(opened_rot, orig_secrets);
     // Wrong key only fails
-    assert!(open_new_api_secrets(&[key2], "http://127.0.0.1:3000", r#"["user","u1"]"#, "vb1234", &blob).is_err());
+    assert!(
+        open_new_api_secrets(
+            &[key2],
+            "http://127.0.0.1:3000",
+            r#"["user","u1"]"#,
+            "vb1234",
+            &blob
+        )
+        .is_err()
+    );
 
     // Cross-verify byte-for-byte wire format with Node.js `node:crypto` (`channels.ts` & `secrets.ts`)!
     let fixed_iv = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
@@ -245,7 +270,14 @@ async fn agent_controls_jsonl_flow_parity() {
     assert_eq!(body["model"], "faux-1");
 
     // 3. Member cannot view admin model accounts -> 403
-    let (st, _) = send_req(&app, "GET", "/api/admin/model-accounts", Some(&member_sess), None).await;
+    let (st, _) = send_req(
+        &app,
+        "GET",
+        "/api/admin/model-accounts",
+        Some(&member_sess),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
     // 4. Member selecting unavailable model -> 403
@@ -272,7 +304,14 @@ async fn agent_controls_jsonl_flow_parity() {
     assert_eq!(body["model"], "faux-1");
 
     // 6. Admin views model accounts -> 200
-    let (st, body) = send_req(&app, "GET", "/api/admin/model-accounts", Some(&admin_sess), None).await;
+    let (st, body) = send_req(
+        &app,
+        "GET",
+        "/api/admin/model-accounts",
+        Some(&admin_sess),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["mode"], "mock");
     assert!(body["accounts"].as_array().unwrap().len() >= 3);
@@ -381,18 +420,16 @@ async fn direct_multi_channel_crud_rotation_disable_and_discovery() {
     let env = ModelEnvConfig {
         model_gateway: Some("direct".into()),
         model_id: Some("fast".into()),
-        model_catalog: Some(json!([{ "id": "fast", "cost": { "input": 2, "output": 5 } }]).to_string()),
+        model_catalog: Some(
+            json!([{ "id": "fast", "cost": { "input": 2, "output": 5 } }]).to_string(),
+        ),
         model_api_key: Some("env-key".into()),
         ..Default::default()
     };
 
-    let rt = ModelRuntime::open_with_config(
-        &state,
-        Some(dir.path().to_path_buf()),
-        env.clone(),
-        false,
-    )
-    .unwrap();
+    let rt =
+        ModelRuntime::open_with_config(&state, Some(dir.path().to_path_buf()), env.clone(), false)
+            .unwrap();
     let app = router_with_runtime(rt.clone()).with_state(state.clone());
 
     let ch1_id = Uuid::new_v4().to_string();
@@ -419,17 +456,45 @@ async fn direct_multi_channel_crud_rotation_disable_and_discovery() {
     });
 
     // Member forbidden -> 403
-    let (st, _) = send_req(&app, "POST", "/api/admin/model-channels", Some(&member_sess), Some(ch1.clone())).await;
+    let (st, _) = send_req(
+        &app,
+        "POST",
+        "/api/admin/model-channels",
+        Some(&member_sess),
+        Some(ch1.clone()),
+    )
+    .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
     // Admin creates both channels
-    let (st, _) = send_req(&app, "POST", "/api/admin/model-channels", Some(&admin_sess), Some(ch1.clone())).await;
+    let (st, _) = send_req(
+        &app,
+        "POST",
+        "/api/admin/model-channels",
+        Some(&admin_sess),
+        Some(ch1.clone()),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
-    let (st, _) = send_req(&app, "POST", "/api/admin/model-channels", Some(&admin_sess), Some(ch2.clone())).await;
+    let (st, _) = send_req(
+        &app,
+        "POST",
+        "/api/admin/model-channels",
+        Some(&admin_sess),
+        Some(ch2.clone()),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
 
     // Stale version conflict -> 409
-    let (st, _) = send_req(&app, "POST", "/api/admin/model-channels", Some(&admin_sess), Some(ch2.clone())).await;
+    let (st, _) = send_req(
+        &app,
+        "POST",
+        "/api/admin/model-channels",
+        Some(&admin_sess),
+        Some(ch2.clone()),
+    )
+    .await;
     assert_eq!(st, StatusCode::CONFLICT);
 
     // Changing baseUrl or api without apiKey -> 400
@@ -469,7 +534,14 @@ async fn direct_multi_channel_crud_rotation_disable_and_discovery() {
     assert_eq!(discovered["models"], json!(["chat-alpha", "chat-beta"]));
 
     // Check report has 3 distinct models & LiveCatalogProvider reflects them
-    let (st, report) = send_req(&app, "GET", "/api/admin/model-accounts", Some(&admin_sess), None).await;
+    let (st, report) = send_req(
+        &app,
+        "GET",
+        "/api/admin/model-accounts",
+        Some(&admin_sess),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     let models = report["models"].as_array().unwrap();
     assert_eq!(models.len(), 3);
@@ -529,13 +601,8 @@ async fn direct_multi_channel_crud_rotation_disable_and_discovery() {
     .await;
     assert_eq!(st, StatusCode::OK);
 
-    let reopened = ModelRuntime::open_with_config(
-        &state,
-        Some(dir.path().to_path_buf()),
-        env,
-        false,
-    )
-    .unwrap();
+    let reopened =
+        ModelRuntime::open_with_config(&state, Some(dir.path().to_path_buf()), env, false).unwrap();
     let reopened_cat = reopened.catalog().unwrap();
     assert_eq!(
         reopened_cat.channel_keys.get(&ch2_id).map(String::as_str),
@@ -562,7 +629,14 @@ async fn direct_multi_channel_crud_rotation_disable_and_discovery() {
     .await;
     assert_eq!(st, StatusCode::OK);
 
-    let (st, settings) = send_req(&reopened_app, "GET", "/api/agent/settings", Some(&member_sess), None).await;
+    let (st, settings) = send_req(
+        &reopened_app,
+        "GET",
+        "/api/agent/settings",
+        Some(&member_sess),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(settings["model"], model_a);
     assert_eq!(settings["models"].as_array().unwrap().len(), 1);
@@ -597,7 +671,11 @@ struct MockNewApiState {
     sync_hits: usize,
 }
 
-async fn spawn_mock_new_api() -> (String, Arc<Mutex<MockNewApiState>>, tokio::task::JoinHandle<()>) {
+async fn spawn_mock_new_api() -> (
+    String,
+    Arc<Mutex<MockNewApiState>>,
+    tokio::task::JoinHandle<()>,
+) {
     let mut initial = MockNewApiState {
         next_user_id: 100,
         next_channel_id: 10,
@@ -828,13 +906,8 @@ async fn new_api_mock_server_sync_all_7_routes_poller_and_2phase_saga_replay() {
         ..Default::default()
     };
 
-    let rt = ModelRuntime::open_with_config(
-        &state,
-        Some(dir.path().to_path_buf()),
-        env,
-        true,
-    )
-    .unwrap();
+    let rt =
+        ModelRuntime::open_with_config(&state, Some(dir.path().to_path_buf()), env, true).unwrap();
     let app = router_with_runtime(rt.clone()).with_state(state.clone());
 
     // 1. GET /api/admin/new-api -> syncs initial catalog & channels
@@ -844,7 +917,10 @@ async fn new_api_mock_server_sync_all_7_routes_poller_and_2phase_saga_replay() {
     assert_eq!(status["canPrice"], true);
     assert_eq!(status["models"], json!(["gpt-4o-mini"]));
     assert_eq!(status["channels"].as_array().unwrap().len(), 1);
-    let rev1 = status["channels"][0]["revision"].as_str().unwrap().to_owned();
+    let rev1 = status["channels"][0]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
     // 2. POST /api/admin/new-api/upstream-models (by channel id & revision)
     let (st, up) = send_req(
@@ -937,7 +1013,14 @@ async fn new_api_mock_server_sync_all_7_routes_poller_and_2phase_saga_replay() {
     assert_eq!(set_resp["defaultModel"], "gpt-5-mini");
 
     // 6. POST /api/admin/new-api/sync
-    let (st, sync_resp) = send_req(&app, "POST", "/api/admin/new-api/sync", Some(&admin_sess), None).await;
+    let (st, sync_resp) = send_req(
+        &app,
+        "POST",
+        "/api/admin/new-api/sync",
+        Some(&admin_sess),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert!(sync_resp["lastSyncAt"].as_i64().is_some());
 
@@ -1053,10 +1136,14 @@ fn metering_reservation_settlement_unknown_cost_reconciliation_and_daily_caps() 
     let mut db = state.write_connection().unwrap();
 
     // Reserve with input_bound=20, budget=100 -> base=20, remaining=80, output=4 -> max_tokens=20
-    let r1 = reserve_call(&mut db, &cat, "run-1", &subj, "chat", "one", 20, 1000, 1, now).unwrap();
+    let r1 = reserve_call(
+        &mut db, &cat, "run-1", &subj, "chat", "one", 20, 1000, 1, now,
+    )
+    .unwrap();
     assert_eq!(r1.max_tokens, 20);
     // Second concurrent call exceeds remaining 0 micros -> 429 quota_exhausted
-    let err = reserve_call(&mut db, &cat, "run-1", &subj, "chat", "two", 2, 10, 1, now).unwrap_err();
+    let err =
+        reserve_call(&mut db, &cat, "run-1", &subj, "chat", "two", 2, 10, 1, now).unwrap_err();
     assert_eq!(err.code, "quota_exhausted");
     assert_eq!(err.status, StatusCode::TOO_MANY_REQUESTS);
 
@@ -1080,14 +1167,29 @@ fn metering_reservation_settlement_unknown_cost_reconciliation_and_daily_caps() 
         ),
         Some(33)
     );
-    assert!(settle_call(&db, r1.id, "run-1", Some(&counts), None, true).unwrap().is_none());
-    assert!(settle_call(&db, r1.id, "run-1", Some(&counts), None, true).unwrap().is_none());
-    assert_eq!(run_totals(&db, "run-1", false).unwrap().cost_micros, Some(33));
+    assert!(
+        settle_call(&db, r1.id, "run-1", Some(&counts), None, true)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        settle_call(&db, r1.id, "run-1", Some(&counts), None, true)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        run_totals(&db, "run-1", false).unwrap().cost_micros,
+        Some(33)
+    );
 
     // Reserve & reject on HTTP 429 with new input price=2.0 -> base=40, remaining=67 -> max_tokens=6!
     let r2 = reserve_call(&mut db, &cat, "run-1", &subj, "chat", "two", 20, 10, 1, now).unwrap();
     assert_eq!(r2.max_tokens, 6);
-    assert!(settle_call(&db, r2.id, "run-1", None, Some(429), false).unwrap().is_none());
+    assert!(
+        settle_call(&db, r2.id, "run-1", None, Some(429), false)
+            .unwrap()
+            .is_none()
+    );
 
     // Reserve & lose response -> transitions to `unknown` (`费用待核对`)
     let r3 = reserve_call(&mut db, &cat, "run-1", &subj, "chat", "two", 20, 10, 1, now).unwrap();
@@ -1097,7 +1199,8 @@ fn metering_reservation_settlement_unknown_cost_reconciliation_and_daily_caps() 
     );
 
     // Retrying same logical call while `unknown` MUST fail with `settlement_unknown` (409)!
-    let dup = reserve_call(&mut db, &cat, "run-1", &subj, "chat", "two", 20, 10, 1, now).unwrap_err();
+    let dup =
+        reserve_call(&mut db, &cat, "run-1", &subj, "chat", "two", 20, 10, 1, now).unwrap_err();
     assert_eq!(dup.code, "settlement_unknown");
     assert_eq!(dup.status, StatusCode::CONFLICT);
 
@@ -1114,7 +1217,19 @@ fn metering_reservation_settlement_unknown_cost_reconciliation_and_daily_caps() 
     assert_eq!(rtots.cost_micros, Some(61));
 
     // Test admin review_call (`not-charged` & `charged`) on a fresh unknown call
-    let r4 = reserve_call(&mut db, &cat, "run-review", &subj, "chat", "t1", 5, 5, 1, now).unwrap();
+    let r4 = reserve_call(
+        &mut db,
+        &cat,
+        "run-review",
+        &subj,
+        "chat",
+        "t1",
+        5,
+        5,
+        1,
+        now,
+    )
+    .unwrap();
     assert_eq!(
         settle_call(&db, r4.id, "run-review", None, None, false).unwrap(),
         Some("unknown")
@@ -1180,8 +1295,19 @@ fn metering_reservation_settlement_unknown_cost_reconciliation_and_daily_caps() 
     )
     .unwrap();
     // Already used 33 + 6 = 39 tokens today; asking for input_bound=20 exceeds 50 daily tokens!
-    let daily_err =
-        reserve_call(&mut db, &cat, "run-daily", &subj, "chat", "t1", 20, 10, 1, now).unwrap_err();
+    let daily_err = reserve_call(
+        &mut db,
+        &cat,
+        "run-daily",
+        &subj,
+        "chat",
+        "t1",
+        20,
+        10,
+        1,
+        now,
+    )
+    .unwrap_err();
     assert_eq!(daily_err.code, "quota_exhausted");
     assert!(daily_err.message.contains("北京时间"));
 

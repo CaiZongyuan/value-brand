@@ -8,7 +8,9 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -51,7 +53,10 @@ pub fn initialize(path: &Path) -> Result<String, Box<dyn Error>> {
 
 /// Initialize or upgrade `app.sqlite` idempotently with explicit options.
 /// Runs before opening runtime connections or spawning any worker.
-pub fn initialize_with_options(path: &Path, options: InitOptions) -> Result<String, Box<dyn Error>> {
+pub fn initialize_with_options(
+    path: &Path,
+    options: InitOptions,
+) -> Result<String, Box<dyn Error>> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -148,7 +153,12 @@ fn apply_column_upgrades(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         "storage",
         "TEXT NOT NULL DEFAULT 'sqlite'",
     )?;
-    add_column_if_missing(tx, "files_attachments", "digest", "TEXT NOT NULL DEFAULT ''")?;
+    add_column_if_missing(
+        tx,
+        "files_attachments",
+        "digest",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
     add_column_if_missing(
         tx,
         "files_attachments",

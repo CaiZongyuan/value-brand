@@ -5,9 +5,7 @@ use rusqlite::params;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{
-    PersonalStore, RECEIPT_TIMEOUT_MS, Ref, Source, conflict, default_conflict, memory,
-};
+use super::{PersonalStore, RECEIPT_TIMEOUT_MS, Ref, Source, conflict, default_conflict, memory};
 use crate::{
     INTERNAL_ERROR, User,
     social::{DomainError, now_ms},
@@ -45,9 +43,9 @@ fn tz_rule(zone: &str) -> Option<TzRule> {
         "America/Anchorage" => Some(TzRule::Us(-9 * 60)),
         "America/Phoenix" => Some(TzRule::Fixed(-7 * 60)),
         "Europe/London" | "Europe/Dublin" | "Europe/Lisbon" => Some(TzRule::Eu(0)),
-        "Europe/Paris" | "Europe/Berlin" | "Europe/Amsterdam" | "Europe/Madrid"
-        | "Europe/Rome" | "Europe/Zurich" | "Europe/Brussels" | "Europe/Stockholm"
-        | "Europe/Vienna" | "Europe/Warsaw" | "Europe/Prague" => Some(TzRule::Eu(60)),
+        "Europe/Paris" | "Europe/Berlin" | "Europe/Amsterdam" | "Europe/Madrid" | "Europe/Rome"
+        | "Europe/Zurich" | "Europe/Brussels" | "Europe/Stockholm" | "Europe/Vienna"
+        | "Europe/Warsaw" | "Europe/Prague" => Some(TzRule::Eu(60)),
         "Europe/Athens" | "Europe/Helsinki" | "Europe/Bucharest" => Some(TzRule::Eu(2 * 60)),
         "Australia/Sydney" | "Australia/Melbourne" | "Australia/Hobart" => {
             Some(TzRule::Au(10 * 60))
@@ -219,8 +217,8 @@ fn iso_minute(ms: i64) -> String {
 /// Converts a wall-clock string `YYYY-MM-DDTHH:mm` in `zone` to UTC epoch ms.
 /// Prefers the first occurrence in a DST fold; in a DST gap advances to the first valid minute.
 pub(crate) fn instant(local: &str, zone: &str) -> Result<i64, DomainError> {
-    let target = parse_wall_ms(local)
-        .ok_or_else(|| DomainError::bad_request("请选择有效日期和时间"))?;
+    let target =
+        parse_wall_ms(local).ok_or_else(|| DomainError::bad_request("请选择有效日期和时间"))?;
     let rule = tz_rule(zone)
         .ok_or_else(|| DomainError::bad_request("请输入有效的时区名称，例如 Asia/Shanghai"))?;
     let before = i64::from(utc_offset_minutes(target - DAY_MS * 2, rule)) * MINUTE_MS;
@@ -255,8 +253,8 @@ pub(crate) fn next_after(
         "weekly" => 7 * DAY_MS,
         _ => return Err(DomainError::bad_request("请检查必填内容、格式和长度")),
     };
-    let anchor = parse_wall_ms(start)
-        .ok_or_else(|| DomainError::bad_request("请选择有效日期和时间"))?;
+    let anchor =
+        parse_wall_ms(start).ok_or_else(|| DomainError::bad_request("请选择有效日期和时间"))?;
     let now_wall = parse_wall_ms(&local_at(now, zone)?)
         .ok_or_else(|| DomainError::bad_request("请选择有效日期和时间"))?;
     let elapsed = now_wall - anchor;
@@ -335,7 +333,10 @@ fn nonneg_int(val: Option<&Value>) -> Result<i64, DomainError> {
         .ok_or_else(|| DomainError::bad_request(INVALID))
 }
 
-fn check_strict_keys(obj: &serde_json::Map<String, Value>, allowed: &[&str]) -> Result<(), DomainError> {
+fn check_strict_keys(
+    obj: &serde_json::Map<String, Value>,
+    allowed: &[&str],
+) -> Result<(), DomainError> {
     for key in obj.keys() {
         if !allowed.contains(&key.as_str()) {
             return Err(DomainError::bad_request(INVALID));
@@ -376,7 +377,11 @@ fn validate_hhmm(val: Option<&Value>) -> Result<String, DomainError> {
         .and_then(Value::as_str)
         .ok_or_else(|| DomainError::bad_request(INVALID))?;
     let b = s.as_bytes();
-    if b.len() != 5 || b[2] != b':' || !b[0..2].iter().all(u8::is_ascii_digit) || !b[3..5].iter().all(u8::is_ascii_digit) {
+    if b.len() != 5
+        || b[2] != b':'
+        || !b[0..2].iter().all(u8::is_ascii_digit)
+        || !b[3..5].iter().all(u8::is_ascii_digit)
+    {
         return Err(DomainError::bad_request(INVALID));
     }
     let h: u8 = s[0..2].parse().unwrap_or(99);
@@ -403,7 +408,13 @@ pub(crate) fn validate_profile(val: &Value) -> Result<Value, DomainError> {
         .ok_or_else(|| DomainError::bad_request(INVALID))?;
     check_strict_keys(
         obj,
-        &["assistant", "nickname", "tone", "instructions", "autoMemory"],
+        &[
+            "assistant",
+            "nickname",
+            "tone",
+            "instructions",
+            "autoMemory",
+        ],
     )?;
     let assistant = trimmed_text(obj.get("assistant"), 60)?;
     let nickname = trimmed_text(obj.get("nickname"), 60)?;
@@ -503,7 +514,9 @@ fn validate_plan(val: Option<&Value>) -> Result<Value, DomainError> {
     let skill_id = trimmed_optional_text(obj.get("skillId"), 160)?;
     let memory_id = trimmed_optional_text(obj.get("memoryId"), 160)?;
     if mode == "watch" && (condition.is_none() || end.is_none() || repeat == "once") {
-        return Err(DomainError::bad_request("条件巡检需要检查条件、重复频率和截止时间"));
+        return Err(DomainError::bad_request(
+            "条件巡检需要检查条件、重复频率和截止时间",
+        ));
     }
     if mode == "reminder" && (skill_id.is_some() || memory_id.is_some()) {
         return Err(DomainError::bad_request("定时提醒只发送提醒文字"));
@@ -612,10 +625,9 @@ fn validate_event(val: Option<&Value>) -> Result<Value, DomainError> {
         .get("end")
         .and_then(Value::as_str)
         .ok_or_else(|| DomainError::bad_request(INVALID))?;
-    let start_ms = parse_iso_datetime_ms(start_str)
-        .ok_or_else(|| DomainError::bad_request(INVALID))?;
-    let end_ms = parse_iso_datetime_ms(end_str)
-        .ok_or_else(|| DomainError::bad_request(INVALID))?;
+    let start_ms =
+        parse_iso_datetime_ms(start_str).ok_or_else(|| DomainError::bad_request(INVALID))?;
+    let end_ms = parse_iso_datetime_ms(end_str).ok_or_else(|| DomainError::bad_request(INVALID))?;
     if start_ms >= end_ms {
         return Err(DomainError::bad_request("日程结束时间应晚于开始时间"));
     }
@@ -1520,7 +1532,11 @@ fn decide_card(
                     return Err(conflict("原私人对话已失效"));
                 }
                 updated["approvedAt"] = json!(now);
-                updated["state"] = json!(if kind == "calendar" { "waiting" } else { "done" });
+                updated["state"] = json!(if kind == "calendar" {
+                    "waiting"
+                } else {
+                    "done"
+                });
                 match kind {
                     "memory" => {
                         let prev: Option<Ref> = card
@@ -1714,7 +1730,13 @@ pub(crate) fn apply_command(
             let target: Ref = serde_json::from_value(cmd["target"].clone())
                 .map_err(|_| DomainError::bad_request(INVALID))?;
             let mut skill = store.require(owner, "skill", &target.id, Some(target.version))?;
-            invalidate_linked(store, owner, "skillId", &target.id, "关联技能已变更，请检查后恢复")?;
+            invalidate_linked(
+                store,
+                owner,
+                "skillId",
+                &target.id,
+                "关联技能已变更，请检查后恢复",
+            )?;
             let next_ver = skill["version"].as_i64().unwrap_or(1) + 1;
             if action == "deleteSkill" {
                 store.remove(owner, "skill", &target.id)?;
@@ -1729,7 +1751,14 @@ pub(crate) fn apply_command(
                 version: next_ver,
             })
         }
-        "plan" => save_plan(store, owner, &cmd["plan"], &source, prev_ref.as_ref(), false),
+        "plan" => save_plan(
+            store,
+            owner,
+            &cmd["plan"],
+            &source,
+            prev_ref.as_ref(),
+            false,
+        ),
         "goal" => {
             if let Some(prev) = prev_ref {
                 let proposal = json!({
@@ -1867,8 +1896,8 @@ pub(crate) fn compute_attention(
         let state = card["state"].as_str().unwrap_or("");
         let expires = card["expires"].as_i64().unwrap_or(0);
         let updated = card["updated"].as_i64().unwrap_or(0);
-        let needs = is_open_card(&card)
-            && (expires > now || state == "unknown" || state == "writing");
+        let needs =
+            is_open_card(&card) && (expires > now || state == "unknown" || state == "writing");
         if !needs {
             continue;
         }
@@ -1927,7 +1956,9 @@ pub(crate) fn compute_attention(
             continue;
         }
         let current = runs.iter().find(|r| same_inputs(plan, r));
-        let active = runs.iter().find(|r| is_active_run(r) && same_inputs(plan, r));
+        let active = runs
+            .iter()
+            .find(|r| is_active_run(r) && same_inputs(plan, r));
         let failed = current.is_some_and(|r| {
             r["status"].as_str() == Some("failed")
                 && (status == "failed"

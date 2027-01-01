@@ -90,7 +90,9 @@ fn visible_from(db: &Connection, room_id: &str, user_id: &str) -> Result<i64, Do
 
 fn get_poll(db: &Connection, poll_id: &str, user: &User) -> Result<PollRow, DomainError> {
     let row = db
-        .prepare_cached(&format!("SELECT {POLL_COLS} FROM community_polls WHERE id=?1"))?
+        .prepare_cached(&format!(
+            "SELECT {POLL_COLS} FROM community_polls WHERE id=?1"
+        ))?
         .query_row([poll_id], read_poll_row)
         .optional()?;
     let Some(row) = row else {
@@ -127,7 +129,9 @@ fn project_poll(db: &Connection, row: &PollRow, user: &User) -> Result<Value, Do
         }
     }
     let personal = db
-        .prepare_cached("SELECT choice, version FROM community_votes WHERE pollId=?1 AND userId=?2")?
+        .prepare_cached(
+            "SELECT choice, version FROM community_votes WHERE pollId=?1 AND userId=?2",
+        )?
         .query_row([&row.id, &user.id], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
         })
@@ -218,7 +222,12 @@ pub(super) async fn discard_draft_handler(account: Account, Path(id): Path<Strin
 pub(super) async fn list_polls_handler(account: Account, RawQuery(query): RawQuery) -> JsonResult {
     let raw = query.unwrap_or_default();
     let pairs = form_urlencoded::parse(raw.as_bytes());
-    let first = |name: &str| pairs.clone().find(|(k, _)| k == name).map(|(_, v)| v.into_owned());
+    let first = |name: &str| {
+        pairs
+            .clone()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.into_owned())
+    };
     let event_id = first("eventId").filter(|s| !s.is_empty());
     let room_id = first("roomId").unwrap_or_default();
     run_community_read(account, false, move |ctx| {

@@ -209,7 +209,11 @@ pub fn load_env_catalog() -> Result<ModelCatalog, ApiError> {
     let mut models = Vec::with_capacity(entries.len());
     let mut seen = HashSet::new();
     for entry in entries {
-        let Some(id) = entry.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        let Some(id) = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
             return Err(INVALID);
         };
         if !seen.insert(id.to_owned()) {
@@ -277,11 +281,16 @@ fn plan_model_ids(catalog: &ModelCatalog) -> Vec<String> {
 
 /// Read the current membership policy or synthesize defaults matching `packages/membership/store.ts`.
 #[allow(private_interfaces)]
-pub fn membership_policy(db: &Connection, model_ids: &[String]) -> Result<MembershipPolicy, ApiError> {
+pub fn membership_policy(
+    db: &Connection,
+    model_ids: &[String],
+) -> Result<MembershipPolicy, ApiError> {
     let saved: Option<String> = db
-        .query_row("SELECT policy FROM membership_policy WHERE id=1", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT policy FROM membership_policy WHERE id=1",
+            [],
+            |row| row.get(0),
+        )
         .optional()?;
     if let Some(raw) = saved {
         return serde_json::from_str(&raw).map_err(|_| INTERNAL_ERROR);
@@ -438,13 +447,18 @@ fn offered_plans(
         Some(raw) => serde_json::from_str::<AccountCeiling>(&raw).map_err(|_| INTERNAL_ERROR)?,
         None => AccountCeiling {
             enabled: true,
-            allowed_models: catalog.models.iter().take(1).map(|m| m.id.clone()).collect(),
+            allowed_models: catalog
+                .models
+                .iter()
+                .take(1)
+                .map(|m| m.id.clone())
+                .collect(),
             monthly_budget_micros: None,
             version: 0,
         },
     };
-    let ceiling_set: Option<HashSet<&str>> = (ceiling.version > 0)
-        .then(|| ceiling.allowed_models.iter().map(String::as_str).collect());
+    let ceiling_set: Option<HashSet<&str>> =
+        (ceiling.version > 0).then(|| ceiling.allowed_models.iter().map(String::as_str).collect());
     let priced_only = catalog.mode == "new-api" || ceiling.monthly_budget_micros.is_some();
 
     Ok(plans
@@ -498,7 +512,11 @@ fn list_users(db: &Connection) -> Result<Vec<User>, ApiError> {
     Ok(users)
 }
 
-fn verify_live_session(db: &Connection, state: &Snapshot, session: &AuthSession) -> Result<(), ApiError> {
+fn verify_live_session(
+    db: &Connection,
+    state: &Snapshot,
+    session: &AuthSession,
+) -> Result<(), ApiError> {
     if state.instance_id != session.instance_id {
         return Err(UNAUTHORIZED);
     }
@@ -564,7 +582,12 @@ fn announce(tx: &Transaction<'_>, user_id: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn member_json(db: &Connection, user: &User, policy: &MembershipPolicy, at_ms: i64) -> Result<Value, ApiError> {
+fn member_json(
+    db: &Connection,
+    user: &User,
+    policy: &MembershipPolicy,
+    at_ms: i64,
+) -> Result<Value, ApiError> {
     let status = member_status(db, &user.id, policy, at_ms)?;
     Ok(json!({
         "user": user,
@@ -593,7 +616,11 @@ fn admin_report(db: &Connection, catalog: &ModelCatalog) -> Result<Value, ApiErr
     }))
 }
 
-fn personal_report(db: &Connection, catalog: &ModelCatalog, user: &User) -> Result<Value, ApiError> {
+fn personal_report(
+    db: &Connection,
+    catalog: &ModelCatalog,
+    user: &User,
+) -> Result<Value, ApiError> {
     let model_ids = plan_model_ids(catalog);
     let policy = membership_policy(db, &model_ids)?;
     let now = now_ms();
@@ -634,9 +661,7 @@ fn check_plan_available(
     let plans = offered_plans(db, catalog, user_id, &policy.plans)?;
     let target = plans.into_iter().find(|p| p.level == level);
     let unavailable = target.is_none_or(|p| {
-        p.allowed_models.is_empty()
-            || p.daily_tokens == Some(0)
-            || p.daily_budget_micros == Some(0)
+        p.allowed_models.is_empty() || p.daily_tokens == Some(0) || p.daily_budget_micros == Some(0)
     });
     if unavailable {
         return Err(ApiError(
@@ -673,7 +698,12 @@ where
     write(tx)?;
     tx.execute(
         "INSERT INTO membership_operations(id, actor, request, result) VALUES (?, ?, ?, ?)",
-        params![operation_id, actor_id, request_canonical, now_ms().to_string()],
+        params![
+            operation_id,
+            actor_id,
+            request_canonical,
+            now_ms().to_string()
+        ],
     )?;
     Ok(())
 }
@@ -753,7 +783,10 @@ fn validate_policy(
             ));
         }
         if level == MemberLevel::Free && item.price_micros != Some(0) {
-            return Err(ApiError(StatusCode::BAD_REQUEST, "免费等级的价格必须为零。"));
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "免费等级的价格必须为零。",
+            ));
         }
         let unique: HashSet<&str> = item.allowed_models.iter().map(String::as_str).collect();
         if unique.len() != item.allowed_models.len()
@@ -848,7 +881,10 @@ async fn admin_update_policy(
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let Extension(session) = session.ok_or(UNAUTHORIZED)?;
-    const BAD: ApiError = ApiError(StatusCode::BAD_REQUEST, "请检查各等级的额度、价格和可用模型。");
+    const BAD: ApiError = ApiError(
+        StatusCode::BAD_REQUEST,
+        "请检查各等级的额度、价格和可用模型。",
+    );
     let catalog = provider.catalog()?;
     let input: Option<UpdatePolicyInput> = serde_json::from_slice(&body).ok();
     let path = uri.path().to_owned();

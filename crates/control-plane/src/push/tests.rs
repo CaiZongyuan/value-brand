@@ -12,7 +12,9 @@ use axum::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use p256::{
     SecretKey,
-    ecdsa::{Signature as P256Sig, VerifyingKey as P256VerifyingKey, signature::Verifier as P256Verifier},
+    ecdsa::{
+        Signature as P256Sig, VerifyingKey as P256VerifyingKey, signature::Verifier as P256Verifier,
+    },
     pkcs8::{EncodePrivateKey as P256EncodePrivateKey, LineEnding as P256LineEnding},
 };
 use rsa::{
@@ -35,21 +37,26 @@ use crate::{AuthSession, Snapshot, User, VerifiedIdentity, migrations};
 
 fn test_p256_pem() -> (String, P256VerifyingKey) {
     let secret = SecretKey::from_slice(&[0x42u8; 32]).unwrap();
-    let pem = secret
-        .to_pkcs8_pem(P256LineEnding::LF)
-        .unwrap()
-        .to_string();
+    let pem = secret.to_pkcs8_pem(P256LineEnding::LF).unwrap().to_string();
     let verify = P256VerifyingKey::from(&secret.public_key());
     (pem, verify)
 }
 
 fn test_rsa_pem() -> (String, RsaVerifyingKey<RsaSha256>) {
     let parse_hex = |s: &str| BigUint::from_bytes_be(&hex::decode(s).unwrap());
-    let n = parse_hex("ae3dd26c706f39b8119911a432129cf3c5e486b72c4cc9fa1582d9c4086148638fd18a4292a0a32fbe9fc44dfbd7f93965d23707f22e58f5caf91f736b0ed9b9e6bfd22b668a753d9c73635050f3b3e577f0f02526e150e74544ddee3d76cfe1adac7c637926a5d18e0eeddf12f03ca4eb5ec76c62ecab3805f3a8b6041263b9");
+    let n = parse_hex(
+        "ae3dd26c706f39b8119911a432129cf3c5e486b72c4cc9fa1582d9c4086148638fd18a4292a0a32fbe9fc44dfbd7f93965d23707f22e58f5caf91f736b0ed9b9e6bfd22b668a753d9c73635050f3b3e577f0f02526e150e74544ddee3d76cfe1adac7c637926a5d18e0eeddf12f03ca4eb5ec76c62ecab3805f3a8b6041263b9",
+    );
     let e = parse_hex("010001");
-    let d = parse_hex("74ef0c5eb5fe0f1056cf1125ce6ceb6435f4adec1410dca3b6f7ffc92d8e8c14351a7cdd3ca60d9e2721f58e186bd2d8105b498f4d9a891d3b408138e62a2b3719ebb50919815e9a7e2bf2802db8b79be12961bc0e65f4277b561051d81b770a7a145b40d5fef4f696fadcf85e6abdc0b12f46fc98415de0f5af141fdf735c61");
-    let p = parse_hex("d93125db38bd38e0311dd106dc7a5a56999d498adf7a69761c4abdcd729c86c66f09b5fd0631e9b474736a93df17fed4e5be8b0271151df0bc940e62dc80b1fd");
-    let q = parse_hex("cd600583b30b159fc1ee16ecd939065dfb9ec10df7b7e954c82f0952dbbf7b23ec245838bd1c75dcb39f6cb0f01938a2b591f08f9eaa97d2cbe1c36c91d2776d");
+    let d = parse_hex(
+        "74ef0c5eb5fe0f1056cf1125ce6ceb6435f4adec1410dca3b6f7ffc92d8e8c14351a7cdd3ca60d9e2721f58e186bd2d8105b498f4d9a891d3b408138e62a2b3719ebb50919815e9a7e2bf2802db8b79be12961bc0e65f4277b561051d81b770a7a145b40d5fef4f696fadcf85e6abdc0b12f46fc98415de0f5af141fdf735c61",
+    );
+    let p = parse_hex(
+        "d93125db38bd38e0311dd106dc7a5a56999d498adf7a69761c4abdcd729c86c66f09b5fd0631e9b474736a93df17fed4e5be8b0271151df0bc940e62dc80b1fd",
+    );
+    let q = parse_hex(
+        "cd600583b30b159fc1ee16ecd939065dfb9ec10df7b7e954c82f0952dbbf7b23ec245838bd1c75dcb39f6cb0f01938a2b591f08f9eaa97d2cbe1c36c91d2776d",
+    );
     let key = RsaPrivateKey::from_components(n, e, d, vec![p, q]).unwrap();
     let verify = RsaVerifyingKey::<RsaSha256>::new(key.to_public_key());
     let pem = key.to_pkcs8_pem(RsaLineEnding::LF).unwrap().to_string();
@@ -63,10 +70,8 @@ fn apns_es256_and_fcm_rs256_signers_produce_verifiable_jwts() {
     let jwt = apns.sign_at(1_700_000_000);
     let parts: Vec<&str> = jwt.split('.').collect();
     assert_eq!(parts.len(), 3);
-    let header: Value =
-        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0]).unwrap()).unwrap();
-    let claims: Value =
-        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
+    let header: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0]).unwrap()).unwrap();
+    let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
     assert_eq!(header, json!({ "alg": "ES256", "kid": "KEY9876543" }));
     assert_eq!(claims, json!({ "iss": "TEAM123456", "iat": 1_700_000_000 }));
     let sig_bytes = URL_SAFE_NO_PAD.decode(parts[2]).unwrap();
@@ -365,7 +370,10 @@ async fn push_register_delete_and_drainer_deliver_via_mock_apns_and_fcm() {
 #[tokio::test]
 async fn drainer_retries_with_backoff_on_transient_failure() {
     let (p256_pem, _) = test_p256_pem();
-    let apns_app = Router::new().route("/3/device/{token}", post(|| async { StatusCode::BAD_GATEWAY }));
+    let apns_app = Router::new().route(
+        "/3/device/{token}",
+        post(|| async { StatusCode::BAD_GATEWAY }),
+    );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {

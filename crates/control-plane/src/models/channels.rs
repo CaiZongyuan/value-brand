@@ -307,7 +307,11 @@ impl DirectChannelManager {
             )
         };
         let anthropic = api == "anthropic-messages";
-        let url = format!("{}{}", base_url, if anthropic { "/v1/models" } else { "/models" });
+        let url = format!(
+            "{}{}",
+            base_url,
+            if anthropic { "/v1/models" } else { "/models" }
+        );
         let mut req = self.http.get(&url);
         if anthropic {
             req = req
@@ -400,7 +404,10 @@ fn require_admin_user(
     Ok(live)
 }
 
-fn all_subjects(db: &Connection, community: bool) -> Result<Vec<(BillingSubject, String)>, ModelError> {
+fn all_subjects(
+    db: &Connection,
+    community: bool,
+) -> Result<Vec<(BillingSubject, String)>, ModelError> {
     let mut stmt = db.prepare(
         "SELECT id, name, CASE WHEN role='admin' THEN 'admin' ELSE 'user' END
          FROM auth_user ORDER BY rowid",
@@ -444,9 +451,7 @@ async fn build_agent_settings(
         None => None,
     };
     let catalog = runtime.catalog()?;
-    let direct_ver = runtime
-        .direct_settings()
-        .map_or(0, |s| s.version);
+    let direct_ver = runtime.direct_settings().map_or(0, |s| s.version);
     let at = now_ms();
     let month = period_utc(at);
 
@@ -592,8 +597,8 @@ async fn post_agent_settings(
     body: Bytes,
 ) -> Result<Json<Value>, ModelError> {
     let rt = resolve_runtime(&state, runtime).await?;
-    let input: PreferencesInput = serde_json::from_slice(&body)
-        .map_err(|_| ModelError::bad_request("模型偏好格式有误。"))?;
+    let input: PreferencesInput =
+        serde_json::from_slice(&body).map_err(|_| ModelError::bad_request("模型偏好格式有误。"))?;
     if !REASONING_LEVELS.contains(&input.reasoning.as_str()) {
         return Err(ModelError::bad_request("模型偏好格式有误。"));
     }
@@ -731,10 +736,7 @@ async fn post_admin_model_account(
         .map_err(|_| ModelError::bad_request("模型账号配置格式有误。"))?;
     if input.version < 0
         || input.monthly_tokens.is_some_and(|v| v < 0)
-        || input
-            .monthly_budget_micros
-            .flatten()
-            .is_some_and(|v| v < 0)
+        || input.monthly_budget_micros.flatten().is_some_and(|v| v < 0)
         || !valid_op_id(&input.operation_id)
     {
         return Err(ModelError::bad_request("模型账号配置格式有误。"));
@@ -1355,8 +1357,7 @@ async fn post_direct_channel_default(
         require_admin_user(&db, &st, &u, &s)?;
         let settings = mgr_clone.settings();
         let catalog = mgr_clone.catalog();
-        if input.version != settings.version
-            || !catalog.models.iter().any(|m| m.id == input.model)
+        if input.version != settings.version || !catalog.models.iter().any(|m| m.id == input.model)
         {
             return Err(ModelError::conflict("渠道配置已变更，请刷新后重试。"));
         }

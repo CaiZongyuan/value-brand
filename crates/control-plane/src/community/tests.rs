@@ -143,9 +143,13 @@ async fn polls_jsonl_flow_checkin_gate_one_vote_per_account_deadline_and_leave_g
         let (_, invs) = h.get(member, "/api/invitations").await;
         let iid = invs[0]["id"].as_str().unwrap();
         assert_eq!(
-            h.post(member, &format!("/api/invitations/{iid}"), json!({ "accept": true }))
-                .await
-                .0,
+            h.post(
+                member,
+                &format!("/api/invitations/{iid}"),
+                json!({ "accept": true })
+            )
+            .await
+            .0,
             200
         );
     }
@@ -253,9 +257,13 @@ async fn polls_jsonl_flow_checkin_gate_one_vote_per_account_deadline_and_leave_g
 
     // An leaves group -> blocked from polls (403), while cast vote is preserved!
     assert_eq!(
-        h.post(&h.an, &format!("/api/conversations/{room_id}/leave"), json!({}))
-            .await
-            .0,
+        h.post(
+            &h.an,
+            &format!("/api/conversations/{room_id}/leave"),
+            json!({})
+        )
+        .await
+        .0,
         200
     );
     assert_eq!(
@@ -267,7 +275,11 @@ async fn polls_jsonl_flow_checkin_gate_one_vote_per_account_deadline_and_leave_g
 
     // Host early close -> counts still [0, 1, 1], myChoice null for admin
     let (st, closed) = h
-        .post(&h.lin, &format!("/api/community/admin/polls/{poll_id}/close"), json!({}))
+        .post(
+            &h.lin,
+            &format!("/api/community/admin/polls/{poll_id}/close"),
+            json!({}),
+        )
         .await;
     assert_eq!(st, 200);
     assert_eq!(closed["closed"], true);
@@ -325,7 +337,9 @@ async fn polls_jsonl_flow_checkin_gate_one_vote_per_account_deadline_and_leave_g
         403
     );
     assert_eq!(
-        h.get(&h.xia, "/api/community/polls?eventId=gallery").await.1,
+        h.get(&h.xia, "/api/community/polls?eventId=gallery")
+            .await
+            .1,
         json!([])
     );
 
@@ -722,9 +736,7 @@ async fn adr_0009_blank_and_modules_empty_mount_zero_community_routes() {
     // Even if someone mistakenly mounted routes onto a Snapshot with community=false,
     // handlers STILL reject with 404!
     let gated_app = router_when(true).with_state(h.state.clone());
-    let mut req = Request::get("/api/community")
-        .body(Body::empty())
-        .unwrap();
+    let mut req = Request::get("/api/community").body(Body::empty()).unwrap();
     req.extensions_mut().insert(VerifiedIdentity {
         instance_id: h.state.instance_id.clone(),
         user_id: h.lin.0.id.clone(),
@@ -763,7 +775,10 @@ async fn event_report_followup_plan_competing_appointment_full_and_usage_trends(
             200
         );
         let (_, page) = h
-            .get(if mid == "an" { &h.an } else { &h.xia }, "/api/community/appointments")
+            .get(
+                if mid == "an" { &h.an } else { &h.xia },
+                "/api/community/appointments",
+            )
             .await;
         let cmd = page["actions"][0].clone();
         let (_, tk) = h
@@ -825,23 +840,33 @@ async fn event_report_followup_plan_competing_appointment_full_and_usage_trends(
     assert_eq!(statuses, vec!["approved", "full"]);
 
     // 2. Post-event report & followup plan revision binding on past event archive-0
-    let (st, report) = h.get(&h.lin, "/api/community/admin/events/archive-0/report").await;
+    let (st, report) = h
+        .get(&h.lin, "/api/community/admin/events/archive-0/report")
+        .await;
     assert_eq!(st, 200);
     assert_eq!(report["registrations"], 12);
     assert_eq!(report["checkedIn"], 9);
     let rev = report["revision"].as_str().unwrap().to_owned();
     let plan_body = json!({ "revision": rev, "plan": "下周回访到场会员", "confirmed": true });
     assert_eq!(
-        h.post(&h.lin, "/api/community/admin/events/archive-0/followup", plan_body.clone())
-            .await
-            .0,
+        h.post(
+            &h.lin,
+            "/api/community/admin/events/archive-0/followup",
+            plan_body.clone()
+        )
+        .await
+        .0,
         200
     );
     // Idempotent replay succeeds; conflicting plan fails 409
     assert_eq!(
-        h.post(&h.lin, "/api/community/admin/events/archive-0/followup", plan_body)
-            .await
-            .0,
+        h.post(
+            &h.lin,
+            "/api/community/admin/events/archive-0/followup",
+            plan_body
+        )
+        .await
+        .0,
         200
     );
     assert_eq!(
@@ -867,7 +892,9 @@ async fn event_report_followup_plan_competing_appointment_full_and_usage_trends(
         .unwrap();
     }
     assert_eq!(
-        h.get(&h.lin, "/api/community/admin/usage/trends?days=365").await.0,
+        h.get(&h.lin, "/api/community/admin/usage/trends?days=365")
+            .await
+            .0,
         400
     );
     let (st, trends) = h
@@ -885,7 +912,9 @@ async fn event_report_followup_plan_competing_appointment_full_and_usage_trends(
     assert_eq!(st, 200);
     assert_eq!(req_summary["total"], 0);
     assert_eq!(
-        h.get(&h.an, "/api/community/admin/requests/summary").await.0,
+        h.get(&h.an, "/api/community/admin/requests/summary")
+            .await
+            .0,
         403
     );
 }

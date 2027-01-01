@@ -258,7 +258,9 @@ pub(super) async fn submit_request_handler(account: Account, body: Bytes) -> Jso
                     ))
                 })
                 .optional()?
-                .ok_or_else(|| DomainError::forbidden("附件不存在、已过期或无权读取，请重新选择附件。"))?;
+                .ok_or_else(|| {
+                    DomainError::forbidden("附件不存在、已过期或无权读取，请重新选择附件。")
+                })?;
             if row.0 != att["name"].as_str().unwrap_or("")
                 || row.1 != att["mime"].as_str().unwrap_or("")
                 || row.2 != att["size"].as_i64().unwrap_or(-1)
@@ -279,7 +281,9 @@ pub(super) async fn submit_request_handler(account: Account, body: Bytes) -> Jso
         }
         let text = parts.join("\n\n");
         if text.encode_utf16().count() > 4000 {
-            return Err(DomainError::bad_request("转交内容较长，请精简摘要或减少引用。"));
+            return Err(DomainError::bad_request(
+                "转交内容较长，请精简摘要或减少引用。",
+            ));
         }
 
         if prior.is_none() {
@@ -333,9 +337,7 @@ pub(super) async fn update_status_handler(
         let (member_id, _) = open_ticket(ctx, &id, version)?;
         if ctx
             .db
-            .prepare_cached(
-                "SELECT 1 FROM community_replies WHERE requestId=?1 AND version=?2",
-            )?
+            .prepare_cached("SELECT 1 FROM community_replies WHERE requestId=?1 AND version=?2")?
             .exists(params![id, version])?
         {
             return Err(DomainError::conflict("回复正在发送，请先核对会话。"));

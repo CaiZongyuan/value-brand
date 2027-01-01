@@ -4,12 +4,7 @@ pub(crate) mod plans;
 #[cfg(test)]
 mod tests;
 
-use axum::{
-    Json, Router,
-    body::Bytes,
-    extract::RawQuery,
-    routing::get,
-};
+use axum::{Json, Router, body::Bytes, extract::RawQuery, routing::get};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -104,7 +99,10 @@ fn legacy_customized(saved: &Value) -> Vec<String> {
 }
 
 /// Returns which assistant fields the owner has personally customized (used by community admin overview).
-pub(crate) fn personalized_fields(db: &Connection, owner: &str) -> Result<Vec<String>, DomainError> {
+pub(crate) fn personalized_fields(
+    db: &Connection,
+    owner: &str,
+) -> Result<Vec<String>, DomainError> {
     if !db.table_exists(None, "personal_entries")? {
         return Ok(Vec::new());
     }
@@ -131,28 +129,29 @@ pub(crate) fn community_assistant_defaults(
     if !db.table_exists(None, "community_assistants")? {
         return Ok(platform);
     }
-    let read_tpl = |scope: &str, target: &str| -> Result<(String, String, String, Vec<String>), DomainError> {
-        let row = db
-            .prepare_cached(
-                "SELECT assistant,tone,instructions,groups FROM community_assistants
+    let read_tpl =
+        |scope: &str, target: &str| -> Result<(String, String, String, Vec<String>), DomainError> {
+            let row = db
+                .prepare_cached(
+                    "SELECT assistant,tone,instructions,groups FROM community_assistants
                  WHERE scope=?1 AND target=?2",
-            )?
-            .query_row([scope, target], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                ))
-            })
-            .optional()?;
-        if let Some((a, t, i, g)) = row {
-            let groups = serde_json::from_str::<Vec<String>>(&g).unwrap_or_default();
-            Ok((a, t, i, groups))
-        } else {
-            Ok((String::new(), String::new(), String::new(), Vec::new()))
-        }
-    };
+                )?
+                .query_row([scope, target], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })
+                .optional()?;
+            if let Some((a, t, i, g)) = row {
+                let groups = serde_json::from_str::<Vec<String>>(&g).unwrap_or_default();
+                Ok((a, t, i, groups))
+            } else {
+                Ok((String::new(), String::new(), String::new(), Vec::new()))
+            }
+        };
     let user_tpl = read_tpl("user", user_id)?;
     let primary_group: String = if db.table_exists(None, "community_members")? {
         db.prepare_cached("SELECT groupName FROM community_members WHERE userId=?1")?
@@ -290,8 +289,8 @@ impl<'a> PersonalStore<'a> {
             if prior_fp != fp {
                 return Err(conflict("请求编号已使用，请重新提交"));
             }
-            let outcome: Option<Ref> =
-                serde_json::from_str(&outcome_raw).map_err(|_| DomainError::from(INTERNAL_ERROR))?;
+            let outcome: Option<Ref> = serde_json::from_str(&outcome_raw)
+                .map_err(|_| DomainError::from(INTERNAL_ERROR))?;
             return Ok(outcome);
         }
         let outcome = work()?;
@@ -305,7 +304,12 @@ impl<'a> PersonalStore<'a> {
         Ok(outcome)
     }
 
-    pub(crate) fn get(&self, owner: &str, kind: &str, id: &str) -> Result<Option<Value>, DomainError> {
+    pub(crate) fn get(
+        &self,
+        owner: &str,
+        kind: &str,
+        id: &str,
+    ) -> Result<Option<Value>, DomainError> {
         let raw: Option<String> = self
             .db
             .prepare_cached(
@@ -469,10 +473,7 @@ impl<'a> PersonalStore<'a> {
         let saved = self.get(owner, "settings", owner)?;
         let defaults = self.defaults(owner)?;
         let platform = AssistantDefaults::platform();
-        let prior = saved
-            .as_ref()
-            .map(legacy_customized)
-            .unwrap_or_default();
+        let prior = saved.as_ref().map(legacy_customized).unwrap_or_default();
         let mut fields = Vec::new();
         for (key, def_val) in [
             ("assistant", defaults.assistant.as_str()),
@@ -481,10 +482,7 @@ impl<'a> PersonalStore<'a> {
         ] {
             let next = value["profile"][key].as_str().unwrap_or("");
             let keep_prior = prior.iter().any(|p| p == key)
-                && saved
-                    .as_ref()
-                    .and_then(|s| s["profile"][key].as_str())
-                    == Some(next);
+                && saved.as_ref().and_then(|s| s["profile"][key].as_str()) == Some(next);
             if keep_prior || (!next.is_empty() && next != def_val) {
                 fields.push(key.to_owned());
             }
@@ -703,8 +701,14 @@ async fn command_handler(account: Account, body: Bytes) -> JsonResult {
 #[allow(dead_code)]
 pub(crate) fn router() -> Router<Snapshot> {
     Router::new()
-        .route("/api/profile", get(get_profile_handler).post(save_profile_handler))
-        .route("/api/personal", get(dashboard_handler).post(command_handler))
+        .route(
+            "/api/profile",
+            get(get_profile_handler).post(save_profile_handler),
+        )
+        .route(
+            "/api/personal",
+            get(dashboard_handler).post(command_handler),
+        )
         .route("/api/personal/attention", get(attention_handler))
         .route("/api/personal/pending", get(pending_handler))
 }

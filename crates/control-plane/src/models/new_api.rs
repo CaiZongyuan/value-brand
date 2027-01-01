@@ -36,7 +36,9 @@ use crate::{
             ModelError, is_chat_model_id, load_catalog, minimum_quota, notify_change, now_ms,
             sha256_hex,
         },
-        vault::{KEY_LEN, NewApiSecrets, open_new_api_secrets, parse_hex_key, seal_new_api_secrets},
+        vault::{
+            KEY_LEN, NewApiSecrets, open_new_api_secrets, parse_hex_key, seal_new_api_secrets,
+        },
     },
 };
 
@@ -71,8 +73,10 @@ fn is_public_ipv4(ip: Ipv4Addr) -> bool {
     }
     // 192.0.0.0/24, 192.0.2.0/24, 192.31.196.0/24, 192.52.193.0/24, 192.88.99.0/24, 192.168.0.0/16, 192.175.48.0/24
     if a == 192
-        && (matches!((b, c), (0, 0) | (0, 2) | (31, 196) | (52, 193) | (88, 99) | (175, 48))
-            || b == 168)
+        && (matches!(
+            (b, c),
+            (0, 0) | (0, 2) | (31, 196) | (52, 193) | (88, 99) | (175, 48)
+        ) || b == 168)
     {
         return false;
     }
@@ -177,7 +181,9 @@ pub fn validate_public_url(input: &str) -> Result<Url, ModelError> {
 }
 
 fn is_safe_channel_address(value: &str, allow_local: bool) -> bool {
-    if contains_secret_pattern(value) || value.contains("/./") || value.contains("/../")
+    if contains_secret_pattern(value)
+        || value.contains("/./")
+        || value.contains("/../")
         || value.ends_with("/.")
         || value.ends_with("/..")
     {
@@ -287,7 +293,8 @@ struct RawPricingRow {
 }
 
 fn nonneg_f64(val: Option<&Value>) -> Option<f64> {
-    val.and_then(Value::as_f64).filter(|n| n.is_finite() && *n >= 0.0)
+    val.and_then(Value::as_f64)
+        .filter(|n| n.is_finite() && *n >= 0.0)
 }
 
 fn compute_rates(row: &RawPricingRow, group: Option<f64>, unit: Option<i64>) -> Option<ModelCost> {
@@ -455,7 +462,8 @@ pub fn build_gateway_catalog(
 
     let mut merged_env = env.clone();
     merged_env.model_gateway = Some("new-api".into());
-    merged_env.model_catalog = Some(serde_json::to_string(&entries).map_err(|_| ModelError::unavailable())?);
+    merged_env.model_catalog =
+        Some(serde_json::to_string(&entries).map_err(|_| ModelError::unavailable())?);
     merged_env.model_id = default_id;
 
     let catalog = load_catalog(&merged_env)?;
@@ -689,7 +697,9 @@ impl NewApiHttpClient {
             .filter(|&n| n == 0 || n == 1)
             .ok_or(NewApiRpcError::Unavailable)?;
         let items: Vec<ApiToken> = serde_json::from_value(
-            data.get("items").cloned().ok_or(NewApiRpcError::Unavailable)?,
+            data.get("items")
+                .cloned()
+                .ok_or(NewApiRpcError::Unavailable)?,
         )
         .map_err(|_| NewApiRpcError::Unavailable)?;
         if items.len() as i64 != total {
@@ -1482,8 +1492,16 @@ impl NewApiGateway {
         let res = async {
             self.recover_member(state, &key, revoking).await?;
             let models_str = if enabled { list.as_str() } else { "" };
-            self.apply_operation(state, &key, operation_id, &policy, models_str, quota_delta, None)
-                .await
+            self.apply_operation(
+                state,
+                &key,
+                operation_id,
+                &policy,
+                models_str,
+                quota_delta,
+                None,
+            )
+            .await
         }
         .await;
 
@@ -1586,16 +1604,8 @@ impl NewApiGateway {
                     }
                 };
                 let op_id = retry_id.unwrap_or_else(|| format!("member/{}", Uuid::new_v4()));
-                self.apply_operation(
-                    state,
-                    &key,
-                    &op_id,
-                    &policy,
-                    &models_str,
-                    0,
-                    Some(&credit),
-                )
-                .await?;
+                self.apply_operation(state, &key, &op_id, &policy, &models_str, 0, Some(&credit))
+                    .await?;
             }
         }
 
@@ -1630,14 +1640,9 @@ impl NewApiGateway {
         if acct.quota < self.floor.max(min_quota) {
             return Ok(None);
         }
-        let secrets = open_new_api_secrets(
-            &self.keys,
-            &self.origin,
-            &key,
-            &row.username,
-            &row.secrets,
-        )
-        .map_err(|_| ModelError::unavailable())?;
+        let secrets =
+            open_new_api_secrets(&self.keys, &self.origin, &key, &row.username, &row.secrets)
+                .map_err(|_| ModelError::unavailable())?;
         let Some(api_key) = secrets.api_key.filter(|k| !k.trim().is_empty()) else {
             return Err(ModelError::unavailable());
         };
@@ -1762,7 +1767,11 @@ fn valid_api_key_chars(k: &str) -> bool {
 }
 
 impl NewApiChannelManager {
-    pub fn new(origin: String, token: String, allow_local_upstream: bool) -> Result<Self, ModelError> {
+    pub fn new(
+        origin: String,
+        token: String,
+        allow_local_upstream: bool,
+    ) -> Result<Self, ModelError> {
         let http = Client::builder()
             .redirect(RedirectPolicy::none())
             .timeout(Duration::from_secs(8))
@@ -1876,7 +1885,11 @@ impl NewApiChannelManager {
         Ok(row)
     }
 
-    fn present(&self, db: &Connection, row: &RemoteChannelRow) -> Result<NewApiChannel, ModelError> {
+    fn present(
+        &self,
+        db: &Connection,
+        row: &RemoteChannelRow,
+    ) -> Result<NewApiChannel, ModelError> {
         let provider = match row.ch_type {
             1 => "openai",
             14 => "anthropic",
@@ -2026,7 +2039,11 @@ impl NewApiChannelManager {
 
     /// 2-phase channel write saga backed by `new_api_channel_operations`.
     #[allow(private_interfaces)]
-    pub async fn save(&self, state: &Snapshot, mut input: ChannelEditInput) -> Result<(), ModelError> {
+    pub async fn save(
+        &self,
+        state: &Snapshot,
+        mut input: ChannelEditInput,
+    ) -> Result<(), ModelError> {
         let invalid = || ModelError::bad_request("请核对渠道名称、地址、模型和密钥。");
         input.operation_id = input.operation_id.trim().to_owned();
         input.name = input.name.trim().to_owned();
@@ -2076,14 +2093,9 @@ impl NewApiChannelManager {
                 .unwrap_or_default()
                 .as_bytes(),
         );
-        let fingerprint = sha256_hex(
-            serde_json::to_string(&input)
-                .unwrap_or_default()
-                .as_bytes(),
-        );
-        let uncertain = || {
-            ModelError::conflict("渠道写入结果待核对，请刷新并在 New API 控制台确认。")
-        };
+        let fingerprint = sha256_hex(serde_json::to_string(&input).unwrap_or_default().as_bytes());
+        let uncertain =
+            || ModelError::conflict("渠道写入结果待核对，请刷新并在 New API 控制台确认。");
 
         let mut previous: Option<(String, String, String)> = {
             let db = state.read_connection()?;
@@ -2106,7 +2118,10 @@ impl NewApiChannelManager {
             }
         }
 
-        let record_op = |channel_id: Option<i64>, phase: &str, expected: &str| -> Result<(), ModelError> {
+        let record_op = |channel_id: Option<i64>,
+                         phase: &str,
+                         expected: &str|
+         -> Result<(), ModelError> {
             let db = state.write_connection()?;
             db.execute(
                 "INSERT INTO new_api_channel_operations(operation, fingerprint, channel_id, phase, expected)
@@ -2204,13 +2219,18 @@ impl NewApiChannelManager {
 
         let moved = current.provider != input.provider || current.base_url != input.base_url;
         if moved && input.api_key.is_none() {
-            return Err(ModelError::bad_request("更改渠道地址或协议时须重新输入上游密钥。"));
+            return Err(ModelError::bad_request(
+                "更改渠道地址或协议时须重新输入上游密钥。",
+            ));
         }
         if moved
-            && [row.header_override.as_deref(), row.param_override.as_deref()]
-                .iter()
-                .flatten()
-                .any(|v| !v.is_empty() && *v != "{}")
+            && [
+                row.header_override.as_deref(),
+                row.param_override.as_deref(),
+            ]
+            .iter()
+            .flatten()
+            .any(|v| !v.is_empty() && *v != "{}")
         {
             return Err(ModelError::bad_request(
                 "此渠道有自定义请求参数或请求头，请在 New API 控制台更改地址或协议。",
@@ -2697,7 +2717,13 @@ impl NewApiPanel {
             tx.execute(
                 "UPDATE new_api_catalog SET autoSync=?1, preferred=?2, models=?3, syncedAt=?4
                  WHERE origin=?5",
-                params![i64::from(enabled), selected, &models_json, time, &self.origin],
+                params![
+                    i64::from(enabled),
+                    selected,
+                    &models_json,
+                    time,
+                    &self.origin
+                ],
             )?;
             if changed || report {
                 let mut stmt = tx.prepare(
@@ -2767,7 +2793,14 @@ impl NewApiPanel {
             )
         };
         if self
-            .commit_catalog(state, models, preferred, auto_sync, Some(now_ms()), ch_changed)
+            .commit_catalog(
+                state,
+                models,
+                preferred,
+                auto_sync,
+                Some(now_ms()),
+                ch_changed,
+            )
             .is_err()
         {
             self.record_sync_failure(state);
@@ -2870,7 +2903,9 @@ async fn verify_admin_session(
     .map_err(|_| ModelError::internal())?
 }
 
-fn require_panel(panel: Option<Extension<Arc<NewApiPanel>>>) -> Result<Arc<NewApiPanel>, ModelError> {
+fn require_panel(
+    panel: Option<Extension<Arc<NewApiPanel>>>,
+) -> Result<Arc<NewApiPanel>, ModelError> {
     panel
         .map(|Extension(p)| p)
         .ok_or_else(|| ModelError::not_found("请求的接口不存在"))

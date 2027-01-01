@@ -30,9 +30,7 @@ use crate::{
     },
 };
 
-pub const REASONING_LEVELS: [&str; 7] = [
-    "off", "minimal", "low", "medium", "high", "xhigh", "max",
-];
+pub const REASONING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 pub const MODEL_APIS: [&str; 3] = [
     "openai-completions",
     "openai-responses",
@@ -160,7 +158,13 @@ impl IntoResponse for ModelError {
 
 impl std::fmt::Display for ModelError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} ({}): {}", self.code, self.status.as_u16(), self.message)
+        write!(
+            f,
+            "{} ({}): {}",
+            self.code,
+            self.status.as_u16(),
+            self.message
+        )
     }
 }
 
@@ -291,7 +295,11 @@ impl Catalog {
     pub fn to_membership_catalog(&self) -> MembershipModelCatalog {
         MembershipModelCatalog {
             mode: self.mode.clone(),
-            models: self.models.iter().map(CatalogModel::to_membership_model).collect(),
+            models: self
+                .models
+                .iter()
+                .map(CatalogModel::to_membership_model)
+                .collect(),
         }
     }
 
@@ -369,7 +377,10 @@ impl ModelEnvConfig {
             .unwrap_or("http://new-api:3000");
         let url = Url::parse(raw).ok()?;
         let host = url.host_str()?;
-        let local = matches!(host, "new-api" | "127.0.0.1" | "[::1]" | "::1" | "localhost");
+        let local = matches!(
+            host,
+            "new-api" | "127.0.0.1" | "[::1]" | "::1" | "localhost"
+        );
         if url.scheme() != "https" && !(url.scheme() == "http" && local) {
             return None;
         }
@@ -386,9 +397,9 @@ impl ModelEnvConfig {
         if !prefix.is_empty()
             && !prefix.split('/').skip(1).all(|seg| {
                 !seg.is_empty()
-                    && seg
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'-'))
+                    && seg.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'-')
+                    })
             })
         {
             return None;
@@ -729,7 +740,8 @@ pub fn load_catalog(env: &ModelEnvConfig) -> Result<Catalog, ModelError> {
                 supported.push(level.into());
                 continue;
             }
-            if item.reasoning == Some(false) || (item.reasoning != Some(true) && item.levels.is_none())
+            if item.reasoning == Some(false)
+                || (item.reasoning != Some(true) && item.levels.is_none())
             {
                 continue;
             }
@@ -1145,7 +1157,12 @@ pub fn read_policy(
             let allowed: Vec<String> = if role.as_deref() == Some("admin") {
                 catalog.models.iter().map(|m| m.id.clone()).collect()
             } else {
-                catalog.models.iter().take(1).map(|m| m.id.clone()).collect()
+                catalog
+                    .models
+                    .iter()
+                    .take(1)
+                    .map(|m| m.id.clone())
+                    .collect()
             };
             AccountPolicyData {
                 enabled: true,
@@ -1165,8 +1182,8 @@ pub fn read_policy(
     };
 
     if let Some(ref p) = plan {
-        let ceiling_set: Option<HashSet<&str>> = has_row
-            .then(|| current.allowed_models.iter().map(String::as_str).collect());
+        let ceiling_set: Option<HashSet<&str>> =
+            has_row.then(|| current.allowed_models.iter().map(String::as_str).collect());
         let allowed_models: Vec<String> = p
             .allowed_models
             .iter()
@@ -1409,13 +1426,27 @@ pub fn reserve_call(
     }
 
     if run_id.starts_with("widget:") {
-        type PriorWidgetRow = (String, Option<String>, Option<String>, Option<String>, Option<String>);
-        let prior: Option<PriorWidgetRow> =
-            tx.query_row(
+        type PriorWidgetRow = (
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let prior: Option<PriorWidgetRow> = tx
+            .query_row(
                 "SELECT turn, mode, model, api, upstream FROM agent_model_calls
                  WHERE runId=?1 AND subject=?2 ORDER BY id LIMIT 1",
                 params![run_id, &subject.id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )
             .optional()?;
         if let Some((p_turn, p_mode, p_model, p_api, p_upstream)) = prior {
@@ -1470,7 +1501,9 @@ pub fn reserve_call(
 
     let mut max_tokens: i64 = output_limit as i64;
     let base: f64 = cost
-        .map(|c| c.request_usd.unwrap_or(0.0) * 1_000_000.0 + (input_bound as f64) * c.max_input_price())
+        .map(|c| {
+            c.request_usd.unwrap_or(0.0) * 1_000_000.0 + (input_bound as f64) * c.max_input_price()
+        })
         .unwrap_or(0.0);
     let mut tokens_left: Option<i64> = None;
     let mut money_left: Option<i64> = None;
@@ -1552,7 +1585,9 @@ pub fn reserve_call(
     );
     if !(0..=MAX_SAFE_INT).contains(&hold) || money_left.is_some_and(|ml| hold > ml) {
         return Err(ModelError::insufficient(
-            eff.plan.as_ref().is_some_and(|p| p.daily_budget_micros.is_some()),
+            eff.plan
+                .as_ref()
+                .is_some_and(|p| p.daily_budget_micros.is_some()),
         ));
     }
     if gateway && eff.plan.is_some() && cost.and_then(|c| c.quota_per_unit).is_none() {
@@ -1630,8 +1665,7 @@ pub fn reserve_call(
             .filter(|id| priced.contains(id.as_str()))
             .cloned()
             .collect();
-        let policy_snapshot =
-            serde_json::to_string(&(&eff.policy, c)).unwrap_or_default();
+        let policy_snapshot = serde_json::to_string(&(&eff.policy, c)).unwrap_or_default();
         Some(MemberFunding {
             day,
             target_micros,
@@ -1715,7 +1749,10 @@ pub fn settle_call(
     has_result: bool,
 ) -> Result<Option<&'static str>, ModelError> {
     if let Some(u) = usage {
-        let input = u.input.saturating_add(u.cache_read).saturating_add(u.cache_write);
+        let input = u
+            .input
+            .saturating_add(u.cache_read)
+            .saturating_add(u.cache_write);
         let output = u.output;
         let total = if u.total_tokens > 0 {
             u.total_tokens
@@ -1892,31 +1929,39 @@ pub fn review_call(
     let parsed: ModelReceiptInput = serde_json::from_value(raw_input.clone())
         .map_err(|_| ModelError::bad_request("请核对回执编号和实际用量。"))?;
 
-    let (attempt_id, receipt_id_raw, charged, input, output, cache_read, cache_write, explicit_micros) =
-        match parsed {
-            ModelReceiptInput::NotCharged {
-                attempt_id,
-                receipt_id,
-            } => (attempt_id, receipt_id, false, 0, 0, 0, 0, None),
-            ModelReceiptInput::Charged {
-                attempt_id,
-                receipt_id,
-                input,
-                output,
-                cache_read,
-                cache_write,
-                cost_micros,
-            } => (
-                attempt_id,
-                receipt_id,
-                true,
-                input,
-                output,
-                cache_read,
-                cache_write,
-                cost_micros,
-            ),
-        };
+    let (
+        attempt_id,
+        receipt_id_raw,
+        charged,
+        input,
+        output,
+        cache_read,
+        cache_write,
+        explicit_micros,
+    ) = match parsed {
+        ModelReceiptInput::NotCharged {
+            attempt_id,
+            receipt_id,
+        } => (attempt_id, receipt_id, false, 0, 0, 0, 0, None),
+        ModelReceiptInput::Charged {
+            attempt_id,
+            receipt_id,
+            input,
+            output,
+            cache_read,
+            cache_write,
+            cost_micros,
+        } => (
+            attempt_id,
+            receipt_id,
+            true,
+            input,
+            output,
+            cache_read,
+            cache_write,
+            cost_micros,
+        ),
+    };
 
     let receipt_id = receipt_id_raw.trim().to_owned();
     if Uuid::parse_str(&attempt_id).is_err() || !valid_receipt_id(&receipt_id) {
@@ -1954,9 +1999,7 @@ pub fn review_call(
         .map_err(|_| ModelError::internal())?
     };
 
-    let conflict = || {
-        ModelError::conflict("回执已使用或此次调用已核对，请刷新后查看。")
-    };
+    let conflict = || ModelError::conflict("回执已使用或此次调用已核对，请刷新后查看。");
 
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     type ReviewCallRow = (String, String, Option<String>, Option<String>, i64);

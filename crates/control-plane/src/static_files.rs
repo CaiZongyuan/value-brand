@@ -36,7 +36,12 @@ impl StaticSite {
         Some(Self { root })
     }
 
-    pub(crate) async fn serve(&self, method: &Method, uri_path: &str, headers: &HeaderMap) -> Response {
+    pub(crate) async fn serve(
+        &self,
+        method: &Method,
+        uri_path: &str,
+        headers: &HeaderMap,
+    ) -> Response {
         let head = *method == Method::HEAD;
         let accept = headers
             .get_all(ACCEPT_ENCODING)
@@ -277,6 +282,10 @@ fn serve_blocking(root: &Path, uri_path: &str, accept_encoding: &str, head: bool
     }
 
     builder
-        .body(if head { Body::empty() } else { Body::from(bytes) })
+        .body(if head {
+            Body::empty()
+        } else {
+            Body::from(bytes)
+        })
         .expect("valid static response")
 }

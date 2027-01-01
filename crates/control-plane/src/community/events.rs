@@ -194,10 +194,7 @@ fn ended_event_polls(
         let ended_at: i64 = row.get(3)?;
         let choice: Option<i64> = row.get(4)?;
         let votes: i64 = row.get(5)?;
-        let need_new = polls
-            .last()
-            .and_then(|p| p["id"].as_str())
-            != Some(pid.as_str());
+        let need_new = polls.last().and_then(|p| p["id"].as_str()) != Some(pid.as_str());
         if need_new {
             let labels: Vec<String> = serde_json::from_str(&options_raw).unwrap_or_default();
             let opts: Vec<Value> = labels
@@ -303,9 +300,9 @@ pub(super) async fn book_event_handler(
 
 pub(super) async fn admin_list_events_handler(account: Account) -> JsonResult {
     run_community_read(account, true, |ctx| {
-        let mut stmt = ctx
-            .db
-            .prepare_cached("SELECT id,title,start,location FROM community_events ORDER BY start DESC")?;
+        let mut stmt = ctx.db.prepare_cached(
+            "SELECT id,title,start,location FROM community_events ORDER BY start DESC",
+        )?;
         let rows: Vec<Value> = stmt
             .query_map([], |row| {
                 Ok(json!({
@@ -350,8 +347,8 @@ pub(super) async fn create_event_handler(account: Account, body: Bytes) -> JsonR
         .get("start")
         .and_then(Value::as_str)
         .ok_or_else(|| DomainError::bad_request(BAD_INPUT))?;
-    let start = parse_local_cn_datetime(start_raw)
-        .ok_or_else(|| DomainError::bad_request(BAD_INPUT))?;
+    let start =
+        parse_local_cn_datetime(start_raw).ok_or_else(|| DomainError::bad_request(BAD_INPUT))?;
     let capacity = req_int_range(&obj, "capacity", 1, 10_000)?;
 
     run_community_write(account, true, move |ctx| {
@@ -489,7 +486,10 @@ pub(super) async fn checkin_handler(
     body: Bytes,
 ) -> JsonResult {
     let obj = parse_json_object(&body)?;
-    check_keys(&obj, &["userId", "attendees", "bookingVersion", "confirmed"])?;
+    check_keys(
+        &obj,
+        &["userId", "attendees", "bookingVersion", "confirmed"],
+    )?;
     let user_id = obj
         .get("userId")
         .and_then(Value::as_str)
@@ -499,7 +499,12 @@ pub(super) async fn checkin_handler(
     let attendees = req_int_range(&obj, "attendees", 1, 10_000)?;
     let booking_version = match obj.get("bookingVersion") {
         None => None,
-        Some(_) => Some(req_int_range(&obj, "bookingVersion", 1, 9_007_199_254_740_991)?),
+        Some(_) => Some(req_int_range(
+            &obj,
+            "bookingVersion",
+            1,
+            9_007_199_254_740_991,
+        )?),
     };
     if obj.get("confirmed").and_then(Value::as_bool) != Some(true) {
         return Err(DomainError::bad_request(BAD_INPUT));

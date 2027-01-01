@@ -1,5 +1,5 @@
 // Runs inside the app container. Only the two catalog lines go to stdout.
-import { loadCatalog } from './packages/model-gateway/catalog.ts'
+const VALID_APIS = new Set(['openai-completions', 'openai-responses', 'anthropic-messages'])
 
 const gateway = process.env.NEW_API_URL?.trim() || 'http://new-api:3000'
 if (process.env.MODEL_GATEWAY !== 'new-api' || gateway.replace(/[/]+$/, '') !== 'http://new-api:3000') {
@@ -35,8 +35,8 @@ const catalog = [...models.keys()].sort().map(id => byId.get(id) ?? { id, api: m
 const preferred = process.argv[2] || process.env.MODEL_ID || catalog[0].id
 if (!models.has(preferred)) throw new Error('Specify an available default model after sync-models.')
 const next = { MODEL_ID: preferred, MODEL_CATALOG: JSON.stringify(catalog) }
-const checked = loadCatalog({ ...process.env, ...next })
-if (checked.models.length !== catalog.length) throw new Error('Some models have invalid capabilities.')
-console.error('Available models:', checked.models.length, 'Default:', preferred)
+const validCount = catalog.filter(m => typeof m?.id === 'string' && m.id.length > 0 && VALID_APIS.has(m.api)).length
+if (validCount !== catalog.length) throw new Error('Some models have invalid capabilities.')
+console.error('Available models:', validCount, 'Default:', preferred)
 console.log('MODEL_ID=' + next.MODEL_ID)
 console.log('MODEL_CATALOG=' + next.MODEL_CATALOG)

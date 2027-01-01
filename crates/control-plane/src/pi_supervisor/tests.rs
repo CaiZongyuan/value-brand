@@ -1,13 +1,12 @@
-use std::{
-    path::PathBuf,
-    sync::Arc,
-    time::Duration,
-};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use axum::{
     Router,
     body::Body,
-    http::{Request, StatusCode, header::{ACCEPT, CONTENT_TYPE}},
+    http::{
+        Request, StatusCode,
+        header::{ACCEPT, CONTENT_TYPE},
+    },
 };
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -39,8 +38,7 @@ fn prebuilt_worker_path() -> PathBuf {
     if primary.is_file() {
         return primary;
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../dist/pi-worker.min.mjs")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../dist/pi-worker.min.mjs")
 }
 
 fn test_db() -> (tempfile::TempDir, Snapshot) {
@@ -170,7 +168,10 @@ fn framing_codec_fragmentation_coalescing_utf8_and_limits() {
 
     // 0-byte frame rejected immediately
     let zero_hdr = 0u32.to_be_bytes();
-    assert_eq!(decoder.push(&zero_hdr).unwrap_err(), FramingError::EmptyFrame);
+    assert_eq!(
+        decoder.push(&zero_hdr).unwrap_err(),
+        FramingError::EmptyFrame
+    );
 
     // >16 MiB frame rejected fail-fast on header read
     let huge_hdr = ((MAX_FRAME_BYTES + 1) as u32).to_be_bytes();
@@ -428,7 +429,10 @@ async fn real_pi_worker_ipc_turn_stream_bidirectional_tool_call_cancel_and_idle_
             saw_tool_done = true;
         }
     }
-    assert!(saw_tool_done, "expected real host.tool_call round-trip to emit tool_done");
+    assert!(
+        saw_tool_done,
+        "expected real host.tool_call round-trip to emit tool_done"
+    );
 
     // 4) `run.cancel` cancels a slow streaming turn cleanly
     let sup_cancel = sup.clone();
@@ -462,7 +466,10 @@ async fn real_pi_worker_ipc_turn_stream_bidirectional_tool_call_cancel_and_idle_
             .await
     });
     tokio::time::sleep(Duration::from_millis(80)).await;
-    let cancel_ack = sup.cancel_run("rust-cancel-turn", Some("user stop")).await.unwrap();
+    let cancel_ack = sup
+        .cancel_run("rust-cancel-turn", Some("user stop"))
+        .await
+        .unwrap();
     assert!(cancel_ack.ok);
     let slow_outcome = slow_task.await.unwrap();
     assert!(matches!(
@@ -537,7 +544,10 @@ async fn device_turn_executor_and_chat_run_pump_via_real_pi_worker() {
         executor,
     )
     .unwrap();
-    let step_res = session.step(DeviceStep::Generate { round: 0 }).await.unwrap();
+    let step_res = session
+        .step(DeviceStep::Generate { round: 0 })
+        .await
+        .unwrap();
     match step_res {
         DeviceStepResult::Turn { turn } => {
             assert!(turn.text.contains("帮我看下设备日程"));
@@ -545,7 +555,10 @@ async fn device_turn_executor_and_chat_run_pump_via_real_pi_worker() {
         }
         other => panic!("unexpected step result: {other:?}"),
     }
-    assert_eq!(session.step(DeviceStep::Finish).await.unwrap(), DeviceStepResult::Done);
+    assert_eq!(
+        session.step(DeviceStep::Finish).await.unwrap(),
+        DeviceStepResult::Done
+    );
     assert!(session.answer().unwrap().contains("帮我看下设备日程"));
 
     // B. `ChatRunPump` draining a real `social::router()` message -> assistant reply + settled metering!
@@ -780,7 +793,10 @@ async fn widget_model_json_ndjson_recovery_cache_and_real_worker_turn_stream() {
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert!(lines.len() >= 2, "expected progress + final text NDJSON frames: {ndjson_raw}");
+    assert!(
+        lines.len() >= 2,
+        "expected progress + final text NDJSON frames: {ndjson_raw}"
+    );
     assert!(lines.first().unwrap().get("characters").is_some());
     assert!(
         lines
@@ -796,7 +812,8 @@ async fn widget_model_json_ndjson_recovery_cache_and_real_worker_turn_stream() {
 }
 
 #[tokio::test]
-async fn chat_run_pump_aborts_commit_when_group_audience_changes_and_rejects_unauthorized_tool_scope() {
+async fn chat_run_pump_aborts_commit_when_group_audience_changes_and_rejects_unauthorized_tool_scope()
+ {
     let (dir, state) = test_db();
     let (u1, _s1) = create_session(&state, "user1@example.test");
 
@@ -821,7 +838,8 @@ async fn chat_run_pump_aborts_commit_when_group_audience_changes_and_rejects_una
         )
         .unwrap();
         let sender_h = json!({ "id": &u1, "kind": "human", "name": "安然" }).to_string();
-        let sender_a = json!({ "id": format!("agent:{u1}"), "kind": "agent", "name": "Fio" }).to_string();
+        let sender_a =
+            json!({ "id": format!("agent:{u1}"), "kind": "agent", "name": "Fio" }).to_string();
         db.execute(
             "INSERT INTO chat_messages(id, conversationId, seq, senderId, sender, createdAt, text, status, mentions, attachments)
              VALUES (?1, ?2, 1, ?3, ?4, ?5, '群里讨论', 'sent', '[]', '[]')",

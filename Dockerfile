@@ -25,6 +25,7 @@ FROM node:24-bookworm-slim
 WORKDIR /app
 ARG VALUE_BRAND_PRODUCT=vivian
 ENV VALUE_BRAND_PRODUCT=$VALUE_BRAND_PRODUCT
+COPY package.json ./
 COPY products/ ./products/
 COPY --from=frontend /app/apps/web/dist/ ./apps/web/dist/
 COPY --from=frontend /app/dist/pi-worker.min.mjs ./dist/pi-worker.min.mjs

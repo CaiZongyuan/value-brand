@@ -261,7 +261,9 @@ impl SocialDb<'_> {
         }
         let active = self.active_assistant_invites()?;
         if active.get(&inv.conversation_id).map(String::as_str) != Some(invite_id) {
-            return Err(DomainError::conflict("助手已离群或重新加入，请刷新邀请记录"));
+            return Err(DomainError::conflict(
+                "助手已离群或重新加入，请刷新邀请记录",
+            ));
         }
         self.remove_member_internal(&inv.conversation_id, &inv.participant_id, None)
     }
@@ -305,8 +307,9 @@ impl SocialDb<'_> {
                     "onBehalfOf": on_behalf_of,
                 });
                 if all && participant_id == own_agent && status == "accepted" {
-                    item["assistantActive"] =
-                        json!(active.get(&conversation_id).map(String::as_str) == Some(id.as_str()));
+                    item["assistantActive"] = json!(
+                        active.get(&conversation_id).map(String::as_str) == Some(id.as_str())
+                    );
                 }
                 Ok(item)
             })?

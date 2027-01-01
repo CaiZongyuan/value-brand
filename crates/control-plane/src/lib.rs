@@ -13,6 +13,8 @@ pub mod membership;
 mod messaging;
 pub mod migrations;
 pub mod models;
+#[cfg(test)]
+mod p1_tests;
 pub mod personal;
 pub mod pi_supervisor;
 pub mod push;
@@ -25,8 +27,6 @@ mod spaces;
 pub mod speech;
 mod static_files;
 mod sync;
-#[cfg(test)]
-mod p1_tests;
 #[cfg(test)]
 mod tests;
 
@@ -73,9 +73,7 @@ impl Snapshot {
     fn open(path: &Path, community: bool) -> rusqlite::Result<Self> {
         let db = Database::open_read_only_snapshot(path)?;
         let instance_id = {
-            let conn = db
-                .read()
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let conn = db.read().map_err(|_| rusqlite::Error::InvalidQuery)?;
             conn.query_row("SELECT id FROM instance", [], |row| row.get(0))?
         };
         Ok(Self {
@@ -88,9 +86,7 @@ impl Snapshot {
     fn writable(path: &Path, community: bool) -> rusqlite::Result<Self> {
         let db = Database::open_writable(path)?;
         let instance_id = {
-            let conn = db
-                .read()
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let conn = db.read().map_err(|_| rusqlite::Error::InvalidQuery)?;
             conn.query_row("SELECT id FROM instance", [], |row| row.get(0))?
         };
         Ok(Self {

@@ -937,7 +937,9 @@ fn inline_ledger_example(request: &str, previous: &str) -> Option<String> {
     let english = if edit {
         previous.contains("<title>Travel ledger")
     } else {
-        !request.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+        !request
+            .chars()
+            .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
     };
     let lbl = |zh: &'static str, en: &'static str| if english { en } else { zh };
     let people = if split {
@@ -975,11 +977,7 @@ fn inline_ledger_example(request: &str, previous: &str) -> Option<String> {
 
 fn mock_develop_example(prompt: &str) -> String {
     let mut request = prompt.to_owned();
-    let last_line = prompt
-        .rsplit('\n')
-        .next()
-        .unwrap_or(prompt)
-        .trim();
+    let last_line = prompt.rsplit('\n').next().unwrap_or(prompt).trim();
     if last_line.starts_with('{')
         && let Ok(payload) = serde_json::from_str::<Value>(last_line)
         && let Some(req) = payload.get("request").and_then(Value::as_str)

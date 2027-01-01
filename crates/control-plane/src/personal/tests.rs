@@ -69,7 +69,13 @@ impl Harness {
         };
         let alice = make_user("alice", "安然", "alice@example.test", "user", "sess-alice");
         let bob = make_user("bob", "小夏", "bob@example.test", "user", "sess-bob");
-        let admin = make_user("admin", "林顾问", "admin@example.test", "admin", "sess-admin");
+        let admin = make_user(
+            "admin",
+            "林顾问",
+            "admin@example.test",
+            "admin",
+            "sess-admin",
+        );
         let app = router().with_state(state.clone());
         Self {
             _dir: dir,

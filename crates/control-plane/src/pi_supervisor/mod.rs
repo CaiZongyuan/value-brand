@@ -10,9 +10,9 @@
 //! - Clean degraded mode (`PI_WORKER_DISABLE=1`) spawning 0 workers.
 pub mod framing;
 pub mod runner;
-pub mod widget_model;
 #[cfg(test)]
 mod tests;
+pub mod widget_model;
 
 use std::{
     collections::HashMap,
@@ -294,9 +294,12 @@ impl WorkerConnection {
         // Wait for child process to exit cleanly.
         let mut child_guard = self.child_handle.lock().await;
         if let Some(mut child) = child_guard.take()
-            && timeout(Duration::from_millis(GRACEFUL_EXIT_TIMEOUT_MS), child.wait())
-                .await
-                .is_err()
+            && timeout(
+                Duration::from_millis(GRACEFUL_EXIT_TIMEOUT_MS),
+                child.wait(),
+            )
+            .await
+            .is_err()
         {
             let _ = child.kill().await;
             let _ = child.wait().await;
@@ -486,12 +489,19 @@ impl PiSupervisor {
         });
 
         // 1. Wait for `worker.ready` notification frame within startup deadline.
-        let ready_frame = match timeout(cfg.startup_timeout, read_frame(&mut stdout, MAX_FRAME_BYTES)).await {
+        let ready_frame = match timeout(
+            cfg.startup_timeout,
+            read_frame(&mut stdout, MAX_FRAME_BYTES),
+        )
+        .await
+        {
             Ok(Ok(Some(frame))) => frame,
             Ok(Ok(None)) => {
                 let _ = child.kill().await;
                 stderr_task.abort();
-                return Err(PiError::HandshakeFailed("worker exited before ready".into()));
+                return Err(PiError::HandshakeFailed(
+                    "worker exited before ready".into(),
+                ));
             }
             Ok(Err(e)) => {
                 let _ = child.kill().await;
@@ -513,10 +523,11 @@ impl PiSupervisor {
                 "expected worker.ready notification, got {ready_method:?}"
             )));
         }
-        let ready: WorkerReadyParams = serde_json::from_value(
-            ready_frame.get("params").cloned().unwrap_or(Value::Null),
-        )
-        .map_err(|e| PiError::HandshakeFailed(format!("invalid worker.ready params: {e}")))?;
+        let ready: WorkerReadyParams =
+            serde_json::from_value(ready_frame.get("params").cloned().unwrap_or(Value::Null))
+                .map_err(|e| {
+                    PiError::HandshakeFailed(format!("invalid worker.ready params: {e}"))
+                })?;
         if ready.protocol_version != PROTOCOL_VERSION {
             let _ = child.kill().await;
             stderr_task.abort();
@@ -542,18 +553,32 @@ impl PiSupervisor {
             "method": "handshake",
             "params": hs_params,
         });
-        if let Err(e) = timeout(cfg.startup_timeout, write_frame(&mut stdin, &hs_req, MAX_FRAME_BYTES)).await {
+        if let Err(e) = timeout(
+            cfg.startup_timeout,
+            write_frame(&mut stdin, &hs_req, MAX_FRAME_BYTES),
+        )
+        .await
+        {
             let _ = child.kill().await;
             stderr_task.abort();
-            return Err(PiError::HandshakeFailed(format!("handshake write failed: {e}")));
+            return Err(PiError::HandshakeFailed(format!(
+                "handshake write failed: {e}"
+            )));
         }
 
-        let hs_resp = match timeout(cfg.startup_timeout, read_frame(&mut stdout, MAX_FRAME_BYTES)).await {
+        let hs_resp = match timeout(
+            cfg.startup_timeout,
+            read_frame(&mut stdout, MAX_FRAME_BYTES),
+        )
+        .await
+        {
             Ok(Ok(Some(frame))) => frame,
             Ok(Ok(None)) => {
                 let _ = child.kill().await;
                 stderr_task.abort();
-                return Err(PiError::HandshakeFailed("worker exited during handshake".into()));
+                return Err(PiError::HandshakeFailed(
+                    "worker exited during handshake".into(),
+                ));
             }
             Ok(Err(e)) => {
                 let _ = child.kill().await;
@@ -571,10 +596,9 @@ impl PiSupervisor {
             stderr_task.abort();
             return Err(PiError::HandshakeFailed(err_obj.to_string()));
         }
-        let handshake: HandshakeResult = serde_json::from_value(
-            hs_resp.get("result").cloned().unwrap_or(Value::Null),
-        )
-        .map_err(|e| PiError::HandshakeFailed(format!("invalid handshake result: {e}")))?;
+        let handshake: HandshakeResult =
+            serde_json::from_value(hs_resp.get("result").cloned().unwrap_or(Value::Null))
+                .map_err(|e| PiError::HandshakeFailed(format!("invalid handshake result: {e}")))?;
         if handshake.protocol_version != PROTOCOL_VERSION {
             let _ = child.kill().await;
             stderr_task.abort();
@@ -587,7 +611,10 @@ impl PiSupervisor {
         let alive_writer = alive.clone();
         let writer_task = tokio::spawn(async move {
             while let Some(msg) = out_rx.recv().await {
-                if write_frame(&mut stdin, &msg, MAX_FRAME_BYTES).await.is_err() {
+                if write_frame(&mut stdin, &msg, MAX_FRAME_BYTES)
+                    .await
+                    .is_err()
+                {
                     alive_writer.store(false, Ordering::Release);
                     break;
                 }
@@ -748,7 +775,8 @@ impl PiSupervisor {
         let result = conn
             .call_raw(
                 "turn.stream",
-                serde_json::to_value(&params).map_err(|e| PiError::InvalidResponse(e.to_string()))?,
+                serde_json::to_value(&params)
+                    .map_err(|e| PiError::InvalidResponse(e.to_string()))?,
                 rpc_timeout,
             )
             .await;
@@ -777,13 +805,13 @@ impl PiSupervisor {
         let run_id = params.run_id.clone();
         let run_token = params.run_token.clone();
 
-        let effective_handler = tool_handler
-            .or_else(|| self.inner.default_tool_handler.lock().unwrap().clone());
+        let effective_handler =
+            tool_handler.or_else(|| self.inner.default_tool_handler.lock().unwrap().clone());
         if let Some(handler) = effective_handler {
-            conn.tool_auths.lock().unwrap().insert(
-                run_id.clone(),
-                RunToolRegistration { run_token, handler },
-            );
+            conn.tool_auths
+                .lock()
+                .unwrap()
+                .insert(run_id.clone(), RunToolRegistration { run_token, handler });
         }
         if let Some(tx) = on_event {
             conn.listeners.lock().unwrap().insert(run_id.clone(), tx);
@@ -798,7 +826,8 @@ impl PiSupervisor {
         let result = conn
             .call_raw(
                 "run.start",
-                serde_json::to_value(&params).map_err(|e| PiError::InvalidResponse(e.to_string()))?,
+                serde_json::to_value(&params)
+                    .map_err(|e| PiError::InvalidResponse(e.to_string()))?,
                 rpc_timeout,
             )
             .await;
@@ -899,7 +928,10 @@ fn dispatch_inbound_frame(
 
     // 2. Notification from worker (`run.delta`, `run.thinking`, `run.tool_call`, `run.usage`, `run.status`, `run.done`, `run.error`)
     if has_method && !has_id {
-        let method = msg.get("method").and_then(Value::as_str).unwrap_or_default();
+        let method = msg
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         if method.starts_with("run.")
             && let Some(params) = msg.get("params")
             && let Ok(event) = serde_json::from_value::<RunStreamEvent>(params.clone())

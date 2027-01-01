@@ -105,17 +105,13 @@ pub fn execute_domain_tool(
     }
 
     let res = match name {
-        "personal_memories_list" | "list_memories" => {
-            tool_list_personal(&db, scope, "memory")
-        }
-        "personal_skills_list" | "list_skills" => {
-            tool_list_personal(&db, scope, "skill")
-        }
-        "personal_plans_list" | "list_plans" => {
-            tool_list_personal(&db, scope, "plan")
-        }
+        "personal_memories_list" | "list_memories" => tool_list_personal(&db, scope, "memory"),
+        "personal_skills_list" | "list_skills" => tool_list_personal(&db, scope, "skill"),
+        "personal_plans_list" | "list_plans" => tool_list_personal(&db, scope, "plan"),
         "social_groups_list" | "list_groups" => tool_list_groups(&db, scope),
-        "community_events_list" | "list_events" => tool_community_events(&db, state.community, scope),
+        "community_events_list" | "list_events" => {
+            tool_community_events(&db, state.community, scope)
+        }
         "community_polls_list" | "list_polls" => tool_community_polls(&db, state.community, scope),
         "community_appointments_list" | "list_appointments" => {
             tool_community_appointments(&db, state.community, scope)
@@ -210,7 +206,9 @@ fn tool_list_personal(db: &Connection, scope: &ToolRunScope, kind: &str) -> Resu
         )
         .map_err(|_| "读取个人记录失败".to_owned())?;
     let items: Vec<Value> = stmt
-        .query_map(params![&scope.requester_id, kind], |r| r.get::<_, String>(0))
+        .query_map(params![&scope.requester_id, kind], |r| {
+            r.get::<_, String>(0)
+        })
         .map_err(|_| "读取个人记录失败".to_owned())?
         .filter_map(Result::ok)
         .filter_map(|raw| serde_json::from_str(&raw).ok())
@@ -416,8 +414,10 @@ fn tool_dataspace_list(
         .map_err(|_| "查询数据空间记录失败".to_owned())?
         .filter_map(Result::ok)
         .collect();
-    serde_json::to_string(&json!({ "spaceId": space_id, "collection": collection, "records": records }))
-        .map_err(|_| "序列化失败".to_owned())
+    serde_json::to_string(
+        &json!({ "spaceId": space_id, "collection": collection, "records": records }),
+    )
+    .map_err(|_| "序列化失败".to_owned())
 }
 
 fn tool_dataspace_upsert(
@@ -618,7 +618,10 @@ pub(crate) fn usage_to_raw(u: &UsageSummary) -> RawUsage {
 
 pub(crate) fn pi_error_to_api(err: &PiError) -> ApiError {
     match err {
-        PiError::Disabled => ApiError(StatusCode::SERVICE_UNAVAILABLE, "模型工作进程已停用，请稍后重试。"),
+        PiError::Disabled => ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "模型工作进程已停用，请稍后重试。",
+        ),
         PiError::Timeout | PiError::StartupTimeout => {
             ApiError(StatusCode::GATEWAY_TIMEOUT, "模型响应超时，请稍后重试。")
         }
@@ -630,22 +633,31 @@ pub(crate) fn pi_error_to_api(err: &PiError) -> ApiError {
                 .and_then(|s| StatusCode::from_u16(s as u16).ok())
                 .unwrap_or(StatusCode::BAD_GATEWAY);
             match status {
-                StatusCode::UNPROCESSABLE_ENTITY => {
-                    ApiError(StatusCode::UNPROCESSABLE_ENTITY, "内容超出模型限制，请精简后重试。")
-                }
-                StatusCode::CONFLICT => {
-                    ApiError(StatusCode::CONFLICT, "上次模型调用结果待核对，请联系管理员。")
-                }
-                StatusCode::SERVICE_UNAVAILABLE => {
-                    ApiError(StatusCode::SERVICE_UNAVAILABLE, "模型服务繁忙，请稍后重试。")
-                }
+                StatusCode::UNPROCESSABLE_ENTITY => ApiError(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "内容超出模型限制，请精简后重试。",
+                ),
+                StatusCode::CONFLICT => ApiError(
+                    StatusCode::CONFLICT,
+                    "上次模型调用结果待核对，请联系管理员。",
+                ),
+                StatusCode::SERVICE_UNAVAILABLE => ApiError(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "模型服务繁忙，请稍后重试。",
+                ),
                 StatusCode::GATEWAY_TIMEOUT => {
                     ApiError(StatusCode::GATEWAY_TIMEOUT, "模型响应超时，请稍后重试。")
                 }
-                _ => ApiError(StatusCode::BAD_GATEWAY, "模型服务未能完成回复，请稍后重试。"),
+                _ => ApiError(
+                    StatusCode::BAD_GATEWAY,
+                    "模型服务未能完成回复，请稍后重试。",
+                ),
             }
         }
-        _ => ApiError(StatusCode::BAD_GATEWAY, "模型服务未能完成回复，请稍后重试。"),
+        _ => ApiError(
+            StatusCode::BAD_GATEWAY,
+            "模型服务未能完成回复，请稍后重试。",
+        ),
     }
 }
 
@@ -683,9 +695,12 @@ impl ModelTurnExecutor for PiModelTurnExecutor {
         let supervisor = self.supervisor.clone();
 
         Box::pin(async move {
-            let catalog = models
-                .catalog()
-                .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "模型目录配置有误，请联系管理员。"))?;
+            let catalog = models.catalog().map_err(|_| {
+                ApiError(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "模型目录配置有误，请联系管理员。",
+                )
+            })?;
             let direct_ver = models.direct_settings().map_or(0, |s| s.version);
 
             // Reconstruct TurnMessage transcript from prompt + prior turns + tool receipts.
@@ -723,7 +738,8 @@ impl ModelTurnExecutor for PiModelTurnExecutor {
                 }
             }
 
-            let input_bound = (serde_json::to_string(&messages).unwrap_or_default().len() as i64) + 256;
+            let input_bound =
+                (serde_json::to_string(&messages).unwrap_or_default().len() as i64) + 256;
             let turn_key = format!("device:round:{}", req.round);
             let st_res = state.clone();
             let cat_res = catalog.clone();
@@ -818,7 +834,10 @@ impl ModelTurnExecutor for PiModelTurnExecutor {
                 let Some(gw) = models.new_api_gateway() else {
                     let db = state.write_connection()?;
                     let _ = reject_call(&db, reservation.id, &req.run_id);
-                    return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "模型网关暂不可用。"));
+                    return Err(ApiError(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "模型网关暂不可用。",
+                    ));
                 };
                 let subj = BillingSubject::user(&req.user_id, "user");
                 match gw
@@ -843,20 +862,18 @@ impl ModelTurnExecutor for PiModelTurnExecutor {
                     Err(_) => {
                         let db = state.write_connection()?;
                         let _ = reject_call(&db, reservation.id, &req.run_id);
-                        return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "模型网关暂不可用。"));
+                        return Err(ApiError(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "模型网关暂不可用。",
+                        ));
                     }
                 }
             } else {
                 (None, None)
             };
 
-            let worker_model = build_worker_model_config(
-                &catalog,
-                &selected,
-                api_key_ov,
-                base_url_ov,
-                None,
-            );
+            let worker_model =
+                build_worker_model_config(&catalog, &selected, api_key_ov, base_url_ov, None);
             let worker_tools: Vec<WorkerToolDefinition> = req
                 .tools
                 .iter()
@@ -955,10 +972,27 @@ impl ModelTurnExecutor for PiModelTurnExecutor {
                              JOIN auth_user u ON u.id=r.requesterId
                              WHERE r.id=?1",
                             [&run_id],
-                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                            |r| {
+                                Ok((
+                                    r.get(0)?,
+                                    r.get(1)?,
+                                    r.get(2)?,
+                                    r.get(3)?,
+                                    r.get(4)?,
+                                    r.get(5)?,
+                                ))
+                            },
                         )
                         .optional()?;
-                    let Some((room_id, room_kind, requester_id, agent_id, audience_version, requester_role)) = row else {
+                    let Some((
+                        room_id,
+                        room_kind,
+                        requester_id,
+                        agent_id,
+                        audience_version,
+                        requester_role,
+                    )) = row
+                    else {
                         return Ok(DeviceOutcome {
                             text: "任务不存在或已失效。".into(),
                             error: Some(true),
@@ -1198,7 +1232,18 @@ impl ChatRunPump {
             return Ok(None);
         }
 
-        type ClaimMetaRow = (String, String, String, String, String, String, String, i64, i64, i64);
+        type ClaimMetaRow = (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            i64,
+            i64,
+            i64,
+        );
         let row: Option<ClaimMetaRow> = tx
             .query_row(
                 "SELECT r.roomId, rm.kind, r.requesterId,
@@ -1373,11 +1418,9 @@ impl ChatRunPump {
     /// Re-check live group audience visibility & run status before updating or committing assistant message!
     fn check_live_visibility(db: &Connection, run: &ClaimedChatRun) -> Result<bool, ApiError> {
         let status: Option<String> = db
-            .query_row(
-                "SELECT status FROM chat_runs WHERE id=?1",
-                [&run.id],
-                |r| r.get(0),
-            )
+            .query_row("SELECT status FROM chat_runs WHERE id=?1", [&run.id], |r| {
+                r.get(0)
+            })
             .optional()?;
         if status.as_deref() != Some("running") {
             return Ok(false);
@@ -1410,7 +1453,11 @@ impl ChatRunPump {
         Ok(active_req && active_agent)
     }
 
-    fn persist_delta(db: &mut Connection, run: &ClaimedChatRun, text: &str) -> Result<bool, ApiError> {
+    fn persist_delta(
+        db: &mut Connection,
+        run: &ClaimedChatRun,
+        text: &str,
+    ) -> Result<bool, ApiError> {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if !Self::check_live_visibility(&tx, run)? {
             tx.commit()?;
@@ -1458,10 +1505,7 @@ impl ChatRunPump {
              WHERE id=?2 AND conversationId=?3",
             params![text, &run.reply_id, &run.room_id],
         )?;
-        tx.execute(
-            "UPDATE chat_runs SET status='done' WHERE id=?1",
-            [&run.id],
-        )?;
+        tx.execute("UPDATE chat_runs SET status='done' WHERE id=?1", [&run.id])?;
         tx.execute(
             "UPDATE chat_rooms SET updatedAt=?1 WHERE id=?2",
             params![now, &run.room_id],
@@ -1600,8 +1644,15 @@ impl ChatRunPump {
         let result_next = if let (Some((device_id, allow_handoff)), Some(broker)) =
             (claimed.device.clone(), self.device_broker.clone())
         {
-            self.run_device_claimed(&claimed, device_id, allow_handoff, broker, started_at, cancel_rx)
-                .await;
+            self.run_device_claimed(
+                &claimed,
+                device_id,
+                allow_handoff,
+                broker,
+                started_at,
+                cancel_rx,
+            )
+            .await;
             None
         } else {
             self.run_claimed_inner(&claimed, started_at, cancel_rx)
@@ -1754,7 +1805,12 @@ impl ChatRunPump {
         };
 
         match broker
-            .dispatch(self.state.clone(), dispatch_run, Arc::new(session), cancel_rx)
+            .dispatch(
+                self.state.clone(),
+                dispatch_run,
+                Arc::new(session),
+                cancel_rx,
+            )
             .await
         {
             Ok(answer) => {
@@ -1848,10 +1904,15 @@ impl ChatRunPump {
             let release = check_model_recovery(&db, &run_id_res, &req_id_res, false)?;
             let sel = select_model(&db, &cat_res, &subj_res, direct_ver, now_ms())?;
             let model = sel.model.ok_or_else(crate::models::ModelError::denied)?;
-            let output_limit = model
-                .max_tokens
-                .min(if sel.reasoning == "off" { 2048 } else { 20480 });
-            let min_output = if model.api == "openai-responses" { 16 } else { 1 };
+            let output_limit =
+                model
+                    .max_tokens
+                    .min(if sel.reasoning == "off" { 2048 } else { 20480 });
+            let min_output = if model.api == "openai-responses" {
+                16
+            } else {
+                1
+            };
             let reservation = reserve_call(
                 &mut db,
                 &cat_res,
@@ -2023,7 +2084,9 @@ impl ChatRunPump {
                     .await
                     .unwrap_or(false);
                     if !still_visible {
-                        let _ = sup_delta.cancel_run(&rid, Some("audience or status changed")).await;
+                        let _ = sup_delta
+                            .cancel_run(&rid, Some("audience or status changed"))
+                            .await;
                         break;
                     }
                 }

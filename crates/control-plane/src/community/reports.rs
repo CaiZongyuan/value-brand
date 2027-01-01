@@ -93,10 +93,8 @@ fn usage_trends(db: &Connection, days_param: Option<&str>) -> Result<Value, Doma
     for i in 0..count {
         let start = range.from + i * interval;
         let end = range.until.min(start + interval - 1);
-        let (runs, metered, tokens, priced, cost) = buckets
-            .get(&i)
-            .cloned()
-            .unwrap_or((0, 0, None, 0, None));
+        let (runs, metered, tokens, priced, cost) =
+            buckets.get(&i).cloned().unwrap_or((0, 0, None, 0, None));
         periods.push(json!({
             "start": start,
             "end": end,
@@ -242,7 +240,8 @@ pub(crate) fn attendance_report(
         groups.entry(rec.category.clone()).or_default().push(rec);
     }
 
-    let mut categories: Vec<(String, Option<f64>, Value)> = Vec::with_capacity(category_order.len());
+    let mut categories: Vec<(String, Option<f64>, Value)> =
+        Vec::with_capacity(category_order.len());
     for cat in category_order {
         let rows = &groups[&cat];
         let registrations: i64 = rows.iter().map(|r| r.registrations).sum();

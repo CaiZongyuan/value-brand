@@ -34,9 +34,7 @@ pub struct LegacyConfig {
 }
 
 fn require_expected_user(headers: &HeaderMap, user_id: &str) -> Result<(), ApiError> {
-    let expected = headers
-        .get("x-expected-user")
-        .and_then(|v| v.to_str().ok());
+    let expected = headers.get("x-expected-user").and_then(|v| v.to_str().ok());
     if expected != Some(user_id) {
         return Err(UNAUTHORIZED);
     }
@@ -245,9 +243,14 @@ mod tests {
         let p_no_hdr = app
             .clone()
             .oneshot(
-                with_auth(Request::get("/api/light-apps/plugins/mcp"), &instance_id, "u1", "s1")
-                    .body(Body::empty())
-                    .unwrap(),
+                with_auth(
+                    Request::get("/api/light-apps/plugins/mcp"),
+                    &instance_id,
+                    "u1",
+                    "s1",
+                )
+                .body(Body::empty())
+                .unwrap(),
             )
             .await
             .unwrap();
@@ -279,7 +282,12 @@ mod tests {
             assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
             let body: Value =
                 serde_json::from_slice(&to_bytes(resp.into_body(), 4096).await.unwrap()).unwrap();
-            assert!(body["error"].as_str().unwrap().contains("实例已停用外部插件"));
+            assert!(
+                body["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("实例已停用外部插件")
+            );
         }
     }
 
@@ -292,9 +300,14 @@ mod tests {
         let unconf = app_no_secret
             .clone()
             .oneshot(
-                with_auth(Request::get("/api/realtime/token"), &instance_id, "u1", "s1")
-                    .body(Body::empty())
-                    .unwrap(),
+                with_auth(
+                    Request::get("/api/realtime/token"),
+                    &instance_id,
+                    "u1",
+                    "s1",
+                )
+                .body(Body::empty())
+                .unwrap(),
             )
             .await
             .unwrap();
@@ -310,9 +323,14 @@ mod tests {
         let resp = app
             .clone()
             .oneshot(
-                with_auth(Request::get("/api/realtime/token"), &instance_id, "u1", "s1")
-                    .body(Body::empty())
-                    .unwrap(),
+                with_auth(
+                    Request::get("/api/realtime/token"),
+                    &instance_id,
+                    "u1",
+                    "s1",
+                )
+                .body(Body::empty())
+                .unwrap(),
             )
             .await
             .unwrap();

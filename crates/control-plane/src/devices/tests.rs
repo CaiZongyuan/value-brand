@@ -102,7 +102,10 @@ fn setup_db(community: bool) -> (Snapshot, String) {
           ('sess-u2','2099-01-01T00:00:00Z','tok-2','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',NULL,NULL,'user2');",
     )
     .unwrap();
-    (Snapshot::from_connection(conn, community).unwrap(), instance_id)
+    (
+        Snapshot::from_connection(conn, community).unwrap(),
+        instance_id,
+    )
 }
 
 async fn send(
@@ -274,8 +277,11 @@ async fn reproduces_device_smoke_jsonl_lifecycle_with_journal_and_local_only_iso
         prompt: "Test the device loop tool".into(),
         allow_handoff: false,
     };
-    let dispatch_handle =
-        tokio::spawn(async move { broker_bg.dispatch(snap_bg, run_bg, session, cancel_rx).await });
+    let dispatch_handle = tokio::spawn(async move {
+        broker_bg
+            .dispatch(snap_bg, run_bg, session, cancel_rx)
+            .await
+    });
 
     // Wait briefly for dispatch to register in broker
     tokio::task::yield_now().await;

@@ -119,7 +119,10 @@ pub fn open_raw(key: &[u8], aad: &[u8], blob: &[u8]) -> Result<Vec<u8>, VaultErr
 // ============================================================================
 
 /// Read (and optionally create with `0o600` permissions) `<dir>/model-channels.key`.
-pub fn load_or_create_channel_key(dir: Option<&Path>, create: bool) -> Result<[u8; KEY_LEN], VaultError> {
+pub fn load_or_create_channel_key(
+    dir: Option<&Path>,
+    create: bool,
+) -> Result<[u8; KEY_LEN], VaultError> {
     let dir = dir.ok_or(VaultError::MissingDataDir)?;
     let file = dir.join("model-channels.key");
     if create && !file.exists() {
@@ -213,7 +216,8 @@ pub fn parse_hex_key(raw: &str) -> Result<[u8; KEY_LEN], VaultError> {
 
 /// Exact AAD for New API account secrets: `Buffer.from(JSON.stringify([origin, subject, username]))`.
 pub fn new_api_aad(origin: &str, subject: &str, username: &str) -> Vec<u8> {
-    serde_json::to_vec(&[origin, subject, username]).expect("string array serialization never fails")
+    serde_json::to_vec(&[origin, subject, username])
+        .expect("string array serialization never fails")
 }
 
 /// Seal New API shadow account secrets with primary key `keys[0]`.

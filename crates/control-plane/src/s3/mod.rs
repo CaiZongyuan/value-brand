@@ -101,9 +101,7 @@ pub enum S3Error {
 impl fmt::Display for S3Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Config(msg)
-            | Self::Http(msg)
-            | Self::Integrity(msg) => f.write_str(msg),
+            Self::Config(msg) | Self::Http(msg) | Self::Integrity(msg) => f.write_str(msg),
             Self::Status(code, msg) => write!(f, "S3 HTTP {code}: {msg}"),
         }
     }
@@ -114,7 +112,11 @@ impl std::error::Error for S3Error {}
 fn valid_bucket(bucket: &str) -> bool {
     let bytes = bucket.as_bytes();
     (3..=63).contains(&bytes.len())
-        && bytes[0].is_ascii_lowercase().then_some(()).or_else(|| bytes[0].is_ascii_digit().then_some(())).is_some()
+        && bytes[0]
+            .is_ascii_lowercase()
+            .then_some(())
+            .or_else(|| bytes[0].is_ascii_digit().then_some(()))
+            .is_some()
         && (bytes[bytes.len() - 1].is_ascii_lowercase() || bytes[bytes.len() - 1].is_ascii_digit())
         && bytes
             .iter()
@@ -440,7 +442,10 @@ impl S3Client {
             .get(header::ETAG)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
-        let bytes = resp.bytes().await.map_err(|e| S3Error::Http(e.to_string()))?;
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| S3Error::Http(e.to_string()))?;
         Ok(S3Object {
             bytes,
             content_length,
@@ -546,7 +551,12 @@ impl S3Client {
     }
 
     /// Head an attachment and validate content-length and `x-amz-meta-sha256`.
-    pub async fn head_attachment(&self, id: &str, size: usize, digest: &str) -> Result<(), S3Error> {
+    pub async fn head_attachment(
+        &self,
+        id: &str,
+        size: usize,
+        digest: &str,
+    ) -> Result<(), S3Error> {
         let key = Self::attachment_key(id)?;
         let head = self.head_object(&key).await?;
         if head.content_length != Some(size) {
@@ -713,7 +723,7 @@ impl Transfers {
         if usage.requests > self.requests || usage.bytes + size > self.bytes {
             let wait = usage.until.saturating_duration_since(Instant::now());
             return Err(FileError::Throttled(
-                wait.as_secs_f64().ceil().max(1.0) as u64,
+                wait.as_secs_f64().ceil().max(1.0) as u64
             ));
         }
         usage.bytes += size;
@@ -805,9 +815,8 @@ fn detect_mime(name: &str, data: &[u8]) -> Result<&'static str, ApiError> {
     let riff = data.starts_with(b"RIFF");
     let mime = match extension.as_str() {
         "txt" | "md" | "csv" | "json" if !data.contains(&0) => {
-            std::str::from_utf8(data).map_err(|_| {
-                ApiError(StatusCode::BAD_REQUEST, "请将文本保存为 UTF-8 后重试。")
-            })?;
+            std::str::from_utf8(data)
+                .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "请将文本保存为 UTF-8 后重试。"))?;
             match extension.as_str() {
                 "txt" => "text/plain",
                 "md" => "text/markdown",
@@ -1003,7 +1012,9 @@ fn authorize_file(
             if !shared_access(&tx, state, &session.user_id, id, &owner)? {
                 return Err(MISSING.into());
             }
-        } else if file.storage != "sqlite" && due.is_some_and(|at| at < now_ms() + LIFETIME_MS - HOUR_MS) {
+        } else if file.storage != "sqlite"
+            && due.is_some_and(|at| at < now_ms() + LIFETIME_MS - HOUR_MS)
+        {
             refresh_due = due;
         }
         if !(1..=MAX_BYTES).contains(&file.attachment.size) {
@@ -1343,13 +1354,28 @@ async fn get_file_s3(
             match remote {
                 Ok(bytes) => bytes,
                 Err(_) if object.backup => {
-                    read_sqlite_backup(&state, &file.id, file.size, &object.digest, byte_range, head)
-                        .await?
+                    read_sqlite_backup(
+                        &state,
+                        &file.id,
+                        file.size,
+                        &object.digest,
+                        byte_range,
+                        head,
+                    )
+                    .await?
                 }
                 Err(err) => return Err(err.into()),
             }
         } else {
-            read_sqlite_backup(&state, &file.id, file.size, &object.digest, byte_range, head).await?
+            read_sqlite_backup(
+                &state,
+                &file.id,
+                file.size,
+                &object.digest,
+                byte_range,
+                head,
+            )
+            .await?
         };
 
         // Re-authorize after S3 I/O so revocation during download cannot leak data.

@@ -115,7 +115,9 @@ jobs:
       - run: node --test scripts/release/*.test.mjs
       - run: pnpm typecheck
       - run: pnpm test
-      - run: pnpm exec hono --help
+      - run: pnpm run audit:no-hono
+      - run: pnpm run build:worker
+      - run: cargo build --locked -p value-brand-control
       - run: node scripts/check-api.mjs
       - name: Check out the speech SDK
         if: env.VALUE_BRAND_PRODUCT == 'vivian'

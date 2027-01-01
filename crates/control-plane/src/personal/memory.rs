@@ -12,8 +12,19 @@ use crate::{
 
 pub(crate) fn contains_secret(text: &str) -> bool {
     const CN: &[&str] = &[
-        "密码", "密钥", "验证码", "动态码", "口令", "凭据", "令牌", "私钥", "助记词", "授权码",
-        "访问码", "校验码", "安全码",
+        "密码",
+        "密钥",
+        "验证码",
+        "动态码",
+        "口令",
+        "凭据",
+        "令牌",
+        "私钥",
+        "助记词",
+        "授权码",
+        "访问码",
+        "校验码",
+        "安全码",
     ];
     if CN.iter().any(|kw| text.contains(kw)) {
         return true;
@@ -88,12 +99,72 @@ fn has_ascii_word(lower: &str, word: &str) -> bool {
 
 pub(crate) fn contains_sensitive(text: &str) -> bool {
     const CN: &[&str] = &[
-        "健康", "医", "病", "过敏", "症", "药", "孕", "手术", "血", "诊", "心理", "抑郁", "焦虑",
-        "失眠", "残疾", "身高", "体重", "家庭", "家人", "亲属", "父", "母", "爸", "妈", "哥", "姐",
-        "弟", "妹", "先生", "太太", "伴侣", "婚", "丈夫", "妻", "老公", "老婆", "孩子", "子女",
-        "儿子", "女儿", "宝宝", "资产", "财产", "收入", "工资", "年薪", "月薪", "薪资", "存款",
-        "存折", "余额", "房产", "投资", "负债", "贷款", "银行", "账户", "身份证", "护照", "电话",
-        "手机号", "地址", "住址", "住在", "宗教", "性取向",
+        "健康",
+        "医",
+        "病",
+        "过敏",
+        "症",
+        "药",
+        "孕",
+        "手术",
+        "血",
+        "诊",
+        "心理",
+        "抑郁",
+        "焦虑",
+        "失眠",
+        "残疾",
+        "身高",
+        "体重",
+        "家庭",
+        "家人",
+        "亲属",
+        "父",
+        "母",
+        "爸",
+        "妈",
+        "哥",
+        "姐",
+        "弟",
+        "妹",
+        "先生",
+        "太太",
+        "伴侣",
+        "婚",
+        "丈夫",
+        "妻",
+        "老公",
+        "老婆",
+        "孩子",
+        "子女",
+        "儿子",
+        "女儿",
+        "宝宝",
+        "资产",
+        "财产",
+        "收入",
+        "工资",
+        "年薪",
+        "月薪",
+        "薪资",
+        "存款",
+        "存折",
+        "余额",
+        "房产",
+        "投资",
+        "负债",
+        "贷款",
+        "银行",
+        "账户",
+        "身份证",
+        "护照",
+        "电话",
+        "手机号",
+        "地址",
+        "住址",
+        "住在",
+        "宗教",
+        "性取向",
     ];
     if CN.iter().any(|kw| text.contains(kw)) {
         return true;
@@ -123,9 +194,32 @@ pub(crate) fn contains_sensitive(text: &str) -> bool {
 
 pub(crate) fn is_temporary(text: &str) -> bool {
     const KEYWORDS: &[&str] = &[
-        "这次", "本次", "这回", "今天", "明天", "后天", "今晚", "明晚", "这周", "周一", "周二",
-        "周三", "周四", "周五", "周六", "周日", "周天", "本周", "下周", "这个月", "本月", "暂时",
-        "临时", "现在想", "这两天", "最近",
+        "这次",
+        "本次",
+        "这回",
+        "今天",
+        "明天",
+        "后天",
+        "今晚",
+        "明晚",
+        "这周",
+        "周一",
+        "周二",
+        "周三",
+        "周四",
+        "周五",
+        "周六",
+        "周日",
+        "周天",
+        "本周",
+        "下周",
+        "这个月",
+        "本月",
+        "暂时",
+        "临时",
+        "现在想",
+        "这两天",
+        "最近",
     ];
     if KEYWORDS.iter().any(|kw| text.contains(kw)) {
         return true;
@@ -229,7 +323,16 @@ pub(crate) fn strip_change(text: &str) -> Option<&str> {
         s = rest;
     }
     for verb in [
-        "更正为", "更正", "纠正为", "纠正", "修改为", "修改成", "改为", "改成", "调整为", "调整成",
+        "更正为",
+        "更正",
+        "纠正为",
+        "纠正",
+        "修改为",
+        "修改成",
+        "改为",
+        "改成",
+        "调整为",
+        "调整成",
     ] {
         if let Some(rest) = s.strip_prefix(verb) {
             return Some(rest.trim_start_matches(['，', ',', '：', ':', ' ', '\t']));
@@ -268,7 +371,14 @@ pub(crate) fn strip_stable(text: &str) -> Option<&str> {
             }
         }
         for verb in [
-            "倾向于", "不喜欢", "喜欢", "偏爱", "偏好", "讨厌", "习惯", "爱好",
+            "倾向于",
+            "不喜欢",
+            "喜欢",
+            "偏爱",
+            "偏好",
+            "讨厌",
+            "习惯",
+            "爱好",
         ] {
             if let Some(r) = rest.strip_prefix(verb) {
                 return Some(r);
@@ -424,7 +534,13 @@ pub(crate) fn withdrawn(
     source: &Source,
     phrase: &str,
 ) -> Result<bool, DomainError> {
-    if is_phrase_withdrawn(store, owner, phrase, source.at, source.message_id.as_deref())? {
+    if is_phrase_withdrawn(
+        store,
+        owner,
+        phrase,
+        source.at,
+        source.message_id.as_deref(),
+    )? {
         return Ok(true);
     }
     if let Some(ref mid) = source.message_id {
@@ -455,10 +571,11 @@ pub(crate) fn clear_suggestions(
         }
         let card_text = card["text"].as_str().unwrap_or("");
         let linked = memory.is_some_and(|m| {
-            card["previous"]["id"].as_str() == m["id"].as_str() || card_text == m["text"].as_str().unwrap_or("")
+            card["previous"]["id"].as_str() == m["id"].as_str()
+                || card_text == m["text"].as_str().unwrap_or("")
         });
-        let card_source: Source = serde_json::from_value(card["source"].clone())
-            .unwrap_or_else(|_| through.clone());
+        let card_source: Source =
+            serde_json::from_value(card["source"].clone()).unwrap_or_else(|_| through.clone());
         if !linked
             && (!card_text.contains(phrase)
                 || store.later(
@@ -493,7 +610,13 @@ pub(crate) fn forget_memory(
     let p = phrase
         .map(str::to_owned)
         .unwrap_or_else(|| preference_phrase(mem_text));
-    plans::invalidate_linked(store, owner, "memoryId", &mem_id, "关联记忆已删除，请补充任务条件")?;
+    plans::invalidate_linked(
+        store,
+        owner,
+        "memoryId",
+        &mem_id,
+        "关联记忆已删除，请补充任务条件",
+    )?;
     clear_suggestions(store, owner, source, &p, Some(memory))?;
     store.remove(owner, "memory", &mem_id)?;
     Ok(Ref {
@@ -519,9 +642,7 @@ pub(crate) fn remember_memory(
     };
     let memories = store.list(owner, "memory")?;
     if previous.is_none()
-        && let Some(dup) = memories
-            .iter()
-            .find(|m| m["text"].as_str() == Some(text))
+        && let Some(dup) = memories.iter().find(|m| m["text"].as_str() == Some(text))
     {
         return Ok(Ref {
             id: dup["id"].as_str().unwrap_or_default().to_owned(),
@@ -543,7 +664,13 @@ pub(crate) fn remember_memory(
         let old_id = o["id"].as_str().unwrap_or_default();
         let old_text = o["text"].as_str().unwrap_or_default();
         clear_suggestions(store, owner, source, &preference_phrase(old_text), Some(o))?;
-        plans::invalidate_linked(store, owner, "memoryId", old_id, "关联记忆已更正，请确认后恢复")?;
+        plans::invalidate_linked(
+            store,
+            owner,
+            "memoryId",
+            old_id,
+            "关联记忆已更正，请确认后恢复",
+        )?;
     }
     let (id, version) = match old {
         Some(ref o) => (
@@ -639,7 +766,8 @@ pub(crate) fn extract_from_message(
         if remove {
             let stripped = strip_withdrawal(raw).unwrap_or(raw);
             let mut phrase = stripped.to_owned();
-            for noise in ["这条记忆", "这个偏好", "的偏好", "关于", "。", "！", "!"] {
+            for noise in ["这条记忆", "这个偏好", "的偏好", "关于", "。", "！", "!"]
+            {
                 phrase = phrase.replace(noise, "");
             }
             let phrase = phrase.trim();
@@ -668,7 +796,13 @@ pub(crate) fn extract_from_message(
                     } else {
                         saved.as_str()
                     };
-                    return Ok(Some(forget_memory(store, owner, m, &source, Some(marker_phrase))?));
+                    return Ok(Some(forget_memory(
+                        store,
+                        owner,
+                        m,
+                        &source,
+                        Some(marker_phrase),
+                    )?));
                 }
             }
             clear_suggestions(store, owner, &source, &requested, None)?;
@@ -703,7 +837,9 @@ pub(crate) fn extract_from_message(
         if let Some(dup) = memories.iter().find(|m| m["text"].as_str() == Some(text)) {
             let dup_at = dup["source"]["at"].as_i64().unwrap_or(0);
             let dup_mid = dup["source"]["messageId"].as_str();
-            if automatic || !store.later(source.at, source.message_id.as_deref(), dup_at, dup_mid)? {
+            if automatic
+                || !store.later(source.at, source.message_id.as_deref(), dup_at, dup_mid)?
+            {
                 return Ok(None);
             }
             let id = dup["id"].as_str().unwrap_or_default().to_owned();
@@ -753,7 +889,9 @@ pub(crate) fn extract_from_message(
                 false,
             )?));
         }
-        Ok(Some(remember_memory(store, owner, &source, text, None, false)?))
+        Ok(Some(remember_memory(
+            store, owner, &source, text, None, false,
+        )?))
     })?;
     if memory_enabled || remove {
         Ok(outcome)

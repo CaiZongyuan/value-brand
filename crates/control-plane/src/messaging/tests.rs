@@ -56,7 +56,10 @@ async fn local_app_uses_the_core_once_and_rechecks_access_on_replay_and_receipt(
             "/api/conversations/{id}/message-receipt",
             axum::routing::post(receipt),
         )
-        .route("/api/conversations/{id}/read", axum::routing::post(mark_read))
+        .route(
+            "/api/conversations/{id}/read",
+            axum::routing::post(mark_read),
+        )
         .with_state(state.clone());
     let post = |action: &str, data: Value| {
         let login = extracted(&state);

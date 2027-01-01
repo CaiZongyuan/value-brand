@@ -208,7 +208,9 @@ pub struct DeviceJob {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum DeviceStep {
-    Generate { round: u32 },
+    Generate {
+        round: u32,
+    },
     #[serde(rename_all = "camelCase")]
     Tool {
         call_id: String,
@@ -309,7 +311,10 @@ pub fn require_online_device(
         None => false,
     };
     if device.local_only == Some(true) && !local {
-        return Err(ApiError(StatusCode::FORBIDDEN, "该设备只执行本机发起的任务"));
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "该设备只执行本机发起的任务",
+        ));
     }
     if !device.online {
         return Err(ApiError(
@@ -328,11 +333,7 @@ pub fn require_online_device(
 }
 
 #[allow(private_interfaces)]
-pub fn bind_device_run(
-    db: &Connection,
-    run_id: &str,
-    grant: &DeviceGrant,
-) -> Result<(), ApiError> {
+pub fn bind_device_run(db: &Connection, run_id: &str, grant: &DeviceGrant) -> Result<(), ApiError> {
     db.execute(
         "INSERT INTO device_dispatch (runId, deviceId, state, origin) VALUES (?1, ?2, 'waiting', ?3)",
         params![run_id, &grant.device_id, grant.origin.as_str()],
@@ -407,9 +408,8 @@ impl DeviceJournal {
             "INSERT OR IGNORE INTO agent_device_steps(runId, step, result) VALUES (?1, 'material', ?2)",
             params![run_id, material],
         )?;
-        let mut stmt = db.prepare(
-            "SELECT step, result FROM agent_device_steps WHERE runId=? ORDER BY rowid",
-        )?;
+        let mut stmt =
+            db.prepare("SELECT step, result FROM agent_device_steps WHERE runId=? ORDER BY rowid")?;
         let rows: Vec<(String, Option<String>)> = stmt
             .query_map([run_id], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
@@ -422,9 +422,8 @@ impl DeviceJournal {
             if result.is_none() {
                 pending = Some(step.clone());
             } else if step.starts_with("round:") {
-                let turn: DeviceTurn =
-                    serde_json::from_str(result.as_deref().unwrap_or_default())
-                        .map_err(|_| INTERNAL_ERROR)?;
+                let turn: DeviceTurn = serde_json::from_str(result.as_deref().unwrap_or_default())
+                    .map_err(|_| INTERNAL_ERROR)?;
                 turns.push(turn);
             } else if let Some(call_id) = step.strip_prefix("tool:") {
                 let rec: StoredToolReceipt =
@@ -643,7 +642,10 @@ impl JournaledDeviceSession {
         handoff: bool,
     ) -> Result<DeviceTurn, ApiError> {
         if round >= MAX_TURNS {
-            return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, "已达到最大对话轮次。"));
+            return Err(ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "已达到最大对话轮次。",
+            ));
         }
         let idx = round as usize;
         if idx >= journal.turns.len() {
@@ -670,7 +672,9 @@ impl JournaledDeviceSession {
                 tools: if handoff {
                     self.tools
                         .iter()
-                        .filter(|t| t.local != Some(true) && !LOCAL_TOOL_NAMES.contains(&t.name.as_str()))
+                        .filter(|t| {
+                            t.local != Some(true) && !LOCAL_TOOL_NAMES.contains(&t.name.as_str())
+                        })
                         .cloned()
                         .collect()
                 } else {
@@ -747,7 +751,10 @@ impl JournaledDeviceSession {
             }
         } else {
             if supplied.is_some() {
-                return Err(ApiError(StatusCode::FORBIDDEN, "服务端工具不能由设备回填。"));
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "服务端工具不能由设备回填。",
+                ));
             }
             {
                 let db = self.state.write_connection()?;
@@ -1046,7 +1053,10 @@ impl DeviceBroker {
         mut cancel_rx: watch::Receiver<bool>,
     ) -> Result<String, ApiError> {
         if *self.closed.lock().unwrap() {
-            return Err(ApiError(StatusCode::FORBIDDEN, "任务已停止或对话权限已变更"));
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "任务已停止或对话权限已变更",
+            ));
         }
         let (device, previous) = Self::verify_target(&state, &run)?;
         if previous.as_deref() == Some("finished") {
@@ -1255,7 +1265,10 @@ impl DeviceBroker {
         if now >= delivery.deadline {
             self.settle_delivery(
                 delivery,
-                Err(ApiError(StatusCode::GATEWAY_TIMEOUT, "设备任务执行超时，请重试")),
+                Err(ApiError(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "设备任务执行超时，请重试",
+                )),
             );
             return false;
         }
@@ -1280,7 +1293,10 @@ impl DeviceBroker {
             {
                 self.settle_delivery(
                     delivery,
-                    Err(ApiError(StatusCode::FORBIDDEN, "设备权限已变更，请重新发送")),
+                    Err(ApiError(
+                        StatusCode::FORBIDDEN,
+                        "设备权限已变更，请重新发送",
+                    )),
                 );
                 return false;
             }
@@ -1332,7 +1348,11 @@ impl DeviceBroker {
         }
     }
 
-    fn current_delivery(&self, device_id: &str, run_id: &str) -> Result<Arc<ActiveDelivery>, ApiError> {
+    fn current_delivery(
+        &self,
+        device_id: &str,
+        run_id: &str,
+    ) -> Result<Arc<ActiveDelivery>, ApiError> {
         let delivery = self
             .active
             .lock()
@@ -1346,7 +1366,11 @@ impl DeviceBroker {
         Ok(delivery)
     }
 
-    fn verify_lease(self: &Arc<Self>, delivery: &Arc<ActiveDelivery>, lease: &str) -> Result<(), ApiError> {
+    fn verify_lease(
+        self: &Arc<Self>,
+        delivery: &Arc<ActiveDelivery>,
+        lease: &str,
+    ) -> Result<(), ApiError> {
         if !self.check_delivery(delivery) {
             return Err(EXPIRED_LEASE);
         }
@@ -1357,7 +1381,12 @@ impl DeviceBroker {
         Ok(())
     }
 
-    pub fn renew(self: &Arc<Self>, device_id: &str, run_id: &str, lease: &str) -> Result<(), ApiError> {
+    pub fn renew(
+        self: &Arc<Self>,
+        device_id: &str,
+        run_id: &str,
+        lease: &str,
+    ) -> Result<(), ApiError> {
         let delivery = self.current_delivery(device_id, run_id)?;
         self.verify_lease(&delivery, lease)?;
         let mut guard = delivery.inner.lock().unwrap();
@@ -1574,7 +1603,11 @@ fn valid_id(value: &str) -> bool {
     (1..=256).contains(&units) && !value.trim().is_empty() && !value.contains('\0')
 }
 
-fn verify_auth_session(state: &Snapshot, session: &AuthSession, user: &User) -> Result<(), ApiError> {
+fn verify_auth_session(
+    state: &Snapshot,
+    session: &AuthSession,
+    user: &User,
+) -> Result<(), ApiError> {
     if state.instance_id != session.instance_id || user.id != session.user_id {
         return Err(UNAUTHORIZED);
     }

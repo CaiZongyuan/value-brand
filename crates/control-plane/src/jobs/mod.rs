@@ -238,10 +238,7 @@ pub enum JobOutcome {
 
 /// Pluggable job execution handler invoked by `JobScheduler`.
 pub trait JobExecutor: Send + Sync + 'static {
-    fn execute(
-        &self,
-        job: DurableJob,
-    ) -> Pin<Box<dyn Future<Output = JobOutcome> + Send>>;
+    fn execute(&self, job: DurableJob) -> Pin<Box<dyn Future<Output = JobOutcome> + Send>>;
 }
 
 #[derive(Clone, Debug)]
@@ -369,7 +366,9 @@ pub fn upsert_dataspace_record_fenced(
                 "INSERT INTO app_records(space_id, collection, record_id, subject_id, unique_key,
                  revision, body_json, updated_by, updated_at, deleted_at)
                  VALUES (?1, ?2, ?3, ?4, NULL, 1, ?5, ?6, ?7, NULL)",
-                params![space_id, collection, record_id, subject_id, &body_json, actor_id, now],
+                params![
+                    space_id, collection, record_id, subject_id, &body_json, actor_id, now
+                ],
             )?;
             (1, "insert")
         }
@@ -388,16 +387,8 @@ pub fn upsert_dataspace_record_fenced(
              op, revision, actor_id, body_json, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
-                space_id,
-                seq,
-                collection,
-                record_id,
-                subject_id,
-                op_kind,
-                next_rev,
-                actor_id,
-                &body_json,
-                now
+                space_id, seq, collection, record_id, subject_id, op_kind, next_rev, actor_id,
+                &body_json, now
             ],
         )?;
     }
@@ -815,14 +806,16 @@ impl JobScheduler {
                 }
                 let st_step = state.clone();
                 let sched_step = scheduler.clone();
-                let step = spawn_blocking(move || -> Result<(Vec<DurableJob>, Option<i64>), JobError> {
-                    let mut db = st_step.write_connection()?;
-                    let now = now_ms();
-                    sched_step.sweep_expired_leases(&mut db, now)?;
-                    let claimed = sched_step.claim_batch(&mut db, now)?;
-                    let next_wake = Self::next_wakeup_at(&db)?;
-                    Ok((claimed, next_wake))
-                })
+                let step = spawn_blocking(
+                    move || -> Result<(Vec<DurableJob>, Option<i64>), JobError> {
+                        let mut db = st_step.write_connection()?;
+                        let now = now_ms();
+                        sched_step.sweep_expired_leases(&mut db, now)?;
+                        let claimed = sched_step.claim_batch(&mut db, now)?;
+                        let next_wake = Self::next_wakeup_at(&db)?;
+                        Ok((claimed, next_wake))
+                    },
+                )
                 .await;
 
                 let (claimed, next_wake) = match step {
@@ -921,8 +914,7 @@ fn validate_enqueue_input(input: &EnqueueJobInput) -> Result<(), JobError> {
     {
         return Err(JobError::bad_request("deadlineAt 必须晚于 dueAt"));
     }
-    validate_json_value(&input.payload, 0)
-        .map_err(|e| JobError::bad_request(e.message))?;
+    validate_json_value(&input.payload, 0).map_err(|e| JobError::bad_request(e.message))?;
     Ok(())
 }
 
@@ -1009,7 +1001,9 @@ fn authorize_job_control(db: &Connection, user: &User, job: &DurableJob) -> Resu
     if is_space_owner {
         return Ok(());
     }
-    Err(JobError::forbidden("仅任务发起人、空间拥有者或管理员可操作该任务"))
+    Err(JobError::forbidden(
+        "仅任务发起人、空间拥有者或管理员可操作该任务",
+    ))
 }
 
 // ============================================================================

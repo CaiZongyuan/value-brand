@@ -5,8 +5,7 @@ mod tests;
 
 use std::{
     collections::{HashMap, HashSet},
-    env,
-    fs,
+    env, fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -209,7 +208,11 @@ struct SpeechInput {
     speaker: Option<String>,
 }
 
-fn verify_live_session(state: &Snapshot, session: &AuthSession, user: &User) -> Result<(), ApiError> {
+fn verify_live_session(
+    state: &Snapshot,
+    session: &AuthSession,
+    user: &User,
+) -> Result<(), ApiError> {
     if state.instance_id != session.instance_id || user.id != session.user_id {
         return Err(UNAUTHORIZED);
     }
@@ -263,7 +266,8 @@ async fn create_voice(
 ) -> Result<Json<VoiceProfile>, ApiError> {
     let Extension(session) = session.ok_or(UNAUTHORIZED)?;
     verify_live_session(&state, &session, &user)?;
-    const MISSING_FIELDS: ApiError = ApiError(StatusCode::BAD_REQUEST, "请填写音色名、样本和录音原文");
+    const MISSING_FIELDS: ApiError =
+        ApiError(StatusCode::BAD_REQUEST, "请填写音色名、样本和录音原文");
     const TOO_LARGE: ApiError = ApiError(StatusCode::PAYLOAD_TOO_LARGE, "语音样本过大");
 
     let headers = request.headers();
@@ -282,17 +286,18 @@ async fn create_voice(
     let boundary = multer::parse_boundary(content_type).map_err(|_| MISSING_FIELDS)?;
 
     let mut received = 0usize;
-    let mut stream = request
-        .into_body()
-        .into_data_stream()
-        .map(|chunk| -> Result<Bytes, UploadErr> {
-            let chunk = chunk.map_err(|_| UploadErr(MISSING_FIELDS))?;
-            received += chunk.len();
-            if received > MAX_UPLOAD_BYTES {
-                return Err(UploadErr(TOO_LARGE));
-            }
-            Ok(chunk)
-        });
+    let mut stream =
+        request
+            .into_body()
+            .into_data_stream()
+            .map(|chunk| -> Result<Bytes, UploadErr> {
+                let chunk = chunk.map_err(|_| UploadErr(MISSING_FIELDS))?;
+                received += chunk.len();
+                if received > MAX_UPLOAD_BYTES {
+                    return Err(UploadErr(TOO_LARGE));
+                }
+                Ok(chunk)
+            });
     let mut form = Multipart::new(&mut stream, boundary);
 
     let mut id: Option<String> = None;
@@ -462,7 +467,10 @@ async fn synthesize_upstream(
         return Err(UNAVAILABLE);
     }
     let wav = resp.bytes().await.map_err(|_| UNAVAILABLE)?;
-    if wav.len() != declared_len || wav.get(0..4) != Some(b"RIFF") || wav.get(8..12) != Some(b"WAVE") {
+    if wav.len() != declared_len
+        || wav.get(0..4) != Some(b"RIFF")
+        || wav.get(8..12) != Some(b"WAVE")
+    {
         return Err(UNAVAILABLE);
     }
     Ok(wav)

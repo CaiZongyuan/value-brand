@@ -20,14 +20,14 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use p256::{
-    ecdsa::{Signature as P256Signature, SigningKey as P256SigningKey, signature::Signer as P256Signer},
+    ecdsa::{
+        Signature as P256Signature, SigningKey as P256SigningKey, signature::Signer as P256Signer,
+    },
     pkcs8::DecodePrivateKey as P256DecodePrivateKey,
 };
 use reqwest::Client;
 use rsa::{
-    RsaPrivateKey,
-    pkcs1v15::SigningKey as RsaSigningKey,
-    sha2::Sha256 as RsaSha256,
+    RsaPrivateKey, pkcs1v15::SigningKey as RsaSigningKey, sha2::Sha256 as RsaSha256,
     signature::SignatureEncoding as RsaSignatureEncoding,
 };
 use rusqlite::{TransactionBehavior, params};
@@ -83,10 +83,8 @@ pub enum DeliveryOutcome {
 
 /// Pluggable delivery backend for a single platform (APNs or FCM).
 pub trait PushDelivery: Send + Sync {
-    fn deliver(
-        &self,
-        wakeup: Wakeup,
-    ) -> Pin<Box<dyn Future<Output = DeliveryOutcome> + Send + '_>>;
+    fn deliver(&self, wakeup: Wakeup)
+    -> Pin<Box<dyn Future<Output = DeliveryOutcome> + Send + '_>>;
 }
 
 /// Configured push delivery channels.
@@ -121,7 +119,8 @@ impl PushChannels {
         if let Ok(path) = env::var("FIOLY_FCM_CREDENTIALS")
             && !path.is_empty()
         {
-            let raw = fs::read_to_string(&path).map_err(|e| format!("read FCM credentials: {e}"))?;
+            let raw =
+                fs::read_to_string(&path).map_err(|e| format!("read FCM credentials: {e}"))?;
             let cfg: FcmConfig =
                 serde_json::from_str(&raw).map_err(|e| format!("parse FCM credentials: {e}"))?;
             channels.android = Some(Arc::new(FcmChannel::new(cfg)?));
@@ -185,10 +184,18 @@ pub struct ApnsSigner {
 
 impl ApnsSigner {
     pub fn new(team_id: String, key_id: String, private_key_pem: &str) -> Result<Self, String> {
-        if team_id.is_empty() || !team_id.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+        if team_id.is_empty()
+            || !team_id
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        {
             return Err("invalid APNs teamId".into());
         }
-        if key_id.is_empty() || !key_id.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+        if key_id.is_empty()
+            || !key_id
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        {
             return Err("invalid APNs keyId".into());
         }
         let key = P256SigningKey::from_pkcs8_pem(private_key_pem)
@@ -210,10 +217,7 @@ impl ApnsSigner {
             URL_SAFE_NO_PAD.encode(claims.as_bytes())
         );
         let sig: P256Signature = self.key.sign(signing_input.as_bytes());
-        format!(
-            "{signing_input}.{}",
-            URL_SAFE_NO_PAD.encode(sig.to_bytes())
-        )
+        format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(sig.to_bytes()))
     }
 
     pub fn sign_now(&self) -> String {
@@ -291,7 +295,11 @@ impl PushDelivery for ApnsChannel {
     ) -> Pin<Box<dyn Future<Output = DeliveryOutcome> + Send + '_>> {
         Box::pin(async move {
             let jwt = self.token().await;
-            let url = format!("{}/3/device/{}", self.base_url.trim_end_matches('/'), wakeup.token);
+            let url = format!(
+                "{}/3/device/{}",
+                self.base_url.trim_end_matches('/'),
+                wakeup.token
+            );
             let alert = if wakeup.locale == "en" {
                 "You have a new message."
             } else {
@@ -300,7 +308,9 @@ impl PushDelivery for ApnsChannel {
             let mut body = json!({
                 "aps": { "alert": alert, "sound": "default" },
             });
-            if let (Some(obj), Some(extra)) = (body.as_object_mut(), wakeup_data(&wakeup).as_object()) {
+            if let (Some(obj), Some(extra)) =
+                (body.as_object_mut(), wakeup_data(&wakeup).as_object())
+            {
                 for (k, v) in extra {
                     obj.insert(k.clone(), v.clone());
                 }
@@ -391,10 +401,7 @@ impl FcmSigner {
             URL_SAFE_NO_PAD.encode(claims.as_bytes())
         );
         let sig = self.key.sign(signing_input.as_bytes());
-        format!(
-            "{signing_input}.{}",
-            URL_SAFE_NO_PAD.encode(sig.to_bytes())
-        )
+        format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(sig.to_bytes()))
     }
 
     pub fn sign_assertion_now(&self) -> String {

@@ -581,10 +581,7 @@ pub enum RunStreamEvent {
         call: ToolCallPayload,
     },
     #[serde(rename_all = "camelCase")]
-    Usage {
-        run_id: String,
-        usage: UsageSummary,
-    },
+    Usage { run_id: String, usage: UsageSummary },
     #[serde(rename_all = "camelCase")]
     Status {
         run_id: String,
