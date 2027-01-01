@@ -1,11 +1,82 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import tailwind from '@tailwindcss/vite'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { iconSetPath, product, webIconPath, webIdentity } from '../../products/config.ts'
 import { projectAssets } from './project-assets.ts'
 import { speechAssets } from './speechAssets.ts'
 import { nativeGardenAssets } from '../mobile/garden-assets.ts'
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const repoRoot = resolve(__dirname, '../..')
+
+function resolveCommonRepoRoot(): string | null {
+  const dotGit = join(repoRoot, '.git')
+  try {
+    if (statSync(dotGit).isFile()) {
+      const text = readFileSync(dotGit, 'utf8')
+      const match = /^gitdir:\s*(.+)$/m.exec(text)
+      if (match) {
+        const gitDir = resolve(repoRoot, match[1].trim())
+        const worktreesIdx = gitDir.replace(/\\/g, '/').lastIndexOf('/.git/worktrees/')
+        if (worktreesIdx > 0) return gitDir.slice(0, worktreesIdx)
+      }
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+function duckdbAssets(): Plugin {
+  const distDir = join(repoRoot, 'node_modules/@duckdb/duckdb-wasm/dist')
+  const files = new Map<string, string>()
+
+  for (const name of ['duckdb-eh.wasm', 'duckdb-browser-eh.worker.js']) {
+    const abs = join(distDir, name)
+    if (existsSync(abs)) files.set('assets/duckdb/' + name, abs)
+  }
+
+  const extRel = 'assets/duckdb/extensions/v1.5.4/wasm_eh/json.duckdb_extension.wasm'
+  const publicExt = join(__dirname, 'public', extRel)
+  if (!existsSync(publicExt)) {
+    const commonRoot = resolveCommonRepoRoot()
+    const candidates = [
+      join(repoRoot, '.cache/duckdb/extensions/v1.5.4/wasm_eh/json.duckdb_extension.wasm'),
+      join(repoRoot, '.cache/duckdb/json.duckdb_extension.wasm'),
+      ...(commonRoot
+        ? [
+            join(commonRoot, '.cache/duckdb/extensions/v1.5.4/wasm_eh/json.duckdb_extension.wasm'),
+            join(commonRoot, '.cache/duckdb/json.duckdb_extension.wasm'),
+          ]
+        : []),
+    ]
+    const found = candidates.find((p) => existsSync(p))
+    if (found) files.set(extRel, found)
+  }
+
+  return {
+    name: 'duckdb-wasm-assets',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const pathname = (req.url?.split('?')[0] ?? '').replace(/^\/+/, '')
+        const abs = files.get(pathname)
+        if (!abs || req.method !== 'GET') return next()
+        res.setHeader(
+          'Content-Type',
+          pathname.endsWith('.wasm') ? 'application/wasm' : 'text/javascript; charset=utf-8',
+        )
+        createReadStream(abs).on('error', next).pipe(res)
+      })
+    },
+    generateBundle() {
+      for (const [fileName, abs] of files) {
+        this.emitFile({ type: 'asset', fileName, source: readFileSync(abs) })
+      }
+    },
+  }
+}
 
 const { name, wordmark, assistantName, defaultServerUrl, iconSet } = product
 const runtime = process.env.VALUE_BRAND_SPEECH_RUNTIME
@@ -41,7 +112,7 @@ export default defineConfig({
   base: './',
   define: { __VB_PRODUCT__: JSON.stringify({ name, wordmark, assistantName, defaultServerUrl, icon, iconSet }) },
   worker: { plugins: () => [projectAssets()] },
-  plugins: [tailwind(), projectAssets(), process.env.VITE_NATIVE_CHAT === '1' && nativeGardenAssets(), runtime ? speechAssets(runtime) : undefined, {
+  plugins: [tailwind(), projectAssets(), duckdbAssets(), process.env.VITE_NATIVE_CHAT === '1' && nativeGardenAssets(), runtime ? speechAssets(runtime) : undefined, {
     name: 'client-product',
     transformIndexHtml: html => ({
       html: html.replace('%PRODUCT_NAME%', name),

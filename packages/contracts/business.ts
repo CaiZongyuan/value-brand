@@ -76,6 +76,17 @@ export const BUSINESS_ENDPOINTS = {
   appointments: '/api/business/appointments',
   tasks: '/api/business/tasks',
   audit: '/api/business/audit',
+  // Golden Scenario Packs
+  scenarios: '/api/business/scenarios',
+  scenarioLoad: (packId: string) =>
+    `/api/business/scenarios/${encodeURIComponent(packId)}/load`,
+  scenarioReset: '/api/business/scenarios/reset',
+  // Business AI Assistant (SSE streaming & persisted sessions)
+  assistantSessions: '/api/business/assistant/sessions',
+  assistantSession: (sessionId: string) =>
+    `/api/business/assistant/sessions/${encodeURIComponent(sessionId)}`,
+  assistantStream: '/api/business/assistant/stream',
+  assistantCancel: '/api/business/assistant/cancel',
 } as const
 
 // --- Error Contract ---
@@ -431,3 +442,207 @@ export const cancelApprovalRequestSchema = z.strictObject({
   reason: z.string().max(500).optional(),
 })
 export type CancelApprovalRequest = z.infer<typeof cancelApprovalRequestSchema>
+
+// --- Golden Scenario Packs Contracts ---
+
+export const scenarioEntityCountsSchema = z.strictObject({
+  teams: z.number().int().nonnegative(),
+  employees: z.number().int().nonnegative(),
+  members: z.number().int().nonnegative(),
+  services: z.number().int().nonnegative(),
+  appointments: z.number().int().nonnegative(),
+  tasks: z.number().int().nonnegative(),
+  knowledgeDocs: z.number().int().nonnegative(),
+  analyticsArtifacts: z.number().int().nonnegative(),
+  pendingApprovals: z.number().int().nonnegative(),
+  intakeRecords: z.number().int().nonnegative(),
+  rules: z.number().int().nonnegative(),
+})
+export type ScenarioEntityCounts = z.infer<typeof scenarioEntityCountsSchema>
+
+export const scenarioStarterPromptSchema = z.strictObject({
+  id: z.string(),
+  label: z.string(),
+  labelEn: z.string(),
+  prompt: z.string(),
+})
+export type ScenarioStarterPrompt = z.infer<typeof scenarioStarterPromptSchema>
+
+export const scenarioPackDescriptorSchema = z.strictObject({
+  packId: z.string(),
+  title: z.string(),
+  titleEn: z.string(),
+  badge: z.string(),
+  badgeEn: z.string(),
+  summary: z.string(),
+  summaryEn: z.string(),
+  highlights: z.array(z.string()),
+  estimatedCounts: scenarioEntityCountsSchema,
+  starterPrompts: z.array(scenarioStarterPromptSchema),
+})
+export type ScenarioPackDescriptor = z.infer<typeof scenarioPackDescriptorSchema>
+
+export const scenarioCatalogResponseSchema = z.strictObject({
+  activePackId: z.string().nullable(),
+  activeLoadedAt: z.number().int().nullable(),
+  liveCounts: scenarioEntityCountsSchema,
+  packs: z.array(scenarioPackDescriptorSchema),
+})
+export type ScenarioCatalogResponse = z.infer<typeof scenarioCatalogResponseSchema>
+
+export const scenarioLoadResponseSchema = z.strictObject({
+  ok: z.boolean(),
+  packId: z.string(),
+  title: z.string(),
+  loadedAt: z.number().int(),
+  counts: scenarioEntityCountsSchema,
+  preservedAuthAndKeys: z.boolean(),
+})
+export type ScenarioLoadResponse = z.infer<typeof scenarioLoadResponseSchema>
+
+// --- Business Assistant SSE & Session Contracts ---
+
+export const assistantRuntimeModeSchema = z.enum(['llm', 'fallback'])
+export type AssistantRuntimeMode = z.infer<typeof assistantRuntimeModeSchema>
+
+export const assistantToolTraceSchema = z.strictObject({
+  callId: z.string(),
+  name: z.string(),
+  label: z.string(),
+  riskTier: businessRiskTierSchema,
+  readOnly: z.boolean(),
+  status: z.enum(['running', 'done', 'error']),
+  arguments: z.record(z.string(), z.unknown()),
+  summary: z.string().optional(),
+  outputPreview: z.string().optional(),
+})
+export type AssistantToolTrace = z.infer<typeof assistantToolTraceSchema>
+
+export const assistantProposalSchema = z.strictObject({
+  id: z.string(),
+  kind: z.enum(['approval', 'analytics', 'citation', 'navigate', 'refresh']),
+  title: z.string(),
+  summary: z.string().optional(),
+  riskTier: businessRiskTierSchema.optional(),
+  approvalId: z.string().optional(),
+  section: z.string().optional(),
+  sql: z.string().optional(),
+  chartKind: z.enum(['table', 'bar', 'line', 'pie', 'metric']).optional(),
+  docId: z.string().optional(),
+  relPath: z.string().optional(),
+  heading: z.string().optional(),
+  lineStart: z.number().int().optional(),
+  lineEnd: z.number().int().optional(),
+  highlightSelector: z.string().optional(),
+})
+export type AssistantProposal = z.infer<typeof assistantProposalSchema>
+
+export const assistantMentionSchema = z.strictObject({
+  kind: z.enum(['member', 'employee', 'service']),
+  id: z.string(),
+  name: z.string(),
+})
+export type AssistantMention = z.infer<typeof assistantMentionSchema>
+
+export const assistantMessageRecordSchema = z.strictObject({
+  messageId: z.string(),
+  role: z.enum(['user', 'assistant']),
+  content: z.string(),
+  thinking: z.string().nullable().optional(),
+  mode: assistantRuntimeModeSchema,
+  model: z.string(),
+  toolCalls: z.array(assistantToolTraceSchema),
+  proposals: z.array(assistantProposalSchema),
+  createdAt: z.number().int(),
+})
+export type AssistantMessageRecord = z.infer<typeof assistantMessageRecordSchema>
+
+export const assistantSessionSummarySchema = z.strictObject({
+  sessionId: z.string(),
+  title: z.string(),
+  activeSection: z.string(),
+  messageCount: z.number().int().nonnegative(),
+  lastMode: assistantRuntimeModeSchema,
+  updatedAt: z.number().int(),
+  createdAt: z.number().int(),
+})
+export type AssistantSessionSummary = z.infer<typeof assistantSessionSummarySchema>
+
+export const assistantSessionsResponseSchema = z.strictObject({
+  sessions: z.array(assistantSessionSummarySchema),
+  runtimeMode: assistantRuntimeModeSchema,
+  model: z.string(),
+})
+export type AssistantSessionsResponse = z.infer<typeof assistantSessionsResponseSchema>
+
+export const assistantSessionDetailResponseSchema = z.strictObject({
+  session: assistantSessionSummarySchema,
+  messages: z.array(assistantMessageRecordSchema),
+})
+export type AssistantSessionDetailResponse = z.infer<typeof assistantSessionDetailResponseSchema>
+
+export const assistantStreamRequestSchema = z.strictObject({
+  sessionId: z.string().nullable().optional(),
+  message: z.string().min(1),
+  activeSection: z.string().optional(),
+  selectedEntity: z
+    .strictObject({
+      kind: z.enum(['member', 'employee']),
+      id: z.string(),
+      name: z.string(),
+    })
+    .nullable()
+    .optional(),
+  mentions: z.array(assistantMentionSchema).optional(),
+})
+export type AssistantStreamRequest = z.infer<typeof assistantStreamRequestSchema>
+
+export type AssistantStreamMetaEvent = {
+  sessionId: string
+  runId: string
+  mode: AssistantRuntimeMode
+  model: string
+  title: string
+}
+
+export type AssistantStreamThinkingEvent = {
+  delta: string
+}
+
+export type AssistantStreamToolCallEvent = {
+  callId: string
+  name: string
+  label: string
+  riskTier: BusinessRiskTier
+  readOnly: boolean
+  arguments: Record<string, unknown>
+}
+
+export type AssistantStreamToolResultEvent = {
+  callId: string
+  name: string
+  label: string
+  ok: boolean
+  summary?: string
+  outputPreview?: string
+}
+
+export type AssistantStreamDeltaEvent = {
+  delta: string
+}
+
+export type AssistantStreamDoneEvent = {
+  sessionId: string
+  runId: string
+  messageId: string
+  text: string
+  mode: AssistantRuntimeMode
+  model: string
+  toolCalls: AssistantToolTrace[]
+  proposals: AssistantProposal[]
+}
+
+export type AssistantStreamErrorEvent = {
+  code: string
+  message: string
+}

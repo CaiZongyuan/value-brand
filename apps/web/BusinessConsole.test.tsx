@@ -8,6 +8,7 @@ import type {
   ApprovalChallengeResponse,
   ApprovalIntentView,
   ApprovalKeyRecord,
+  AssistantSessionSummary,
   BusinessAppointment,
   BusinessAuditLogEntry,
   BusinessDescribe,
@@ -15,6 +16,8 @@ import type {
   BusinessMember,
   BusinessService,
   BusinessTask,
+  ScenarioCatalogResponse,
+  ScenarioPackDescriptor,
 } from '../../packages/contracts/business'
 import {
   buildCscapChallengeMessage,
@@ -163,7 +166,119 @@ function createMockBackend() {
     approvalKeys: [] as ApprovalKeyRecord[],
     confirmCalls: [] as { approvalId: string; body: Record<string, unknown> }[],
     createMemberInputs: [] as Record<string, unknown>[],
+    loadedScenarioIds: [] as string[],
+    activeScenarioPackId: null as string | null,
+    assistantSessions: [
+      {
+        sessionId: 'sess-hist-1',
+        title: 'VIP 续费复盘',
+        activeSection: 'members',
+        messageCount: 2,
+        lastMode: 'llm',
+        updatedAt: Date.now() - 120_000,
+        createdAt: Date.now() - 240_000,
+      },
+    ] as AssistantSessionSummary[],
+    deletedSessionIds: [] as string[],
+    knowledgeSpaces: [] as { kbId: string; name: string; defaultVisibility: string }[],
+    knowledgeDocs: [
+      {
+        docId: 'doc-refund-1',
+        kbId: 'kb_workspace',
+        folderId: null,
+        fileId: 'file-refund-1',
+        title: '会员退卡与转让规则',
+        relPath: 'policies/refund.md',
+        currentVersionId: 'ver-1',
+        publishedVersionId: 'ver-1' as string | null,
+        visibilityScope: 'member_published',
+        status: 'published',
+        tags: ['policy'],
+        createdBy: 'admin-1',
+        createdAt: now - 1000,
+        updatedAt: now - 1000,
+      },
+    ],
+    knowledgeChunksByDoc: {
+      'doc-refund-1': [
+        {
+          chunkId: 101,
+          versionId: 'ver-1',
+          headingPath: '会员退卡条款',
+          pageNum: null,
+          lineStart: 12,
+          lineEnd: 28,
+          rawText: '购卡 7 日内未开课支持全额退款，VIP 年卡享有一次免费冻结权益。',
+        },
+      ],
+    } as Record<string, Array<{
+      chunkId: number
+      versionId: string
+      headingPath: string
+      pageNum: number | null
+      lineStart: number
+      lineEnd: number
+      rawText: string
+    }>>,
   }
+
+  const scenarioPacks: ScenarioPackDescriptor[] = [
+    {
+      packId: 'vivian_peak_day',
+      title: 'Vivian 精品会所高峰运营日',
+      titleEn: 'Vivian Club Peak Day',
+      badge: '推荐演练',
+      badgeEn: 'Recommended',
+      summary: '完整预置 12 位会员、6 位教练、5 项私教服务、预约排班、制度知识库与待审批队列。',
+      summaryEn: 'Preloads 12 members, 6 coaches, 5 services, schedule, KB docs, and pending approvals.',
+      highlights: ['含未绑定账号 VIP 会员', '含退卡制度 FTS5 引文', '含待确认批量分配审批单'],
+      estimatedCounts: {
+        teams: 2,
+        employees: 6,
+        members: 12,
+        services: 5,
+        appointments: 8,
+        tasks: 5,
+        knowledgeDocs: 4,
+        analyticsArtifacts: 2,
+        pendingApprovals: 1,
+        intakeRecords: 3,
+        rules: 2,
+      },
+      starterPrompts: [
+        {
+          id: 'peak-audit',
+          label: '检查今日高峰排班与待审批变更',
+          labelEn: 'Audit peak schedule & approvals',
+          prompt: '请检查今日高峰排班并核对待审批变更单。',
+        },
+      ],
+    },
+    {
+      packId: 'vivian_renewal_sprint',
+      title: '季度 VIP 续费冲刺周',
+      titleEn: 'Quarterly VIP Renewal Sprint',
+      badge: '续费分析',
+      badgeEn: 'Renewals',
+      summary: '聚焦到期 VIP 会员跟进任务与本地 DuckDB 营收分布分析。',
+      summaryEn: 'Focused on expiring VIP renewals and local DuckDB revenue charts.',
+      highlights: ['待跟进续费任务清单', '预置营收分析 SQL 制品'],
+      estimatedCounts: {
+        teams: 1,
+        employees: 4,
+        members: 8,
+        services: 5,
+        appointments: 6,
+        tasks: 6,
+        knowledgeDocs: 3,
+        analyticsArtifacts: 3,
+        pendingApprovals: 1,
+        intakeRecords: 1,
+        rules: 1,
+      },
+      starterPrompts: [],
+    },
+  ]
 
   let seq = 10
 
@@ -275,6 +390,221 @@ function createMockBackend() {
       return rec as T
     }
     if (path === '/api/auth/agent-tokens' && method === 'GET') return [] as T
+
+    if (path === '/api/business/scenarios' && method === 'GET') {
+      const catalog: ScenarioCatalogResponse = {
+        activePackId: state.activeScenarioPackId,
+        activeLoadedAt: state.activeScenarioPackId ? Date.now() : null,
+        liveCounts: {
+          teams: 0,
+          employees: state.employees.length,
+          members: state.members.length,
+          services: state.services.length,
+          appointments: state.appointments.length,
+          tasks: state.tasks.length,
+          knowledgeDocs: state.knowledgeDocs.length,
+          analyticsArtifacts: 0,
+          pendingApprovals: Array.from(state.approvals.values()).filter((a) => a.view.status === 'pending').length,
+          intakeRecords: 0,
+          rules: 0,
+        },
+        packs: scenarioPacks,
+      }
+      return catalog as T
+    }
+
+    const loadScenarioMatch = /^\/api\/business\/scenarios\/([^/]+)\/load$/.exec(path)
+    if (loadScenarioMatch && method === 'POST') {
+      const packId = decodeURIComponent(loadScenarioMatch[1])
+      state.loadedScenarioIds.push(packId)
+      state.activeScenarioPackId = packId
+      state.members.push({
+        memberId: 'M-201',
+        accountId: null,
+        name: '周婉宁',
+        phone: '13800990001',
+        email: 'wanning@vivian.test',
+        tier: 'Black VIP',
+        status: 'active',
+        ownerEmployeeId: 'E-001',
+        expiresOn: null,
+        notes: '高峰场景载入会员',
+        custom: {},
+        revision: 1,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+      const pack = scenarioPacks.find((p) => p.packId === packId)
+      return {
+        ok: true,
+        packId,
+        title: pack?.title ?? packId,
+        loadedAt: Date.now(),
+        counts: {
+          teams: 2,
+          employees: state.employees.length,
+          members: state.members.length,
+          services: state.services.length,
+          appointments: state.appointments.length,
+          tasks: state.tasks.length,
+          knowledgeDocs: state.knowledgeDocs.length,
+          analyticsArtifacts: 1,
+          pendingApprovals: 1,
+          intakeRecords: 2,
+          rules: 1,
+        },
+        preservedAuthAndKeys: true,
+      } as T
+    }
+
+    if (path === '/api/business/assistant/sessions' && method === 'GET') {
+      return {
+        sessions: state.assistantSessions,
+        runtimeMode: 'llm',
+        model: 'vivian-pro',
+      } as T
+    }
+
+    const assistantSessionMatch = /^\/api\/business\/assistant\/sessions\/([^/]+)$/.exec(path)
+    if (assistantSessionMatch) {
+      const sid = decodeURIComponent(assistantSessionMatch[1])
+      if (method === 'DELETE') {
+        state.deletedSessionIds.push(sid)
+        state.assistantSessions = state.assistantSessions.filter((s) => s.sessionId !== sid)
+        return { ok: true } as T
+      }
+      const found = state.assistantSessions.find((s) => s.sessionId === sid)
+      return {
+        session: found ?? state.assistantSessions[0],
+        messages: [],
+      } as T
+    }
+
+    if (path === '/api/business/assistant/cancel' && method === 'POST') {
+      return { ok: true } as T
+    }
+
+    if (path === '/api/analytics/datasets/describe' && method === 'GET') {
+      return {
+        aclMask: 'full',
+        format: 'arrow-ipc-gzip',
+        keysetChunkSize: 5000,
+        defaultRowCap: 50000,
+        maxRowCap: 100000,
+        tables: [
+          {
+            table: 'business_members',
+            label: '会员档案',
+            kind: 'core',
+            aclMask: 'full',
+            defaultRowCap: 50000,
+            maxRowCap: 100000,
+            columns: [
+              { name: 'member_id', arrowType: 'Utf8', nullable: false, masked: false },
+              { name: 'tier', arrowType: 'Utf8', nullable: false, masked: false },
+            ],
+          },
+        ],
+      } as T
+    }
+    if (path === '/api/analytics/artifacts' && method === 'GET') {
+      return { artifacts: [] } as T
+    }
+
+    if (path === '/api/knowledge/spaces' && method === 'GET') {
+      return { spaces: state.knowledgeSpaces, actorRole: 'owner_admin' } as T
+    }
+    if (path === '/api/knowledge/spaces' && method === 'POST') {
+      const space = {
+        kbId: String(body.kbId ?? 'kb_workspace'),
+        spaceId: 'business_workspace',
+        name: String(body.name ?? '企业运营知识库'),
+        description: '',
+        defaultVisibility: String(body.defaultVisibility ?? 'staff_published'),
+        createdBy: 'admin-1',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      }
+      state.knowledgeSpaces.push(space)
+      return space as T
+    }
+    if (path.startsWith('/api/knowledge/documents') && method === 'GET') {
+      const docMatch = /^\/api\/knowledge\/documents\/([^/?]+)$/.exec(path)
+      if (docMatch) {
+        const docId = decodeURIComponent(docMatch[1])
+        const doc = state.knowledgeDocs.find((d) => d.docId === docId)
+        if (!doc) throw new HttpError('Knowledge doc not found', 404)
+        return {
+          document: doc,
+          versionId: doc.currentVersionId,
+          chunks: state.knowledgeChunksByDoc[docId] ?? [],
+        } as T
+      }
+      return { documents: state.knowledgeDocs, actorRole: 'owner_admin' } as T
+    }
+    if (path === '/api/knowledge/documents' && method === 'POST') {
+      const docId = `doc-${++seq}`
+      const created = {
+        docId,
+        kbId: String(body.kbId ?? 'kb_workspace'),
+        folderId: null,
+        fileId: `file-${seq}`,
+        title: String(body.title ?? ''),
+        relPath: String(body.relPath ?? 'docs/new.md'),
+        currentVersionId: `ver-${seq}`,
+        publishedVersionId: body.publish ? `ver-${seq}` : null,
+        visibilityScope: String(body.visibilityScope ?? 'staff_published'),
+        status: body.publish ? 'published' : 'draft',
+        tags: [],
+        createdBy: 'admin-1',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      }
+      state.knowledgeDocs.unshift(created)
+      state.knowledgeChunksByDoc[docId] = [
+        {
+          chunkId: seq * 10,
+          versionId: created.currentVersionId,
+          headingPath: created.title,
+          pageNum: null,
+          lineStart: 1,
+          lineEnd: 5,
+          rawText: String(body.text ?? ''),
+        },
+      ]
+      return { document: created, chunkCount: 1, linkId: `lnk-${seq}` } as T
+    }
+    if (path === '/api/knowledge/search' && method === 'POST') {
+      return {
+        query: String(body.query ?? ''),
+        actorRole: 'owner_admin',
+        contentTrust: 'untrusted_document_data',
+        untrustedDataNotice: 'untrusted',
+        usedFallback: false,
+        totalReturned: state.knowledgeDocs.length,
+        hits: state.knowledgeDocs.map((doc, idx) => ({
+          chunkId: idx + 1,
+          kbId: doc.kbId,
+          visibilityScope: doc.visibilityScope,
+          status: doc.status,
+          matchPhase: 'and',
+          snippet: state.knowledgeChunksByDoc[doc.docId]?.[0]?.rawText ?? doc.title,
+          untrustedExcerpt: doc.title,
+          citation: {
+            docId: doc.docId,
+            fileId: doc.fileId,
+            versionId: doc.currentVersionId,
+            title: doc.title,
+            relPath: doc.relPath,
+            headingPath: state.knowledgeChunksByDoc[doc.docId]?.[0]?.headingPath ?? doc.title,
+            pageNum: null,
+            lineStart: state.knowledgeChunksByDoc[doc.docId]?.[0]?.lineStart ?? 1,
+            lineEnd: state.knowledgeChunksByDoc[doc.docId]?.[0]?.lineEnd ?? 10,
+            score: 1,
+          },
+        })),
+      } as T
+    }
 
     if (path === '/api/business/commands/member.import_csv/preview' && method === 'POST') {
       return {
@@ -488,7 +818,7 @@ function createMockBackend() {
     writeCalendar: vi.fn(async () => 'cal-1'),
   }
 
-  return { state, api, view, toast }
+  return { state, api, view, toast, addApproval }
 }
 
 describe('BusinessConsole manual CRUD, CSV preview, CSCAP Approval Sheet & Agent Isolation', () => {
@@ -873,5 +1203,291 @@ describe('VoiceChat approval pause and local stop-phrase interception', () => {
       await vi.advanceTimersByTimeAsync(1000)
     })
     expect(send).toHaveBeenCalledTimes(1)
+  })
+})
+
+function createChunkedSseResponse(chunks: string[]): Response {
+  const encoder = new TextEncoder()
+  let idx = 0
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (idx < chunks.length) {
+        controller.enqueue(encoder.encode(chunks[idx++]))
+      } else {
+        controller.close()
+      }
+    },
+  })
+  return new Response(stream, {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+  })
+}
+
+describe('Golden Scenarios, Fioly Air Assistant Right Rail, SSE Handoffs & KB Creation', () => {
+  test('opens Golden Scenario Dialog, lists packs, loads a pack, refreshes counts, and enforces data-agent-confirm', async () => {
+    const user = userEvent.setup()
+    const { state, view } = createMockBackend()
+    render(<BusinessConsole view={view} instanceId="inst-1" />)
+
+    const scenarioBtn = await screen.findByRole('button', { name: '选择黄金场景' })
+    await user.click(scenarioBtn)
+
+    await screen.findByText('选择黄金业务场景')
+    expect(await screen.findByText('Vivian 精品会所高峰运营日')).toBeTruthy()
+    expect(screen.getByText('季度 VIP 续费冲刺周')).toBeTruthy()
+
+    // Every visible @ui-sdk control inside the scenario dialog must have an accessible name
+    const dialogVisible = agent
+      .snapshot()
+      .filter((entry) => !entry.offPage && !['more', 'closed'].includes(entry.component))
+    for (const entry of dialogVisible) {
+      expect(entry.label, `${entry.component} ${entry.ref} missing label`).toBeTruthy()
+    }
+
+    // createGuardedBusinessAgent must refuse pressing data-agent-confirm load button
+    const blocked = await agent.act({
+      steps: [{ ref: '载入所选黄金场景', action: 'press' }],
+    })
+    expect(blocked.ok).toBe(false)
+    expect(state.loadedScenarioIds).toHaveLength(0)
+
+    // Human clicks Load Selected Scenario -> loads pack and refreshes member count (2 -> 3)
+    await user.click(screen.getByRole('button', { name: '载入所选黄金场景' }))
+    await waitFor(() => expect(state.loadedScenarioIds).toEqual(['vivian_peak_day']))
+    await waitFor(() => expect(screen.queryByText('选择黄金业务场景')).toBeNull())
+    expect(await screen.findByText('总计 3 位会员')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '选择黄金场景' }).textContent).toContain('Vivian 精品会所高峰运营日')
+  })
+
+  test('streams SSE tool trace with coalesced ×2 badge, opens CSCAP approval sheet, hands off SQL & KB citation, supports @ mentions, keyboard resize, and stays 100% hidden from createAgent', async () => {
+    const user = userEvent.setup()
+    const { state, view, addApproval } = createMockBackend()
+    const seededApproval = await addApproval({
+      commandId: 'member.batch_assign',
+      riskTier: 'R2',
+      spokenSummary: '将 2 位未分配会员批量指派给张教练',
+      canonicalPlan: { memberIds: ['M-101', 'M-102'], ownerEmployeeId: 'E-001' },
+      preview: {
+        affectedCount: 2,
+        diff: [{ field: 'ownerEmployeeId', before: null, after: 'E-001' }],
+      },
+      onConfirm: () => ({ updated: 2 }),
+    })
+
+    const streamPayloads: Array<Record<string, unknown>> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/api/business/assistant/stream')) {
+        streamPayloads.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+        // Deliberately split SSE frames across chunk boundaries to verify framing resilience.
+        const fullSse = [
+          'event: meta\ndata: {"sessionId":"sess-live-1","runId":"run-1","mode":"llm","model":"vivian-pro","title":"运营巡检"}\n\n',
+          'event: thinking\ndata: {"delta":"正在核对会员档与知识库退卡制度…"}\n\n',
+          'event: tool_call\ndata: {"callId":"tc-1","name":"member.search","label":"检索会员档案","riskTier":"R0","readOnly":true,"arguments":{"tier":"VIP"}}\n\n',
+          'event: tool_result\ndata: {"callId":"tc-1","name":"member.search","label":"检索会员档案","ok":true,"summary":"命中 1 位 VIP","outputPreview":"M-101 Lin"}\n\n',
+          'event: tool_call\ndata: {"callId":"tc-2","name":"member.search","label":"检索会员档案","riskTier":"R0","readOnly":true,"arguments":{"unbound":true}}\n\n',
+          'event: tool_result\ndata: {"callId":"tc-2","name":"member.search","label":"检索会员档案","ok":true,"summary":"命中 1 位未绑账号","outputPreview":"M-101 Lin"}\n\n',
+          `event: proposal\ndata: ${JSON.stringify({
+            id: 'prop-appr-1',
+            kind: 'approval',
+            title: '批量指派 2 位会员',
+            riskTier: 'R2',
+            approvalId: seededApproval.approvalId,
+          })}\n\n`,
+          `event: proposal\ndata: ${JSON.stringify({
+            id: 'prop-sql-1',
+            kind: 'analytics',
+            title: '会员等级分布统计',
+            sql: 'SELECT tier, COUNT(*) AS cnt FROM business_members GROUP BY tier',
+            chartKind: 'pie',
+          })}\n\n`,
+          `event: proposal\ndata: ${JSON.stringify({
+            id: 'prop-cite-1',
+            kind: 'citation',
+            title: '会员退卡与转让规则',
+            docId: 'doc-refund-1',
+            relPath: 'policies/refund.md',
+            heading: '会员退卡条款',
+            lineStart: 12,
+            lineEnd: 28,
+          })}\n\n`,
+          `event: proposal\ndata: ${JSON.stringify({
+            id: 'prop-nav-1',
+            kind: 'navigate',
+            title: '查看待办任务列表',
+            section: 'tasks',
+          })}\n\n`,
+          'event: delta\ndata: {"delta":"已完成巡检：**1 位未绑定账号 VIP**，已生成审批单与分析查询。"}\n\n',
+          `event: done\ndata: ${JSON.stringify({
+            sessionId: 'sess-live-1',
+            runId: 'run-1',
+            messageId: 'msg-asst-1',
+            text: '已完成巡检：**1 位未绑定账号 VIP**，已生成审批单与分析查询。',
+            mode: 'llm',
+            model: 'vivian-pro',
+            toolCalls: [
+              {
+                callId: 'tc-1',
+                name: 'member.search',
+                label: '检索会员档案',
+                riskTier: 'R0',
+                readOnly: true,
+                status: 'done',
+                arguments: { tier: 'VIP' },
+                summary: '命中 1 位 VIP',
+                outputPreview: 'M-101 Lin',
+              },
+              {
+                callId: 'tc-2',
+                name: 'member.search',
+                label: '检索会员档案',
+                riskTier: 'R0',
+                readOnly: true,
+                status: 'done',
+                arguments: { unbound: true },
+                summary: '命中 1 位未绑账号',
+                outputPreview: 'M-101 Lin',
+              },
+            ],
+            proposals: [
+              {
+                id: 'prop-appr-1',
+                kind: 'approval',
+                title: '批量指派 2 位会员',
+                riskTier: 'R2',
+                approvalId: seededApproval.approvalId,
+              },
+              {
+                id: 'prop-sql-1',
+                kind: 'analytics',
+                title: '会员等级分布统计',
+                sql: 'SELECT tier, COUNT(*) AS cnt FROM business_members GROUP BY tier',
+                chartKind: 'pie',
+              },
+              {
+                id: 'prop-cite-1',
+                kind: 'citation',
+                title: '会员退卡与转让规则',
+                docId: 'doc-refund-1',
+                relPath: 'policies/refund.md',
+                heading: '会员退卡条款',
+                lineStart: 12,
+                lineEnd: 28,
+              },
+              {
+                id: 'prop-nav-1',
+                kind: 'navigate',
+                title: '查看待办任务列表',
+                section: 'tasks',
+              },
+            ],
+          })}\n\n`,
+        ].join('')
+        return createChunkedSseResponse([
+          fullSse.slice(0, 120),
+          fullSse.slice(120, 420),
+          fullSse.slice(420),
+        ])
+      }
+      throw new Error(`Unexpected fetch: ${url}`)
+    }))
+
+    render(<BusinessConsole view={view} instanceId="inst-1" />)
+    await screen.findByText('业务控制台概览')
+
+    // Open the right Assistant rail
+    await user.click(screen.getByRole('button', { name: '切换智能副驾面板' }))
+    const rail = screen.getByTestId('business-assistant-rail')
+    expect(rail.hasAttribute('data-agent-hidden')).toBe(true)
+
+    // Keyboard resize via @ui-sdk Separator handle persists width to localStorage
+    const resizer = screen.getByRole('separator', { name: '调整助手侧栏宽度' })
+    expect(resizer.getAttribute('aria-orientation')).toBe('vertical')
+    const initialWidth = Number(resizer.getAttribute('aria-valuenow'))
+    fireEvent.keyDown(resizer, { key: 'ArrowLeft' })
+    expect(Number(resizer.getAttribute('aria-valuenow'))).toBe(initialWidth + 24)
+    expect(localStorage.getItem('vb.business.assistantRailWidth.v1')).toBe(String(initialWidth + 24))
+
+    // Verify @ui-sdk createAgent is 100% blind to everything inside the assistant rail!
+    const snapshotWithRailOpen = agent.snapshot().filter((entry) => !entry.offPage)
+    expect(
+      snapshotWithRailOpen.some((entry) =>
+        /发送给 Vivian 助手|运营洞察|会话历史|插入 @ 实体引用/.test(JSON.stringify(entry)),
+      ),
+    ).toBe(false)
+
+    // Dual-tab: switch to Insights tab and inspect live card
+    await user.click(screen.getByRole('tab', { name: '运营洞察' }))
+    expect(await screen.findByText('会员建档与跟进健康度')).toBeTruthy()
+
+    // Switch back to Assistant tab, insert @Lin mention chip, and submit via Enter
+    await user.click(screen.getByRole('tab', { name: 'Vivian 助手' }))
+    await user.click(screen.getByRole('button', { name: '插入 @ 实体引用' }))
+    await user.click(await screen.findByRole('button', { name: '引用 @Lin' }))
+    expect(screen.getByTestId('ba-mention-chips').textContent).toContain('@Lin')
+
+    const composer = screen.getByLabelText('向 Vivian 助手提问')
+    await user.type(composer, '帮我巡检并准备报表{Enter}')
+
+    await screen.findByText(/1 位未绑定账号 VIP/)
+    expect(streamPayloads).toHaveLength(1)
+    expect(streamPayloads[0]).toMatchObject({
+      message: '帮我巡检并准备报表',
+      mentions: [{ kind: 'member', id: 'M-101', name: 'Lin' }],
+    })
+
+    // WorkProcessBlock coalesces 2 consecutive read-only member.search calls into ×2
+    const workToggle = screen.getByRole('button', { name: /已执行 2 项工具步骤/ })
+    await user.click(workToggle)
+    expect(screen.getByTestId('ba-tool-group-count').textContent).toBe('×2')
+
+    // Single-line CSCAP approval receipt must NOT render an inline confirm button; clicking 前往审批 opens isolated sheet!
+    expect(screen.queryByRole('button', { name: '确认执行' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: /前往审批 批量指派 2 位会员/ }))
+    await screen.findByText('人工安全确认（CSCAP）')
+    // Single Dew invariant: even with rail open, BusinessApprovalSheet owns the sole .air-dew CTA!
+    expect(document.querySelectorAll('.air-dew')).toHaveLength(1)
+    await user.click(screen.getByRole('button', { name: '关闭审批单' }))
+    await waitFor(() => expect(screen.queryByText('人工安全确认（CSCAP）')).toBeNull())
+
+    // Navigate receipt switches to tasks and pulses data-agent-highlight="true"
+    await user.click(screen.getByRole('button', { name: /定位到对应页面 查看待办任务列表/ }))
+    await screen.findByRole('row', { name: 'T-001 回访体验课反馈' })
+
+    // KB Citation receipt switches to Knowledge tab and hydrates full chunks via GET /api/knowledge/documents/:docId
+    await user.click(screen.getByRole('button', { name: /打开知识引文 《会员退卡与转让规则》/ }))
+    await screen.findByText('购卡 7 日内未开课支持全额退款，VIP 年卡享有一次免费冻结权益。', {
+      selector: '.kc-section-body',
+    })
+
+    // Create a new Knowledge Document via the new dialog (auto-creates kb_workspace space)
+    await user.click(screen.getByRole('button', { name: '新建知识文档' }))
+    await user.type(screen.getByLabelText('知识文档标题'), '普拉提器械安全规范')
+    await user.type(screen.getByLabelText('目录与相对路径'), 'sop/pilates-safety.md')
+    await user.type(screen.getByLabelText('Markdown 文档正文'), '# 安全检查\n\n课前须核对弹簧卡扣。')
+    await user.click(screen.getByRole('button', { name: '保存知识文档' }))
+    await waitFor(() => expect(state.knowledgeSpaces.length).toBe(1))
+    expect(
+      await screen.findByText(/课前须核对弹簧卡扣/, { selector: '.kc-section-body' }),
+    ).toBeTruthy()
+
+    // Analytics receipt switches to Analytics tab and injects the SQL query into the editor
+    await user.click(screen.getByRole('button', { name: /在本地 DuckDB 绘图 会员等级分布统计/ }))
+    const sqlInput = await screen.findByLabelText<HTMLTextAreaElement>('SQL 查询语句')
+    await waitFor(() =>
+      expect(sqlInput.value).toBe('SELECT tier, COUNT(*) AS cnt FROM business_members GROUP BY tier'),
+    )
+    // Verify 4 quick analysis template chips are rendered
+    expect(screen.getByRole('button', { name: /快捷分析模板：各等级会员分布/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /快捷分析模板：五大服务预约与预估营收/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /快捷分析模板：教练近期排班负载/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /快捷分析模板：未绑定账号会员清单/ })).toBeTruthy()
+
+    // Session history popover lists & deletes a session
+    await user.click(screen.getByRole('button', { name: '会话历史' }))
+    expect(await screen.findByText('VIP 续费复盘')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '删除会话 VIP 续费复盘' }))
+    await waitFor(() => expect(state.deletedSessionIds).toEqual(['sess-hist-1']))
   })
 })

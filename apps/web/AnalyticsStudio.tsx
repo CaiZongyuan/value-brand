@@ -58,12 +58,20 @@ export interface AnalyticsSqlExecutor {
   dispose(): void
 }
 
+export interface InjectedAnalyticsQuery {
+  sql: string
+  chartKind?: ChartReportKind
+  title?: string
+  nonce: number
+}
+
 export interface AnalyticsStudioProps {
   datasets: readonly AnalyticsDatasetOption[]
   sqlClient?: AnalyticsSqlExecutor
   extensionRepoUrl?: string
   initialSql?: string
   initialChartKind?: ChartReportKind
+  injectedQuery?: InjectedAnalyticsQuery | null
   savedArtifacts?: readonly SavedAnalyticsArtifact[]
   timezone?: string
   nowMs?: number
@@ -81,6 +89,61 @@ const CHART_KINDS: ReadonlyArray<{ value: ChartReportKind; zh: string; en: strin
   { value: 'metric', zh: '指标卡 (Metric)', en: 'Metric Cards' },
 ]
 
+const QUICK_ANALYTICS_TEMPLATES: ReadonlyArray<{
+  id: string
+  zh: string
+  en: string
+  chartKind: ChartReportKind
+  sql: string
+}> = [
+  {
+    id: 'member-tiers',
+    zh: '各等级会员分布 (饼图)',
+    en: 'Members by Tier (Pie)',
+    chartKind: 'pie',
+    sql: 'SELECT tier, COUNT(*) AS member_count\nFROM business_members\nGROUP BY tier\nORDER BY member_count DESC',
+  },
+  {
+    id: 'service-revenue',
+    zh: '五大服务预约与预估营收 (柱状图)',
+    en: 'Service Bookings & Est. Revenue (Bar)',
+    chartKind: 'bar',
+    sql: "SELECT s.name AS service_name,\n       COUNT(a.appointment_id) AS bookings,\n       ROUND(SUM(s.price_cents * a.seats_booked) / 100.0, 2) AS est_revenue_cny\nFROM business_services s\nLEFT JOIN business_appointments a\n  ON a.service_id = s.service_id AND a.status != 'cancelled'\nGROUP BY s.name\nORDER BY est_revenue_cny DESC",
+  },
+  {
+    id: 'coach-workload',
+    zh: '教练近期排班负载 (表)',
+    en: 'Coach Schedule Load (Table)',
+    chartKind: 'table',
+    sql: "SELECT e.name AS coach_name,\n       e.role,\n       COUNT(a.appointment_id) AS scheduled_sessions,\n       COALESCE(SUM(a.seats_booked), 0) AS total_seats\nFROM business_employees e\nLEFT JOIN business_appointments a\n  ON a.coach_employee_id = e.employee_id AND a.status = 'scheduled'\nGROUP BY e.name, e.role\nORDER BY scheduled_sessions DESC",
+  },
+  {
+    id: 'unbound-members',
+    zh: '未绑定账号会员清单 (表)',
+    en: 'Unbound Members List (Table)',
+    chartKind: 'table',
+    sql: 'SELECT member_id, name, tier, status, phone, notes\nFROM business_members\nWHERE account_id IS NULL\nORDER BY tier, name',
+  },
+]
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function findReferencedDatasets(
+  queryText: string,
+  datasets: readonly AnalyticsDatasetOption[],
+  fallback?: AnalyticsDatasetOption,
+): AnalyticsDatasetOption[] {
+  const matched = datasets.filter((ds) =>
+    new RegExp(`\\b${escapeRegExp(ds.tableName)}\\b`, 'i').test(queryText),
+  )
+  if (matched.length > 0) return matched
+  return fallback ? [fallback] : []
+}
+
+const EMPTY_SAVED_ARTIFACTS: readonly SavedAnalyticsArtifact[] = []
+
 function buildDefaultSql(dataset?: AnalyticsDatasetOption): string {
   if (!dataset) return 'SELECT 1 AS ok'
   return `SELECT *\nFROM ${dataset.tableName}\nLIMIT 100`
@@ -92,7 +155,8 @@ export function AnalyticsStudio({
   extensionRepoUrl = '/assets/duckdb/extensions',
   initialSql,
   initialChartKind = 'table',
-  savedArtifacts: initialSaved = [],
+  injectedQuery = null,
+  savedArtifacts = EMPTY_SAVED_ARTIFACTS,
   timezone = 'Asia/Shanghai',
   nowMs,
   onSaveArtifact,
@@ -132,8 +196,15 @@ export function AnalyticsStudio({
     rows: readonly ChartTabularRow[]
   } | null>(null)
 
-  const [savedList, setSavedList] = useState<SavedAnalyticsArtifact[]>(() => [...initialSaved])
+  const [savedList, setSavedList] = useState<SavedAnalyticsArtifact[]>(() => [...savedArtifacts])
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null)
+  const lastInjectedNonceRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (savedArtifacts !== EMPTY_SAVED_ARTIFACTS) {
+      setSavedList([...savedArtifacts])
+    }
+  }, [savedArtifacts])
 
   useEffect(() => {
     return () => {
@@ -167,7 +238,10 @@ export function AnalyticsStudio({
   )
 
   const executeSql = useCallback(
-    async (queryText: string) => {
+    async (
+      queryText: string,
+      overrides?: { chartKindOverride?: ChartReportKind; titleOverride?: string },
+    ) => {
       const trimmed = queryText.trim()
       if (!trimmed) {
         setError(t('请输入只读 SELECT 查询语句。', 'Enter a read-only SELECT SQL query.'))
@@ -182,9 +256,10 @@ export function AnalyticsStudio({
 
       try {
         const client = getClient()
-        if (activeDataset) {
-          await ensureDatasetRegistered(activeDataset, client)
-        }
+        const referencedDatasets = findReferencedDatasets(trimmed, datasets, activeDataset)
+        await Promise.all(
+          referencedDatasets.map((dataset) => ensureDatasetRegistered(dataset, client)),
+        )
         const allowedTables = datasets.map((d) => d.tableName)
         const result = await client.runQuery(trimmed, {
           signal: controller.signal,
@@ -196,13 +271,17 @@ export function AnalyticsStudio({
           type: col.type,
         }))
         const digest = await computeResultDigest(columns, result.rows)
-        const asOfMs = activeDataset?.asOfMs ?? (nowMs ?? Date.now())
-        const reportTitle = activeDataset
-          ? t(`${activeDataset.label} · 分析报表`, `${activeDataset.label} · Report`)
-          : t('本地 SQL 分析报表', 'Local SQL Report')
+        const primaryDataset = referencedDatasets[0] ?? activeDataset
+        const asOfMs = primaryDataset?.asOfMs ?? (nowMs ?? Date.now())
+        const effectiveKind = overrides?.chartKindOverride ?? chartKind
+        const reportTitle =
+          overrides?.titleOverride ||
+          (primaryDataset
+            ? t(`${primaryDataset.label} · 分析报表`, `${primaryDataset.label} · Report`)
+            : t('本地 SQL 分析报表', 'Local SQL Report'))
 
         const spec: ChartReportSpec = {
-          kind: chartKind,
+          kind: effectiveKind,
           title: reportTitle,
           subtitle: t(
             `共 ${result.rowCount} 行 · 本地耗时 ${result.elapsedMs} ms`,
@@ -211,24 +290,20 @@ export function AnalyticsStudio({
           timezone,
           asOfMs,
           truncated: result.truncated,
-          sourceCitation: activeDataset
+          sourceCitation: primaryDataset
             ? {
-                label: activeDataset.label,
-                datasetId: activeDataset.datasetId,
-                snapshotVersion: activeDataset.snapshotVersion,
+                label: primaryDataset.label,
+                datasetId: primaryDataset.datasetId,
+                snapshotVersion: primaryDataset.snapshotVersion,
               }
             : undefined,
-          datasetRefs: activeDataset
-            ? [
-                {
-                  datasetId: activeDataset.datasetId,
-                  tableName: activeDataset.tableName,
-                  snapshotVersion: activeDataset.snapshotVersion,
-                  rowCount: activeDataset.rowCount,
-                  asOfMs: activeDataset.asOfMs,
-                },
-              ]
-            : [],
+          datasetRefs: referencedDatasets.map((ds) => ({
+            datasetId: ds.datasetId,
+            tableName: ds.tableName,
+            snapshotVersion: ds.snapshotVersion,
+            rowCount: ds.rowCount,
+            asOfMs: ds.asOfMs,
+          })),
           sql: trimmed,
           resultDigest: digest,
         }
@@ -247,6 +322,19 @@ export function AnalyticsStudio({
     },
     [activeDataset, chartKind, datasets, ensureDatasetRegistered, getClient, nowMs, timezone],
   )
+
+  useEffect(() => {
+    if (!injectedQuery || datasets.length === 0) return
+    if (lastInjectedNonceRef.current === injectedQuery.nonce) return
+    lastInjectedNonceRef.current = injectedQuery.nonce
+    const nextKind = injectedQuery.chartKind ?? 'table'
+    setSql(injectedQuery.sql)
+    setChartKind(nextKind)
+    void executeSql(injectedQuery.sql, {
+      chartKindOverride: nextKind,
+      titleOverride: injectedQuery.title,
+    })
+  }, [datasets.length, executeSql, injectedQuery])
 
   function handleDatasetChange(nextId: string | null) {
     if (!nextId) return
@@ -389,6 +477,32 @@ export function AnalyticsStudio({
                 ))}
               </div>
             )}
+
+            <div className="kc-filter-chips" role="group" aria-label={t('快捷分析模板', 'Quick analysis templates')}>
+              <span className="as-pill" data-tone="sky">{t('快捷分析模板', 'Quick Templates')}</span>
+              {QUICK_ANALYTICS_TEMPLATES.map((tpl) => {
+                const label = t(tpl.zh, tpl.en)
+                return (
+                  <Button
+                    key={tpl.id}
+                    type="button"
+                    className="kc-chip"
+                    disabled={running}
+                    aria-label={`${t('快捷分析模板：', 'Quick analysis template: ')}${label}`}
+                    onClick={() => {
+                      setSql(tpl.sql)
+                      setChartKind(tpl.chartKind)
+                      void executeSql(tpl.sql, {
+                        chartKindOverride: tpl.chartKind,
+                        titleOverride: label,
+                      })
+                    }}
+                  >
+                    {label}
+                  </Button>
+                )
+              })}
+            </div>
 
             <Field className="as-field">
               <FieldLabel>{t('SQL 查询语句', 'SQL Query')}</FieldLabel>
