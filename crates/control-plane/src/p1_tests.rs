@@ -117,8 +117,9 @@ async fn fresh_db_migrates_and_serves_full_standalone_lifecycle_without_node() {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         // 80 existing tables + 11 DataSpace/Durable Jobs + 16 Business/CSCAP + 4 Zero-DDL/Rules
-        // + 3 File Catalogue + 4 KB regular + 1 FTS5 virtual + 4 FTS5 shadow + 2 Analytics = 125 tables.
-        assert_eq!(tables.len(), 125, "expected 125 tables, got {}", tables.len());
+        // + 3 File Catalogue + 4 KB regular + 1 FTS5 virtual + 4 FTS5 shadow + 2 Analytics
+        // + 2 Business Assistant = 127 tables.
+        assert_eq!(tables.len(), 127, "expected 127 tables, got {}", tables.len());
         for required in [
             "instance",
             "auth_local",
@@ -180,6 +181,8 @@ async fn fresh_db_migrates_and_serves_full_standalone_lifecycle_without_node() {
             "kb_chunks_fts_config",
             "analytics_datasets",
             "analytics_artifacts",
+            "business_assistant_sessions",
+            "business_assistant_messages",
         ] {
             assert!(tables.contains(required), "missing table: {required}");
         }
@@ -231,6 +234,8 @@ async fn fresh_db_migrates_and_serves_full_standalone_lifecycle_without_node() {
             "idx_kb_chunks_doc_ver",
             "idx_analytics_datasets_actor",
             "idx_analytics_artifacts_actor",
+            "idx_bas_actor_updated",
+            "idx_bam_session_created",
         ] {
             assert!(
                 indexes.contains(required_idx),
@@ -644,7 +649,27 @@ fn upgrades_simulated_v0_6_2_56_table_database_preserving_all_rows() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(table_count, 125);
+    assert_eq!(table_count, 127);
+
+    let upgraded_tables: HashSet<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(upgraded_tables.contains("business_assistant_sessions"));
+    assert!(upgraded_tables.contains("business_assistant_messages"));
+
+    let upgraded_indexes: HashSet<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type='index' AND sql IS NOT NULL")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(upgraded_indexes.contains("idx_bas_actor_updated"));
+    assert!(upgraded_indexes.contains("idx_bam_session_created"));
 
     let trigger_count: i64 = conn
         .query_row(

@@ -1,8 +1,10 @@
 //! Business SaaS Core, Unified Command Gateway, CSCAP Unforgeable Approval Protocol,
-//! and Vivian Club Minimal Template (ADRs 0027 & 0028).
+//! Vivian Club Golden Scenario Packs, and Streaming Business Agent Assistant (ADRs 0027 & 0028).
+pub mod assistant;
 pub mod cscap;
 pub mod gateway;
 pub mod models;
+pub mod scenarios;
 pub mod template;
 #[cfg(test)]
 mod tests;
@@ -28,10 +30,32 @@ use uuid::Uuid;
 use crate::{
     ApiError, AuthSession, PrincipalKind, Snapshot, UNAUTHORIZED, VerifiedIdentity, check_expected,
     jobs::JobScheduler,
+    models::ModelRuntime,
+    pi_supervisor::PiSupervisor,
 };
 
+#[allow(dead_code)]
 pub(crate) fn router_with_scheduler(scheduler: Arc<JobScheduler>) -> Router<Snapshot> {
     router().layer(Extension(scheduler))
+}
+
+pub(crate) fn router_with_runtime(
+    scheduler: Arc<JobScheduler>,
+    models: Arc<ModelRuntime>,
+    supervisor: PiSupervisor,
+) -> Router<Snapshot> {
+    let assistant_rt = assistant::AssistantRuntime::new(models, supervisor, scheduler.clone());
+    router()
+        // Streaming Business Agent Assistant + Session Store
+        .route("/api/business/assistant/sessions", get(assistant::list_sessions))
+        .route(
+            "/api/business/assistant/sessions/{sessionId}",
+            get(assistant::get_session).delete(assistant::delete_session),
+        )
+        .route("/api/business/assistant/cancel", post(assistant::cancel_run))
+        .route("/api/business/assistant/stream", post(assistant::stream_chat))
+        .layer(Extension(scheduler))
+        .layer(Extension(assistant_rt))
 }
 
 pub(crate) fn router() -> Router<Snapshot> {
@@ -81,6 +105,16 @@ pub(crate) fn router() -> Router<Snapshot> {
         .route("/api/business/appointments", get(gateway::rest_appointments))
         .route("/api/business/tasks", get(gateway::rest_tasks))
         .route("/api/business/audit", get(gateway::rest_audit))
+        // Vivian Club Golden Scenario Packs
+        .route("/api/business/scenarios", get(scenarios::list_scenarios))
+        .route(
+            "/api/business/scenarios/reset",
+            post(scenarios::reset_scenario),
+        )
+        .route(
+            "/api/business/scenarios/{packId}/load",
+            post(scenarios::load_scenario),
+        )
 }
 
 #[derive(Debug)]
@@ -263,6 +297,16 @@ impl VerifiedActor {
             return Err(BusinessError::forbidden(
                 "human_interactive_required",
                 "此操作仅允许真人交互会话执行，禁止 Agent 或委托令牌调用",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn require_admin_or_manager(&self) -> BusinessResult<()> {
+        if !self.is_admin_or_manager() {
+            return Err(BusinessError::forbidden(
+                "forbidden_business_role",
+                "该操作需要管理员或主管角色权限",
             ));
         }
         Ok(())
