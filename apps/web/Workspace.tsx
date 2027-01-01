@@ -21,6 +21,7 @@ import {
   SquarePen,
   UserRound,
   UsersRound,
+  Workflow,
   X,
 } from '../../packages/ui/icons'
 import { Drawer, DrawerBackdrop, DrawerClose, DrawerContent, DrawerTitle } from '@ui-sdk/react/drawer'
@@ -77,13 +78,14 @@ const Collaborate = lazy(async () => ({
   default: (await import('../../packages/directory/Collaborate')).Collaborate,
 }))
 const CommunityView = lazy(() => import('../../modules/community/view'))
+const BusinessConsole = lazy(async () => ({ default: (await import('./BusinessConsole')).BusinessConsole }))
 const Membership = lazy(() => import('./Membership'))
 const MembershipAdmin = lazy(async () => ({ default: (await import('./MembershipAdmin')).MembershipAdmin }))
 const ModelAccounts = lazy(async () => ({
   default: (await import('../../modules/community/ModelAccounts')).ModelAccounts,
 }))
 
-type Page = MobileTab | 'admin' | 'membership' | 'tasks' | 'followups'
+type Page = MobileTab | 'admin' | 'business' | 'membership' | 'tasks' | 'followups'
 type Panel = 'search' | 'members' | 'create' | 'leave' | null
 
 // Refresh lists and cards at most once per second while a reply streams.
@@ -113,6 +115,7 @@ function pageNames() {
     services: t('服务', 'Services'),
     me: t('我的', 'Profile'),
     admin: t('管理面板', 'Admin'),
+    business: t('业务控制台', 'Business'),
     membership: t('会员中心', 'Membership'),
     tasks: t('任务', 'Tasks'),
     followups: t('待跟进', 'Follow-ups'),
@@ -446,7 +449,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   const isAdmin = ready && user.role === 'admin'
   const membershipTitle = isAdmin ? t('会员与方案', 'Members & plans') : titles.membership
   useEffect(() => {
-    if (!isAdmin && page === 'admin') navigate('me')
+    if (!isAdmin && (page === 'admin' || page === 'business')) navigate('me')
   }, [isAdmin, page, navigate])
   const closeShare = useEffectEvent((event: Event) => {
     if (!share) return
@@ -465,7 +468,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
       if (panel) setPanel(null)
       else if (openDrawer) drawer(false)
       else if (active === 'messages' && page === 'chat') navigate('messages')
-      else if (page === 'admin' || page === 'membership') navigate('me')
+      else if (page === 'admin' || page === 'business' || page === 'membership') navigate('me')
       else if (page !== 'chat' || roomId) navigate('chat')
       else return
       event.preventDefault()
@@ -591,7 +594,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
   if (info.community) items.push(['services', Globe])
   items.push(['me', UserRound])
   const tabs = items.map(([id]) => ({
-    id, label: titles[id], selected: id === active || (id === 'me' && ['admin', 'membership', 'tasks', 'followups'].includes(active)),
+    id, label: titles[id], selected: id === active || (id === 'me' && ['admin', 'business', 'membership', 'tasks', 'followups'].includes(active)),
     unread: id === 'messages' ? unread : 0,
   }))
   const backToMessages = active === 'messages' && page === 'chat'
@@ -667,17 +670,30 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
           </button>
         ))}
         {isAdmin && (
-          <button
-            type="button"
-            className="vb-nav-btn"
-            aria-current={page === 'admin' ? 'page' : undefined}
-            onClick={() => navigate('admin')}
-            aria-label={titles.admin}
-            title={titles.admin}
-          >
-            <LayoutDashboard />
-            <span>{titles.admin}</span>
-          </button>
+          <>
+            <button
+              type="button"
+              className="vb-nav-btn"
+              aria-current={page === 'admin' ? 'page' : undefined}
+              onClick={() => navigate('admin')}
+              aria-label={titles.admin}
+              title={titles.admin}
+            >
+              <LayoutDashboard />
+              <span>{titles.admin}</span>
+            </button>
+            <button
+              type="button"
+              className="vb-nav-btn"
+              aria-current={page === 'business' ? 'page' : undefined}
+              onClick={() => navigate('business')}
+              aria-label={titles.business}
+              title={titles.business}
+            >
+              <Workflow />
+              <span>{titles.business}</span>
+            </button>
+          </>
         )}
       </nav>
       <div className="vb-list-heading">{t('最近话题', 'Recent topics')}</div>
@@ -766,7 +782,7 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                 >
                   <PanelLeft />
                 </IconButton>
-                {page === 'membership' ? (
+                {page === 'membership' || page === 'business' ? (
                   <IconButton aria-label={t('返回我的', 'Back to profile')} onClick={() => navigate('me')}><ArrowLeft /></IconButton>
                 ) : backToMessages ? (
                   <IconButton
@@ -928,6 +944,9 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                             {isAdmin && <Button variant="ghost" className="vb-admin-link" onClick={() => navigate('admin')}>
                               <Settings2 size={18} />{titles.admin}<ChevronRight size={16} />
                             </Button>}
+                            {isAdmin && <Button variant="ghost" className="vb-admin-link" onClick={() => navigate('business')}>
+                              <Workflow size={18} />{titles.business}<ChevronRight size={16} />
+                            </Button>}
                             {info.capabilities?.membership && <Button variant="ghost" className="vb-admin-link vb-vip-entry"
                               onClick={() => navigate('membership')}>
                               <Sparkles size={18} />{membershipTitle}<ChevronRight size={16} />
@@ -954,6 +973,9 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                       <div className="cm-scope vb-accounts">
                         <ModelAccounts view={view} />
                       </div>
+                    )}
+                    {page === 'business' && isAdmin && (
+                      <BusinessConsole key={clientKey} view={view} instanceId={info.id} />
                     )}
                   </Suspense>
                 )}
