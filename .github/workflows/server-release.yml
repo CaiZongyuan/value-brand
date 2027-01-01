@@ -97,7 +97,7 @@ jobs:
           VALUE_BRAND_PRODUCT: vivian
         run: |
           corepack enable
-          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm install --filter . --frozen-lockfile --ignore-scripts
           node_modules/.bin/vite build apps/web --logLevel error
           node scripts/precompress.mjs
           node scripts/build-worker.mjs

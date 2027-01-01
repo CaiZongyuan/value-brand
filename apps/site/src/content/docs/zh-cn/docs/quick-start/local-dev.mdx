@@ -1,0 +1,40 @@
+---
+title: 本地开发运行
+description: 克隆 Value Brand 仓库，在本地运行 Rust/Axum 控制面、Web SPA 与 HTTP 契约测试。
+---
+
+## 环境要求
+
+- Node.js `>= 24.18.0` 与 `pnpm@11.22.0`（`corepack enable`）。
+- Rust 工具链（`cargo`），用于编译 `crates/control-plane`。
+
+## 1. 安装依赖
+
+```bash
+git clone https://github.com/CaiZongyuan/value-brand.git
+cd value-brand
+corepack enable
+pnpm install --frozen-lockfile
+```
+
+## 2. 启动本地开发环境
+
+```bash
+pnpm dev
+```
+
+## 3. 核验契约与零 Hono 约束
+
+```bash
+pnpm run smoke
+pnpm run check:api
+pnpm run audit:no-hono
+```
+
+独立运行官网与文档站开发服务：
+
+```bash
+pnpm --filter @value-brand/site dev
+```
+
+延伸阅读：[平台总览](../../learn/overview/)。

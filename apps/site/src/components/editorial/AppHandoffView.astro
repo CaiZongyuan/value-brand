@@ -1,0 +1,52 @@
+---
+import { localePath, type SiteLocale } from '../../config/routes.ts'
+
+export interface Props {
+  locale: SiteLocale
+}
+
+const { locale } = Astro.props
+const zh = locale === 'zh-CN'
+---
+
+<section class="site-section">
+  <div class="site-container" style="max-width: 820px; margin-inline: 0; display: flex; flex-direction: column; gap: 20px;">
+    <span class="editorial-eyebrow">{zh ? 'Web 客户端使用边界' : 'Web Client & Self-Hosting Boundary'}</span>
+    <h1 class="editorial-display editorial-hero-title">
+      {zh ? '通过你自己的 Fioly Server 实例同源打开 Web 客户端。' : 'Launch the real Web Client from your own Fioly Server.'}
+    </h1>
+    <p class="editorial-lead" style="margin: 0;">
+      {zh
+        ? '本站点托管于静态 GitHub Pages，仅用于产品门户、文档和确定性合成演示，绝不收集账号密码或托管商业 SaaS 会话。真实 Web 客户端内置于 Fioly Server 中，与 Rust/Axum 控制面同源部署，采用 SameSite=Lax HttpOnly Cookie 保障刷新后的安全会话恢复。'
+        : 'This public site runs on static GitHub Pages for documentation and synthetic demos — it never collects credentials or hosts commercial SaaS sessions. The real Fioly Web Client ships bundled inside Fioly Server, served same-origin with Rust/Axum using HttpOnly SameSite=Lax cookies for secure session continuity.'}
+    </p>
+
+    <div class="grid-cols-2-editorial" style="margin-top: 8px;">
+      <article style="padding: 24px; border-radius: 22px; background: #FFFFFF; border: 1px solid var(--air-hair); box-shadow: var(--air-e1); display: flex; flex-direction: column; gap: 12px;">
+        <span class="site-badge" data-status="verified">{zh ? '推荐 · 同源部署' : 'Recommended · Same-Origin'}</span>
+        <h2 style="font-size: 20px; font-weight: 500;">{zh ? '自托管完整实例（含 Web SPA）' : 'Self-host Fioly Server (Web included)'}</h2>
+        <p style="margin: 0; font-size: 14px; line-height: 1.6; color: var(--air-ink-2);">
+          {zh
+            ? '在 Ubuntu / Debian 主机运行 fioly.sh 或 Docker Compose，开箱获得与 API 同源的 Web 客户端与 HTTPS/SSE 反代。'
+            : 'Run fioly.sh or Docker Compose on any Linux host to get the bundled Web SPA same-origin with your Axum API and Caddy HTTPS.'}
+        </p>
+        <a href={localePath(locale, 'docs/quick-start/self-host-linux')} class="site-btn-primary">
+          {zh ? '查看 Linux 5 分钟部署' : 'Linux Quick Start'}
+        </a>
+      </article>
+
+      <article style="padding: 24px; border-radius: 22px; background: var(--air-paper); border: 1px solid var(--air-hair); display: flex; flex-direction: column; gap: 12px;">
+        <span class="site-badge" data-status="simulated">{zh ? '免部署体验' : 'Zero-Setup Preview'}</span>
+        <h2 style="font-size: 20px; font-weight: 500;">{zh ? '先体验交互式 Playground' : 'Try the Interactive Playground first'}</h2>
+        <p style="margin: 0; font-size: 14px; line-height: 1.6; color: var(--air-ink-2);">
+          {zh
+            ? '无需部署服务器或配置模型 Key，即可直接操作 D1–D6 真实组件体验闭环。'
+            : 'Test D1–D6 real product components in your browser without setting up a server or model API key.'}
+        </p>
+        <a href={localePath(locale, 'playground')} class="site-btn-petal">
+          {zh ? '打开 Playground' : 'Open Playground'}
+        </a>
+      </article>
+    </div>
+  </div>
+</section>

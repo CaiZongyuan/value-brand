@@ -1,0 +1,12 @@
+---
+title: Device execution & privacy boundaries
+description: Explicit execution location indicators, human approval gates, and protocol-enforced chat isolation.
+---
+
+Every private composer displays where execution happens (e.g., **Local**), and consequential actions remain behind explicit confirmation:
+
+- **Protocol-enforced private threads**: `Chat::permitted` in `crates/control-plane/src/messaging/rooms.rs` enforces that 1:1 private chats are readable only by their participants — never by workspace admins.
+- **Same-origin Web session hardening**: In `apps/web/sessionPersistence.ts`, Web sessions deliberately strip persisted bearer tokens and rely on same-origin `HttpOnly; SameSite=Lax` cookies verified against `TRUSTED_ORIGINS` / `BETTER_AUTH_URL`.
+- **Guard devices & explicit leases**: Client device tools execute only on authorized devices within scoped approvals.
+
+Continue to [Control-plane architecture](../control-plane-architecture/).

@@ -1,0 +1,13 @@
+---
+title: Shared DataSpaces & group chat
+description: Explicit sharing, secret scrubbing, role-scoped ACLs, 3-way conflict merge, and @mention group wake.
+---
+
+Fioly treats human communication and data sharing as first-class boundaries:
+
+- **Personal first**: Every mini-app starts in a personal local space (`mode: 'personal'`). Sharing creates an explicitly scoped **Shared DataSpace** (`mode: 'shared'`) without exposing your private local original.
+- **Live secret scrubber**: Before data moves into a shared space, `packages/app-sync/scrubber.ts` scans records for tokens and credentials and blocks leaks automatically.
+- **Role ACLs & 3-way CAS merge**: Collaborators receive `owner`, `editor`, or `viewer` rights. Offline concurrent edits surface deterministic `field_merge_conflict` prompts so users choose `keep_local`, `accept_server`, or `merged`.
+- **Group chat discipline**: Fio stays quiet in human group rooms until explicitly `@mentioned` and only receives message context from its authorized epoch.
+
+Continue to [Device execution & privacy boundaries](../device-execution-and-privacy/).

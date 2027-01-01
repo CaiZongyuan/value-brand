@@ -1,0 +1,53 @@
+---
+import releases from '../../data/releases.json'
+import { localePath, type SiteLocale } from '../../config/routes.ts'
+
+export interface Props {
+  locale: SiteLocale
+}
+
+const { locale } = Astro.props
+const zh = locale === 'zh-CN'
+---
+
+<section class="site-section" style="padding-bottom: 32px;">
+  <div class="site-container" style="max-width: 820px; margin-inline: 0; display: flex; flex-direction: column; gap: 14px;">
+    <span class="editorial-eyebrow">{zh ? '真实发布历史' : 'Release History'}</span>
+    <h1 class="editorial-display editorial-hero-title">
+      {zh ? '已公开发布的版本记录' : 'Published Releases & Changelog'}
+    </h1>
+    <p class="editorial-lead" style="margin: 0;">
+      {zh
+        ? '仅列出已正式打标发布的客户端与服务端版本；尚在开发分支的演进能力见产品声明清单。'
+        : 'Lists only tagged, publicly published Server and Client releases. Work-in-progress roadmap capabilities stay clearly separated.'}
+    </p>
+  </div>
+</section>
+
+<section class="site-section" style="padding-top: 8px;">
+  <div class="site-container" style="max-width: 860px; margin-inline: 0; display: flex; flex-direction: column; gap: 16px;">
+    {releases.history.map((item) => (
+      <article style="padding: 24px; border-radius: 22px; background: #FFFFFF; border: 1px solid var(--air-hair); box-shadow: var(--air-e1); display: flex; flex-direction: column; gap: 10px;">
+        <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="site-badge" data-status={item.stream === 'server' ? 'verified' : 'simulated'}>
+              {item.stream === 'server' ? 'Server' : 'Client'} · {item.tag}
+            </span>
+            <time style="font-family: var(--site-mono); font-size: 12.5px; color: var(--site-ink-3);">{item.date}</time>
+          </div>
+          <a href={item.url} target="_blank" rel="noreferrer" class="site-btn-text" style="min-height: 34px; font-size: 13px;">
+            GitHub Release ↗
+          </a>
+        </div>
+        <h2 style="font-size: 20px; font-weight: 500;">{zh ? item.titleZh : item.titleEn}</h2>
+        <p style="margin: 0; font-size: 14.5px; line-height: 1.65; color: var(--air-ink-2);">{zh ? item.summaryZh : item.summaryEn}</p>
+      </article>
+    ))}
+
+    <div style="padding-top: 10px;">
+      <a href={localePath(locale, 'download')} class="site-btn-primary">
+        {zh ? '前往下载与校验值页' : 'Go to Downloads & Checksums'}
+      </a>
+    </div>
+  </div>
+</section>

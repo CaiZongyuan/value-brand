@@ -1,0 +1,22 @@
+---
+import EditorialLayout from '../layouts/EditorialLayout.astro'
+import { localePath } from '../config/routes.ts'
+---
+
+<EditorialLayout locale="en" title="404 — Page Not Found · Fioly">
+  <section class="site-section">
+    <div class="site-container" style="max-width: 680px; margin-inline: auto; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 16px;">
+      <span class="editorial-eyebrow">404</span>
+      <h1 class="editorial-display editorial-section-title">Page not found · 页面不存在</h1>
+      <p class="editorial-lead" style="margin: 0;">
+        The page you requested moved or does not exist. Jump back to the Fioly portal, interactive playground, or documentation.
+      </p>
+      <div style="display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 8px;">
+        <a href={localePath('en', '')} class="site-btn-primary">English Home</a>
+        <a href={localePath('zh-CN', '')} class="site-btn-petal">中文首页</a>
+        <a href={localePath('en', 'docs')} class="site-btn-text">Docs</a>
+        <a href={localePath('zh-CN', 'docs')} class="site-btn-text">中文文档</a>
+      </div>
+    </div>
+  </section>
+</EditorialLayout>

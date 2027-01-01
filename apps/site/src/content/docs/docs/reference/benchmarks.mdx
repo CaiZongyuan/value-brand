@@ -1,0 +1,17 @@
+---
+title: Verified Benchmarks
+description: Reproducible performance measurements with exact commits, versions, hardware, and caveats.
+---
+
+Fioly publishes performance numbers only alongside their exact test conditions, release tags, and limitations. Never treat single-host idle measurements as sustained multi-tenant load guarantees.
+
+| Metric | Measured Value | Version / Commit | Exact Conditions & Caveats |
+| --- | --- | --- | --- |
+| Idle control-plane RSS | **13.45 MiB** (`13,776 kB`) | `server-v0.9.1` | Single 4C4G Ubuntu 24.04 host via `fioly status` (local storage, behind Caddy). Excludes Caddy RSS and transient Node 24 memory during active LLM turns; single-host observation (no raw CSV in repo). |
+| Control-plane binary | **~17 MB** (tarball `26.31 MiB`) | `server-v0.9.1` | Static `x86_64-unknown-linux-musl` (`strip = true`, `lto = "thin"`). Full tarball includes Web SPA, `pi-worker.min.mjs` (`1.13 MiB`), and `fioly.sh`. |
+| Idle Node.js processes | **0** | `server-v0.9.1` | Verified by `pnpm run audit:no-hono`. `pi-worker.min.mjs` spawns on demand during agent turns and exits after 60s idle. |
+| Axum API contracts | **375 / 375 steps** | `server-v0.9.1` | 14 `.jsonl` suites executed against `value-brand-control --instance` via `pnpm run check:api`. |
+| Desktop garden idle CPU | **0.04%** | `74a31ab` | Electron 45.7.0, Windows i7-12700H, 8s sample after 20s idle animation pause. |
+| Historical Audit-4 read P95 | **2.77 ms** (1,938.3 RPS @ 16 conc) | `66f38a0` *(pre-cutover)* | Measured **before** `v0.9.0` removed always-on Node (hybrid Axum+Node, 4 vCPU / 4 GiB, Caddy 2 HTTPS, 87 volumes, 587,490 timed requests). Full raw data in `docs/audit-4/measurements.csv`. |
+
+See [Control-plane architecture](../../learn/control-plane-architecture/) for why idle memory stays low.

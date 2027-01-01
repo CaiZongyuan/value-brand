@@ -1,0 +1,85 @@
+name: Fioly Website (GitHub Pages)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/site/**'
+      - 'packages/ui/**'
+      - 'packages/garden/**'
+      - 'packages/companion/**'
+      - 'packages/agent-ui/**'
+      - 'packages/light-apps/**'
+      - 'packages/app-sdk/**'
+      - 'packages/app-sync/**'
+      - 'packages/artifacts-adapter/**'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.github/workflows/site-pages.yml'
+  pull_request:
+    paths:
+      - 'apps/site/**'
+      - 'packages/ui/**'
+      - 'packages/garden/**'
+      - 'packages/companion/**'
+      - 'packages/agent-ui/**'
+      - 'packages/light-apps/**'
+      - 'packages/app-sdk/**'
+      - 'packages/app-sync/**'
+      - 'packages/artifacts-adapter/**'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.github/workflows/site-pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      SITE_URL: https://caizongyuan.github.io
+      SITE_BASE: /value-brand/
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24.18.0
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .cache/fonts
+          key: fioly-site-fonts-v1
+      - run: corepack enable
+      - run: pnpm install --filter @value-brand/site... --frozen-lockfile
+      - run: pnpm --filter @value-brand/site check
+      - run: pnpm --filter @value-brand/site build
+      - run: pnpm --filter @value-brand/site test
+      - run: pnpm --filter @value-brand/site verify:dist
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        if: github.event_name != 'pull_request'
+        with:
+          path: ./apps/site/dist
+
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -1,0 +1,29 @@
+---
+title: Backup, upgrade & rollback
+description: Online SQLite backup and safe rollback for Fioly Server and the GitHub Pages portal.
+---
+
+## Fioly Server (`server-v0.9.1`)
+
+### Online SQLite backup
+
+```bash
+sudo fioly backup
+```
+
+`fioly.sh` uses SQLite’s online backup API (`--backup`) so active WAL readers and writers stay consistent without downtime.
+
+### Upgrade & rollback
+
+```bash
+sudo fioly update --version v0.9.1
+sudo fioly rollback
+```
+
+## Public Website (GitHub Pages) Rollback Runbook
+
+The static website (`apps/site`) deploys exclusively from `apps/site/dist` via `.github/workflows/site-pages.yml`:
+
+1. Identify the last known-good commit SHA on `main`.
+2. Either run `git revert <bad-sha>` and push to `main`, or trigger `workflow_dispatch` on the last good commit in GitHub Actions.
+3. Wait for `build` (G1–G5 gates) and `deploy` (`github-pages` environment) to complete and verify `/value-brand/` + `/value-brand/zh-cn/` + Pagefind search.

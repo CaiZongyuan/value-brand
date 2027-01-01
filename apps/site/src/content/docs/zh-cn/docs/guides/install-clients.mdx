@@ -1,0 +1,36 @@
+---
+title: 客户端安装与验签
+description: 安装 Windows、Linux、Android 正式版（v0.8.2）及从源码构建 macOS / iOS 预览版。
+---
+
+下载安装包后，请对照 [Fioly v0.8.2](https://github.com/CaiZongyuan/value-brand/releases/tag/v0.8.2) 发布的 `SHA256SUMS` 校验完整性。
+
+## Windows x64（`v0.8.2`）
+
+1. 下载 `Vivian-Windows-x64-v0.8.2.exe` 与 `SHA256SUMS`。
+2. 在 PowerShell 校验摘要：
+   ```powershell
+   Get-FileHash .\Vivian-Windows-x64-v0.8.2.exe -Algorithm SHA256
+   ```
+3. 说明：暂未购买商业 Authenticode 证书，SmartScreen 可能提示「未知发布者」；自动更新清单已做 Ed25519 签名与 GitHub 构建溯源认证。
+
+## Linux x64 AppImage（`v0.8.2`）
+
+```bash
+sha256sum -c SHA256SUMS --ignore-missing
+chmod +x Vivian-Linux-x64-v0.8.2.AppImage
+./Vivian-Linux-x64-v0.8.2.AppImage
+```
+
+## Android ARM64 APK（`v0.8.2`）
+
+校验 `Vivian-Android-v0.8.2.apk.sha256` 后直接安装。包内已集成离线 TinyASR 与端侧 Q8 NeuTTS 语音模型（约 217 MiB）。
+
+## macOS 与 iOS（源码构建预览）
+
+当前暂无已签名的公开 macOS `.dmg` 或 iOS App Store / TestFlight 安装包：
+
+- **macOS**：在 macOS 本地执行 `pnpm desktop` / `pnpm run package:desktop`。
+- **iOS**：按 `apps/mobile/ios/README.md` 使用 macOS + Xcode（iOS 17.4+）本地构建。
+
+完整文件哈希见 [发行版与校验值清单](../../reference/releases/)。

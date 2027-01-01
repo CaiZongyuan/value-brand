@@ -1,0 +1,36 @@
+---
+title: Install clients & verify checksums
+description: Install Windows, Linux, and Android releases (v0.8.2) and build macOS or iOS from source.
+---
+
+Always verify downloads against the published `SHA256SUMS` file from [Fioly v0.8.2](https://github.com/CaiZongyuan/value-brand/releases/tag/v0.8.2).
+
+## Windows x64 (`v0.8.2`)
+
+1. Download `Vivian-Windows-x64-v0.8.2.exe` and `SHA256SUMS`.
+2. Verify the digest in PowerShell:
+   ```powershell
+   Get-FileHash .\Vivian-Windows-x64-v0.8.2.exe -Algorithm SHA256
+   ```
+3. Note: Commercial Authenticode signing is not yet configured, so Windows SmartScreen may display *Unknown Publisher*. Desktop auto-update manifests are Ed25519-signed and attested via GitHub Build Provenance.
+
+## Linux x64 AppImage (`v0.8.2`)
+
+```bash
+sha256sum -c SHA256SUMS --ignore-missing
+chmod +x Vivian-Linux-x64-v0.8.2.AppImage
+./Vivian-Linux-x64-v0.8.2.AppImage
+```
+
+## Android ARM64 APK (`v0.8.2`)
+
+Verify `Vivian-Android-v0.8.2.apk.sha256`, then install directly on ARM64 Android. The APK bundles offline TinyASR and Q8 NeuTTS speech models (~217 MiB).
+
+## macOS & iOS (Source Build Preview)
+
+No signed public macOS `.dmg` or iOS App Store/TestFlight build is published yet.
+
+- **macOS**: Build locally via `pnpm desktop` / `pnpm run package:desktop` on macOS.
+- **iOS**: Follow `apps/mobile/ios/README.md` with Xcode and iOS 17.4+.
+
+See exact file hashes in [Release & checksum matrix](../../reference/releases/).

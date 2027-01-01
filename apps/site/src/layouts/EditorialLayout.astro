@@ -1,0 +1,85 @@
+---
+import '../styles/editorial.css'
+import SiteHeader from '../components/site-chrome/SiteHeader.astro'
+import SiteFooter from '../components/site-chrome/SiteFooter.astro'
+import { PUBLIC_BRAND, SITE_SLOGAN } from '../config/brand.ts'
+import { absoluteUrl, switchLocalePath, withBase, type SiteLocale } from '../config/routes.ts'
+
+export interface Props {
+  locale: SiteLocale
+  title: string
+  description?: string
+  activeNav?: string
+}
+
+const { locale, title, description, activeNav } = Astro.props
+const zh = locale === 'zh-CN'
+const desc = description ?? SITE_SLOGAN[locale].metaDescription
+const canonical = absoluteUrl(Astro.site, Astro.url.pathname)
+const enAlt = absoluteUrl(Astro.site, switchLocalePath(Astro.url.pathname, 'en'))
+const zhAlt = absoluteUrl(Astro.site, switchLocalePath(Astro.url.pathname, 'zh-CN'))
+const ogImage = absoluteUrl(Astro.site, zh ? 'og-zh-cn.png' : 'og-en.png')
+---
+
+<!doctype html>
+<html lang={zh ? 'zh-CN' : 'en'} class="site-editorial" data-air="">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={desc} />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <link rel="canonical" href={canonical} />
+    <link rel="alternate" hreflang="en" href={enAlt} />
+    <link rel="alternate" hreflang="zh-CN" href={zhAlt} />
+    <link rel="alternate" hreflang="x-default" href={enAlt} />
+    <link rel="icon" href={withBase('icons/light/favicon.ico')} media="(prefers-color-scheme: light)" />
+    <link rel="icon" href={withBase('icons/dark/favicon.ico')} media="(prefers-color-scheme: dark)" />
+    <link rel="apple-touch-icon" href={withBase('icons/light/apple-touch-icon.png')} />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content={PUBLIC_BRAND.name} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={desc} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={ogImage} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={desc} />
+    <meta name="twitter:image" content={ogImage} />
+    <slot name="head" />
+  </head>
+  <body>
+    <a
+      href="#main-content"
+      style="position:absolute;left:-9999px;top:8px;z-index:100;background:#fff;padding:8px 16px;border-radius:999px;color:#2A5FC2;font-weight:500"
+      class="skip-link"
+    >
+      {zh ? '跳到正文内容' : 'Skip to content'}
+    </a>
+    <SiteHeader locale={locale} activeNav={activeNav} currentPath={Astro.url.pathname} />
+    <main id="main-content">
+      <slot />
+    </main>
+    <SiteFooter locale={locale} />
+    <script>
+      // Progressive scroll-reveal enhancement (content stays visible when JS is off or reduced-motion is on).
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      const targets = document.querySelectorAll('[data-reveal]')
+      if (!reduced && targets.length > 0 && 'IntersectionObserver' in window) {
+        document.documentElement.setAttribute('data-js-motion', '')
+        const io = new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries) {
+              if (entry.isIntersecting) {
+                entry.target.setAttribute('data-reveal', 'visible')
+                io.unobserve(entry.target)
+              }
+            }
+          },
+          { rootMargin: '0px 0px -6% 0px', threshold: 0.04 },
+        )
+        for (const el of targets) io.observe(el)
+      }
+    </script>
+  </body>
+</html>

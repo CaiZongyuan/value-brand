@@ -1,0 +1,17 @@
+---
+title: 基准测试与证据
+description: 附完整测试条件、版本号、硬件环境与边界说明的可核验性能记录。
+---
+
+Fioly 仅在明确标注测试条件、发布版本与局限性的前提下展示性能数据，不把单机空闲采样夸大为满载承诺。
+
+| 指标 | 实测数值 | 版本 / 提交 | 精确条件与边界说明 |
+| --- | --- | --- | --- |
+| 控制面空闲内存（RSS） | **13.45 MiB**（`13,776 kB`） | `server-v0.9.1` | 4C4G Ubuntu 24.04 单机经 `fioly status` 观测（本地存储、Caddy 反代）；不含 Caddy 内存与活跃对话期瞬时 Node 24 内存，仓库内无原始 CSV。 |
+| 控制面二进制体积 | **约 17 MB**（整包 `26.31 MiB`） | `server-v0.9.1` | `x86_64-unknown-linux-musl` 静态发布版（`strip = true`, `lto = "thin"`）；整包另含 Web SPA、`pi-worker.min.mjs`（`1.13 MiB`）与 `fioly.sh`。 |
+| 常驻空闲 Node.js 进程 | **0** | `server-v0.9.1` | 经 `pnpm run audit:no-hono` 核验；`pi-worker.min.mjs` 仅在对话回合拉起，空闲 60 秒回收。 |
+| Axum HTTP 契约回归 | **375 / 375 步** | `server-v0.9.1` | 14 套 `.jsonl` 契约用例直连 `value-brand-control --instance` 通过 `pnpm run check:api`。 |
+| 桌面花园静置 CPU | **0.04%** | `74a31ab` | Electron 45.7.0（Windows i7-12700H），20 秒静置暂停后采样 8 秒。 |
+| Audit-4 历史只读 P95 | **2.77 ms**（16 并发 `1,938.3 RPS`） | `66f38a0` *（切换纯 Axum 前）* | 测于 `v0.9.0` 移除常驻 Node 之前的混部基线（4 vCPU / 4 GiB、Caddy 2 HTTPS、87 次独立卷、587,490 请求），原始数据存 `docs/audit-4/measurements.csv`。 |
+
+架构原理见 [控制面架构](../../learn/control-plane-architecture/)。

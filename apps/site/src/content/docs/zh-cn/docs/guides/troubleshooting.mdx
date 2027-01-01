@@ -1,0 +1,20 @@
+---
+title: 常见问题排障
+description: 自托管部署、SSE 实时流、Web 登录边界与本地搜索的常见问题解答。
+---
+
+### 为什么不能直接在 GitHub Pages 官网登录我的服务器？
+
+按安全设计（`apps/web/sessionPersistence.ts`），Web 客户端在浏览器端主动清除持久化 Bearer Token，依赖与 Rust/Axum 控制面**同源的 `HttpOnly; SameSite=Lax` Cookie** 保持刷新登录态。GitHub Pages 是纯静态展示托管，不应承载真实登录凭据或商业 SaaS。请从你自托管的 Fioly Server 同源域名打开 Web 客户端。
+
+### 反代后 SSE 回复出现延迟怎么办？
+
+请对 `/api/events` 关闭代理缓冲（Nginx 设置 `proxy_buffering off; proxy_cache off;`；Caddy 默认即可顺畅透传 SSE）。
+
+### 为什么客户端安装包文件名保留 `Vivian-` 前缀？
+
+`v0.8.2` 延续 `Vivian-` 命名以兼容旧版桌面端的 Ed25519 自动更新检查，避免老用户断更。
+
+### 本地 `astro dev` 时文档搜索无结果？
+
+Pagefind 在静态构建 `astro build` 阶段生成索引。请运行 `pnpm --filter @value-brand/site build` 后预览 `apps/site/dist` 验证中英文全文检索。

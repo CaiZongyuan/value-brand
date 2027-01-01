@@ -1,0 +1,59 @@
+/* Starlight docs stylesheet (isolated exclusively to Starlight Page.astro via customCss).
+   Never imports Classic terracotta dark mode or unlayered app-base.css. */
+
+@layer ui-sdk, base, starlight, theme, components, utilities;
+
+@import '@ui-sdk/core/layer.css';
+@import '@astrojs/starlight-tailwind';
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/utilities.css' layer(utilities);
+@import '@fontsource/inter/latin-400.css';
+@import '@fontsource/inter/latin-500.css';
+@import '../../../../packages/ui/air.css' layer(components);
+@import '../../../../packages/ui/controls-primitives.css' layer(components);
+@import './site-tokens.css';
+
+/* Fioly Air Light Paper aesthetic for Starlight docs */
+:root,
+:root[data-theme='light'] {
+  --sl-font: 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Noto Sans CJK SC', system-ui, sans-serif;
+  --sl-font-mono: ui-monospace, 'SFMono-Regular', 'Cascadia Code', Menlo, Consolas, monospace;
+  --sl-color-white: #1B2130;
+  --sl-color-gray-1: #2C3448;
+  --sl-color-gray-2: #464F65;
+  --sl-color-gray-3: #586074;
+  --sl-color-gray-4: #8B93A5;
+  --sl-color-gray-5: #DFE4EE;
+  --sl-color-gray-6: #F2F4F8;
+  --sl-color-gray-7: #F6F8FC;
+  --sl-color-black: #FAFBFD;
+  --sl-color-accent-low: #E6F0FE;
+  --sl-color-accent: #2A5FC2;
+  --sl-color-accent-high: #1E4694;
+  --sl-color-bg: #FAFBFD;
+  --sl-color-bg-nav: rgba(250, 251, 253, 0.88);
+  --sl-color-bg-sidebar: #F5F7FB;
+  --sl-color-hairline-light: rgba(27, 33, 48, 0.08);
+  --sl-color-hairline: rgba(27, 33, 48, 0.12);
+}
+
+/* Fioly Air Night Moonlight aesthetic for Starlight dark toggle (never terracotta) */
+:root[data-theme='dark'] {
+  --sl-color-white: #F2F3FA;
+  --sl-color-gray-1: #DCE1F2;
+  --sl-color-gray-2: #BCC4DF;
+  --sl-color-gray-3: #95A0C4;
+  --sl-color-gray-4: #5C6791;
+  --sl-color-gray-5: #36406D;
+  --sl-color-gray-6: #242A4B;
+  --sl-color-gray-7: #1A2040;
+  --sl-color-black: #121834;
+  --sl-color-accent-low: rgba(143, 170, 248, 0.20);
+  --sl-color-accent: #8FAAF8;
+  --sl-color-accent-high: #DCE6FF;
+  --sl-color-bg: #121834;
+  --sl-color-bg-nav: rgba(18, 24, 52, 0.88);
+  --sl-color-bg-sidebar: #182042;
+  --sl-color-hairline-light: rgba(255, 255, 255, 0.10);
+  --sl-color-hairline: rgba(255, 255, 255, 0.14);
+}

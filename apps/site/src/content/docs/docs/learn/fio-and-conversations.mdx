@@ -1,0 +1,14 @@
+---
+title: Fio & conversations
+description: Main conversation, focused topics, memory, follow-ups, voice, and inspectable runs.
+---
+
+Inside Fioly, **Fio** lives across one continuous **Main conversation** plus focused **Topics** when a task warrants a dedicated thread.
+
+## Key behaviors
+
+- **Presence is status**: Fio’s avatar visually communicates five states — Idle, Listening, Thinking, Speaking, and Needs You (a warm pollen indicator) — instead of cluttering the layout with spinning icons.
+- **Inspectable runs**: Thinking duration collapses to a single quiet line (`Activity`) and expands on demand to show model rounds, tool progress (`ToolProgress`), and source citations.
+- **Voice & dictation**: TinyASR WASM ships in client `v0.8.2`. On-device Q8 NeuTTS runs natively on Android ARM64; Desktop and iOS currently use server speech endpoints or browser TTS while native local TTS is planned.
+
+Continue to [Local-first living apps](../local-first-apps/).

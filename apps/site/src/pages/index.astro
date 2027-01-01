@@ -1,0 +1,9 @@
+---
+import EditorialLayout from '../layouts/EditorialLayout.astro'
+import HomePortal from '../components/editorial/HomePortal.astro'
+import { SITE_SLOGAN } from '../config/brand.ts'
+---
+
+<EditorialLayout locale="en" title={SITE_SLOGAN.en.metaTitle} description={SITE_SLOGAN.en.metaDescription}>
+  <HomePortal locale="en" />
+</EditorialLayout>

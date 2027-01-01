@@ -1,0 +1,27 @@
+---
+title: Docker Compose 自托管
+description: 拉取 GHCR 精简镜像并挂载持久化 SQLite 数据卷运行 Fioly Server v0.9.1。
+---
+
+Fioly 在 GitHub Container Registry 发布 `linux/amd64` 精简容器镜像（`ghcr.io/caizongyuan/value-brand:v0.9.1` 与 `:stable`），内置 `value-brand-control`、Web SPA 与 `pi-worker.min.mjs`。
+
+## 1. 拉取镜像
+
+```bash
+docker pull ghcr.io/caizongyuan/value-brand:v0.9.1
+```
+
+## 2. 挂载 `/data` 启动
+
+```bash
+docker run -d --name fioly \
+  -p 4310:4310 \
+  -v fioly_data:/data \
+  -e BETTER_AUTH_URL="https://app.example.com" \
+  -e MODULES="community" \
+  ghcr.io/caizongyuan/value-brand:v0.9.1
+```
+
+## 3. 反代配置提示
+
+请确保反向代理对 `/api/events` 关闭响应缓冲，以便 SSE 实时流立即送达。详见 [控制面架构](../../learn/control-plane-architecture/) 与 [发行版与校验值清单](../../reference/releases/)。

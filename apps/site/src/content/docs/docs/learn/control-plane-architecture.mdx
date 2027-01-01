@@ -1,0 +1,13 @@
+---
+title: Control-plane architecture
+description: Standalone Rust/Axum modular monolith, SQLite WAL writer/reader split, built-in SSE, and on-demand Pi worker.
+---
+
+`server-v0.9.1` runs as a single static Rust binary (`value-brand-control`) with zero Hono code and zero always-on Node.js processes:
+
+- **SQLite WAL concurrency**: One dedicated writer actor paired with a 6-connection read-only WAL pool (`crates/control-plane/src/db.rs`).
+- **Built-in SSE**: Real-time events stream directly from Axum without external message brokers on single-host deployments.
+- **On-demand Pi runtime**: `dist/pi-worker.min.mjs` (`1.13 MiB`) spawns via framed stdio JSON-RPC only when an agent turn executes and exits automatically after 60 seconds idle.
+- **Contract verification**: 14 `.jsonl` HTTP contract suites (375 steps) verify the Axum control plane via `pnpm run check:api`.
+
+See exact measured numbers and conditions in [Verified benchmarks](../../reference/benchmarks/), or continue to [Community & Dynamic Business SaaS](../business-and-community/).

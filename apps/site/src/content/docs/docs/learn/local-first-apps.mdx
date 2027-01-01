@@ -1,0 +1,13 @@
+---
+title: Local-first living apps
+description: How conversations turn into offline-editable L1 HTML and L2 React mini-apps with sandbox isolation.
+---
+
+Rather than trapping structured plans inside static Markdown messages, Fioly generates **living mini-apps** that users can open, edit offline, version (up to 12 local snapshots), and export.
+
+## Two app tiers
+
+- **L1 HTML / Checklist apps**: Lightweight structured views (such as checklists parsed directly via `extractChecklist` and rendered by `space-checklist.tsx`) that load instantly with zero compiler overhead.
+- **L2 React/TSX apps**: Full interactive mini-apps compiled in isolated worker sandboxes and rendered inside a double-sandboxed iframe (`fioly-sandbox.html` + nested `srcdoc`, `sandbox="allow-scripts"` without `allow-same-origin`) authenticated by a per-mount `#nonce=` `MessageChannel`.
+
+See [App SDK Reference](../../reference/app-sdk/) for the exact `window.app.*` contract, or continue to [Shared DataSpaces & group chat](../dataspace-and-groups/).

@@ -1,0 +1,13 @@
+---
+title: 本地优先的可创造小应用
+description: 对话如何沉淀为可离线编辑、带版本历史与双层沙箱隔离的 L1 / L2 小应用。
+---
+
+Fioly 不会把整理好的清单、预约流或报表困在长段聊天文字里，而是直接生成可离线打开、可修改、保留本地版本历史并可导出的**小应用**。
+
+## 两个层级
+
+- **L1 结构化清单 / 轻应用**：通过 `extractChecklist` 解析并由纯组件 `space-checklist.tsx` 渲染，零编译开销即开即用。
+- **L2 React/TSX 小应用**：在隔离 Worker 中编译，并挂载于双层隔离沙箱 iframe（`fioly-sandbox.html` + 嵌套 `srcdoc`，严格设置 `sandbox="allow-scripts"` 且不放开 `allow-same-origin`），通过一次性 `#nonce=` 建立 `MessageChannel` 通信。
+
+具体接口见 [App SDK 参考手册](../../reference/app-sdk/)，下一章：[共享数据空间与群聊](../dataspace-and-groups/)。

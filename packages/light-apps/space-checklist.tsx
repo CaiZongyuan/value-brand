@@ -107,7 +107,10 @@ export function Checklist({ detail, items, disabled, rename, setRename, change }
       event.preventDefault()
       const text = draft.trim()
       if (!text || composing.current || full || locked) return
-      change(detail, { op: 'add', item: { id: crypto.randomUUID(), text, checked: false } })
+      const itemId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `item-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+      change(detail, { op: 'add', item: { id: itemId, text, checked: false } })
       setDraft('')
       input.current?.focus()
     }}>

@@ -1,0 +1,20 @@
+---
+title: Fork 与白标定制你的品牌
+description: 在 Value Brand 底座上替换品牌名称、字标、助手形象、视觉 Token 与业务模块。
+---
+
+Value Brand 将品牌配置与底层运行时解耦，让工作室、俱乐部和企业无需维护第二套前端代码即可拥有自己的品牌软件。
+
+## 1. 从空白产品清单起步
+
+复制 `products/blank.json` 为 `products/<your-brand>.json`，填写公开品牌字段（`name`、`wordmark`、`assistantName`、`iconSet`）与需要启用的业务 `modules`。
+
+## 2. 指定品牌构建客户端
+
+```bash
+VALUE_BRAND_PRODUCT=<your-brand> pnpm build
+```
+
+## 3. 复用共享 Fioly Air Token
+
+通过 `packages/ui/air.css` 调整语义 Token，不复制组件代码或引入第二套 UI 库。详见 [品牌与 Fioly Air Token 定制](../../guides/customize-brand-and-tokens/) 与 [App SDK 参考手册](../../reference/app-sdk/)。

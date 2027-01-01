@@ -1,0 +1,258 @@
+/* Reusable FiolyDataTable styling shared between apps/web and apps/site. */
+.fioly-dt-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.fioly-dt-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.fioly-dt-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 220px;
+  min-width: 180px;
+}
+
+.fioly-dt-search > svg:first-child {
+  position: absolute;
+  inset-inline-start: 14px;
+  color: var(--bc-ink-3, var(--site-ink-3, var(--air-ink-2)));
+  pointer-events: none;
+}
+
+.fioly-dt-search [data-slot='input'] {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 36px 8px 38px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--bc-cloud, var(--air-cloud));
+  color: var(--bc-ink, var(--air-ink));
+  font-size: 14px;
+  font-weight: 400;
+  box-shadow: inset 0 1px 2px rgba(27, 33, 48, .06), inset 0 0 0 .5px var(--bc-hair, var(--air-hair));
+}
+
+.fioly-dt-search [data-slot='input']:focus {
+  background: var(--bc-surface-solid, #ffffff);
+  box-shadow: 0 0 0 1.5px var(--bc-sky-300, var(--air-sky-300)), 0 0 0 4px rgba(91, 149, 242, .14);
+}
+
+.fioly-dt-clear {
+  position: absolute;
+  inset-inline-end: 6px;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  background: transparent;
+  color: var(--bc-ink-3, var(--site-ink-3, var(--air-ink-2)));
+}
+
+.fioly-dt-facets {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.fioly-dt-chip {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  background: var(--bc-cloud, var(--air-cloud));
+  color: var(--bc-ink-2, var(--air-ink-2));
+}
+
+.fioly-dt-chip[data-selected] {
+  background: var(--bc-sky-100, var(--air-sky-100));
+  color: var(--bc-sky-600, var(--air-sky-700, #2A5FC2));
+  box-shadow: 0 4px 12px -6px rgba(63, 123, 224, .45);
+}
+
+.fioly-dt-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+.fioly-dt-batch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 16px;
+  border-radius: 16px;
+  background: var(--bc-sky-100, var(--air-sky-100));
+  color: var(--bc-sky-600, var(--air-sky-700, #2A5FC2));
+}
+
+.fioly-dt-batch-count {
+  font-size: 13.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.fioly-dt-batch-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.fioly-dt-text-btn {
+  min-height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--bc-ink-2, var(--air-ink-2));
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.fioly-dt-grid {
+  border-radius: 22px;
+  overflow: hidden;
+  background: var(--bc-petal-strong, var(--air-petal-strong));
+  backdrop-filter: blur(22px) saturate(1.5);
+  -webkit-backdrop-filter: blur(22px) saturate(1.5);
+  box-shadow: inset 0 1px 0 var(--bc-petal-rim, var(--air-petal-rim)), 0 0 0 .5px var(--bc-petal-edge, var(--air-petal-edge)), var(--air-e1);
+}
+
+.fioly-dt-header {
+  display: grid;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--bc-hair, var(--air-hair));
+  color: var(--bc-ink-3, var(--site-ink-3, var(--air-ink-2)));
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: .04em;
+}
+
+.fioly-dt-hcell {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 0 8px;
+}
+
+.fioly-dt-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  padding: 4px 6px;
+  margin-inline-start: -6px;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.fioly-dt-scroller {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.fioly-dt-row {
+  display: grid;
+  align-items: center;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--bc-hair, var(--air-hair));
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease);
+}
+
+.fioly-dt-row:hover {
+  background: color-mix(in srgb, var(--bc-sky-100, var(--air-sky-100)) 36%, transparent);
+}
+
+.fioly-dt-row[data-selected],
+.fioly-dt-row[data-active] {
+  background: color-mix(in srgb, var(--bc-sky-100, var(--air-sky-100)) 58%, transparent);
+}
+
+.fioly-dt-row:focus-visible {
+  outline: 2px solid var(--bc-sky-500, var(--air-sky-500));
+  outline-offset: -2px;
+}
+
+.fioly-dt-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 8px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--bc-ink, var(--air-ink));
+}
+
+.fioly-dt-cell-stack {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.fioly-dt-cell-primary {
+  font-size: 14.5px;
+  font-weight: 500;
+  color: var(--bc-ink, var(--air-ink));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fioly-dt-cell-sub {
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--bc-ink-3, var(--site-ink-3, var(--air-ink-2)));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fioly-dt-open-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--bc-sky-600, var(--air-sky-700, #2A5FC2));
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.fioly-dt-empty {
+  padding: 40px 20px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--bc-ink-3, var(--site-ink-3, var(--air-ink-2)));
+}

@@ -1,0 +1,62 @@
+:root {
+  color: var(--fg);
+  background: var(--bg);
+  font: 15px/1.6 var(--sans);
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted) 32%, transparent) transparent;
+}
+:where(button, a, input, textarea, select, summary) {
+  font: inherit;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+:where(button, a, summary, [role='radio']) { cursor: pointer }
+:where(button, select, input, textarea) { color: inherit }
+:where(button) {
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease),
+    box-shadow var(--fast) var(--ease), transform var(--fast) var(--ease);
+}
+:where(button:disabled, [data-disabled]) { cursor: default; opacity: .55 }
+:where(button:enabled:active, [role='radio']:active) { transform: scale(.98) }
+:where(button svg) { flex-shrink: 0; pointer-events: none }
+:where(a) { color: var(--accent) }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+:where(h1, h2, h3, legend) { text-wrap: balance }
+:where(p, li) { text-wrap: pretty }
+:where(th, td, time, output) { font-variant-numeric: tabular-nums }
+:where(:lang(zh)) { line-break: strict; text-autospace: normal }
+:where(input, textarea)::placeholder { color: var(--muted); opacity: 1 }
+:where(select) {
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+  min-height: var(--control);
+  font-size: 15px;
+  font-weight: 400;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-md);
+  background: var(--panel);
+  padding: var(--s2) var(--s3);
+  transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+}
+:where(select):focus {
+  outline: 2px solid transparent;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 var(--s1) var(--focus);
+}
+@media (max-width: 800px), (pointer: coarse) {
+  :where(select) { font-size: var(--text-base) }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -3,6 +3,7 @@
 !Cargo.lock
 !crates/control-plane/**
 !package.json
+!apps/site/package.json
 !pnpm-*.yaml
 !tsconfig.json
 !apps/web/**

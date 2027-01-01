@@ -1,0 +1,54 @@
+---
+import { D4FiolyClubIsland } from '../islands/D4FiolyClubIsland.tsx'
+import { localePath, withBase, type SiteLocale } from '../../config/routes.ts'
+
+export interface Props {
+  locale: SiteLocale
+}
+
+const { locale } = Astro.props
+const zh = locale === 'zh-CN'
+---
+
+<section class="site-section" style="padding-bottom: 28px;">
+  <div class="site-container" style="display: flex; flex-direction: column; gap: 16px;">
+    <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+      <a href={localePath(locale, 'showcase')} class="site-btn-text" style="padding-inline-start: 0;">
+        ← {zh ? '返回行业案例' : 'Back to Use Cases'}
+      </a>
+      <span class="site-badge" data-status="simulated">{zh ? '合成测试数据 · 无真实客户背书' : 'Synthetic test data · Fictional club'}</span>
+      <span class="site-badge" data-status="preview">{zh ? '基于 #7 / #8 开发预览能力' : 'Backed by #7 / #8 Preview'}</span>
+    </div>
+
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 28px; align-items: center;">
+      <div style="display: flex; flex-direction: column; gap: 12px;">
+        <h1 class="editorial-display editorial-hero-title">
+          {zh ? 'Fioly Club · 三角色双向经营闭环' : 'Fioly Club · Two-Way Service & Operations'}
+        </h1>
+        <p class="editorial-lead" style="margin: 0;">
+          {zh
+            ? '以虚构的精品女性生活美学俱乐部为蓝本，演示会员预约、教练双向同步练习清单、角色隔离知识库、安全 CSV 报表导出与高风险命令审批。所有动作均在浏览器本地运行，零外部请求。'
+            : 'Using a fictional boutique women’s lifestyle club template, try booking as a member, approving and assigning practice drills as a coach, and running ACL-scoped knowledge search, CSV export, and CSCAP approval as director — 100% locally in your browser.'}
+        </p>
+      </div>
+      <div style="border-radius: 24px; overflow: hidden; border: 1px solid var(--air-hair); box-shadow: var(--air-e1); aspect-ratio: 16/9;">
+        <picture>
+          <source srcset={withBase('media/club/atelier.avif')} type="image/avif" />
+          <img
+            src={withBase('media/club/atelier.webp')}
+            alt={zh ? 'Fioly Club 日光工作室氛围' : 'Fioly Club sunlit atelier'}
+            width="1440"
+            height="810"
+            style="width: 100%; height: 100%; object-fit: cover; display: block;"
+          />
+        </picture>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="site-section" style="padding-top: 12px;">
+  <div class="site-container">
+    <D4FiolyClubIsland client:visible locale={locale} />
+  </div>
+</section>

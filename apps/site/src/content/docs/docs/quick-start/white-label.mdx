@@ -1,0 +1,20 @@
+---
+title: Fork & white-label your brand
+description: Customize product name, wordmark, assistant identity, tokens, and enabled modules on Value Brand.
+---
+
+Value Brand separates product identity from core code so studios, clubs, and enterprises can ship their own brand app without maintaining a forked runtime.
+
+## 1. Start from the blank product manifest
+
+Copy `products/blank.json` to `products/<your-brand>.json` and define only your public brand identity (`name`, `wordmark`, `assistantName`, `iconSet`) and deployment `modules`.
+
+## 2. Build with your brand selector
+
+```bash
+VALUE_BRAND_PRODUCT=<your-brand> pnpm build
+```
+
+## 3. Apply shared Fioly Air tokens
+
+Override only semantic tokens in `packages/ui/air.css` — never duplicate component markup or introduce a second UI library. See [Customize brand & Fioly Air tokens](../../guides/customize-brand-and-tokens/) and [App SDK Reference](../../reference/app-sdk/).

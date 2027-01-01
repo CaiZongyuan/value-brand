@@ -1,0 +1,20 @@
+---
+title: 社群服务与动态商业 SaaS（开发预览）
+description: 明确区分 server-v0.9.1 已发版能力与本地开发分支中的动态商业 SaaS 预览能力（#7 / #8）。
+---
+
+我们对已上线版本与开发分支能力保持严格边界：
+
+## 已在 `server-v0.9.1` 正式验证
+
+- 社群投票、活动签到、顾问转接与一对一教练预约审批（`modules/community/`）。
+- 按成员隔离的共享 DataSpace 与三方合并冲突处理。
+
+## 路线图预览（Issues #7 / #8 本地主分支开发中）
+
+以下能力已完成核心代码落地并在 Fioly Club 案例中以合成数据演示，尚待正式发版打标与 M5 独立验收：
+
+- **动态经营核心与 CSCAP 审批**：40 条统一业务命令、`vivian_club` 五服务模板、零 DDL 动态字段与高风险操作 P-256 人类确认单。
+- **端侧 SQL 报表分析**：启动锁定 DuckDB-Wasm + SQL AST 门禁、`ChartReportView` SVG 图表、防公式注入 CSV、零脚本 HTML 与中文可复制 PDF 导出。
+- **企业知识库**：SQLite FTS5 CJK Bigram 检索，按 `member_published` / `staff_published` / `owner_private` 可见度过滤并附原文引文。
+- **Business CLI 与动态 stdio MCP**：基于 `vba_*` 令牌隔离授权并全程留审计日志。

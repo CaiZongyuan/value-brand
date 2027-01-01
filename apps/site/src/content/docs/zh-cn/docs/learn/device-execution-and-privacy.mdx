@@ -1,0 +1,12 @@
+---
+title: 端侧执行与隐私边界
+description: 明确的执行位置标识、人类审批门禁与协议级一对一私聊隔离。
+---
+
+私聊输入框内直接标明当前执行位置（如「本机」），涉及外部影响与高风险变更的操作默认须经人类确认：
+
+- **协议级私聊隔离**：控制面 `crates/control-plane/src/messaging/rooms.rs` 中的 `Chat::permitted` 强制一对一私聊仅参与者可读，管理员无法越权访问。
+- **Web 同源会话加固**：`apps/web/sessionPersistence.ts` 在 Web 端不持久化 Bearer Token，依赖控制面签发的同源 `HttpOnly; SameSite=Lax` Cookie 并在 `TRUSTED_ORIGINS` / `BETTER_AUTH_URL` 白名单内校验写请求。
+- **授权设备与租约**：端侧文件与工具仅在授权设备上按受限范围执行。
+
+下一章：[控制面架构](../control-plane-architecture/)。

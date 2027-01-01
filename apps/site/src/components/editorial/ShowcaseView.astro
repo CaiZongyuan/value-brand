@@ -1,0 +1,121 @@
+---
+import { localePath, withBase, type SiteLocale } from '../../config/routes.ts'
+
+export interface Props {
+  locale: SiteLocale
+}
+
+const { locale } = Astro.props
+const zh = locale === 'zh-CN'
+
+const verticals = [
+  {
+    en: 'Boutique Pilates & Yoga Studio',
+    zh: '精品普拉提与瑜伽馆',
+    descEn: 'Small-group slot booking, coach-shared home practice checklists, and class fill-rate reports without exposing member private chats.',
+    descZh: '小班课预约、教练共享居家练习清单与满班率统计，会员私聊全程协议隔离。',
+    tag: 'Fioly Club · Template',
+  },
+  {
+    en: 'Botanical Skincare & Aesthetic Care',
+    zh: '植萃护肤与轻美容工作室',
+    descEn: 'Seasonal care intake, advisor follow-up reminders, and published member care guides in one brand app.',
+    descZh: '季节肌肤记录、顾问跟进提醒与公开护理知识库，收进同一套自有品牌客户端。',
+    tag: 'Service Workflow',
+  },
+  {
+    en: 'Professional Coaching & Member Academy',
+    zh: '专业培训与会员沙龙',
+    descEn: 'Event registration, curated study kits, and post-workshop checklists that members keep offline.',
+    descZh: '活动报名、课后复盘小应用与可离线留存的学习清单。',
+    tag: 'Community + Apps',
+  },
+  {
+    en: 'Pet Care Lounge',
+    zh: '伴侣宠物护理空间',
+    descEn: 'Recurring grooming slots, pet preference notes, and owner-approved care logs synced with groomers.',
+    descZh: '周期洗护排期、宠物偏好档案与技师共享护理记录。',
+    tag: 'Recurring Care',
+  },
+  {
+    en: 'Jewelry & Private Styling Advisor',
+    zh: '珠宝与私享穿搭顾问',
+    descEn: 'Private appointment preparation, capsule lookbooks, and high-trust client follow-ups on your own server.',
+    descZh: '私享预约筹备、胶囊搭配清单与私有化部署的高信任客户跟进。',
+    tag: 'Private Advisory',
+  },
+  {
+    en: 'Personal & Family Life',
+    zh: '个人与家庭日常协作',
+    descEn: 'Trip itineraries, household lists, and voice notes shared selectively between family members with zero cloud lock-in.',
+    descZh: '旅行规划、家庭清单与语音备忘，按需共享给家人，数据主权归自己。',
+    tag: 'Verified in v0.8.2',
+  },
+]
+---
+
+<section class="site-section" style="padding-bottom: 36px;">
+  <div class="site-container" style="display: flex; flex-direction: column; gap: 16px; max-width: 820px; margin-inline: 0;">
+    <span class="editorial-eyebrow">{zh ? '行业与品牌场景' : 'Use Cases & White-Label'}</span>
+    <h1 class="editorial-display editorial-hero-title">
+      {zh ? '一套可迁移的服务关系底座，服务多类高信任小微品牌。' : 'One transferable relationship model across high-trust service brands.'}
+    </h1>
+    <p class="editorial-lead" style="margin: 0;">
+      {zh
+        ? '不是六个互不相干的后台模板，而是同一套「品牌 App + 客户/服务者双向小应用 + 经营聚合分析」结构。以下均为虚构示范场景，不虚构真实客户背书。'
+        : 'Not six disconnected admin dashboards — one cohesive pattern uniting brand client, member-to-coach mini-apps, and aggregate operations. All showcase brands below are fictional templates, never fabricated client endorsements.'}
+    </p>
+  </div>
+</section>
+
+<!-- Flagship Story Card: Fioly Club -->
+<section class="site-section" style="padding-top: 8px; padding-bottom: 40px;">
+  <div class="site-container">
+    <div class="site-stage-card" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));">
+      <div style="min-height: 280px; overflow: hidden;">
+        <picture>
+          <source srcset={withBase('media/club/atelier.avif')} type="image/avif" />
+          <img
+            src={withBase('media/club/atelier.webp')}
+            alt={zh ? 'Fioly Club 生活美学工作室' : 'Fioly Club sunlit atelier'}
+            width="1440"
+            height="810"
+            style="width: 100%; height: 100%; object-fit: cover; display: block;"
+          />
+        </picture>
+      </div>
+      <div style="padding: clamp(24px, 4vw, 44px); display: flex; flex-direction: column; justify-content: center; gap: 14px;">
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <span class="site-badge" data-status="simulated">{zh ? '完整交互演示 · D4' : 'Interactive Walkthrough · D4'}</span>
+          <span class="site-badge" data-status="preview">{zh ? '虚构示范案例' : 'Fictional Template'}</span>
+        </div>
+        <h2 class="editorial-display" style="font-size: clamp(28px, 3vw, 40px);">
+          {zh ? 'Fioly Club：会员、教练与主理人如何共用一套品牌软件' : 'Fioly Club: How members, coaches, and owners share one brand app'}
+        </h2>
+        <p style="margin: 0; font-size: 15px; line-height: 1.65; color: var(--air-ink-2);">
+          {zh
+            ? '亲手在会员、教练、管理者三个角色间切换：提交模拟预约 → 教练确认并推送新练习 → 查看权限隔离知识库、@ui-sdk 会员表、安全 CSV 导出与 CSCAP R2 审批弹窗。'
+            : 'Switch live across Member, Coach, and Club Director: request a Pilates slot, approve and assign a practice drill, search ACL-scoped knowledge, export formula-safe CSV, and preview CSCAP R2 approval.'}
+        </p>
+        <div style="padding-top: 6px;">
+          <a href={localePath(locale, 'showcase/club')} class="site-btn-primary">
+            {zh ? '进入 Fioly Club 三角色演示 →' : 'Open Fioly Club 3-Role Demo →'}
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 6 Transferable Verticals -->
+<section class="site-section site-band-cloud">
+  <div class="site-container grid-cols-3-editorial">
+    {verticals.map((v) => (
+      <article style="padding: 24px; border-radius: 22px; background: #FFFFFF; border: 1px solid var(--air-hair); display: flex; flex-direction: column; gap: 10px;">
+        <span style="font-family: var(--site-mono); font-size: 11.5px; color: var(--site-sky-link);">{v.tag}</span>
+        <h3 style="font-size: 18.5px; font-weight: 500;">{zh ? v.zh : v.en}</h3>
+        <p style="margin: 0; font-size: 14px; line-height: 1.6; color: var(--air-ink-2);">{zh ? v.descZh : v.descEn}</p>
+      </article>
+    ))}
+  </div>
+</section>

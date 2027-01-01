@@ -1,0 +1,13 @@
+---
+title: 控制面架构（Rust/Axum + SQLite WAL）
+description: 单二进制 Rust 模块化单体、单写 + 6 读 WAL 池、内置 SSE 与按需 Pi Worker。
+---
+
+`server-v0.9.1` 以独立静态 Rust 控制面（`value-brand-control`）运行，零 Hono 代码、零常驻 Node.js 进程：
+
+- **SQLite WAL 读写分离**：独立单写 Actor 搭配 6 连接只读 WAL 池（`crates/control-plane/src/db.rs`）。
+- **内置 SSE 实时流**：单机部署无需额外消息队列即可稳定推送实时事件。
+- **按需拉起 Pi Runtime**：仅在 Agent 回合执行时通过 stdio JSON-RPC 拉起 `pi-worker.min.mjs`（`1.13 MiB`），空闲 60 秒自动退出。
+- **契约测试保障**：通过 `pnpm run check:api` 执行 14 套 `.jsonl` 契约回归（375 步）。
+
+完整实测条件与局限见 [基准测试与证据](../../reference/benchmarks/)，下一章：[社群服务与动态商业 SaaS](../business-and-community/)。

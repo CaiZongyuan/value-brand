@@ -7,15 +7,12 @@ import { FiolyDataTable, type FiolyColumn } from '../ui/DataTable'
 import { t, useLocale } from '../ui/i18n'
 import { ChevronDown, Clock3, Download, ListPlus, RefreshCw, Sparkles } from '../ui/icons'
 import {
-  exportToPng,
   exportToSafeCsv,
-  exportToSelectablePdf,
   exportToStaticHtml,
-  exportToXlsx,
   formatAsOfWatermark,
   formatSourceCitation,
   triggerArtifactDownload,
-} from './exporters'
+} from './exporters-light'
 import type {
   ArtifactExportFormat,
   ChartMetricItem,
@@ -431,6 +428,7 @@ export function ChartReportView({
       }
       if (format === 'png') {
         if (!containerRef.current) throw new Error(t('报表容器尚未挂载', 'Report container is not mounted.'))
+        const { exportToPng } = await import('./exporters')
         const png = await exportToPng(containerRef.current)
         const filename = sanitizeFilename(spec.title, 'png')
         if (onExport) onExport('png', png.bytes, filename)
@@ -439,6 +437,7 @@ export function ChartReportView({
         return
       }
       if (format === 'pdf') {
+        const { exportToSelectablePdf } = await import('./exporters')
         const pdfBytes = await exportToSelectablePdf(
           { spec, columns, rows },
           { title: spec.title, date: new Date(spec.asOfMs), lang: 'zh-CN' },
@@ -450,6 +449,7 @@ export function ChartReportView({
         return
       }
       if (format === 'xlsx') {
+        const { exportToXlsx } = await import('./exporters')
         const xlsxBytes = await exportToXlsx(spec, columns, rows)
         const filename = sanitizeFilename(spec.title, 'xlsx')
         if (onExport) onExport('xlsx', xlsxBytes, filename)

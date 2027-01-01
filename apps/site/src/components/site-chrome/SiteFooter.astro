@@ -1,0 +1,64 @@
+---
+import { PUBLIC_BRAND } from '../../config/brand.ts'
+import { localePath, withBase, type SiteLocale } from '../../config/routes.ts'
+
+export interface Props {
+  locale: SiteLocale
+}
+
+const { locale } = Astro.props
+const zh = locale === 'zh-CN'
+---
+
+<footer
+  style="border-top: 1px solid var(--air-hair); background: var(--air-paper); padding: 48px 0 56px; color: var(--air-ink-2);"
+>
+  <div class="site-container" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 32px;">
+    <div style="display: flex; flex-direction: column; gap: 10px;">
+      <a class="site-brand" href={localePath(locale, '')} style="min-height: auto;">
+        <img src={withBase('fioly-mark.webp')} alt="" width="24" height="24" style="border-radius: 6px;" loading="lazy" />
+        <span>{PUBLIC_BRAND.wordmark}</span>
+      </a>
+      <p style="margin: 0; font-size: 13.5px; line-height: 1.65; color: var(--site-ink-3); max-width: 280px;">
+        {zh
+          ? '个人 AI、协作空间与可生长业务小应用，构建于开源 Value Brand 平台之上。'
+          : 'Personal AI, human collaboration, and living business apps on the open-source Value Brand platform.'}
+      </p>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 8px; font-size: 14px;">
+      <strong style="color: var(--air-ink); font-weight: 500;">{zh ? '产品与体验' : 'Product'}</strong>
+      <a href={localePath(locale, 'product')} style="color: var(--site-ink-3); text-decoration: none;">{zh ? '产品能力' : 'Product Overview'}</a>
+      <a href={localePath(locale, 'showcase')} style="color: var(--site-ink-3); text-decoration: none;">{zh ? '行业与品牌案例' : 'Use Cases'}</a>
+      <a href={localePath(locale, 'showcase/club')} style="color: var(--site-ink-3); text-decoration: none;">Fioly Club</a>
+      <a href={localePath(locale, 'playground')} style="color: var(--site-ink-3); text-decoration: none;">{zh ? '交互式 Playground' : 'Interactive Playground'}</a>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 8px; font-size: 14px;">
+      <strong style="color: var(--air-ink); font-weight: 500;">{zh ? '文档与自托管' : 'Developers'}</strong>
+      <a href={localePath(locale, 'docs')} style="color: var(--site-ink-3); text-decoration: none;">{zh ? '完整文档' : 'Documentation'}</a>
+      <a href={localePath(locale, 'download')} style="color: var(--site-ink-3); text-decoration: none;">{zh ? '下载与校验' : 'Downloads & Checksums'}</a>
+      <a href={localePath(locale, 'changelog')} style="color: var(--site-ink-3); text-decoration: none;">{zh ? '版本记录' : 'Changelog'}</a>
+      <a href={localePath(locale, 'app')} style="color: var(--site-ink-3); text-decoration: none;">{zh ? 'Web 使用与连接' : 'Web Client & Self-Host'}</a>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 8px; font-size: 14px;">
+      <strong style="color: var(--air-ink); font-weight: 500;">{zh ? '开源与证据' : 'Open Source'}</strong>
+      <a href={PUBLIC_BRAND.repositoryUrl} target="_blank" rel="noreferrer" style="color: var(--site-ink-3); text-decoration: none;">GitHub · Value Brand</a>
+      <a href={PUBLIC_BRAND.releasesUrl} target="_blank" rel="noreferrer" style="color: var(--site-ink-3); text-decoration: none;">GitHub Releases</a>
+      <a href={PUBLIC_BRAND.issuesUrl} target="_blank" rel="noreferrer" style="color: var(--site-ink-3); text-decoration: none;">{zh ? '路线图 Issues' : 'Roadmap Issues'}</a>
+    </div>
+  </div>
+
+  <div
+    class="site-container"
+    style="margin-top: 36px; padding-top: 20px; border-top: 1px solid var(--air-hair); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; font-size: 12.5px; color: var(--site-ink-3);"
+  >
+    <span>
+      {zh
+        ? '本静态站仅展示公开产品说明、开源文档与合成数据交互演示，不收集真实登录凭据或处理商业交易。'
+        : 'Static public portal & synthetic demos only — no account credentials or live commercial transactions are processed on GitHub Pages.'}
+    </span>
+    <span>MIT · {PUBLIC_BRAND.platformName}</span>
+  </div>
+</footer>

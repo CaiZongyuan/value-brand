@@ -10,7 +10,8 @@ WORKDIR /app
 ARG VALUE_BRAND_PRODUCT=vivian
 RUN npm install -g pnpm@11.22.0 --ignore-scripts
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-RUN --mount=type=cache,id=value-brand-npm,target=/pnpm/store pnpm install --store-dir=/pnpm/store --frozen-lockfile --ignore-scripts --fetch-timeout=240000
+COPY apps/site/package.json ./apps/site/package.json
+RUN --mount=type=cache,id=value-brand-npm,target=/pnpm/store pnpm install --filter . --store-dir=/pnpm/store --frozen-lockfile --ignore-scripts --fetch-timeout=240000
 COPY tsconfig.json ./
 COPY apps/ ./apps/
 COPY products/ ./products/

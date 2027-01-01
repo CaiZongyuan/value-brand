@@ -1,0 +1,17 @@
+---
+title: 品牌与 Fioly Air Token 定制
+description: 在客户端与官网之间统一复用 packages/ui Token 与 @ui-sdk 原语。
+---
+
+Fioly 视觉体系遵循 `docs/design-language.md` 四项原则：
+
+1. **光在背景，界面恒定** — 四时只切换天光变量（`--air-a1..a3`、`--air-glow`、`--air-paper-t`、`--air-sc`），控件形态保持稳定。
+2. **花瓣而不是玻璃** — 半透白花瓣面配 1px 顶部高光与 7% 纸纤维噪点。
+3. **一屏一颗露珠** — 每屏只保留一个强调主操作，其余操作克制退让。
+4. **形象即状态** — 用 Fio 形态与状态环传达待命、在听、思考、回答与待确认。
+
+## 复用契约
+
+- 通过 `@layer components` 引入 `packages/ui/air.css` 与 `packages/ui/controls-primitives.css`，绝不另写第二套组件库。
+- 将四时光照变量限制在舞台容器 `[data-air-light="morning|golden|dusk|night"]` 内，保证文档阅读区始终清晰稳重。
+- 严禁将私有实例服务地址或内部构建字段打包进公开静态站。

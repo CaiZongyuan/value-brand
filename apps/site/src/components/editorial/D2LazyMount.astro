@@ -1,0 +1,108 @@
+---
+import { withBase, type SiteLocale } from '../../config/routes.ts'
+
+export interface Props {
+  locale: SiteLocale
+}
+
+const { locale } = Astro.props
+const zh = locale === 'zh-CN'
+const baseUrl = withBase('')
+---
+
+<!-- Static-first D2 initial frame: 0 KB React at Hero LCP, 100% readable with JS disabled;
+     hydrates real React D2KyotoIsland on viewport scroll or explicit click. -->
+<div
+  class="d2-lazy-host"
+  data-d2-host=""
+  data-locale={locale}
+  data-base={baseUrl}
+>
+  <div class="demo-shell" data-air="">
+    <div class="demo-topbar">
+      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+        <span class="site-badge" data-status="simulated">
+          {zh ? '确定性模拟演示 · 零外部请求' : 'Simulated demo · Zero network calls'}
+        </span>
+        <span class="demo-disclosure">
+          {zh ? '不依赖 API Key 或登录，点击即可运行真实组件' : 'No API key or login needed — runs real product components'}
+        </span>
+      </div>
+    </div>
+
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));">
+      <div style="padding: 24px; border-inline-end: 1px solid var(--air-hair); background: linear-gradient(180deg, rgba(230,240,254,0.34) 0%, #FAFBFD 38%); display: flex; flex-direction: column; gap: 16px;">
+        <div style="display: flex; align-items: center; gap: 12px;">
+          <picture>
+            <source srcset={withBase('media/fio/bonbon.avif')} type="image/avif" />
+            <img src={withBase('media/fio/bonbon.webp')} alt="" width="52" height="52" loading="lazy" />
+          </picture>
+          <div>
+            <div style="font-weight: 500; font-size: 15.5px;">Fio · {zh ? '个人与业务助手' : 'Personal & Business Assistant'}</div>
+            <div style="font-size: 13px; color: var(--site-ink-3);">
+              {zh ? '把一段自然语言需求直接变成离线可改小应用' : 'Turn a natural-language prompt into an offline editable mini-app'}
+            </div>
+          </div>
+        </div>
+
+        <div style="padding: 14px 16px; border-radius: 16px; background: rgba(230,240,254,0.55); border: 1px solid var(--air-sky-300); font-size: 14px; line-height: 1.55;">
+          {zh
+            ? '「规划一次五日京都团队小聚与行前清单，生成可离线勾选修改的小应用」'
+            : '“Plan a 5-day Kyoto team retreat & packing checklist we can edit offline”'}
+        </div>
+
+        <div>
+          <button type="button" class="site-btn-primary" data-d2-trigger="">
+            {zh ? '试试这个示例' : 'Try this example'}
+          </button>
+        </div>
+      </div>
+
+      <div style="padding: 24px; background: #FFFFFF; display: flex; flex-direction: column; gap: 12px;">
+        <span style="font-size: 12px; font-weight: 500; color: var(--site-sky-link); letter-spacing: 0.06em; text-transform: uppercase;">
+          {zh ? '可保存离线小应用 · 初始预览' : 'Offline Mini-App · Preview Frame'}
+        </span>
+        <h3 style="margin: 0; font-size: 19px; font-weight: 500;">
+          {zh ? '京都五日行程与行前清单' : 'Kyoto 5-Day Retreat Checklist'}
+        </h3>
+        <ul style="margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; font-size: 14px; color: var(--air-ink-2);">
+          <li>✓ {zh ? '预订关西机场 Haruka 特急与 ICOCA 交通卡' : 'Book Haruka Airport Express & ICOCA transit cards'}</li>
+          <li>✓ {zh ? '确认祇园东山町屋民宿入住时间' : 'Confirm Machiya townhouse check-in (Gion Higashiyama)'}</li>
+          <li>○ {zh ? '第 1 天 · 下午 4 点河畔茶屋碰头与行前说明' : 'Day 1 · Riverside tea house welcome briefing at 16:00'}</li>
+          <li>○ {zh ? '第 2 天 · 清晨岚山竹林散步与品牌视觉采风' : 'Day 2 · Early Arashiyama bamboo walk & studio photography'}</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const hosts = document.querySelectorAll<HTMLElement>('[data-d2-host]')
+  for (const host of hosts) {
+    let mounted = false
+    async function hydrate(autoStart: boolean) {
+      if (mounted) return
+      mounted = true
+      const locale = host.dataset.locale === 'zh-CN' ? 'zh-CN' : 'en'
+      const baseUrl = host.dataset.base || '/'
+      const mod = await import('../islands/mount-d2.tsx')
+      mod.mountD2(host, { locale, baseUrl, autoStart })
+    }
+
+    const trigger = host.querySelector('[data-d2-trigger]')
+    trigger?.addEventListener('click', () => void hydrate(true), { once: true })
+
+    if ('IntersectionObserver' in window) {
+      const io = new IntersectionObserver(
+        (entries) => {
+          if (entries[0]?.isIntersecting) {
+            io.disconnect()
+            void hydrate(false)
+          }
+        },
+        { rootMargin: '120px 0px' },
+      )
+      io.observe(host)
+    }
+  }
+</script>

@@ -1,0 +1,347 @@
+---
+import { GARDEN_LIGHTS } from '../../../../../packages/garden/scenes.ts'
+import { SITE_SLOGAN } from '../../config/brand.ts'
+import { localePath, withBase, type SiteLocale } from '../../config/routes.ts'
+
+export interface Props {
+  locale: SiteLocale
+}
+
+const { locale } = Astro.props
+const zh = locale === 'zh-CN'
+const slogan = SITE_SLOGAN[locale]
+const base = withBase('')
+---
+
+<section
+  class="site-container"
+  style="padding-top: clamp(16px, 2vw, 26px); padding-bottom: 12px;"
+  aria-labelledby="hero-heading"
+>
+  <div
+    class="hero-stage"
+    id="hero-daylight-stage"
+    data-air=""
+    data-air-light="morning"
+    data-base={base}
+  >
+    <!-- Dual-buffer compositor-only landscape plates (zero filter:blur animation!) -->
+    <picture class="hero-buffer" id="hero-buffer-base" aria-hidden="true">
+      <source media="(max-width: 720px)" srcset={withBase('media/hero/morning-mob.avif')} type="image/avif" />
+      <source media="(max-width: 720px)" srcset={withBase('media/hero/morning-mob.webp')} type="image/webp" />
+      <source srcset={withBase('media/hero/morning-desk.avif')} type="image/avif" />
+      <img
+        src={withBase('media/hero/morning-desk.webp')}
+        alt=""
+        width="1600"
+        height="900"
+        fetchpriority="high"
+        decoding="async"
+      />
+    </picture>
+
+    <picture class="hero-buffer hero-buffer-incoming" id="hero-buffer-incoming" aria-hidden="true">
+      <source media="(max-width: 720px)" srcset={withBase('media/hero/morning-mob.avif')} type="image/avif" />
+      <source media="(max-width: 720px)" srcset={withBase('media/hero/morning-mob.webp')} type="image/webp" />
+      <source srcset={withBase('media/hero/morning-desk.avif')} type="image/avif" />
+      <img src={withBase('media/hero/morning-desk.webp')} alt="" width="1600" height="900" loading="lazy" decoding="async" />
+    </picture>
+
+    <div class="hero-mist" aria-hidden="true"></div>
+    <div class="hero-grain" aria-hidden="true"></div>
+
+    <!-- Top Crest: D1 Four-Season Switcher + Business-Grounded Editorial Slogan -->
+    <div class="hero-foreground">
+      <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px;">
+        <div
+          class="season-switcher"
+          role="radiogroup"
+          aria-label={zh ? '切换四时自然光（D1 演示）' : 'Switch daylight phase (D1 demo)'}
+          id="hero-season-group"
+        >
+          {GARDEN_LIGHTS.map((item, idx) => (
+            <button
+              type="button"
+              role="radio"
+              class="season-pill"
+              data-phase={item.id}
+              aria-checked={idx === 0 ? 'true' : 'false'}
+              tabindex={idx === 0 ? '0' : '-1'}
+            >
+              <span class="season-dot" style={`background:${item.a1};`} aria-hidden="true"></span>
+              <span>{zh ? item.labelZh : item.labelEn}</span>
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          class="season-pill"
+          id="hero-follow-time"
+          aria-pressed="false"
+          style="background: var(--air-petal); backdrop-filter: blur(18px); box-shadow: inset 0 1px 0 var(--air-petal-rim), 0 0 0 0.5px var(--air-petal-edge), var(--air-e1);"
+        >
+          {zh ? '跟随当前时间' : 'Follow local time'}
+        </button>
+      </div>
+
+      <span class="sr-only" id="hero-phase-announce" aria-live="polite"></span>
+
+      <div style="max-width: 900px; display: flex; flex-direction: column; align-items: center; gap: 14px; margin-top: 6px;">
+        <h1 id="hero-heading" class="editorial-display editorial-hero-title">
+          {zh ? (
+            <>
+              <span>{slogan.heroLine1}</span><span style="white-space: nowrap;">{slogan.heroEmphasis}</span>
+            </>
+          ) : (
+            <>
+              {slogan.heroLine1}{' '}
+              <em style="font-style: italic;">{slogan.heroEmphasis}</em>
+            </>
+          )}
+        </h1>
+        <p class="hero-subtitle">{slogan.heroSubtitle}</p>
+        <div style="display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 4px;">
+          <a href="#demo-d2" class="site-btn-primary">
+            {zh ? '立即操作真实示例' : 'Try live interactive demo'}
+          </a>
+          <a href={localePath(locale, 'showcase/club')} class="site-btn-petal">
+            {zh ? '查看品牌经营案例' : 'Explore Fioly Club'}
+          </a>
+        </div>
+      </div>
+    </div>
+
+    <!-- Center & Bottom: Fio Presence + Petal Composer Dock -->
+    <div class="hero-foreground" style="margin-top: clamp(18px, 3vw, 34px);">
+      <div class="fio-presence" id="hero-fio-presence" data-fio-state="idle" data-motion-state="running">
+        <span class="fio-halo" aria-hidden="true"></span>
+        <picture>
+          <source srcset={withBase('media/fio/bonbon.avif')} type="image/avif" />
+          <img
+            class="fio-sprite"
+            src={withBase('media/fio/bonbon.webp')}
+            alt={zh ? 'Fioly 个人与业务助手 Fio' : 'Fio — Fioly personal and business assistant'}
+            width="108"
+            height="108"
+            fetchpriority="high"
+            decoding="async"
+          />
+        </picture>
+      </div>
+
+      <div class="hero-dock">
+        <div class="hero-chips">
+          <a class="hero-chip" href="#demo-d2">
+            {zh ? '规划五日京都团队小聚清单' : 'Plan a 5-day Kyoto team checklist'}
+          </a>
+          <a class="hero-chip" href={localePath(locale, 'showcase/club')}>
+            {zh ? '普拉提预约与教练双向同步' : 'Member booking ↔ coach practice loop'}
+          </a>
+          <a class="hero-chip" href={localePath(locale, 'playground')}>
+            {zh ? '体验个人/共享 DataSpace 协作' : 'Test Personal vs Shared DataSpace'}
+          </a>
+        </div>
+
+        <div class="hero-composer">
+          <div class="hero-composer-meta">
+            <span class="hero-exec-pill">{zh ? '本机优先' : 'Local-first'}</span>
+            <span class="hero-composer-prompt">
+              {zh
+                ? '「让 Fio 把今天门店排课与京都行前清单做成可离线编辑的小应用…」'
+                : '“Ask Fio to turn Thursday’s studio schedule & trip prep into a living mini-app…”'}
+            </span>
+          </div>
+          <a
+            href="#demo-d2"
+            class="air-dew hero-dew-cta"
+            aria-label={zh ? '进入下方交互示例 D2' : 'Jump to interactive demo D2'}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M5 12h14M13 5l7 7-7 7" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  import { daylightForHour, isGardenLight, type GardenLight } from '../../../../../packages/garden/scenes.ts'
+
+  const stage = document.getElementById('hero-daylight-stage')
+  const group = document.getElementById('hero-season-group')
+  const followBtn = document.getElementById('hero-follow-time')
+  const basePic = document.getElementById('hero-buffer-base')
+  const incomingPic = document.getElementById('hero-buffer-incoming')
+  const announce = document.getElementById('hero-phase-announce')
+  const fioEl = document.getElementById('hero-fio-presence')
+
+  if (stage && group && basePic && incomingPic) {
+    const stageEl = stage
+    const baseEl = basePic
+    const incomingEl = incomingPic
+    const base = stageEl.dataset.base || '/'
+    const pills = Array.from(group.querySelectorAll<HTMLButtonElement>('[data-phase]'))
+    let currentPhase: GardenLight = 'morning'
+    let transitionToken = 0
+    let activeAnim: Animation | null = null
+    const prefetched = new Set<GardenLight>(['morning'])
+
+    function setPictureSources(pic: Element, phase: GardenLight) {
+      const sources = pic.querySelectorAll('source')
+      const img = pic.querySelector('img')
+      if (sources[0]) sources[0].srcset = `${base}media/hero/${phase}-mob.avif`
+      if (sources[1]) sources[1].srcset = `${base}media/hero/${phase}-mob.webp`
+      if (sources[2]) sources[2].srcset = `${base}media/hero/${phase}-desk.avif`
+      if (img) img.src = `${base}media/hero/${phase}-desk.webp`
+    }
+
+    function prefetchPhase(phase: GardenLight) {
+      if (prefetched.has(phase)) return
+      prefetched.add(phase)
+      const isMobile = window.matchMedia('(max-width: 720px)').matches
+      const probe = new Image()
+      probe.src = `${base}media/hero/${phase}-${isMobile ? 'mob' : 'desk'}.avif`
+    }
+
+    async function switchPhase(next: GardenLight, focusTarget?: HTMLButtonElement) {
+      if (next === currentPhase) return
+      const token = ++transitionToken
+      activeAnim?.cancel()
+      activeAnim = null
+
+      currentPhase = next
+      stageEl.setAttribute('data-air-light', next)
+      for (const pill of pills) {
+        const selected = pill.dataset.phase === next
+        pill.setAttribute('aria-checked', String(selected))
+        pill.tabIndex = selected ? 0 : -1
+      }
+      if (focusTarget) focusTarget.focus()
+      if (announce) {
+        const label = pills.find((p) => p.dataset.phase === next)?.textContent?.trim() || next
+        announce.textContent = label
+      }
+
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      if (reduced || typeof incomingEl.animate !== 'function') {
+        setPictureSources(baseEl, next)
+        incomingEl.style.opacity = '0'
+        return
+      }
+
+      setPictureSources(incomingEl, next)
+      const incomingImg = incomingEl.querySelector('img')
+      if (incomingImg && 'decode' in incomingImg) {
+        await Promise.race([
+          incomingImg.decode().catch(() => {}),
+          new Promise((r) => window.setTimeout(r, 180)),
+        ])
+      }
+      if (token !== transitionToken) return
+
+      activeAnim = incomingEl.animate(
+        [
+          { opacity: 0, transform: 'scale(1.015)' },
+          { opacity: 1, transform: 'scale(1)' },
+        ],
+        { duration: 960, easing: 'cubic-bezier(.22, 1, .36, 1)', fill: 'forwards' },
+      )
+      try {
+        await activeAnim.finished
+        if (token !== transitionToken) return
+        setPictureSources(baseEl, next)
+        activeAnim.cancel()
+        incomingEl.style.opacity = '0'
+        activeAnim = null
+      } catch {
+        // Cancelled by rapid re-click; latest transition owns the buffer.
+      }
+    }
+
+    for (const pill of pills) {
+      const phase = pill.dataset.phase
+      if (!isGardenLight(phase)) continue
+      pill.addEventListener('pointerenter', () => prefetchPhase(phase))
+      pill.addEventListener('focus', () => prefetchPhase(phase))
+      pill.addEventListener('click', () => {
+        followBtn?.setAttribute('aria-pressed', 'false')
+        void switchPhase(phase)
+      })
+      pill.addEventListener('keydown', (event) => {
+        const idx = pills.indexOf(pill)
+        let targetIdx = -1
+        if (event.key === 'ArrowRight' || event.key === 'ArrowDown') targetIdx = (idx + 1) % pills.length
+        else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') targetIdx = (idx - 1 + pills.length) % pills.length
+        else if (event.key === 'Home') targetIdx = 0
+        else if (event.key === 'End') targetIdx = pills.length - 1
+        if (targetIdx < 0) return
+        event.preventDefault()
+        const target = pills[targetIdx]
+        const targetPhase = target?.dataset.phase
+        if (target && isGardenLight(targetPhase)) {
+          followBtn?.setAttribute('aria-pressed', 'false')
+          void switchPhase(targetPhase, target)
+        }
+      })
+    }
+
+    followBtn?.addEventListener('click', () => {
+      const active = followBtn.getAttribute('aria-pressed') === 'true'
+      const nextActive = !active
+      followBtn.setAttribute('aria-pressed', String(nextActive))
+      if (nextActive) {
+        const auto = daylightForHour(new Date().getHours(), window.matchMedia('(prefers-color-scheme: dark)').matches)
+        void switchPhase(auto)
+      }
+    })
+
+    // Triple Power-Save Lifecycle Gate on Hero Fio breathing: off-screen, tab-hidden, and 20s idle pause.
+    if (fioEl) {
+      let inView = true
+      let idleTimer: number | undefined
+
+      const setMotion = (running: boolean) => {
+        fioEl.setAttribute('data-motion-state', running ? 'running' : 'paused')
+      }
+
+      const armIdlePause = () => {
+        window.clearTimeout(idleTimer)
+        if (!inView || document.hidden) return
+        setMotion(true)
+        idleTimer = window.setTimeout(() => setMotion(false), 20_000)
+      }
+
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+          window.clearTimeout(idleTimer)
+          setMotion(false)
+        } else {
+          armIdlePause()
+        }
+      })
+
+      if ('IntersectionObserver' in window) {
+        const io = new IntersectionObserver(
+          (entries) => {
+            inView = entries[0]?.isIntersecting ?? false
+            if (!inView) {
+              window.clearTimeout(idleTimer)
+              setMotion(false)
+            } else {
+              armIdlePause()
+            }
+          },
+          { threshold: 0.05 },
+        )
+        io.observe(stage)
+      }
+
+      stage.addEventListener('pointerdown', armIdlePause, { passive: true })
+      stage.addEventListener('keydown', armIdlePause, { passive: true })
+      armIdlePause()
+    }
+  }
+</script>

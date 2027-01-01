@@ -1,0 +1,463 @@
+---
+import HeroDaylightStage from './HeroDaylightStage.astro'
+import D2LazyMount from './D2LazyMount.astro'
+import { BENCHMARK_METRICS } from '../../data/benchmarks.ts'
+import { PUBLIC_BRAND } from '../../config/brand.ts'
+import { localePath, withBase, type SiteLocale } from '../../config/routes.ts'
+
+export interface Props {
+  locale: SiteLocale
+}
+
+const { locale } = Astro.props
+const zh = locale === 'zh-CN'
+const headlineMetrics = BENCHMARK_METRICS.filter((m) => m.scope === 'headline')
+---
+
+<!-- 1. Hero: Four-Season Living Daylight Stage (Zero React, D1 Built-In) -->
+<HeroDaylightStage locale={locale} />
+
+<!-- 2. Your Personal AI (Asymmetric 5/7 Editorial Air) -->
+<section class="site-section">
+  <div class="site-container grid-asymmetric-5-7" data-reveal="">
+    <div style="display: flex; flex-direction: column; gap: 18px;">
+      <span class="editorial-eyebrow">
+        {zh ? '01 · 你的个人与业务助手' : '01 · Your Personal & Business AI'}
+      </span>
+      <h2 class="editorial-display editorial-section-title">
+        {zh ? '记得偏好、会跟进，动真格前先征求你的确认。' : 'Remembers context, follows through, and asks before acting.'}
+      </h2>
+      <p class="editorial-lead" style="margin: 0;">
+        {zh
+          ? 'Fio 不只是问答对话框。它管理你的长期记忆、待跟进事项、语音速记与本机/门店工具，并把每一次高风险动作关在明确的审批边界里。'
+          : 'Fio is built for daily work, not stateless chat. It carries memory, follow-ups, voice notes, and scoped device tools — keeping every consequential action behind explicit human confirmation.'}
+      </p>
+      <ul style="margin: 4px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px; font-size: 15px; color: var(--air-ink-2);">
+        <li><strong style="color: var(--air-ink); font-weight: 500;">{zh ? '形象即状态：' : 'Presence is status:'}</strong> {zh ? '待命呼吸、聆听涟漪、思考弧线、待确认花蕊点一目了然。' : 'Idle breath, listening ripples, thinking arc, and pollen cue replace noisy spinners.'}</li>
+        <li><strong style="color: var(--air-ink); font-weight: 500;">{zh ? '上下文透明：' : 'Inspectable runs:'}</strong> {zh ? '每轮思考耗时、工具步骤与数据来源随时可展开核查。' : 'Expandable thinking duration, tool steps, and source citations on every turn.'}</li>
+      </ul>
+      <div style="padding-top: 6px;">
+        <a href={localePath(locale, 'product')} class="site-btn-text" style="padding-inline-start: 0;">
+          {zh ? '查看全部产品能力 →' : 'Explore product capabilities →'}
+        </a>
+      </div>
+    </div>
+
+    <!-- Interactive Fio 4-State Stage (Zero React, pure CSS + 12-line script) -->
+    <div
+      class="site-stage-card"
+      style="padding: 28px; background: linear-gradient(180deg, rgba(167,200,238,0.28) 0%, #FAFBFD 55%);"
+      id="fio-state-card"
+      data-base={withBase('')}
+    >
+      <div style="display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-bottom: 22px;" role="tablist" aria-label={zh ? '预览 Fio 状态' : 'Preview Fio states'}>
+        {(
+          [
+            { id: 'idle', sprite: 'bonbon', en: 'Idle', zh: '待命' },
+            { id: 'listening', sprite: 'bonbon-listening', en: 'Listening', zh: '在听' },
+            { id: 'thinking', sprite: 'bonbon-thinking', en: 'Thinking', zh: '思考' },
+            { id: 'waiting', sprite: 'bonbon-waiting', en: 'Needs you', zh: '待确认' },
+          ] as const
+        ).map((st, idx) => (
+          <button
+            type="button"
+            role="tab"
+            class="season-pill"
+            data-fio-tab={st.id}
+            data-fio-sprite={st.sprite}
+            aria-selected={idx === 0 ? 'true' : 'false'}
+            style="background: var(--air-petal-strong); box-shadow: var(--air-e1);"
+          >
+            {st.id === 'waiting' && <span class="air-pollen-dot" style="width:7px;height:7px;" aria-hidden="true"></span>}
+            {zh ? st.zh : st.en}
+          </button>
+        ))}
+      </div>
+
+      <div style="display: flex; flex-direction: column; align-items: center; gap: 16px; text-align: center;">
+        <div class="fio-presence" id="section2-fio" data-fio-state="idle" data-motion-state="running">
+          <span class="fio-halo" aria-hidden="true"></span>
+          <span class="fio-ring" aria-hidden="true"></span>
+          <span class="fio-ring" aria-hidden="true"></span>
+          <span class="fio-arc" aria-hidden="true"></span>
+          <img
+            id="section2-fio-img"
+            class="fio-sprite"
+            src={withBase('media/fio/bonbon.webp')}
+            alt="Fio"
+            width="104"
+            height="104"
+            loading="lazy"
+          />
+        </div>
+
+        <div
+          id="section2-fio-caption"
+          aria-live="polite"
+          style="width: 100%; max-width: 460px; padding: 14px 18px; border-radius: 20px; background: var(--air-petal-strong); border: 1px solid var(--air-hair); box-shadow: var(--air-e1); font-size: 14px; color: var(--air-ink-2); text-align: start;"
+          data-msg-idle={zh ? '待命中 · 随时响应对话、语音速记与到期提醒。' : 'Ready · Quiet breathing until you speak, type, or review follow-ups.'}
+          data-msg-listening={zh ? '在听 · 叶绿涟漪随语音扩散，字幕实时落在花瓣卡内。' : 'Listening · Leaf-green ripples expand as voice turns into live captions.'}
+          data-msg-thinking={zh ? '思考中 · 查阅记忆与已授权门店排期，步骤可随时展开。' : 'Thinking · Checking memory and authorized schedule; steps stay inspectable.'}
+          data-msg-waiting={zh ? '需要你确认 · 花蕊金提示：检测到批量调整预约提案，等你批准后才执行。' : 'Needs your confirmation · Pollen cue: batch schedule update waits for your explicit sign-off.'}
+        >
+          {zh ? '待命中 · 随时响应对话、语音速记与到期提醒。' : 'Ready · Quiet breathing until you speak, type, or review follow-ups.'}
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 3. From Conversation to Action (Soft Cloud Band + Interactive D2) -->
+<section class="site-section site-band-cloud" id="demo-d2">
+  <div class="site-container" style="display: flex; flex-direction: column; gap: 28px;" data-reveal="">
+    <div style="max-width: 720px; display: flex; flex-direction: column; gap: 12px;">
+      <span class="editorial-eyebrow">
+        {zh ? '02 · 从对话到可留存的小应用' : '02 · From Conversation to Living Apps'}
+      </span>
+      <h2 class="editorial-display editorial-section-title">
+        {zh ? '聊完即生工具，离线也能继续改。' : 'Turn a conversation into software you keep.'}
+      </h2>
+      <p class="editorial-lead" style="margin: 0;">
+        {zh
+          ? '不需要把好不容易理清的方案留在聊天记录里翻找。Fioly 把对话结果生成结构化小应用，支持勾选、改名、版本历史与离线持久化。下方可直接操作真实组件。'
+          : 'Don’t bury operational plans in scrollback. Fioly turns dialogue into structured, offline-ready mini-apps with real controls and version history. Try the live component workbench below.'}
+      </p>
+    </div>
+
+    <D2LazyMount locale={locale} />
+  </div>
+</section>
+
+<!-- 4. Better Together (Reversed Asymmetric 7/5) -->
+<section class="site-section">
+  <div class="site-container grid-asymmetric-7-5" data-reveal="">
+    <div class="site-stage-card" style="padding: 26px; background: var(--air-paper); display: flex; flex-direction: column; gap: 16px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+        <span class="site-badge" data-status="verified">
+          {zh ? 'server-v0.9.1 已验证 · 共享 DataSpace' : 'Verified in server-v0.9.1 · Shared DataSpace'}
+        </span>
+        <span style="font-size: 12.5px; color: var(--site-ink-3);">
+          {zh ? '@Fio 被点名时才参与' : 'Fio joins only when @mentioned'}
+        </span>
+      </div>
+
+      <div class="grid-cols-2-editorial">
+        <div style="padding: 16px; border-radius: 18px; background: #FFFFFF; border: 1px solid var(--air-hair);">
+          <div style="font-size: 12px; font-weight: 500; color: var(--site-sky-link); margin-bottom: 8px;">
+            {zh ? '团队群聊 · 明确授权边界' : 'Team Thread · Scoped Access'}
+          </div>
+          <p style="margin: 0 0 8px; font-size: 13.5px; line-height: 1.55;">
+            <strong>Mia:</strong> {zh ? '@Fio 把周四开放日清单同步给林教练，只共享课表那几项。' : '@Fio share Thursday’s open-house checklist with Coach Lin — schedule items only.'}
+          </p>
+          <p style="margin: 0; font-size: 13.5px; line-height: 1.55; color: var(--air-ink-2);">
+            <strong>Fio:</strong> {zh ? '已预览分享差异：私人费用备注已拦截保留本机，等待确认创建共享空间。' : 'Diff ready: private expense notes stay on your device. Ready to confirm Shared Space.'}
+          </p>
+        </div>
+
+        <div style="padding: 16px; border-radius: 18px; background: rgba(230,240,254,0.36); border: 1px solid var(--air-sky-300);">
+          <div style="font-size: 12px; font-weight: 500; color: var(--site-sky-link); margin-bottom: 8px;">
+            {zh ? '共享空间实时回执' : 'Shared Space CAS Sync'}
+          </div>
+          <ul style="margin: 0; padding: 0; list-style: none; font-size: 13.5px; display: flex; flex-direction: column; gap: 6px; color: var(--air-ink);">
+            <li>✓ {zh ? '核心床与毛巾备品核验' : 'Reformer beds & clean linen check'}</li>
+            <li>✓ {zh ? '林教练确认 10:00 体验课' : 'Coach Lin confirmed 10:00 slot'}</li>
+            <li style="color: var(--site-warning);">⊘ {zh ? '私人备忘与密钥自动拦截' : 'Private memo & secrets blocked'}</li>
+          </ul>
+        </div>
+      </div>
+
+      <div>
+        <a href={localePath(locale, 'playground')} class="site-btn-primary">
+          {zh ? '在 Playground 体验双端冲突合并 (D3)' : 'Try dual-view conflict sync in Playground (D3)'}
+        </a>
+      </div>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 16px;">
+      <span class="editorial-eyebrow">
+        {zh ? '03 · 并肩更好' : '03 · Better Together'}
+      </span>
+      <h2 class="editorial-display editorial-section-title">
+        {zh ? '真人沟通与 Agent 协作自然共处，私人原件绝不误泄。' : 'People and agents in one thread — private originals stay private.'}
+      </h2>
+      <p class="editorial-lead" style="margin: 0;">
+        {zh
+          ? '群聊中 Fio 只在被指派时介入；把个人小应用共享给同事或客户前，系统会先做敏感信息扫描与权限差异预览，离线编辑后也能清晰完成三方合并。'
+          : 'In group conversations, Fio wakes only when called upon. Before sharing any mini-app, a live secret scrubber and permission diff show exactly what leaves your device — with clean 3-way conflict merge.'}
+      </p>
+    </div>
+  </div>
+</section>
+
+<!-- 5. Your Community, Your Brand — Fioly Club Editorial Daylight Photo Stage -->
+<section class="site-section" style="padding-top: 12px;">
+  <div class="site-container" data-reveal="">
+    <div class="site-stage-card" style="min-height: 520px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));">
+      <div style="position: relative; min-height: 320px; overflow: hidden;">
+        <picture>
+          <source srcset={withBase('media/club/atelier.avif')} type="image/avif" />
+          <img
+            src={withBase('media/club/atelier.webp')}
+            alt={zh ? '阳光柔和洒入的 Fioly Club 生活美学工作室' : 'Sunlit Fioly Club wellness and Pilates atelier'}
+            width="1440"
+            height="810"
+            loading="lazy"
+            style="width: 100%; height: 100%; object-fit: cover; display: block;"
+          />
+        </picture>
+        <div
+          style="position: absolute; inset: auto 20px 20px 20px; padding: 16px 18px; border-radius: 20px; background: rgba(255,255,255,0.86); backdrop-filter: blur(20px); border: 1px solid rgba(255,255,255,0.9); box-shadow: var(--air-e1);"
+        >
+          <span class="site-badge" data-status="preview" style="margin-bottom: 6px;">
+            {zh ? '虚构案例 · 路线图预览 (#7)' : 'Fictional Showcase · Roadmap Preview (#7)'}
+          </span>
+          <div style="font-size: 14px; font-weight: 500; color: var(--air-ink);">
+            {zh ? 'Fioly Club · 普拉提 / 护肤 / 沙龙 / 宠物 / 私享穿搭' : 'Fioly Club · Pilates · Skincare · Academy · Pet · Styling'}
+          </div>
+          <div style="font-size: 12.5px; color: var(--site-ink-3); margin-top: 2px;">
+            {zh ? '会员、服务者与主理人共用一套品牌软件，而不是割裂的冰冷后台。' : 'Members, coaches, and owners share one brand app instead of disconnected dashboards.'}
+          </div>
+        </div>
+      </div>
+
+      <div style="padding: clamp(26px, 4vw, 48px); display: flex; flex-direction: column; justify-content: center; gap: 18px; background: #FFFFFF;">
+        <span class="editorial-eyebrow">
+          {zh ? '04 · 你的社群，你的品牌' : '04 · Your Community, Your Brand'}
+        </span>
+        <h2 class="editorial-display editorial-section-title">
+          {zh ? '用一套自有品牌软件，把客户预约、教练跟进与经营分析连成闭环。' : 'Own your brand’s AI app — from member booking to coach handoff and operations.'}
+        </h2>
+        <p class="editorial-lead" style="margin: 0;">
+          {zh
+            ? '基于 Value Brand 开源底座，精品健身馆、美业、培训机构、宠物护理或私人顾问都能拥有独立字标与色彩的品牌客户端：会员一键预约，教练同步练习清单，主理人查聚合报表与知识库，同时严守一对一私聊隐私隔离。'
+            : 'Built on open-source Value Brand, studios, clinics, academies, and advisors ship their own white-label app: members book and track sessions, coaches update shared practice apps, and owners inspect aggregate reports and knowledge bases while private 1:1 chats remain strictly off-limits.'}
+        </p>
+        <div style="display: flex; flex-wrap: wrap; gap: 10px; padding-top: 4px;">
+          <a href={localePath(locale, 'showcase/club')} class="site-btn-primary">
+            {zh ? '亲手体验三角色双向工作流 (D4)' : 'Try 3-role Club workflow (D4)'}
+          </a>
+          <a href={localePath(locale, 'showcase')} class="site-btn-petal">
+            {zh ? '查看全部适用行业' : 'All industry scenarios'}
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 6. Anywhere, With You (Honest Multi-Platform Status & Continuity) -->
+<section class="site-section">
+  <div class="site-container" style="display: flex; flex-direction: column; gap: 32px;" data-reveal="">
+    <div style="max-width: 720px; display: flex; flex-direction: column; gap: 12px;">
+      <span class="editorial-eyebrow">
+        {zh ? '05 · 全端随行，诚实透明' : '05 · Anywhere, With You'}
+      </span>
+      <h2 class="editorial-display editorial-section-title">
+        {zh ? '手机顺手记下，回到电脑接着改。' : 'Capture by voice on mobile, finish on desktop.'}
+      </h2>
+      <p class="editorial-lead" style="margin: 0;">
+        {zh
+          ? '我们清晰区分已公开发布的安装包与源码构建预览，不把规划平台宣传成已上架成品。'
+          : 'We distinguish published installers from source-build previews transparently — never claiming unsigned platforms are live.'}
+      </p>
+    </div>
+
+    <div class="grid-cols-3-editorial">
+      <article style="padding: 24px; border-radius: 22px; background: #FFFFFF; border: 1px solid var(--air-hair); box-shadow: var(--air-e1); display: flex; flex-direction: column; gap: 10px;">
+        <span class="site-badge" data-status="verified">{zh ? '已发布 · v0.8.2' : 'Released · v0.8.2'}</span>
+        <h3 style="font-size: 19px; font-weight: 500;">Windows & Linux Desktop</h3>
+        <p style="margin: 0; font-size: 14px; line-height: 1.6; color: var(--air-ink-2);">
+          {zh ? '提供 Windows x64 安装包与 Linux x64 AppImage，内置本地 Worker 与 Fioly Air 桌面体验。' : 'Signed-manifest x64 installers with local SQLite worker and full Fioly Air desktop workspace.'}
+        </p>
+      </article>
+
+      <article style="padding: 24px; border-radius: 22px; background: #FFFFFF; border: 1px solid var(--air-hair); box-shadow: var(--air-e1); display: flex; flex-direction: column; gap: 10px;">
+        <span class="site-badge" data-status="verified">{zh ? '已发布 · Android APK' : 'Released · Android APK'}</span>
+        <h3 style="font-size: 19px; font-weight: 500;">Android ARM64 & Web</h3>
+        <p style="margin: 0; font-size: 14px; line-height: 1.6; color: var(--air-ink-2);">
+          {zh ? 'Android APK 内置端侧 TinyASR 与 Q8 NeuTTS 语音引擎；Web 客户端随自托管服务端同源提供。' : 'Android APK bundles on-device TinyASR & Q8 NeuTTS speech; Web client serves same-origin from Fioly Server.'}
+        </p>
+      </article>
+
+      <article style="padding: 24px; border-radius: 22px; background: var(--air-paper); border: 1px solid var(--air-hair); display: flex; flex-direction: column; gap: 10px;">
+        <span class="site-badge" data-status="preview">{zh ? '源码预览 · 待签名' : 'Source Preview · Unsigned'}</span>
+        <h3 style="font-size: 19px; font-weight: 500;">macOS & iOS</h3>
+        <p style="margin: 0; font-size: 14px; line-height: 1.6; color: var(--air-ink-2);">
+          {zh ? '已完成构建预演与 Xcode 工程，待 Apple 证书签名与上架；当前提供源码构建指南。' : 'Build rehearsal and Xcode project ready; awaiting Apple Developer signing and notarization.'}
+        </p>
+      </article>
+    </div>
+
+    <div style="display: flex; gap: 12px; flex-wrap: wrap;">
+      <a href={localePath(locale, 'playground') + '#demo-d5'} class="site-btn-primary">
+        {zh ? '试听语音样例与跨端接续 (D5)' : 'Try voice sample & handoff (D5)'}
+      </a>
+      <a href={localePath(locale, 'download')} class="site-btn-petal">
+        {zh ? '查看全部发行版本与校验值' : 'View releases & SHA-256 checksums'}
+      </a>
+    </div>
+  </div>
+</section>
+
+<!-- 7. Private & Local-First (Cloud Band + 3-Stage Ownership Architecture) -->
+<section class="site-section site-band-cloud">
+  <div class="site-container" style="display: flex; flex-direction: column; gap: 32px;" data-reveal="">
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 24px; align-items: end;">
+      <div>
+        <span class="editorial-eyebrow">
+          {zh ? '06 · 本地优先，权属清晰' : '06 · Private & Local-First'}
+        </span>
+        <h2 class="editorial-display editorial-section-title" style="margin-top: 10px;">
+          {zh ? '数据默认留在本机，同步与共享由你逐项拍板。' : 'Local by default. Sync and sharing happen only on your call.'}
+        </h2>
+      </div>
+      <p class="editorial-lead" style="margin: 0;">
+        {zh
+          ? '我们不做「绝对无法攻破」的空洞承诺，而是用清晰的三段式存储与审批机制，让你随时看得见数据在哪、给谁看、何时撤销，并支持完整导出与私有化自托管。'
+          : 'Rather than making absolute privacy claims, Fioly enforces three verifiable ownership tiers — with explicit approval gates, revocation, full export, and self-hosting.'}
+      </p>
+    </div>
+
+    <div class="grid-cols-3-editorial">
+      <div style="padding: 24px; border-radius: 22px; background: #FFFFFF; border: 1px solid var(--air-hair);">
+        <div style="font-family: var(--site-mono); font-size: 12.5px; color: var(--site-sky-link); margin-bottom: 10px;">01 · ON YOUR DEVICE</div>
+        <h3 style="font-size: 18px; font-weight: 500; margin-bottom: 8px;">{zh ? '默认本机存储' : 'Local-first storage'}</h3>
+        <p style="margin: 0; font-size: 14px; line-height: 1.6; color: var(--air-ink-2);">
+          {zh ? '小应用草稿、个人清单与离线记录优先落盘本机，无网照常读写，随时导出 JSON / CSV。' : 'Drafts, mini-apps, and personal records save locally first — readable offline and exportable anytime.'}
+        </p>
+      </div>
+
+      <div style="padding: 24px; border-radius: 22px; background: #FFFFFF; border: 1px solid var(--air-hair);">
+        <div style="font-family: var(--site-mono); font-size: 12.5px; color: var(--site-sky-link); margin-bottom: 10px;">02 · EXPLICIT SYNC</div>
+        <h3 style="font-size: 18px; font-weight: 500; margin-bottom: 8px;">{zh ? '按需同步到自有实例' : 'Opt-in sync to your server'}</h3>
+        <p style="margin: 0; font-size: 14px; line-height: 1.6; color: var(--air-ink-2);">
+          {zh ? '当你希望手机与桌面接续时，按需增量同步到你自己部署的 Rust/Axum + SQLite 实例。' : 'Sync deltas to your own self-hosted Rust/Axum + SQLite server only when you want cross-device continuity.'}
+        </p>
+      </div>
+
+      <div style="padding: 24px; border-radius: 22px; background: #FFFFFF; border: 1px solid var(--air-hair);">
+        <div style="font-family: var(--site-mono); font-size: 12.5px; color: var(--site-sky-link); margin-bottom: 10px;">03 · SCOPED SHARING</div>
+        <h3 style="font-size: 18px; font-weight: 500; margin-bottom: 8px;">{zh ? '按角色共享与随时撤销' : 'Role-scoped sharing & revocation'}</h3>
+        <p style="margin: 0; font-size: 14px; line-height: 1.6; color: var(--air-ink-2);">
+          {zh ? '分享前先过敏感词扫描与差异确认；按 owner / editor / viewer 隔离权限，一对一私聊绝不暴露给管理者。' : 'Secret scrubber & diff preview run before every share; role ACLs and protocol boundaries keep 1:1 chats private.'}
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 8. Light by Design (Editorial Technical Colophon with Caveated Benchmarks) -->
+<section class="site-section">
+  <div class="site-container grid-asymmetric-5-7" data-reveal="">
+    <div style="display: flex; flex-direction: column; gap: 16px;">
+      <span class="editorial-eyebrow">
+        {zh ? '07 · 天生轻盈' : '07 · Light by Design'}
+      </span>
+      <h2 class="editorial-display editorial-section-title">
+        {zh ? '独立 Rust 控制面，一台普通云主机即可稳定托起整个品牌。' : 'A single Rust binary built to run cleanly on modest hardware.'}
+      </h2>
+      <p class="editorial-lead" style="margin: 0;">
+        {zh
+          ? '没有笨重的微服务集群，也没有常驻空转的 Node.js 进程。控制面由独立 Rust/Axum + SQLite WAL 驱动，仅在 Agent 实际执行回合时按需拉起 Pi Worker。'
+          : 'No microservice sprawl and no idle Node.js daemon. One static Rust/Axum control plane on SQLite WAL spawns the Pi agent worker strictly on demand and reaps it after idle.'}
+      </p>
+      <div style="display: flex; gap: 12px; flex-wrap: wrap; padding-top: 4px;">
+        <a href={localePath(locale, 'docs/reference/benchmarks')} class="site-btn-petal">
+          {zh ? '查阅完整测试条件与证据' : 'Read full benchmark conditions'}
+        </a>
+        <a href={localePath(locale, 'docs/learn/control-plane-architecture')} class="site-btn-text">
+          {zh ? '架构详解 →' : 'Architecture guide →'}
+        </a>
+      </div>
+    </div>
+
+    <div style="display: flex; flex-direction: column; border-top: 1px solid var(--air-hair);">
+      {headlineMetrics.map((metric) => (
+        <div style="padding: 24px 0; border-bottom: 1px solid var(--air-hair); display: grid; grid-template-columns: minmax(140px, auto) minmax(0, 1fr); gap: 20px; align-items: baseline;">
+          <div style="display: flex; align-items: baseline; gap: 6px;">
+            <span class="editorial-display" style="font-size: clamp(40px, 4.4vw, 58px); color: var(--air-ink); font-variant-numeric: tabular-nums;">
+              {metric.value}
+            </span>
+            {metric.unit && (
+              <span style="font-family: var(--site-mono); font-size: 14px; color: var(--site-sky-link);">
+                {metric.unit}
+              </span>
+            )}
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 4px;">
+            <strong style="font-weight: 500; font-size: 15.5px; color: var(--air-ink);">
+              {zh ? metric.labelZh : metric.labelEn}
+            </strong>
+            <p style="margin: 0; font-size: 13px; line-height: 1.58; color: var(--site-ink-3);">
+              {zh ? metric.conditionZh : metric.conditionEn}
+            </p>
+            <a
+              href={metric.evidenceUrl}
+              target="_blank"
+              rel="noreferrer"
+              style="font-family: var(--site-mono); font-size: 12px; color: var(--site-sky-link); text-decoration: none; margin-top: 2px;"
+            >
+              {metric.provenance} ↗
+            </a>
+          </div>
+        </div>
+      ))}
+    </div>
+  </div>
+</section>
+
+<!-- 9. Final CTA (Subtle Morning Horizon Wash) -->
+<section class="site-section" style="padding-top: 16px;">
+  <div class="site-container" data-reveal="">
+    <div
+      class="site-stage-card"
+      style="padding: clamp(36px, 6vw, 68px) clamp(20px, 4vw, 48px); text-align: center; background: linear-gradient(180deg, rgba(167,200,238,0.28) 0%, rgba(233,240,245,0.45) 48%, #FAFBFD 100%); display: flex; flex-direction: column; align-items: center; gap: 18px;"
+    >
+      <img src={withBase('fioly-mark.webp')} alt="" width="44" height="44" style="border-radius: 11px;" loading="lazy" />
+      <h2 class="editorial-display editorial-section-title" style="max-width: 720px;">
+        {zh ? '让你的个人 AI 与自有品牌软件，从今天开始轻盈运转。' : 'Start lightly. Put agents to work in your own brand.'}
+      </h2>
+      <p class="editorial-lead" style="margin: 0; max-width: 580px;">
+        {zh
+          ? '免登录体验交互式 Playground，下载已发布客户端，或 5 分钟在一台 Linux 主机上自托管完整实例。'
+          : 'Try every interactive demo without an account, download verified releases, or self-host the complete Rust control plane on Linux in minutes.'}
+      </p>
+      <div style="display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 6px;">
+        <a href={localePath(locale, 'playground')} class="site-btn-primary">
+          {zh ? '进入交互式 Playground' : 'Open Interactive Playground'}
+        </a>
+        <a href={localePath(locale, 'download')} class="site-btn-petal">
+          {zh ? '下载发行版' : 'Download Releases'}
+        </a>
+        <a href={localePath(locale, 'docs/quick-start/self-host-linux')} class="site-btn-text">
+          {zh ? 'Linux 自托管指南' : 'Self-host on Linux'}
+        </a>
+        <a href={PUBLIC_BRAND.repositoryUrl} target="_blank" rel="noreferrer" class="site-btn-text">
+          GitHub ↗
+        </a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  const card = document.getElementById('fio-state-card')
+  const fioWrap = document.getElementById('section2-fio')
+  const fioImg = document.getElementById('section2-fio-img') as HTMLImageElement | null
+  const caption = document.getElementById('section2-fio-caption')
+  if (card && fioWrap && fioImg && caption) {
+    const base = card.dataset.base || '/'
+    const tabs = Array.from(card.querySelectorAll<HTMLButtonElement>('[data-fio-tab]'))
+    for (const tab of tabs) {
+      tab.addEventListener('click', () => {
+        const state = tab.dataset.fioTab || 'idle'
+        const sprite = tab.dataset.fioSprite || 'bonbon'
+        for (const t of tabs) t.setAttribute('aria-selected', String(t === tab))
+        fioWrap.setAttribute('data-fio-state', state)
+        fioImg.src = `${base}media/fio/${sprite}.webp`
+        const msgKey = `msg${state.charAt(0).toUpperCase()}${state.slice(1)}` as keyof DOMStringMap
+        if (caption.dataset[msgKey]) caption.textContent = caption.dataset[msgKey]!
+      })
+    }
+  }
+</script>

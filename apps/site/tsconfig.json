@@ -1,0 +1,22 @@
+{
+  "extends": "astro/tsconfigs/strict",
+  "include": [".astro/types.d.ts", "src/**/*", "tests/**/*"],
+  "exclude": ["dist", "node_modules"],
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "jsxImportSource": "react",
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "@vb/ui/*": ["../../packages/ui/*"],
+      "@vb/garden/*": ["../../packages/garden/*"],
+      "@vb/companion/*": ["../../packages/companion/*"],
+      "@vb/agent-ui/*": ["../../packages/agent-ui/*"],
+      "@vb/app-sdk/*": ["../../packages/app-sdk/*"],
+      "@vb/app-sync/*": ["../../packages/app-sync/*"],
+      "@vb/light-apps/*": ["../../packages/light-apps/*"],
+      "@vb/artifacts-adapter/*": ["../../packages/artifacts-adapter/*"],
+      "@vb/contracts/*": ["../../packages/contracts/*"],
+      "@vb/web/*": ["../../apps/web/*"]
+    }
+  }
+}

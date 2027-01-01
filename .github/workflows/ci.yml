@@ -20,7 +20,7 @@ jobs:
         with:
           node-version: 24.18.0
       - run: corepack enable
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm install --filter . --frozen-lockfile
       - run: node --test scripts/release/*.test.mjs
       - run: pnpm typecheck
       - run: pnpm test
@@ -39,7 +39,7 @@ jobs:
         with:
           node-version: 24.18.0
       - run: corepack enable
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm install --filter . --frozen-lockfile
       - run: pnpm run audit:no-hono
       - run: pnpm run build:worker
       - run: cargo fmt --all --check

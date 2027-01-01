@@ -1,0 +1,92 @@
+---
+import { D2KyotoIsland } from '../islands/D2KyotoIsland.tsx'
+import { D3DataSpaceIsland } from '../islands/D3DataSpaceIsland.tsx'
+import { D4FiolyClubIsland } from '../islands/D4FiolyClubIsland.tsx'
+import { D5VoiceContinuityIsland } from '../islands/D5VoiceContinuityIsland.tsx'
+import { D6SdkWhiteLabelIsland } from '../islands/D6SdkWhiteLabelIsland.tsx'
+import { SsrSpikeProbe } from '../islands/SsrSpikeProbe.tsx'
+import { withBase, type SiteLocale } from '../../config/routes.ts'
+
+export interface Props {
+  locale: SiteLocale
+}
+
+const { locale } = Astro.props
+const zh = locale === 'zh-CN'
+const baseUrl = withBase('')
+---
+
+<section class="site-section" style="padding-bottom: 28px;">
+  <div class="site-container" style="display: flex; flex-direction: column; gap: 16px;">
+    <span class="editorial-eyebrow">{zh ? '交互式产品体验沙盒' : 'Interactive Product Playground'}</span>
+    <h1 class="editorial-display editorial-hero-title">
+      {zh ? '不用注册、不耗 Token，亲手操作真实产品组件。' : 'Hands-on with real Fioly components — zero login, zero API keys.'}
+    </h1>
+    <p class="editorial-lead" style="margin: 0; max-width: 760px;">
+      {zh
+        ? '这里的所有交互演示均运行在确定性本地状态机上（存储严格隔离在 fioly_demo_v1:*），复用仓库真实的 @ui-sdk、Agent UI、Checklist、Secret Scrubber、KnowledgeCenter 与 ChartReportView。'
+        : 'Every demo below runs on a deterministic in-browser state machine (storage isolated under fioly_demo_v1:*) reusing real @ui-sdk, Agent UI, Checklist, Secret Scrubber, KnowledgeCenter, and ChartReportView components.'}
+    </p>
+    <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+      <a href="#demo-d2" class="site-btn-petal" style="min-height: 36px; padding: 0 14px; font-size: 13px;">D2 · {zh ? '京都清单' : 'Kyoto Checklist'}</a>
+      <a href="#demo-d3" class="site-btn-petal" style="min-height: 36px; padding: 0 14px; font-size: 13px;">D3 · {zh ? '共享协作' : 'Shared DataSpace'}</a>
+      <a href="#demo-d4" class="site-btn-petal" style="min-height: 36px; padding: 0 14px; font-size: 13px;">D4 · Fioly Club</a>
+      <a href="#demo-d5" class="site-btn-petal" style="min-height: 36px; padding: 0 14px; font-size: 13px;">D5 · {zh ? '语音与接续' : 'Voice & Handoff'}</a>
+      <a href="#demo-d6" class="site-btn-petal" style="min-height: 36px; padding: 0 14px; font-size: 13px;">D6 · {zh ? '白标与 SDK' : 'White-Label & SDK'}</a>
+      <button type="button" id="clear-all-demo-storage" class="site-btn-text" style="min-height: 36px; font-size: 13px;">
+        {zh ? '清空全部演示缓存' : 'Clear all demo storage'}
+      </button>
+    </div>
+    <span id="clear-demo-status" aria-live="polite" style="font-size: 13px; color: var(--site-leaf-text);"></span>
+  </div>
+</section>
+
+<section class="site-section" style="padding-top: 8px; display: flex; flex-direction: column; gap: 56px;">
+  <div class="site-container" id="demo-d2" style="display: flex; flex-direction: column; gap: 14px;">
+    <h2 class="editorial-display" style="font-size: 32px;">D2 · {zh ? '从对话到离线可编辑小应用' : 'Conversation → Offline Interactive Checklist'}</h2>
+    <D2KyotoIsland client:visible locale={locale} baseUrl={baseUrl} />
+  </div>
+
+  <div class="site-container" id="demo-d3" style="display: flex; flex-direction: column; gap: 14px;">
+    <h2 class="editorial-display" style="font-size: 32px;">D3 · {zh ? '个人空间 vs 共享 DataSpace（含真实敏感词守卫与冲突合并）' : 'Personal vs Shared DataSpace (Live Secret Scrubber & Conflict Merge)'}</h2>
+    <D3DataSpaceIsland client:visible locale={locale} />
+  </div>
+
+  <div class="site-container" id="demo-d4" style="display: flex; flex-direction: column; gap: 14px;">
+    <h2 class="editorial-display" style="font-size: 32px;">D4 · {zh ? 'Fioly Club 三角色双向业务流' : 'Fioly Club 3-Role Bidirectional Workflow'}</h2>
+    <D4FiolyClubIsland client:visible locale={locale} />
+  </div>
+
+  <div class="site-container" id="demo-d5" style="display: flex; flex-direction: column; gap: 14px;">
+    <h2 class="editorial-display" style="font-size: 32px;">D5 · {zh ? '语音样例与手机→桌面接续' : 'Voice Sample & Phone → Desktop Continuity'}</h2>
+    <D5VoiceContinuityIsland client:visible locale={locale} baseUrl={baseUrl} />
+  </div>
+
+  <div class="site-container" id="demo-d6" style="display: flex; flex-direction: column; gap: 14px;">
+    <h2 class="editorial-display" style="font-size: 32px;">D6 · {zh ? '白标品牌预设与 AppManifest 契约校验' : 'White-Label Brand Presets & Live AppManifest Validator'}</h2>
+    <D6SdkWhiteLabelIsland client:visible locale={locale} />
+  </div>
+
+  <div class="site-container" style="padding: 20px 24px; border-radius: 20px; background: var(--air-paper); border: 1px solid var(--air-hair); display: flex; flex-direction: column; gap: 10px;">
+    <div style="font-size: 13px; font-weight: 500; color: var(--site-ink-3);">
+      {zh ? 'UI SDK 静态 SSR & Top Layer 交互自检（@ui-sdk/react）' : 'UI SDK Static SSR & Native Top Layer Check (@ui-sdk/react)'}
+    </div>
+    <SsrSpikeProbe client:visible locale={locale} />
+  </div>
+</section>
+
+<script>
+  import { clearAllDemoStorage } from '../../demos/core/storage.ts'
+
+  const clearBtn = document.getElementById('clear-all-demo-storage')
+  const statusEl = document.getElementById('clear-demo-status')
+  clearBtn?.addEventListener('click', () => {
+    const count = clearAllDemoStorage()
+    const isZh = document.documentElement.lang.toLowerCase().startsWith('zh')
+    if (statusEl) {
+      statusEl.textContent = isZh
+        ? `已清空 ${count} 条 fioly_demo_v1:* 演示存储键（不影响真实产品存储）。`
+        : `Cleared ${count} fioly_demo_v1:* demo key(s) — real product storage untouched.`
+    }
+  })
+</script>

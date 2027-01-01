@@ -1,0 +1,33 @@
+---
+title: Linux 单机自托管（systemd）
+description: 使用独立静态 musl 压缩包与 fioly.sh 在 Ubuntu / Debian 上安装 Fioly Server v0.9.1。
+---
+
+本快速开始将在一台 Linux x86_64 服务器上部署独立 **Fioly Server（`server-v0.9.1`）**，通过 systemd 托管，空闲时不常驻 Node.js 进程。
+
+## 前置要求
+
+- Ubuntu 22.04/24.04 或 Debian 12（`x86_64`；暂未发布 `linux/arm64` 成品包）。
+- 宿主机安装 Node.js `>= 24.18.0`（仅在 Agent 活跃回合按需拉起 `pi-worker.min.mjs`）。
+- 一个指向服务器的域名，配合 Caddy 或其他关闭 SSE 缓冲的反向代理提供 HTTPS。
+
+## 1. 下载并运行 `fioly.sh`
+
+```bash
+curl -fLO https://github.com/CaiZongyuan/value-brand/releases/download/server-v0.9.1/fioly.sh
+chmod +x fioly.sh
+sudo ./fioly.sh install --version v0.9.1
+```
+
+## 2. 配置站点地址与模型通道
+
+编辑 `/etc/fioly/fioly.env`，将 `BETTER_AUTH_URL` 设为你的 HTTPS 域名（如 `https://app.example.com`），首次登录后在管理员设置中接入模型通道。
+
+## 3. 检查运行状态
+
+```bash
+sudo fioly status
+curl -fsS http://127.0.0.1:4310/api/server-info
+```
+
+Web 客户端与 Axum 控制面**同源提供**。深入了解底层原理请见 [控制面架构](../../learn/control-plane-architecture/)，运维请见 [备份、升级与回滚](../../guides/backup-upgrade-rollback/)。

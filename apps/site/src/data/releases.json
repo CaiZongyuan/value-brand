@@ -1,0 +1,166 @@
+{
+  "generatedAt": "2027-01-01T14:30:00Z",
+  "repository": "CaiZongyuan/value-brand",
+  "server": {
+    "tag": "server-v0.9.1",
+    "version": "0.9.1",
+    "name": "Fioly Server v0.9.1",
+    "publishedAt": "2027-01-01T11:01:30Z",
+    "releaseUrl": "https://github.com/CaiZongyuan/value-brand/releases/tag/server-v0.9.1",
+    "dockerImage": "ghcr.io/caizongyuan/value-brand:v0.9.1",
+    "dockerChannel": "ghcr.io/caizongyuan/value-brand:stable",
+    "dockerPackageUrl": "https://github.com/CaiZongyuan/value-brand/pkgs/container/value-brand",
+    "architectures": ["linux/amd64"],
+    "notesEn": "Standalone static musl Rust/Axum control plane (~17 MB binary, zero Hono, 0 idle Node processes, SQLite WAL 1 writer + 6 RO pool, built-in SSE, on-demand Pi worker).",
+    "notesZh": "独立静态 musl Rust/Axum 控制面（约 17 MB 二进制、零 Hono、空闲 0 Node 进程、SQLite WAL 单写 + 6 读池、内置 SSE、按需 Pi Worker）。",
+    "assets": [
+      {
+        "platform": "Linux Server (x86_64 musl)",
+        "platformZh": "Linux 服务端（x86_64 musl）",
+        "filename": "fioly-server-v0.9.1-linux-amd64.tar.gz",
+        "sizeBytes": 27593007,
+        "sizeLabel": "26.31 MiB",
+        "sha256": "f520a001b6b3c02c730f5174930e4c564bb4fd77fee6e22d30397eb4f04cfc67",
+        "url": "https://github.com/CaiZongyuan/value-brand/releases/download/server-v0.9.1/fioly-server-v0.9.1-linux-amd64.tar.gz",
+        "checksumUrl": "https://github.com/CaiZongyuan/value-brand/releases/download/server-v0.9.1/fioly-server-v0.9.1-linux-amd64.tar.gz.sha256"
+      },
+      {
+        "platform": "Linux systemd installer CLI",
+        "platformZh": "Linux systemd 安装管理脚本",
+        "filename": "fioly.sh",
+        "sizeBytes": 52404,
+        "sizeLabel": "51.2 KiB",
+        "sha256": "1dc9b21296c0fc3064289aecfc70a7a5351ce53365ba1f58c9ad1dbd57365d45",
+        "url": "https://github.com/CaiZongyuan/value-brand/releases/download/server-v0.9.1/fioly.sh"
+      }
+    ]
+  },
+  "client": {
+    "tag": "v0.8.2",
+    "version": "0.8.2",
+    "name": "Fioly v0.8.2",
+    "publishedAt": "2027-01-01T06:08:57Z",
+    "releaseUrl": "https://github.com/CaiZongyuan/value-brand/releases/tag/v0.8.2",
+    "checksumsUrl": "https://github.com/CaiZongyuan/value-brand/releases/download/v0.8.2/SHA256SUMS",
+    "checksumsSha256": "c45e7ad5828ee0f7d6320eee3dbc303b42e22c7441b6eaffd8a42e11ef9d3b05",
+    "notesEn": "Desktop & Android clients with Fioly Air design language, frameless Windows titlebar, dynamic daylight garden, TinyASR, and Android ARM64 on-device Q8 NeuTTS. Installer filenames keep the Vivian- prefix for backward-compatible auto-updates.",
+    "notesZh": "包含 Fioly Air 设计语言、Windows 无边框顶栏、四时动态花园、TinyASR 与 Android ARM64 端侧 Q8 NeuTTS。为兼容旧版自动更新，安装包文件名沿用 Vivian- 前缀。",
+    "platforms": [
+      {
+        "id": "windows",
+        "status": "released",
+        "platformEn": "Windows (x64)",
+        "platformZh": "Windows（x64）",
+        "filename": "Vivian-Windows-x64-v0.8.2.exe",
+        "sizeLabel": "195.22 MiB",
+        "sha256": "114a9d392215ec0cb3b1f1863045213ccb7f4075d38b3dd829702f73894b896a",
+        "url": "https://github.com/CaiZongyuan/value-brand/releases/download/v0.8.2/Vivian-Windows-x64-v0.8.2.exe",
+        "caveatEn": "Update manifest is Ed25519-signed and attested via GitHub Build Provenance; no commercial Authenticode certificate yet, so Windows SmartScreen may show Unknown Publisher.",
+        "caveatZh": "更新清单已做 Ed25519 签名并通过 GitHub 构建溯源认证；暂未购买商业 Authenticode 证书，SmartScreen 可能提示「未知发布者」，建议核对 SHA-256。"
+      },
+      {
+        "id": "linux",
+        "status": "released",
+        "platformEn": "Linux Desktop (x64 AppImage)",
+        "platformZh": "Linux 桌面端（x64 AppImage）",
+        "filename": "Vivian-Linux-x64-v0.8.2.AppImage",
+        "sizeLabel": "201.60 MiB",
+        "sha256": "301e77c0c026dacdc5a513618d514c1504685c86391b20c7107b0c63deaea657",
+        "url": "https://github.com/CaiZongyuan/value-brand/releases/download/v0.8.2/Vivian-Linux-x64-v0.8.2.AppImage",
+        "caveatEn": "Run chmod +x before launch. Ed25519 update signature verified; x64 only (no .deb/.rpm/ARM64 package yet).",
+        "caveatZh": "运行前需执行 chmod +x；已完成 Ed25519 更新验签；当前仅提供 x64 AppImage。"
+      },
+      {
+        "id": "android",
+        "status": "released",
+        "platformEn": "Android (ARM64 APK)",
+        "platformZh": "Android（ARM64 APK）",
+        "filename": "Vivian-Android-v0.8.2.apk",
+        "sizeLabel": "216.74 MiB",
+        "sha256": "594059f1490a68048b533499fbc995e8f1075cb6f3c2ad9ab77285513bd72f7e",
+        "url": "https://github.com/CaiZongyuan/value-brand/releases/download/v0.8.2/Vivian-Android-v0.8.2.apk",
+        "checksumUrl": "https://github.com/CaiZongyuan/value-brand/releases/download/v0.8.2/Vivian-Android-v0.8.2.apk.sha256",
+        "caveatEn": "Signed with project release keystore for direct APK sideloading; bundles on-device Q8 NeuTTS & TinyASR models (no Play Store listing yet).",
+        "caveatZh": "由项目发布证书签名并支持直接侧载安装，内置端侧 Q8 NeuTTS 与 TinyASR 语音模型（暂未上架应用商店）。"
+      },
+      {
+        "id": "macos",
+        "status": "preview",
+        "platformEn": "macOS (Apple Silicon & Intel)",
+        "platformZh": "macOS（Apple Silicon / Intel）",
+        "filename": null,
+        "sizeLabel": "Build from source",
+        "sha256": null,
+        "url": null,
+        "caveatEn": "No signed public installer yet — build rehearsal passed, awaiting Apple Developer ID signing and notarization. Build locally from source.",
+        "caveatZh": "暂无已签名公开安装包（CI 构建预演已通过，待 Apple Developer ID 签名与公证）；目前支持本地从源码构建。"
+      },
+      {
+        "id": "ios",
+        "status": "preview",
+        "platformEn": "iOS (iPhone / iPad)",
+        "platformZh": "iOS（iPhone / iPad）",
+        "filename": null,
+        "sizeLabel": "Xcode source build",
+        "sha256": null,
+        "url": null,
+        "caveatEn": "Preview source build only (requires macOS + Xcode + iOS 17.4+). No TestFlight or App Store release yet.",
+        "caveatZh": "目前仅提供 Xcode 源码构建预览（需 macOS + Xcode + iOS 17.4+），暂无 TestFlight 或 App Store 发布。"
+      },
+      {
+        "id": "web",
+        "status": "released",
+        "platformEn": "Web Client",
+        "platformZh": "Web 客户端",
+        "filename": "Bundled inside Fioly Server",
+        "sizeLabel": "Same-origin with Axum",
+        "sha256": null,
+        "url": null,
+        "caveatEn": "Served directly from your self-hosted Fioly Server (same-origin cookie auth). GitHub Pages hosts only the public portal, docs, and synthetic demos.",
+        "caveatZh": "内置于自托管 Fioly Server 同源提供（同源 Cookie 鉴权）。GitHub Pages 仅承载官网、公开文档与合成数据演示。"
+      }
+    ]
+  },
+  "history": [
+    {
+      "tag": "server-v0.9.1",
+      "stream": "server",
+      "date": "2027-01-01",
+      "titleEn": "Fioly Server v0.9.1 — Standalone musl Rust/Axum + fioly CLI",
+      "titleZh": "Fioly Server v0.9.1 — 独立 musl Rust/Axum 与 fioly 管理脚本",
+      "summaryEn": "Zero Hono, 0 idle Node processes, 91 SQLite tables with 1-writer + 6-reader WAL pool, built-in SSE, on-demand Pi worker (1.13 MiB), and online SQLite backup.",
+      "summaryZh": "彻底移除 Hono 与常驻 Node 进程，91 张 SQLite 表（单写 + 6 读 WAL 池）、内置 SSE、按需拉起 Pi Worker（1.13 MiB）并支持在线热备份。",
+      "url": "https://github.com/CaiZongyuan/value-brand/releases/tag/server-v0.9.1"
+    },
+    {
+      "tag": "v0.8.2",
+      "stream": "client",
+      "date": "2027-01-01",
+      "titleEn": "Fioly v0.8.2 — Fioly Air UI & Desktop/Android Clients",
+      "titleZh": "Fioly v0.8.2 — Fioly Air 视觉体系与桌面/安卓客户端",
+      "summaryEn": "Ships Fioly Air design language across Windows x64, Linux x64, and Android ARM64 with frameless Windows titlebar, dynamic login garden, and Android on-device NeuTTS.",
+      "summaryZh": "Windows x64、Linux x64 与 Android ARM64 同步落地 Fioly Air 视觉语言、无边框顶栏、动态登录花园与 Android 端侧 NeuTTS。",
+      "url": "https://github.com/CaiZongyuan/value-brand/releases/tag/v0.8.2"
+    },
+    {
+      "tag": "v0.8.1",
+      "stream": "client",
+      "date": "2027-01-01",
+      "titleEn": "Fioly v0.8.1 — Multi-platform Client Refresh",
+      "titleZh": "Fioly v0.8.1 — 多端客户端更新",
+      "summaryEn": "Stabilized desktop worker bundling and Android speech asset packaging.",
+      "summaryZh": "完善桌面端本地 Worker 打包与 Android 语音资产校验。",
+      "url": "https://github.com/CaiZongyuan/value-brand/releases/tag/v0.8.1"
+    },
+    {
+      "tag": "v0.7.0",
+      "stream": "client",
+      "date": "2026-12-31",
+      "titleEn": "Fioly v0.7.0 — Rebrand to Fioly & Light Apps Foundation",
+      "titleZh": "Fioly v0.7.0 — Fioly 品牌升级与轻应用基础",
+      "summaryEn": "Introduced the Fioly brand identity, local-first light apps, and verified Audit-4 baseline.",
+      "summaryZh": "启用 Fioly 品牌视觉，上线本地优先轻应用基础并完成 Audit-4 基准核验。",
+      "url": "https://github.com/CaiZongyuan/value-brand/releases/tag/v0.7.0"
+    }
+  ]
+}

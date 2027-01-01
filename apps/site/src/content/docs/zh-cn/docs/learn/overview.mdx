@@ -1,0 +1,15 @@
+---
+title: 平台总览
+description: Fioly 与开源 Value Brand 平台的核心领域概念。
+---
+
+**Value Brand** 是开源底层平台；**Fioly** 是基于其构建的旗舰产品；**Fio** 是 Fioly 中的个人与业务助手。
+
+## 四大核心组成
+
+1. **自托管控制面实例**：单二进制 Rust/Axum + SQLite WAL 控制面，同源提供 Web 客户端。
+2. **清晰角色隔离**：普通用户（个人/会员/服务者）与管理员账号严格区分，协议级保证管理员无法读取一对一私聊。
+3. **可插拔业务模块**：如 `community` 模块（预约、投票、活动）按需启用，不污染纯个人部署。
+4. **跨端统一设计语言**：Web、Desktop、Android、iOS 预览与本官网共用 **Fioly Air** Token 与 `@ui-sdk` 原语。
+
+下一章：[Fio 助手与对话机制](../fio-and-conversations/)。

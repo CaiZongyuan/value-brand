@@ -1,0 +1,17 @@
+---
+title: Customize brand & Fioly Air tokens
+description: Reuse packages/ui tokens and @ui-sdk primitives cleanly across client apps and websites.
+---
+
+Fioly’s visual language follows four principles defined in `docs/design-language.md`:
+
+1. **Light in the background, invariant interface** — daylight phases change only ambient sky tokens (`--air-a1..a3`, `--air-glow`, `--air-paper-t`, `--air-sc`).
+2. **Petals, not glass** — translucent white surfaces with crisp 1px top highlight rims and subtle paper grain.
+3. **One dew per screen** — reserve the radial sky-blue emphasis button for a single primary action per viewport.
+4. **Presence is status** — express AI activity through Fio’s form rather than extra spinners.
+
+## Reuse contract
+
+- Import `packages/ui/air.css` and `packages/ui/controls-primitives.css` into `@layer components` rather than copying color constants.
+- Scope daylight switches to a stage container (`[data-air-light="morning|golden|dusk|night"]`) so documentation pages keep calm paper contrast.
+- Never copy private instance URLs or internal bundle IDs into public web portals.

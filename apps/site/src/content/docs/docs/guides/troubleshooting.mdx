@@ -1,0 +1,20 @@
+---
+title: Troubleshooting & FAQ
+description: Common self-hosting, SSE, Web session, and download verification questions.
+---
+
+### Why can’t I log into my server directly from the GitHub Pages website?
+
+By design (`apps/web/sessionPersistence.ts`), the Fioly Web SPA strips bearer tokens from browser storage and relies on **same-origin `HttpOnly; SameSite=Lax` cookies** issued by your Rust/Axum server. GitHub Pages is a static showcase host with no backend auth or commercial SaaS support. Launch the real Web client from your own Fioly Server origin.
+
+### SSE updates feel delayed behind a reverse proxy
+
+Disable proxy response buffering on `/api/events` (for Nginx, set `proxy_buffering off; proxy_cache off;`; Caddy streams SSE cleanly by default).
+
+### Why do Windows and Linux installers start with `Vivian-`?
+
+Client `v0.8.2` preserves the `Vivian-` asset filename prefix so existing desktop installations from `v0.6.x` continue receiving Ed25519-verified automatic updates seamlessly.
+
+### Search on local `astro dev` doesn’t return results
+
+Pagefind builds its static search index during `astro build`. Run `pnpm --filter @value-brand/site build` and preview `apps/site/dist` under `/value-brand/` to test English and Chinese search.

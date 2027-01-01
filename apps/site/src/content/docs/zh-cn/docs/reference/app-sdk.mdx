@@ -1,0 +1,32 @@
+---
+title: App SDK 参考手册
+description: Fioly 小应用沙箱内的 window.app.* 接口与 AppManifest 校验参考。
+---
+
+import { D6SdkWhiteLabelIsland } from '../../../../../components/islands/D6SdkWhiteLabelIsland.tsx'
+
+小应用运行于隔离沙箱内（`packages/app-sdk/sdk.ts`），仅通过经 `#nonce=` 校验的 `MessageChannel` 与宿主通信。概念说明见 [本地优先的可创造小应用](../../learn/local-first-apps/)。
+
+## `window.app.info`
+
+返回当前挂载小应用的只读身份信息（`appId`、`releaseId`、`installationId`、`spaceId?`、`draftId?`、`mode: 'personal' | 'shared'`）。
+
+## `window.app.db`
+
+严格受限于 `AppManifest` 声明集合的结构化读写接口：
+
+```ts
+const items = await window.app.db.list('plans')
+await window.app.db.put('bookings', {
+  slotId: 'thu-1000',
+  status: 'requested',
+})
+```
+
+## `validateAppManifest(manifest)`
+
+由 `packages/app-sdk/manifest.ts` 导出，在启动前拦截非法版本、不支持的 `sdkVersion` 范围与未声明权限。
+
+## 实时契约校验与白标预设演示
+
+<D6SdkWhiteLabelIsland client:visible locale="zh-CN" />

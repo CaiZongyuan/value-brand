@@ -1,0 +1,33 @@
+---
+title: Self-host on Linux (systemd)
+description: Install Fioly Server v0.9.1 on Ubuntu or Debian using the standalone Rust musl tarball and fioly.sh.
+---
+
+This quick start installs the standalone **Fioly Server (`server-v0.9.1`)** static musl control plane on a Linux x86_64 host with automatic systemd management and zero always-on Node.js daemon.
+
+## Prerequisites
+
+- Ubuntu 22.04/24.04 or Debian 12 (`x86_64` — `linux/arm64` binaries are not published yet).
+- Node.js `>= 24.18.0` available on the host solely for on-demand `pi-worker.min.mjs` agent turns.
+- A domain pointed at your server for HTTPS via Caddy (or reverse proxy supporting SSE without buffering).
+
+## 1. Download and verify `fioly.sh`
+
+```bash
+curl -fLO https://github.com/CaiZongyuan/value-brand/releases/download/server-v0.9.1/fioly.sh
+chmod +x fioly.sh
+sudo ./fioly.sh install --version v0.9.1
+```
+
+## 2. Configure your origin and model provider
+
+Edit `/etc/fioly/fioly.env` to set `BETTER_AUTH_URL` to your HTTPS origin (e.g. `https://app.example.com`) and configure a direct model channel inside the admin settings after first login.
+
+## 3. Start and verify health
+
+```bash
+sudo fioly status
+curl -fsS http://127.0.0.1:4310/api/server-info
+```
+
+The bundled Web SPA is served **same-origin** from your Axum instance. See [Control-plane architecture](../../learn/control-plane-architecture/) for how the writer actor, WAL readers, and on-demand Pi worker operate, or [Backup, upgrade & rollback](../../guides/backup-upgrade-rollback/) for operations.

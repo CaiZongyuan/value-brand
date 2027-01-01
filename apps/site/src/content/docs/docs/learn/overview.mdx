@@ -1,0 +1,15 @@
+---
+title: Platform overview
+description: Core domain concepts of Fioly and the open-source Value Brand platform.
+---
+
+**Value Brand** is the open-source platform; **Fioly** is its flagship reference product; **Fio** is the personal and business assistant inside Fioly.
+
+## Core building blocks
+
+1. **Server instance**: A self-hosted single-binary Rust/Axum control plane backed by SQLite WAL. Every instance serves its own Web client same-origin.
+2. **Account roles**: Ordinary `user` accounts (members, individuals, staff) and `admin` operators. Protocol rules keep private 1:1 chats unreadable by admins.
+3. **Modules**: Optional vertical capabilities (such as `community` for appointments, polls, and events) enabled per deployment without polluting personal-only installs.
+4. **Shared design system**: All surfaces (Web, Desktop, Android, iOS preview, and this portal) share the **Fioly Air** token set and `@ui-sdk` primitives.
+
+Continue to [Fio & conversations](../fio-and-conversations/).

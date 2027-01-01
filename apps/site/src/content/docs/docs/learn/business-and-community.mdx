@@ -1,0 +1,20 @@
+---
+title: Community & Dynamic Business SaaS (Preview)
+description: Honest boundary between released Community features (server-v0.9.1) and upcoming Dynamic Business SaaS capabilities (#7 / #8).
+---
+
+Fioly distinguishes clearly between capabilities already published in `server-v0.9.1` and active development on local `main`:
+
+## Verified in `server-v0.9.1`
+
+- Community polls, events, advisor handoff, and 1-on-1 coach appointment request/approval (`modules/community/`).
+- Shared DataSpaces with subject-scoped isolation and 3-way conflict resolution.
+
+## Roadmap Preview (active development in Issues #7 & #8)
+
+The following capabilities are implemented on the development branch and demonstrated with synthetic data in the Fioly Club showcase, awaiting formal release tagging and end-to-end M5 sign-off:
+
+- **Business Core & CSCAP approvals**: 40 unified business commands, `vivian_club` 5-service template, Zero-DDL custom schemas, and P-256 human confirmation sheets for high-risk mutations.
+- **Client-side SQL Analytics**: Boot-locked DuckDB-Wasm with AST gate, SVG charts (`ChartReportView`), formula-safe CSV, zero-script HTML, and selectable CJK PDF export.
+- **Enterprise Knowledge Base**: SQLite FTS5 CJK-bigram search with role-scoped visibility (`member_published`, `staff_published`, `owner_private`) and verbatim citations.
+- **Business CLI & dynamic stdio MCP**: Scoped `vba_*` agent tokens with strict audit logging.

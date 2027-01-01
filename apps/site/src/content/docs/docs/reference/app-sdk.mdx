@@ -1,0 +1,32 @@
+---
+title: App SDK Reference
+description: Hand-written reference for window.app.* and AppManifest validation inside Fioly living apps.
+---
+
+import { D6SdkWhiteLabelIsland } from '../../../../components/islands/D6SdkWhiteLabelIsland.tsx'
+
+Living apps execute inside Fioly’s isolated sandbox (`packages/app-sdk/sdk.ts`) and communicate with the host strictly over a validated `MessageChannel` bridge. See [Local-first living apps](../../learn/local-first-apps/) for the conceptual model.
+
+## `window.app.info`
+
+Returns immutable identity metadata for the mounted mini-app (`appId`, `releaseId`, `installationId`, `spaceId?`, `draftId?`, `mode: 'personal' | 'shared'`).
+
+## `window.app.db`
+
+Structured collection CRUD scoped strictly to the app’s declared `collections` in `AppManifest`:
+
+```ts
+const items = await window.app.db.list('plans')
+await window.app.db.put('bookings', {
+  slotId: 'thu-1000',
+  status: 'requested',
+})
+```
+
+## `validateAppManifest(manifest)`
+
+Exported from `packages/app-sdk/manifest.ts`. Rejects invalid schema versions, unsupported `sdkVersion` ranges, undeclared permissions, and abusive manifests before mounting.
+
+## Interactive contract & white-label validator
+
+<D6SdkWhiteLabelIsland client:visible locale="en" />

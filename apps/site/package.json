@@ -1,0 +1,39 @@
+{
+  "name": "@value-brand/site",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "prebuild": "node scripts/subset-cjk-font.mjs",
+    "dev": "astro dev --host 127.0.0.1",
+    "check": "astro check",
+    "build": "astro build",
+    "preview": "astro preview --host 127.0.0.1",
+    "verify:dist": "node scripts/verify-dist.mjs",
+    "test": "vitest run",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "@astrojs/react": "7.1.11",
+    "@astrojs/starlight": "0.43.4",
+    "@astrojs/starlight-tailwind": "5.0.0",
+    "@fontsource/instrument-serif": "6.0.1",
+    "@fontsource/inter": "6.0.3",
+    "@tailwindcss/vite": "^4.2.0",
+    "@ui-sdk/core": "0.1.0-beta.26",
+    "@ui-sdk/react": "0.1.0-beta.26",
+    "astro": "7.4.14",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwindcss": "^4.2.0",
+    "zod": "^4.3.0"
+  },
+  "devDependencies": {
+    "@astrojs/check": "0.9.12",
+    "@axe-core/playwright": "^4.10.0",
+    "@types/react": "^19.2.10",
+    "@types/react-dom": "^19",
+    "subset-font": "2.10.0",
+    "typescript": "6.0.3"
+  }
+}

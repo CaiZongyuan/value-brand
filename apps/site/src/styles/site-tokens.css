@@ -1,0 +1,43 @@
+/* Metric-adjusted font fallbacks (eliminate CLS during font-display: swap) and
+   the 6 mathematically verified WCAG 2.2 AA contrast extensions for apps/site. */
+
+@font-face {
+  font-family: 'Instrument Serif Fallback';
+  src: local('Times New Roman'), local('Liberation Serif'), local('Georgia');
+  size-adjust: 83.75%;
+  ascent-override: 118.2%;
+  descent-override: 37.0%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: 'Noto Serif SC Fallback';
+  src: local('Songti SC'), local('STSong'), local('Noto Serif CJK SC'), local('SimSun');
+  size-adjust: 100%;
+  ascent-override: 105%;
+  descent-override: 25%;
+  line-gap-override: 0%;
+}
+
+:where(.site-editorial) {
+  /* Typography */
+  --site-display-en: 'Instrument Serif', 'Instrument Serif Fallback', Georgia, serif;
+  --site-display-zh: 'Noto Serif SC Display', 'Noto Serif SC Fallback', 'Songti SC', 'STSong', 'Noto Serif CJK SC', serif;
+  --site-sans: 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Noto Sans CJK SC', system-ui, sans-serif;
+  --site-mono: ui-monospace, 'SFMono-Regular', 'Cascadia Code', Menlo, Consolas, monospace;
+
+  /* 6 Verified WCAG 2.2 AA site contrast extensions (preserving Fioly Air tokens) */
+  --site-ink-3: #646D82;       /* 5.01:1 on #FAFBFD (vs #9198A9 2.79:1) */
+  --site-sky-link: #2A5FC2;    /* 5.77:1 on #FAFBFD, 5.20:1 on #E6F0FE */
+  --site-sky-ink-2: #363E52;   /* 4.99–6.51:1 directly over daylight sky gradients */
+  --site-warning: #8A5C0C;     /* 5.61:1 on #FAFBFD (vs pollen #F2B53A 1.77:1) */
+  --site-pollen-ink: #4A3200;  /* 6.55:1 on #F2B53A badge */
+  --site-leaf-text: #2B7A58;   /* 5.04:1 on #FAFBFD (vs #4FAE86 2.62:1) */
+  --site-rose-text: #B93E4E;   /* 5.25:1 on #FAFBFD */
+
+  /* Layout & editorial rhythm */
+  --site-max: 1320px;
+  --site-gutter: clamp(18px, 4vw, 56px);
+  --site-section-gap: clamp(72px, 8.5vw, 132px);
+  --site-stage-radius: clamp(22px, 2.4vw, 32px);
+}
