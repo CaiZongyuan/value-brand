@@ -13,7 +13,9 @@ type NativeFrame = {
   layout: (options: Bounds & { id: string }) => Promise<void>
   send: (options: { id: string; json: string }) => Promise<void>
   close: (options: { id: string }) => Promise<void>
-  addListener: (name: 'message', receive: (message: { id: string; json: string }) => void) => Promise<PluginListenerHandle>
+  forceStop?: (options: { id: string }) => Promise<void>
+  addListener: ((name: 'message', receive: (message: { id: string; json: string }) => void) => Promise<PluginListenerHandle>) &
+    ((name: 'renderProcessGone', receive: (event: { id: string; didCrash?: boolean }) => void) => Promise<PluginListenerHandle>)
 }
 
 const pluginName = 'FiolyProjectFrame'
@@ -102,6 +104,7 @@ function bounds(container: HTMLElement): Bounds {
 function nativeFrame(container: HTMLElement, client: Client, host: NativeFrame) {
   const id = crypto.randomUUID()
   let listener: PluginListenerHandle | undefined
+  let crashListener: PluginListenerHandle | undefined
   let closed = false
   let started = false
   let previous: Bounds
@@ -121,7 +124,13 @@ function nativeFrame(container: HTMLElement, client: Client, host: NativeFrame) 
     listener = await host.addListener('message', message => {
       if (!closed && started && message?.id === id) client.receive(message.json)
     })
-    if (closed) return listener.remove()
+    crashListener = await host.addListener('renderProcessGone', event => {
+      if (!closed && started && event?.id === id) client.fail(new Error('轻应用渲染进程已退出'))
+    })
+    if (closed) {
+      void crashListener.remove().catch(() => {})
+      return listener.remove()
+    }
     previous = bounds(container)
     started = true
     await host.open({ id, ...previous })
@@ -145,6 +154,7 @@ function nativeFrame(container: HTMLElement, client: Client, host: NativeFrame) 
     window.removeEventListener('resize', schedule)
     document.removeEventListener('visibilitychange', schedule)
     void listener?.remove().catch(() => {})
+    void crashListener?.remove().catch(() => {})
     if (started) void dismiss()
   }
 }

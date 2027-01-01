@@ -44,6 +44,16 @@ type DesktopBridge = {
   buildProject?: (request: CompileRequest) => Promise<BuildResult>
 }
 
+type AppBuilderBridge = {
+  build?: (request: CompileRequest) => Promise<{
+    html: string
+    sha256?: string
+    contentDigest?: string
+    lock: Record<string, { version: string; integrity: string }>
+    externalizedReact?: boolean
+  }>
+}
+
 type WorkerJob = {
   message: CompilerWorkerMessage
   resolve: (reply: CompileReply) => void
@@ -199,9 +209,29 @@ export async function compileProject(
   }
 
   // Fast Path 2: Native Electron build hook when running inside Fioly Desktop.
-  const desktop = (globalThis.window as (Window & { fiolyDesktop?: DesktopBridge }) | undefined)?.fiolyDesktop
-  if (typeof desktop?.buildProject === 'function') {
-    const nativePromise = desktop.buildProject({ project, packages, externalizeReact })
+  const win = globalThis.window as
+    | (Window & { fiolyDesktop?: DesktopBridge; fiolyAppBuilder?: AppBuilderBridge })
+    | undefined
+  const desktop = win?.fiolyDesktop
+  const appBuilder = win?.fiolyAppBuilder
+  const nativeFn =
+    typeof desktop?.buildProject === 'function'
+      ? (req: CompileRequest) => desktop.buildProject!(req)
+      : typeof appBuilder?.build === 'function'
+        ? async (req: CompileRequest): Promise<BuildResult> => {
+            const out = await appBuilder.build!(req)
+            const contentDigest = out.contentDigest ?? out.sha256
+            return {
+              html: out.html,
+              lock: out.lock,
+              sdkVersion: CURRENT_SDK_VERSION,
+              ...(out.externalizedReact ? { reactRuntimeVersion: REACT_RUNTIME_VERSION } : {}),
+              ...(contentDigest ? { contentDigest } : {}),
+            }
+          }
+        : undefined
+  if (nativeFn) {
+    const nativePromise = nativeFn({ project, packages, externalizeReact })
     const result = await new Promise<BuildResult>((resolve, reject) => {
       const onAbort = () => reject(signal.reason)
       signal.addEventListener('abort', onAbort, { once: true })

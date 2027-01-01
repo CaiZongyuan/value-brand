@@ -257,7 +257,7 @@ test('uses a dedicated native view, follows layout and hides behind dialogs unti
   expect(await command).toBe('test')
   frame.destroy()
   expect(mobile.close).toHaveBeenCalledWith({ id })
-  expect(mobile.remove).toHaveBeenCalledOnce()
+  expect(mobile.remove).toHaveBeenCalledTimes(2)
   expect(disconnect).toHaveBeenCalledOnce()
 })
 
@@ -302,6 +302,6 @@ test('fails closed without the plugin and cancels native opening without sending
   await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
   complete()
   await vi.waitFor(() => expect(mobile.close).toHaveBeenCalledTimes(2))
-  expect(mobile.remove).toHaveBeenCalledOnce()
+  expect(mobile.remove).toHaveBeenCalledTimes(2)
   expect(mobile.send).not.toHaveBeenCalled()
 })
