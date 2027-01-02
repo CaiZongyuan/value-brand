@@ -1139,11 +1139,11 @@ describe('BusinessConsole manual CRUD, CSV preview, CSCAP Approval Sheet & Agent
     const { state, view } = createMockBackend()
     render(<BusinessConsole view={view} instanceId="inst-1" />)
 
-    // 1. Template install banner triggers CSCAP Approval Sheet with server-computed diff and exactly ONE .air-dew CTA
+    // 1. Template install banner triggers Approval Sheet with humanized diff and exactly ONE .air-dew CTA
     const installBtn = await screen.findByRole('button', { name: '安装 Vivian 俱乐部模板' })
     await user.click(installBtn)
 
-    await screen.findByText('人工安全确认（CSCAP）')
+    await screen.findByText('确认执行重要变更')
     expect(screen.getByText(/安装 vivian_club 模板/)).toBeTruthy()
     expect(screen.getByText(/0 → 5/)).toBeTruthy()
     expect(document.querySelectorAll('.air-dew')).toHaveLength(1)
@@ -1154,7 +1154,7 @@ describe('BusinessConsole manual CRUD, CSV preview, CSCAP Approval Sheet & Agent
       serverNonce: expect.stringMatching(/^nonce-secret-/),
       confirmationMode: 'portal',
     })
-    await waitFor(() => expect(screen.queryByText('人工安全确认（CSCAP）')).toBeNull())
+    await waitFor(() => expect(screen.queryByText('确认执行重要变更')).toBeNull())
     expect(state.installs).toHaveLength(1)
 
     // 2. Members tab: create unbound member (accountId = null) and inspect Detail & History Drawer
@@ -1187,10 +1187,10 @@ describe('BusinessConsole manual CRUD, CSV preview, CSCAP Approval Sheet & Agent
     expect(screen.getByText('苏晴')).toBeTruthy()
 
     await user.click(screen.getByRole('button', { name: '提交并进入审批' }))
-    await screen.findByText('人工安全确认（CSCAP）')
+    await screen.findByText('确认执行重要变更')
     expect(screen.getByText('导入 2 位 CSV 会员')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: '拒绝并取消' }))
-    await waitFor(() => expect(screen.queryByText('人工安全确认（CSCAP）')).toBeNull())
+    await waitFor(() => expect(screen.queryByText('确认执行重要变更')).toBeNull())
   })
 
   test('createAgent can filter/select/open rows in FiolyDataTable, is blocked on data-agent-confirm, and CANNOT see or confirm BusinessApprovalSheet', async () => {
@@ -1227,14 +1227,18 @@ describe('BusinessConsole manual CRUD, CSV preview, CSCAP Approval Sheet & Agent
     })
     expect(confirmAttempt.ok).toBe(false)
 
-    // Open CSCAP Approval Sheet via template install and prove createAgent is 100% blind to it (data-agent-hidden).
+    // Open Approval Sheet via template install and prove createAgent is 100% blind to it (data-agent-hidden).
     await user.click(screen.getByRole('button', { name: '关闭详情抽屉' }))
     await user.click(screen.getByRole('tab', { name: '概览' }))
     await user.click(await screen.findByRole('button', { name: '安装 Vivian 俱乐部模板' }))
-    await screen.findByText('人工安全确认（CSCAP）')
+    await screen.findByText('确认执行重要变更')
 
     const duringApproval = agent.snapshot().filter((entry) => !entry.offPage)
-    expect(duringApproval.some((entry) => /确认执行|拒绝并取消|人工安全确认|nonce-secret/.test(JSON.stringify(entry)))).toBe(false)
+    expect(
+      duringApproval.some((entry) =>
+        /确认执行|拒绝并取消|查看技术详情|确认执行重要变更|nonce-secret/.test(JSON.stringify(entry)),
+      ),
+    ).toBe(false)
 
     const hiddenQuery = await agent.query({ text: '确认执行' })
     expect(Array.isArray(hiddenQuery) ? hiddenQuery : []).toHaveLength(0)
@@ -1754,14 +1758,14 @@ describe('Golden Scenarios, Fioly Air Assistant Right Rail, SSE Handoffs & KB Cr
     await user.click(workToggle)
     expect(screen.getByTestId('ba-tool-group-count').textContent).toBe('×2')
 
-    // Single-line CSCAP approval receipt must NOT render an inline confirm button; clicking 前往审批 opens isolated sheet!
+    // Single-line approval receipt must NOT render an inline confirm button; clicking 前往审批 opens isolated sheet!
     expect(screen.queryByRole('button', { name: '确认执行' })).toBeNull()
     await user.click(screen.getByRole('button', { name: /前往审批 批量指派 2 位会员/ }))
-    await screen.findByText('人工安全确认（CSCAP）')
+    await screen.findByText('确认执行重要变更')
     // Single Dew invariant: even with rail open, BusinessApprovalSheet owns the sole .air-dew CTA!
     expect(document.querySelectorAll('.air-dew')).toHaveLength(1)
     await user.click(screen.getByRole('button', { name: '关闭审批单' }))
-    await waitFor(() => expect(screen.queryByText('人工安全确认（CSCAP）')).toBeNull())
+    await waitFor(() => expect(screen.queryByText('确认执行重要变更')).toBeNull())
 
     // Navigate receipt switches to tasks and pulses data-agent-highlight="true"
     await user.click(screen.getByRole('button', { name: /定位到对应页面 查看待办任务列表/ }))
@@ -1831,18 +1835,18 @@ describe('W3 Dynamic Schema/Rules Studio, Voice CRM Disambiguation & Privacy spo
     expect(planCard.textContent).toContain('parse_error: 0')
     expect(state.definitionPlanCalls).toHaveLength(1)
 
-    // Submit definition.apply -> opens isolated CSCAP BusinessApprovalSheet
+    // Submit definition.apply -> opens isolated BusinessApprovalSheet
     await user.click(screen.getByRole('button', { name: '提交 CSCAP 审批生效' }))
-    await screen.findByText('人工安全确认（CSCAP）')
+    await screen.findByText('确认执行重要变更')
     expect(document.querySelectorAll('.air-dew')).toHaveLength(1)
     await user.click(screen.getByRole('button', { name: '关闭审批单' }))
-    await waitFor(() => expect(screen.queryByText('人工安全确认（CSCAP）')).toBeNull())
+    await waitFor(() => expect(screen.queryByText('确认执行重要变更')).toBeNull())
 
-    // Rules panel: lists disabled rule and triggers CSCAP rule.enable with dry-run match preview
+    // Rules panel: lists disabled rule and triggers rule.enable with dry-run match preview
     await user.click(screen.getByRole('tab', { name: '声明式自动化规则' }))
     await screen.findByText('产后康复目标自动回访')
     await user.click(screen.getByRole('button', { name: /启用规则 \(CSCAP\) 产后康复目标自动回访/ }))
-    await screen.findByText('人工安全确认（CSCAP）')
+    await screen.findByText('确认执行重要变更')
     expect(screen.getByText(/dry-run 命中 3 条/)).toBeTruthy()
     expect(state.ruleEnableCalls).toEqual([{ ruleId: 'rule_postpartum_01' }])
     await user.click(screen.getByRole('button', { name: '确认执行' }))
@@ -2064,5 +2068,206 @@ describe('W3 Dynamic Schema/Rules Studio, Voice CRM Disambiguation & Privacy spo
     expect(spoken[0]).not.toContain('lin@vivian.club')
     expect(spoken[0]).not.toContain('mem_112233')
     expect(spoken[0]).not.toContain('apr_991122')
+  })
+})
+
+describe('U2 Customer-Friendly Console UI, Humanized Approval Sheet & Audit Log', () => {
+  test('renders humanized template.install and member.batch_assign cards in BusinessApprovalSheet and hides raw JSON behind a collapsed disclosure', async () => {
+    const user = userEvent.setup()
+    const { state, view, addApproval } = createMockBackend()
+    state.employees.push(
+      {
+        employeeId: 'emp_han',
+        accountId: null,
+        name: '韩若溪',
+        role: 'consultant',
+        teamId: null,
+        phone: '13900002222',
+        email: '',
+        status: 'active',
+        custom: {},
+        revision: 1,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+      {
+        employeeId: 'emp_lin',
+        accountId: null,
+        name: '林婉清',
+        role: 'coach',
+        teamId: null,
+        phone: '13900003333',
+        email: '',
+        status: 'active',
+        custom: {},
+        revision: 1,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+    )
+
+    const tplBefore = {
+      currentDefinitionRevision: 0,
+      existingServiceIds: [],
+      existingTeamIds: [],
+    }
+    const tplAfter = {
+      templateId: 'vivian_club',
+      templateVersion: '1.0.0',
+      servicesToCreate: [
+        {
+          serviceId: 'svc_beauty',
+          name: '美容护肤',
+          description: '定制面部护理与皮肤管理',
+          unitMinutes: 60,
+          defaultCapacity: 1,
+          priceCents: 68000,
+        },
+      ],
+      teamsToCreate: [
+        {
+          teamId: 'team_beauty',
+          name: '美容护肤部',
+          description: '负责美容护肤咨询与护理服务',
+        },
+      ],
+      fakeMembersSeeded: 0,
+    }
+    const tplApproval = await addApproval({
+      commandId: 'template.install',
+      riskTier: 'R2',
+      spokenSummary: '即将安装 Vivian Club 会员俱乐部模板，新增 1 项服务与 1 个团队，请确认。',
+      canonicalPlan: { commandId: 'template.install', templateId: 'vivian_club' },
+      preview: {
+        affectedCount: 3,
+        before: tplBefore,
+        after: tplAfter,
+        diff: { before: tplBefore, after: tplAfter },
+        warnings: [],
+      },
+      onConfirm: () => ({ ok: true }),
+    })
+
+    const batchBefore = [
+      { memberId: 'M-101', name: '林悦', ownerEmployeeId: 'emp_han', tier: 'gold', revision: 1 },
+    ]
+    const batchAfter = [
+      { memberId: 'M-101', name: '林悦', ownerEmployeeId: 'emp_lin', tier: 'vip', revision: 2 },
+    ]
+    const batchApproval = await addApproval({
+      commandId: 'member.batch_assign',
+      riskTier: 'R2',
+      spokenSummary: '即将批量更新 1 名会员的负责人与等级，请人工确认。',
+      canonicalPlan: { commandId: 'member.batch_assign', memberIds: ['M-101'], ownerEmployeeId: 'emp_lin', tier: 'vip' },
+      preview: {
+        affectedCount: 1,
+        before: batchBefore,
+        after: batchAfter,
+        diff: { before: batchBefore, after: batchAfter },
+        warnings: [],
+      },
+      onConfirm: () => ({ updated: 1 }),
+    })
+
+    render(<BusinessConsole view={view} instanceId="inst-1" />)
+    await screen.findByText('业务控制台概览')
+
+    // Open template.install approval sheet
+    await user.click(screen.getByRole('button', { name: `审核待确认单 ${tplApproval.approvalId}` }))
+    await screen.findByText('确认执行重要变更')
+    expect(screen.queryByText(/CSCAP/)).toBeNull()
+    expect(screen.getByText('美容护肤 · 60 分钟 · ¥680.00 · 1 席位')).toBeTruthy()
+    expect(screen.getByText('美容护肤部 — 负责美容护肤咨询与护理服务')).toBeTruthy()
+    expect(screen.getByText('不会生成任何虚假会员数据')).toBeTruthy()
+
+    // Raw JSON and internal identifiers must NOT be rendered while technical details are collapsed!
+    expect(screen.queryByText(/currentDefinitionRevision/)).toBeNull()
+    expect(screen.queryByText(tplApproval.approvalId)).toBeNull()
+
+    // Expanding technical details reveals the raw diff JSON and IDs
+    await user.click(screen.getByRole('button', { name: '查看技术详情（原始变更数据）' }))
+    expect(await screen.findByText(/currentDefinitionRevision/)).toBeTruthy()
+    expect(screen.getByText(new RegExp(tplApproval.approvalId))).toBeTruthy()
+
+    // Still 100% hidden from createAgent even when technical details are expanded
+    const hiddenCheck = agent.snapshot().filter((entry) => !entry.offPage)
+    expect(
+      hiddenCheck.some((entry) => /确认执行|查看技术详情|currentDefinitionRevision/.test(JSON.stringify(entry))),
+    ).toBe(false)
+
+    await user.click(screen.getByRole('button', { name: '关闭审批单' }))
+    await waitFor(() => expect(screen.queryByText('确认执行重要变更')).toBeNull())
+
+    // Open member.batch_assign approval sheet and verify resolved employee names & tier badge
+    await user.click(screen.getByRole('button', { name: `审核待确认单 ${batchApproval.approvalId}` }))
+    await screen.findByText('确认执行重要变更')
+    expect(screen.getByText('林悦 · 原负责人：韩若溪 → 新负责人：林婉清')).toBeTruthy()
+    expect(screen.getByText('金卡 → VIP')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '关闭审批单' }))
+  })
+
+  test('humanizes Audit Log with Chinese statuses, contextual search placeholder, clean cells, and collapsed technical trace dialog', async () => {
+    const user = userEvent.setup()
+    const { state, view } = createMockBackend()
+    state.audit.unshift({
+      auditId: 'aud_eeb39a2f99887766',
+      commandId: 'template.install',
+      riskTier: 'R2',
+      actorUserId: '1OSl0Ggmg3SOwKc3U1GR0DS3Ok1ZUFJe',
+      principalKind: 'human_interactive',
+      source: 'web_console',
+      approvalId: 'apr_07283f9911',
+      receiptId: null,
+      targetKind: 'approval',
+      targetId: 'apr_07283f9911',
+      summary: '即将安装 Vivian Club 会员俱乐部模板，新增 5 项服务与 6 个团队',
+      diff: { templateId: 'vivian_club' },
+      status: 'needs_confirmation',
+      createdAt: Date.now() - 60_000,
+    })
+
+    render(<BusinessConsole view={view} instanceId="inst-1" />)
+    await screen.findByText('业务控制台概览')
+
+    await user.click(screen.getByRole('tab', { name: '审计日志' }))
+
+    // Contextual search placeholder on Audit Log
+    const search = await screen.findByRole<HTMLInputElement>('searchbox', { name: '搜索记录' })
+    expect(search.placeholder).toBe('搜索操作记录…')
+
+    // Humanized command title, status, risk level, and actor without raw hashes/codes in visible text
+    expect(
+      await screen.findByText('安装业务模板 · 即将安装 Vivian Club 会员俱乐部模板，新增 5 项服务与 6 个团队'),
+    ).toBeTruthy()
+    expect(screen.getByText('管理员 · 人工操作')).toBeTruthy()
+    expect(screen.getByText('待确认')).toBeTruthy()
+    expect(screen.getByText('已执行')).toBeTruthy()
+    expect(screen.getByText('需确认')).toBeTruthy()
+
+    const tableText = screen.getByRole('grid', { name: '审计日志列表' }).textContent ?? ''
+    expect(tableText).not.toContain('aud_eeb39a2f')
+    expect(tableText).not.toContain('1OSl0Ggmg3SOwKc3U1GR0DS3Ok1ZUFJe')
+    expect(tableText).not.toContain('approval:apr_07283f')
+    expect(tableText).not.toContain('needs_confirmation')
+    expect(tableText).not.toContain('template.install')
+
+    // Clicking the audit row opens a detail dialog with collapsed-by-default technical trace
+    await user.click(screen.getByText('安装业务模板 · 即将安装 Vivian Club 会员俱乐部模板，新增 5 项服务与 6 个团队'))
+    await screen.findByRole('button', { name: '关闭操作详情' })
+    expect(screen.queryByText(/aud_eeb39a2f99887766/)).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: '查看技术追踪信息' }))
+    expect(await screen.findByText(/aud_eeb39a2f99887766/)).toBeTruthy()
+    expect(screen.getByText(/approval:apr_07283f9911/)).toBeTruthy()
+
+    // Members tab shows clean name without M-101 prefix in visible cell while keeping accessible row label for createAgent
+    await user.click(screen.getByRole('button', { name: '关闭操作详情' }))
+    await user.click(screen.getByRole('tab', { name: '会员' }))
+    const memberRow = await screen.findByRole('row', { name: 'M-101 Lin' })
+    expect(memberRow.textContent).not.toContain('M-101')
+    expect(memberRow.textContent).toContain('Lin')
+    expect(screen.getByRole<HTMLInputElement>('searchbox', { name: '搜索记录' }).placeholder).toBe(
+      '搜索会员姓名、手机号或等级…',
+    )
   })
 })
