@@ -11,11 +11,14 @@ import {
   type AnalyticsDatasetOption,
   type AnalyticsSqlExecutor,
 } from './AnalyticsStudio'
+import { BusinessAssistantRail } from './BusinessAssistantRail'
 import {
   KnowledgeCenter,
   type KnowledgeCitation,
   type KnowledgeDocument,
 } from './KnowledgeCenter'
+import { createBusinessClient } from '../../packages/client-runtime/business'
+import type { Api } from '../../packages/contracts'
 
 declare global {
   var __UI_SDK_STRICT__: boolean | undefined
@@ -210,7 +213,18 @@ describe('AnalyticsStudio + ChartReportView', () => {
       />,
     )
 
-    expect(screen.getByText('Local DuckDB-Wasm · 0 raw rows sent to LLM')).toBeTruthy()
+    expect(screen.getByText('本机隐私计算 · 原始明细不出本机')).toBeTruthy()
+    expect(screen.queryByText(/DuckDB-Wasm/i)).toBeNull()
+
+    const sqlDisclosureBtn = screen.getByRole('button', { name: '自定义 SQL 查询（高级）' })
+    expect(sqlDisclosureBtn.getAttribute('aria-expanded')).toBe('false')
+
+    await user.click(screen.getByRole('button', { name: /快捷分析模板：各等级会员分布/ }))
+    await screen.findByRole('img', { name: /饼图/ })
+    expect(sqlClient.queries).toHaveLength(1)
+
+    await user.click(sqlDisclosureBtn)
+    expect(sqlDisclosureBtn.getAttribute('aria-expanded')).toBe('true')
 
     const sqlBox = screen.getByLabelText<HTMLTextAreaElement>('SQL 查询语句')
     await user.clear(sqlBox)
@@ -219,7 +233,7 @@ describe('AnalyticsStudio + ChartReportView', () => {
 
     await screen.findByText(/端侧本地执行 · Executed Locally on Device/)
     expect(sqlClient.registered).toEqual(['members'])
-    expect(sqlClient.queries).toEqual(['SELECT tier, member_count, avg_sessions FROM members'])
+    expect(sqlClient.queries.at(-1)).toEqual('SELECT tier, member_count, avg_sessions FROM members')
     // Dataset snapshot is 15 min old (> 5 min default stale threshold) -> shows stale indicator + Refresh
     expect(screen.getByText('快照可能已过期')).toBeTruthy()
     expect(screen.getByRole('button', { name: '刷新数据' })).toBeTruthy()
@@ -290,6 +304,7 @@ describe('AnalyticsStudio + ChartReportView', () => {
 
     render(<AnalyticsStudio datasets={SAMPLE_DATASETS} sqlClient={slowClient} nowMs={FIXED_NOW_MS} />)
 
+    await user.click(screen.getByRole('button', { name: '自定义 SQL 查询（高级）' }))
     await user.click(screen.getByRole('button', { name: '运行本地查询' }))
     const cancelBtn = await screen.findByRole('button', { name: '强终止取消' })
     await user.click(cancelBtn)
@@ -311,6 +326,7 @@ describe('AnalyticsStudio + ChartReportView', () => {
 
     const res = await agent.act({
       steps: [
+        { ref: '自定义 SQL 查询（高级）', action: 'press' },
         { ref: 'SQL 查询语句', action: 'setValue', args: ['SELECT tier, member_count FROM members'] },
         { ref: '视图形态', action: 'setValue', args: ['柱状图 (Bar)'] },
         { ref: '运行本地查询', action: 'press' },
@@ -367,7 +383,9 @@ describe('KnowledgeCenter search, citations, CSCAP publish/withdraw & @ui-sdk ag
     await user.click(draftCitation)
 
     await user.click(screen.getByRole('button', { name: '发布知识文档' }))
-    await screen.findByText('发布知识文档确认（CSCAP 预检）')
+    await screen.findByText('确认发布知识文档')
+    expect(screen.getByRole('combobox', { name: '发布目标可见范围' }).textContent).toBe('员工可见')
+    expect(screen.queryByText(/FTS5/)).toBeNull()
     await user.click(screen.getByRole('button', { name: '确认发布文档' }))
 
     await waitFor(() => expect(onConfirmPublish).toHaveBeenCalledTimes(1))
@@ -401,7 +419,7 @@ describe('KnowledgeCenter search, citations, CSCAP publish/withdraw & @ui-sdk ag
       ],
     })
     expect(openSteps.ok, openSteps.error?.message).toBe(true)
-    await screen.findByText('发布知识文档确认（CSCAP 预检）')
+    await screen.findByText('确认发布知识文档')
 
     // Confirm step must be refused while allowConfirm === false
     allowConfirm = false
@@ -419,5 +437,135 @@ describe('KnowledgeCenter search, citations, CSCAP publish/withdraw & @ui-sdk ag
     })
     expect(approved.ok, approved.error?.message).toBe(true)
     await waitFor(() => expect(onConfirmPublish).toHaveBeenCalledTimes(1))
+  })
+})
+
+describe('BusinessAssistantRail unified main session & humanized UI', () => {
+  test('hydrates unified main session on mount, syncs new turns to sessionId="main", opens full chat, and collapses raw JSON details', async () => {
+    const user = userEvent.setup()
+    const streamPayloads: Array<Record<string, unknown>> = []
+    const onOpenMainChat = vi.fn()
+
+    const mockApi: Api = async <T,>(path: string): Promise<T> => {
+      if (path === '/api/business/assistant/sessions') {
+        return { sessions: [], runtimeMode: 'llm', model: 'vivian-pro' } as T
+      }
+      if (path === '/api/business/assistant/sessions/main') {
+        return {
+          session: {
+            sessionId: 'main',
+            title: '小云主对话',
+            activeSection: 'overview',
+            messageCount: 2,
+            lastMode: 'llm',
+            updatedAt: FIXED_NOW_MS,
+            createdAt: FIXED_NOW_MS - 60_000,
+          },
+          messages: [
+            {
+              messageId: 'm-1',
+              role: 'user',
+              content: '帮我查一下今天预约情况',
+              mode: 'llm',
+              model: 'vivian-pro',
+              toolCalls: [],
+              proposals: [],
+              createdAt: FIXED_NOW_MS - 10_000,
+            },
+            {
+              messageId: 'm-2',
+              role: 'assistant',
+              content: '今天共有 6 场私教预约，均已确认。',
+              mode: 'llm',
+              model: 'vivian-pro',
+              toolCalls: [
+                {
+                  callId: 'tc-main-1',
+                  name: 'biz_member_search',
+                  label: 'biz_member_search',
+                  riskTier: 'R0',
+                  readOnly: true,
+                  status: 'done',
+                  arguments: { tier: 'VIP' },
+                  summary: '找到 6 条预约关联的 VIP 会员',
+                  outputPreview: '{"count":6}',
+                },
+              ],
+              proposals: [],
+              createdAt: FIXED_NOW_MS - 5_000,
+            },
+          ],
+        } as T
+      }
+      throw new Error(`Unexpected path: ${path}`)
+    }
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith('/api/business/assistant/stream')) {
+          streamPayloads.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+          const sse = [
+            'event: meta\ndata: {"sessionId":"main","runId":"run-m2","mode":"llm","model":"vivian-pro","title":"小云主对话"}\n\n',
+            'event: delta\ndata: {"delta":"已同步更新到主对话。"}\n\n',
+            'event: done\ndata: {"sessionId":"main","runId":"run-m2","messageId":"m-4","text":"已同步更新到主对话。","mode":"llm","model":"vivian-pro","toolCalls":[],"proposals":[]}\n\n',
+          ].join('')
+          return new Response(sse, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+          })
+        }
+        throw new Error(`Unexpected fetch: ${String(input)}`)
+      }),
+    )
+
+    render(
+      <BusinessAssistantRail
+        client={createBusinessClient(mockApi)}
+        activeSection="overview"
+        assistantName="小云"
+        containerWidth={900}
+        onOpenMainChat={onOpenMainChat}
+        members={[]}
+        employees={[]}
+        services={[]}
+        appointments={[]}
+        tasks={[]}
+        approvals={[]}
+        onCollapse={vi.fn()}
+        onRefreshWorkspace={vi.fn()}
+        onOpenApproval={vi.fn()}
+        onOpenAnalytics={vi.fn()}
+        onOpenCitation={vi.fn()}
+        onNavigateSection={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+
+    await screen.findByText('今天共有 6 场私教预约，均已确认。')
+    expect(screen.getByTestId('ba-main-sync-indicator').textContent).toBe('与主对话同步')
+    expect(screen.queryByText('LLM')).toBeNull()
+    expect(screen.queryByText('本地引擎')).toBeNull()
+
+    expect(screen.getByTestId('business-assistant-rail').getAttribute('data-overlay')).toBe('true')
+
+    await user.click(screen.getByRole('button', { name: '在完整对话中打开' }))
+    expect(onOpenMainChat).toHaveBeenCalledTimes(1)
+
+    await user.click(screen.getByRole('button', { name: /已执行 1 项工具步骤/ }))
+    const stepTrigger = await screen.findByRole('button', { name: '已查阅会员档案' })
+    await user.click(stepTrigger)
+    expect(await screen.findByText('找到 6 条预约关联的 VIP 会员')).toBeTruthy()
+    const techBtn = screen.getByRole('button', { name: /查看技术明细/ })
+    expect(techBtn.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('{"count":6}')).toBeNull()
+
+    const composer = screen.getByLabelText('向 小云 助手提问')
+    await user.type(composer, '汇总门店会员跟进重点{Enter}')
+    await screen.findByText('已同步更新到主对话。')
+    expect(streamPayloads[0]).toMatchObject({
+      sessionId: 'main',
+      message: '汇总门店会员跟进重点',
+    })
   })
 })
