@@ -15,6 +15,7 @@
 !products/**
 !scripts/precompress.mjs
 !scripts/build-worker.mjs
+!scripts/stage-duckdb-ext.mjs
 !modules/**
 !deploy/**
 **/node_modules

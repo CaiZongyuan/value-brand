@@ -278,7 +278,7 @@ async fn instance_mode_boots_zero_node_on_v062_schema_fixture_with_pi_worker_dis
     let web_dist = prepare_web_dist(dir.path());
     verify_zero_node_instance_endpoints(&data_dir, &web_dist).await;
 
-    // Confirm the upgraded DB now has all 91 tables and 20 triggers.
+    // Confirm the upgraded DB now has all 129 tables and 20 triggers.
     let conn = Connection::open(&db_path).unwrap();
     let upgraded_tables: i64 = conn
         .query_row(
@@ -287,7 +287,7 @@ async fn instance_mode_boots_zero_node_on_v062_schema_fixture_with_pi_worker_dis
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(upgraded_tables, 91);
+    assert_eq!(upgraded_tables, 129);
 }
 
 #[test]
@@ -364,7 +364,7 @@ async fn bootstrap_cli_initializes_db_seeds_admin_and_serves_scrypt_login_withou
     assert_eq!(rerun_json["ok"], true);
     assert_eq!(rerun_json["instanceId"], instance_id);
 
-    // 3. Verify 91 tables, 20 triggers, and instance row directly in SQLite.
+    // 3. Verify 129 tables, 20 triggers, and instance row directly in SQLite.
     {
         let conn = Connection::open(&db_path).unwrap();
         let table_count: i64 = conn
@@ -374,7 +374,7 @@ async fn bootstrap_cli_initializes_db_seeds_admin_and_serves_scrypt_login_withou
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(table_count, 91);
+        assert_eq!(table_count, 129);
         let trigger_count: i64 = conn
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='trigger'",
@@ -645,7 +645,7 @@ async fn backup_cli_copies_live_wal_db_with_uncheckpointed_rows_and_passes_integ
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(table_count, 91);
+    assert_eq!(table_count, 129);
 
     let backed_up_space_title: String = backup
         .query_row(
