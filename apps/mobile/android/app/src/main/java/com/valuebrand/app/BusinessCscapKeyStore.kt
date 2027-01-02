@@ -101,9 +101,15 @@ internal class AndroidBiometricPresenceGate(
                     BiometricManager.Authenticators.BIOMETRIC_STRONG or
                         BiometricManager.Authenticators.DEVICE_CREDENTIAL,
                 )
-            } else {
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 @Suppress("DEPRECATION")
                 builder.setDeviceCredentialAllowed(true)
+            } else {
+                builder.setNegativeButton("取消", activity.mainExecutor) { _, _ ->
+                    if (cont.isActive) {
+                        cont.resumeWithException(SecurityException("用户已取消生物特征确认"))
+                    }
+                }
             }
 
             val prompt = builder.build()
