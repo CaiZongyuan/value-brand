@@ -2012,6 +2012,7 @@ async fn business_assistant_sse_stream_sessions_cscap_kb_analytics_and_r1_writes
     }
     let done_ev = &evs.iter().find(|(n, _)| n == "done").unwrap().1;
     let session_id = done_ev["sessionId"].as_str().unwrap().to_owned();
+    assert_eq!(session_id, "main");
     assert_eq!(done_ev["mode"], "fallback");
     assert_eq!(done_ev["model"], "vivian-local-agent");
     assert!(done_ev["content"].as_str().unwrap().contains("经营简报"));
@@ -2027,7 +2028,16 @@ async fn business_assistant_sse_stream_sessions_cscap_kb_analytics_and_r1_writes
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(sess_list["runtimeMode"], "fallback");
-    assert_eq!(sess_list["sessions"].as_array().unwrap().len(), 1);
+    let listed = sess_list["sessions"].as_array().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["sessionId"], "main");
+    assert_eq!(listed[0]["isMain"], true);
+    assert!(
+        listed[0]["mainRoomId"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert_eq!(listed[0]["messageCount"], 2);
 
     let (st, sess_detail) = send_json(
         &h.app,
@@ -2209,7 +2219,7 @@ async fn business_assistant_sse_stream_sessions_cscap_kb_analytics_and_r1_writes
         assert_eq!(created_cnt, 1);
     }
 
-    // 6. Cancel endpoint + Delete session.
+    // 6. Cancel endpoint + Main session delete guard + Custom topic session delete.
     let (st, cancel_res) = send_json(
         &h.app,
         "POST",
@@ -2221,10 +2231,41 @@ async fn business_assistant_sse_stream_sessions_cscap_kb_analytics_and_r1_writes
     assert_eq!(st, StatusCode::OK);
     assert_eq!(cancel_res["ok"], true);
 
+    // Unified main conversation cannot be deleted from the sidebar.
+    let (st, del_main_res) = send_json(
+        &h.app,
+        "DELETE",
+        "/api/business/assistant/sessions/main",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(del_main_res["code"], "cannot_delete_main_chat");
+
+    // Explicit custom topic session (`sessionId: "new"`) still gets a `bas_...` ID and can be deleted.
+    let (st, custom_evs) = send_sse(
+        &h.app,
+        "/api/business/assistant/stream",
+        &h.admin_token,
+        json!({
+            "sessionId": "new",
+            "message": "给我一份简短的经营概览",
+            "activeSection": "overview"
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let custom_sid = custom_evs.iter().find(|(n, _)| n == "done").unwrap().1["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(custom_sid.starts_with("bas_"));
+
     let (st, del_res) = send_json(
         &h.app,
         "DELETE",
-        &format!("/api/business/assistant/sessions/{session_id}"),
+        &format!("/api/business/assistant/sessions/{custom_sid}"),
         Some(&h.admin_token),
         None,
     )
@@ -2235,10 +2276,370 @@ async fn business_assistant_sse_stream_sessions_cscap_kb_analytics_and_r1_writes
     let (st, _) = send_json(
         &h.app,
         "GET",
-        &format!("/api/business/assistant/sessions/{session_id}"),
+        &format!("/api/business/assistant/sessions/{custom_sid}"),
         Some(&h.admin_token),
         None,
     )
     .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn business_assistant_unifies_with_main_chat_room_and_main_agent_tools() {
+    let h = TestHarness::new().await;
+
+    // 1. Brand-new user with no `main` room yet: GET /sessions/main returns 200 with empty messages (never 404).
+    let (st, empty_main) = send_json(
+        &h.app,
+        "GET",
+        "/api/business/assistant/sessions/main",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(empty_main["session"]["sessionId"], "main");
+    assert_eq!(empty_main["session"]["isMain"], true);
+    assert!(empty_main["session"]["mainRoomId"].is_null());
+    assert_eq!(empty_main["messages"].as_array().unwrap().len(), 0);
+
+    // 2. Load flagship scenario so live business & KB data exist.
+    let (st, _) = send_json(
+        &h.app,
+        "POST",
+        "/api/business/scenarios/vivian_flagship_day/load",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 3. Open Main Chat inbox -> creates the user's canonical `kind = 'main'` room.
+    let (st, convs) = send_json(
+        &h.app,
+        "GET",
+        "/api/conversations",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let main_room = convs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "main")
+        .expect("expected canonical main chat room");
+    let main_room_id = main_room["id"].as_str().unwrap().to_owned();
+    let admin_id = main_room["ownerId"].as_str().unwrap().to_owned();
+
+    // Seed prior Main Chat messages (seq 1 & 2) + a personal memory entry.
+    let now = crate::business::now_ms().unwrap();
+    {
+        let conn = Connection::open(&h.db_path).unwrap();
+        let human_sender = json!({ "id": &admin_id, "kind": "human", "name": "Admin" }).to_string();
+        let agent_sender = json!({
+            "id": format!("agent:{admin_id}"),
+            "kind": "agent",
+            "name": "Vivian",
+            "ownerId": &admin_id
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO chat_messages(id, conversationId, seq, senderId, sender, createdAt, text, status, mentions, attachments)
+             VALUES (?1, ?2, 1, ?3, ?4, ?5, '主对话历史：我每周三下午都在旗舰店巡店', 'sent', '[]', '[]')",
+            rusqlite::params!["main_msg_1", &main_room_id, &admin_id, &human_sender, now - 20_000],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO chat_messages(id, conversationId, seq, senderId, sender, createdAt, text, status, mentions, attachments)
+             VALUES (?1, ?2, 2, ?3, ?4, ?5, '好的，已记住您每周三下午在旗舰店巡店。', 'sent', '[]', '[]')",
+            rusqlite::params!["main_msg_2", &main_room_id, format!("agent:{admin_id}"), &agent_sender, now - 10_000],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE chat_rooms SET lastSeq=2, updatedAt=?1 WHERE id=?2",
+            rusqlite::params![now - 10_000, &main_room_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO personal_entries(owner, kind, id, data)
+             VALUES (?1, 'memory', 'mem_u1_pref', ?2)",
+            rusqlite::params![
+                &admin_id,
+                json!({
+                    "id": "mem_u1_pref",
+                    "version": 1,
+                    "updated": now,
+                    "topic": "偏好",
+                    "text": "与黑卡会员沟通保持温和克制，优先推荐普拉提私教"
+                })
+                .to_string()
+            ],
+        )
+        .unwrap();
+
+        // Confirm unified history loader & memory prompt injection directly read Main Chat + personal_entries.
+        let history = crate::business::assistant::load_main_room_history_turns(
+            &conn,
+            &main_room_id,
+            &admin_id,
+            12,
+        )
+        .unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0]["role"], "user");
+        assert!(history[0]["content"].as_str().unwrap().contains("巡店"));
+        assert_eq!(history[1]["role"], "assistant");
+
+        let memories = crate::business::assistant::load_user_personal_memories(
+            &conn,
+            &admin_id,
+            Some(&main_room_id),
+        );
+        assert!(
+            memories.iter().any(|m| m.contains("普拉提私教")),
+            "expected personal memory to be loaded: {memories:?}"
+        );
+        let prompt = crate::business::assistant::build_copilot_system_prompt(
+            "members",
+            None,
+            &[],
+            &memories,
+        );
+        assert!(prompt.contains("与黑卡会员沟通保持温和克制"));
+    }
+
+    // 4. Right-sidebar stream targeting `sessionId: "main"` mirrors both user & assistant messages into `chat_messages`!
+    let (st, evs) = send_sse(
+        &h.app,
+        "/api/business/assistant/stream",
+        &h.admin_token,
+        json!({
+            "sessionId": "main",
+            "message": "把 14 天内即将到期的 VIP 会员批量分配给林婉清跟进续费",
+            "activeSection": "members"
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let meta_ev = &evs.iter().find(|(n, _)| n == "meta").unwrap().1;
+    let done_ev = &evs.iter().find(|(n, _)| n == "done").unwrap().1;
+    assert_eq!(meta_ev["sessionId"], "main");
+    assert_eq!(done_ev["sessionId"], "main");
+    let assistant_msg_id = done_ev["messageId"].as_str().unwrap().to_owned();
+
+    // 5. Verify `chat_messages` & `auth_changes` were updated in real time for Main Chat!
+    {
+        let conn = Connection::open(&h.db_path).unwrap();
+        let rows: Vec<(String, i64, String, String, String)> = conn
+            .prepare(
+                "SELECT id, seq, senderId, status, text
+                 FROM chat_messages
+                 WHERE conversationId=?1
+                 ORDER BY seq ASC",
+            )
+            .unwrap()
+            .query_map([&main_room_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(rows.len(), 4, "expected 2 prior + 2 mirrored messages");
+        assert_eq!(rows[2].1, 3);
+        assert_eq!(rows[2].2, admin_id);
+        assert_eq!(rows[2].3, "sent");
+        assert!(rows[2].4.contains("林婉清"));
+        assert_eq!(rows[3].0, assistant_msg_id);
+        assert_eq!(rows[3].1, 4);
+        assert_eq!(rows[3].2, format!("agent:{admin_id}"));
+        assert_eq!(rows[3].3, "sent");
+        assert!(rows[3].4.contains("CSCAP"));
+
+        let last_seq: i64 = conn
+            .query_row(
+                "SELECT lastSeq FROM chat_rooms WHERE id=?1",
+                [&main_room_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(last_seq, 4);
+
+        let change_cnt: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM auth_changes WHERE user_id=?1 AND kind='conversation' AND key=?2",
+                rusqlite::params![&admin_id, &main_room_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            change_cnt >= 2,
+            "expected auth_changes notifications for mirrored turns, got {change_cnt}"
+        );
+    }
+
+    // 6. Main Chat HTTP endpoint (`GET /api/conversations/{main_room_id}/messages`) sees all 4 unified messages!
+    let (st, main_chat_msgs) = send_json(
+        &h.app,
+        "GET",
+        &format!("/api/conversations/{main_room_id}/messages"),
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(main_chat_msgs.as_array().unwrap().len(), 4);
+
+    // 7. `GET /api/business/assistant/sessions/main` returns unified timeline with merged toolCalls & proposals!
+    let (st, detail) = send_json(
+        &h.app,
+        "GET",
+        "/api/business/assistant/sessions/main",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(detail["session"]["sessionId"], "main");
+    assert_eq!(detail["session"]["isMain"], true);
+    assert_eq!(detail["session"]["mainRoomId"], main_room_id);
+    assert_eq!(detail["session"]["messageCount"], 4);
+
+    let timeline = detail["messages"].as_array().unwrap();
+    assert_eq!(timeline.len(), 4);
+    assert_eq!(timeline[0]["role"], "user");
+    assert!(timeline[0]["content"].as_str().unwrap().contains("巡店"));
+    assert_eq!(timeline[1]["role"], "assistant");
+    assert_eq!(timeline[2]["role"], "user");
+    assert_eq!(timeline[3]["messageId"], assistant_msg_id);
+    assert_eq!(timeline[3]["role"], "assistant");
+    assert!(
+        !timeline[3]["toolCalls"].as_array().unwrap().is_empty(),
+        "expected merged toolCalls metadata on mirrored assistant message"
+    );
+    assert!(
+        timeline[3]["proposals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["kind"] == "approval" && p["approvalId"].as_str().is_some()),
+        "expected merged CSCAP approval proposal on mirrored assistant message"
+    );
+
+    // 8. `GET /api/business/assistant/sessions` pins ONE unified `"main"` entry (no internal `main:<room_id>` leak).
+    let (st, list_res) = send_json(
+        &h.app,
+        "GET",
+        "/api/business/assistant/sessions",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let sessions = list_res["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["sessionId"], "main");
+    assert_eq!(sessions[0]["title"], "主对话（同步）");
+    assert_eq!(sessions[0]["messageCount"], 4);
+    assert_eq!(sessions[0]["isMain"], true);
+    assert_eq!(sessions[0]["mainRoomId"], main_room_id);
+
+    // 9. Deleting `"main"` is safely blocked (400) and preserves chat history.
+    let (st, del_err) = send_json(
+        &h.app,
+        "DELETE",
+        "/api/business/assistant/sessions/main",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(del_err["code"], "cannot_delete_main_chat");
+
+    // 10. Main Agent (`pi_supervisor::runner::execute_domain_tool`) executes `biz_overview`, `kb_search`,
+    //     and `biz_propose_high_risk` under `PiServerRun` (NEVER bypassing CSCAP approval!).
+    let snapshot = crate::Snapshot::writable(&h.db_path, true).unwrap();
+    let main_scope = crate::pi_supervisor::runner::ToolRunScope {
+        run_id: "mainrun_u1_proof".into(),
+        room_id: main_room_id.clone(),
+        room_kind: "main".into(),
+        requester_id: admin_id.clone(),
+        requester_role: "admin".into(),
+        agent_id: format!("agent:{admin_id}"),
+        audience_version: 1,
+        allowed_tools: vec![
+            "biz_overview".into(),
+            "kb_search".into(),
+            "biz_propose_high_risk".into(),
+        ],
+        supports_image: false,
+    };
+
+    let ov = crate::pi_supervisor::runner::execute_domain_tool(
+        &snapshot,
+        &main_scope,
+        "biz_overview",
+        &json!({}),
+    );
+    assert!(ov.ok, "biz_overview failed: {:?}", ov.error);
+    let ov_val: Value = serde_json::from_str(ov.content.as_deref().unwrap()).unwrap();
+    assert!(ov_val["counts"]["members"].as_i64().unwrap() > 0);
+
+    let kb = crate::pi_supervisor::runner::execute_domain_tool(
+        &snapshot,
+        &main_scope,
+        "kb_search",
+        &json!({ "query": "敏感肌", "limit": 3 }),
+    );
+    assert!(kb.ok, "kb_search failed: {:?}", kb.error);
+    let kb_val: Value = serde_json::from_str(kb.content.as_deref().unwrap()).unwrap();
+    assert!(kb_val["totalReturned"].as_u64().unwrap() >= 1);
+
+    let r2 = crate::pi_supervisor::runner::execute_domain_tool(
+        &snapshot,
+        &main_scope,
+        "biz_propose_high_risk",
+        &json!({
+            "commandId": "member.batch_assign",
+            "input": {
+                "memberIds": ["mem_04"],
+                "ownerEmployeeId": "emp_lin"
+            }
+        }),
+    );
+    assert!(r2.ok, "biz_propose_high_risk failed: {:?}", r2.error);
+    let r2_val: Value = serde_json::from_str(r2.content.as_deref().unwrap()).unwrap();
+    assert_eq!(r2_val["status"], "needs_confirmation");
+    let main_apr_id = r2_val["approvalId"].as_str().unwrap();
+    assert!(main_apr_id.starts_with("apr_"));
+    assert!(
+        r2_val["approvalGuidance"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("业务控制台 -> 待审批"),
+        "expected Chinese guidance directing user to Business Console -> 待审批, got: {r2_val}"
+    );
+    {
+        let conn = Connection::open(&h.db_path).unwrap();
+        let owner_after: String = conn
+            .query_row(
+                "SELECT owner_employee_id FROM business_members WHERE member_id='mem_04'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            owner_after, "emp_su",
+            "Main Agent biz_propose_high_risk must NEVER mutate business_members!"
+        );
+        let proposer_principal: String = conn
+            .query_row(
+                "SELECT proposer_principal FROM approval_intents WHERE approval_id=?1",
+                [main_apr_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(proposer_principal, "pi_server_run");
+    }
 }

@@ -544,8 +544,11 @@ export const assistantMentionSchema = z.strictObject({
 })
 export type AssistantMention = z.infer<typeof assistantMentionSchema>
 
+export const MAIN_ASSISTANT_SESSION_ID = 'main' as const
+
 export const assistantMessageRecordSchema = z.strictObject({
   messageId: z.string(),
+  sessionId: z.string().optional(),
   role: z.enum(['user', 'assistant']),
   content: z.string(),
   thinking: z.string().nullable().optional(),
@@ -559,12 +562,16 @@ export type AssistantMessageRecord = z.infer<typeof assistantMessageRecordSchema
 
 export const assistantSessionSummarySchema = z.strictObject({
   sessionId: z.string(),
+  actorId: z.string().optional(),
   title: z.string(),
   activeSection: z.string(),
   messageCount: z.number().int().nonnegative(),
   lastMode: assistantRuntimeModeSchema,
+  lastModel: z.string().optional(),
   updatedAt: z.number().int(),
   createdAt: z.number().int(),
+  isMain: z.boolean().optional(),
+  mainRoomId: z.string().nullable().optional(),
 })
 export type AssistantSessionSummary = z.infer<typeof assistantSessionSummarySchema>
 

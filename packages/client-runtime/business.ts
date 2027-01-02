@@ -1,5 +1,6 @@
 import {
   BUSINESS_ENDPOINTS,
+  MAIN_ASSISTANT_SESSION_ID,
   type AgentTokenRecord,
   type ApprovalChallengeResponse,
   type ApprovalIntentView,
@@ -587,6 +588,12 @@ export function createBusinessClient(api: Api) {
 
     listAssistantSessions() {
       return api<AssistantSessionsResponse>(BUSINESS_ENDPOINTS.assistantSessions)
+    },
+
+    getMainAssistantSession() {
+      return api<AssistantSessionDetailResponse>(
+        BUSINESS_ENDPOINTS.assistantSession(MAIN_ASSISTANT_SESSION_ID),
+      )
     },
 
     getAssistantSession(sessionId: string) {

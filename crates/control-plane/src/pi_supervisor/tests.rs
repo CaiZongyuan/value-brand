@@ -2639,3 +2639,379 @@ async fn journaled_device_session_preserves_visible_run_history() {
     sup.shutdown().await;
     server_handle.abort();
 }
+
+#[tokio::test]
+async fn main_agent_exposes_and_executes_business_kb_and_cscap_tools_under_pi_server_run() {
+    let worker_path = prebuilt_worker_path();
+    let (dir, state) = test_db();
+    let (admin_id, admin_session) = create_session(&state, "admin@example.test");
+    let (user_id, _user_session) = create_session(&state, "user1@example.test");
+
+    // Seed live Vivian flagship business data & FTS5 knowledge docs via Business router.
+    let biz_app = crate::business::router().with_state(state.clone());
+    let (st, body, _) = send_req(
+        &biz_app,
+        "POST",
+        "/api/business/scenarios/vivian_flagship_day/load",
+        Some(&admin_session),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "load scenario failed: {body}");
+
+    // Mock upstream OpenAI server drives real Pi worker through:
+    //   1) admin main chat: biz_overview -> kb_search -> biz_propose_high_risk -> final reply
+    //   2) regular user1 main chat: inspects `tools` list (must NOT include business tools!)
+    let (base_url, mock_state, server_handle) = spawn_mock_openai_server(vec![
+        MockOpenAiReply::ToolCall {
+            id: "call_biz_ov".into(),
+            name: "biz_overview".into(),
+            arguments: "{}".into(),
+        },
+        MockOpenAiReply::ToolCall {
+            id: "call_biz_kb".into(),
+            name: "kb_search".into(),
+            arguments: json!({ "query": "敏感肌", "limit": 3 }).to_string(),
+        },
+        MockOpenAiReply::ToolCall {
+            id: "call_biz_r2".into(),
+            name: "biz_propose_high_risk".into(),
+            arguments: json!({
+                "commandId": "member.batch_assign",
+                "input": {
+                    "memberIds": ["mem_04"],
+                    "ownerEmployeeId": "emp_lin"
+                }
+            })
+            .to_string(),
+        },
+        MockOpenAiReply::Text(
+            "已查询经营概览与敏感肌 SOP，并已为您起草待审批单，请前往业务控制台 -> 待审批核对并签名确认。"
+                .into(),
+        ),
+        MockOpenAiReply::Text("普通用户回复完成。".into()),
+    ])
+    .await;
+
+    let env = ModelEnvConfig {
+        model_gateway: Some("direct".into()),
+        model_api_key: Some("sk-main-biz-local".into()),
+        model_catalog: Some(
+            json!([{
+                "id": "main-biz-model",
+                "api": "openai-completions",
+                "baseUrl": &base_url,
+                "input": ["text"]
+            }])
+            .to_string(),
+        ),
+        ..Default::default()
+    };
+    let models =
+        ModelRuntime::open_with_config(&state, Some(dir.path().to_path_buf()), env, true).unwrap();
+    let sup = PiSupervisor::new(PiSupervisorConfig {
+        runtime: WorkerRuntimeKind::Node,
+        worker_path,
+        idle_ttl: Duration::from_secs(10),
+        max_concurrent: 2,
+        disabled: false,
+        startup_timeout: Duration::from_secs(15),
+        agent_dir: Some(dir.path().join("agent")),
+        extra_env: Default::default(),
+    });
+    let pump = ChatRunPump::new(
+        state.clone(),
+        models.clone(),
+        sup.clone(),
+        Some(dir.path().join("agent")),
+    );
+
+    let now = crate::models::metering::now_ms();
+    let admin_room_id = Uuid::new_v4().to_string();
+    let admin_run_id = Uuid::new_v4().to_string();
+    let admin_reply_id = Uuid::new_v4().to_string();
+    let user_room_id = Uuid::new_v4().to_string();
+    let user_run_id = Uuid::new_v4().to_string();
+    let group_room_id = Uuid::new_v4().to_string();
+
+    {
+        let db = state.write_connection().unwrap();
+        // Admin's private main room + queued chat_run
+        let admin_src_id = Uuid::new_v4().to_string();
+        let admin_h = json!({ "id": &admin_id, "kind": "human", "name": "Admin" }).to_string();
+        let admin_a =
+            json!({ "id": format!("agent:{admin_id}"), "kind": "agent", "name": "Vivian" })
+                .to_string();
+        db.execute(
+            "INSERT INTO chat_rooms(id, kind, title, ownerId, updatedAt, audienceVersion, lastSeq, closed)
+             VALUES (?1, 'main', '主对话', ?2, ?3, 1, 2, 0)",
+            params![&admin_room_id, &admin_id, now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO chat_members(roomId, participantId, kind, startSeq, readSeq)
+             VALUES (?1, ?2, 'human', 1, 0), (?1, ?3, 'agent', 1, 0)",
+            params![&admin_room_id, &admin_id, format!("agent:{admin_id}")],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO chat_messages(id, conversationId, seq, senderId, sender, createdAt, text, status, mentions, attachments)
+             VALUES (?1, ?2, 1, ?3, ?4, ?5, '帮我查经营概览、敏感肌SOP，并把mem_04批量分派给林婉清', 'sent', '[]', '[]')",
+            params![&admin_src_id, &admin_room_id, &admin_id, &admin_h, now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO chat_messages(id, conversationId, seq, senderId, sender, createdAt, text, status, mentions, attachments, runId)
+             VALUES (?1, ?2, 2, ?3, ?4, ?5, '', 'streaming', '[]', '[]', ?6)",
+            params![&admin_reply_id, &admin_room_id, format!("agent:{admin_id}"), &admin_a, now, &admin_run_id],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO chat_runs(id, roomId, requesterId, agentId, sourceId, replyId, audienceVersion, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, 'queued')",
+            params![
+                &admin_run_id,
+                &admin_room_id,
+                &admin_id,
+                format!("agent:{admin_id}"),
+                &admin_src_id,
+                &admin_reply_id
+            ],
+        )
+        .unwrap();
+
+        // Regular user's private main room + queued chat_run
+        let user_src_id = Uuid::new_v4().to_string();
+        let user_rep_id = Uuid::new_v4().to_string();
+        let user_h = json!({ "id": &user_id, "kind": "human", "name": "User1" }).to_string();
+        let user_a =
+            json!({ "id": format!("agent:{user_id}"), "kind": "agent", "name": "Fio" }).to_string();
+        db.execute(
+            "INSERT INTO chat_rooms(id, kind, title, ownerId, updatedAt, audienceVersion, lastSeq, closed)
+             VALUES (?1, 'main', '普通主对话', ?2, ?3, 1, 2, 0)",
+            params![&user_room_id, &user_id, now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO chat_members(roomId, participantId, kind, startSeq, readSeq)
+             VALUES (?1, ?2, 'human', 1, 0), (?1, ?3, 'agent', 1, 0)",
+            params![&user_room_id, &user_id, format!("agent:{user_id}")],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO chat_messages(id, conversationId, seq, senderId, sender, createdAt, text, status, mentions, attachments)
+             VALUES (?1, ?2, 1, ?3, ?4, ?5, '你好，今天天气怎么样', 'sent', '[]', '[]')",
+            params![&user_src_id, &user_room_id, &user_id, &user_h, now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO chat_messages(id, conversationId, seq, senderId, sender, createdAt, text, status, mentions, attachments, runId)
+             VALUES (?1, ?2, 2, ?3, ?4, ?5, '', 'streaming', '[]', '[]', ?6)",
+            params![&user_rep_id, &user_room_id, format!("agent:{user_id}"), &user_a, now, &user_run_id],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO chat_runs(id, roomId, requesterId, agentId, sourceId, replyId, audienceVersion, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, 'queued')",
+            params![
+                &user_run_id,
+                &user_room_id,
+                &user_id,
+                format!("agent:{user_id}"),
+                &user_src_id,
+                &user_rep_id
+            ],
+        )
+        .unwrap();
+
+        // Multi-member group room to verify business tools are NEVER permitted in group chats.
+        db.execute(
+            "INSERT INTO chat_rooms(id, kind, title, ownerId, updatedAt, audienceVersion, lastSeq, closed)
+             VALUES (?1, 'group', '客户群', ?2, ?3, 1, 0, 0)",
+            params![&group_room_id, &admin_id, now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO chat_members(roomId, participantId, kind, startSeq, readSeq)
+             VALUES (?1, ?2, 'human', 1, 0), (?1, ?3, 'human', 1, 0), (?1, ?4, 'agent', 1, 0)",
+            params![
+                &group_room_id,
+                &admin_id,
+                &user_id,
+                format!("agent:{admin_id}")
+            ],
+        )
+        .unwrap();
+    }
+
+    // 1. Run Admin's Main Chat turn through ChatRunPump + real Pi worker!
+    pump.process_run_by_id(&admin_run_id).await;
+
+    // 2. Run Regular User's Main Chat turn through ChatRunPump + real Pi worker!
+    pump.process_run_by_id(&user_run_id).await;
+
+    // 3. Inspect captured OpenAI requests to verify tool scoping & live tool execution results!
+    {
+        let reqs = mock_state.captured_requests.lock().unwrap();
+        assert_eq!(reqs.len(), 5, "expected 4 admin rounds + 1 user round");
+
+        // Admin's registered tools MUST include all 13 business/KB/analytics/CSCAP tools (and NOT ui_navigate).
+        let admin_tool_names: Vec<&str> = reqs[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["function"]["name"].as_str())
+            .collect();
+        for expected in [
+            "biz_overview",
+            "biz_member_search",
+            "biz_employee_search",
+            "biz_service_list",
+            "biz_appointment_list",
+            "biz_task_list",
+            "biz_pending_approvals",
+            "biz_task_create",
+            "biz_member_create",
+            "biz_appointment_book",
+            "biz_propose_high_risk",
+            "kb_search",
+            "analytics_query",
+        ] {
+            assert!(
+                admin_tool_names.contains(&expected),
+                "main agent missing business tool `{expected}` in {admin_tool_names:?}"
+            );
+        }
+        assert!(
+            !admin_tool_names.contains(&"ui_navigate"),
+            "main chat should not register sidebar-only ui_navigate"
+        );
+
+        // Round 4 messages MUST contain live tool outputs from biz_overview, kb_search, and biz_propose_high_risk!
+        let r4_str = reqs[3]["messages"].to_string();
+        assert!(
+            r4_str.contains("todayScheduledAppointments"),
+            "missing biz_overview output in tool transcript: {r4_str}"
+        );
+        assert!(
+            r4_str.contains("doc_scn_skincare_sop"),
+            "missing kb_search output in tool transcript: {r4_str}"
+        );
+        assert!(
+            r4_str.contains("needs_confirmation")
+                && r4_str.contains("apr_")
+                && r4_str.contains("业务控制台 -> 待审批"),
+            "missing CSCAP approvalId + Chinese guidance in tool transcript: {r4_str}"
+        );
+
+        // Regular user's main chat MUST NOT advertise any business/KB/analytics tools!
+        let user_tool_names: Vec<&str> = reqs[4]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["function"]["name"].as_str())
+            .collect();
+        assert!(
+            !user_tool_names
+                .iter()
+                .any(|n| n.starts_with("biz_") || n.starts_with("kb_") || *n == "analytics_query"),
+            "non-business user unexpectedly received business tools: {user_tool_names:?}"
+        );
+    }
+
+    // 4. Verify DB state: reply committed, CSCAP approval_intent created with pi_server_run, mem_04 NOT mutated!
+    {
+        let db = state.read_connection().unwrap();
+        let (reply_status, reply_text): (String, String) = db
+            .query_row(
+                "SELECT status, text FROM chat_messages WHERE id=?1",
+                [&admin_reply_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(reply_status, "sent");
+        assert!(reply_text.contains("待审批"));
+
+        let owner_after: String = db
+            .query_row(
+                "SELECT owner_employee_id FROM business_members WHERE member_id='mem_04'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            owner_after, "emp_su",
+            "R2 proposal from Main Agent must NEVER bypass human approval!"
+        );
+
+        let pi_approval_cnt: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM approval_intents
+                 WHERE command_id='member.batch_assign'
+                   AND proposer_principal='pi_server_run'
+                   AND status='pending'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            pi_approval_cnt >= 1,
+            "expected pending pi_server_run CSCAP approval_intent created by Main Agent"
+        );
+    }
+
+    // 5. Verify direct ACL guards on `execute_domain_tool`:
+    //    - Regular user rejected on `biz_overview`
+    //    - Admin rejected on `biz_overview` inside a group chat
+    //    - Active business employee allowed on `biz_overview` inside own `main` room
+    let user_scope = ToolRunScope {
+        run_id: "u1_denied_run".into(),
+        room_id: user_room_id.clone(),
+        room_kind: "main".into(),
+        requester_id: user_id.clone(),
+        requester_role: "user".into(),
+        agent_id: format!("agent:{user_id}"),
+        audience_version: 1,
+        allowed_tools: Vec::new(),
+        supports_image: false,
+    };
+    let denied_user = execute_domain_tool(&state, &user_scope, "biz_overview", &json!({}));
+    assert!(!denied_user.ok, "non-business user must be rejected");
+
+    let admin_group_scope = ToolRunScope {
+        run_id: "admin_group_denied".into(),
+        room_id: group_room_id,
+        room_kind: "group".into(),
+        requester_id: admin_id.clone(),
+        requester_role: "admin".into(),
+        agent_id: format!("agent:{admin_id}"),
+        audience_version: 1,
+        allowed_tools: Vec::new(),
+        supports_image: false,
+    };
+    let denied_group = execute_domain_tool(&state, &admin_group_scope, "biz_overview", &json!({}));
+    assert!(
+        !denied_group.ok,
+        "business tools must be rejected in group rooms"
+    );
+
+    // Link user1 as an active business employee -> now `biz_overview` & `kb_search` succeed in user1's main room!
+    {
+        let db = state.write_connection().unwrap();
+        db.execute(
+            "UPDATE business_employees SET account_id=?1 WHERE employee_id='emp_su'",
+            [&user_id],
+        )
+        .unwrap();
+    }
+    let emp_ov = execute_domain_tool(&state, &user_scope, "biz_overview", &json!({}));
+    assert!(
+        emp_ov.ok,
+        "active business employee should access biz_overview in main room: {:?}",
+        emp_ov.error
+    );
+
+    sup.shutdown().await;
+    server_handle.abort();
+}
