@@ -191,12 +191,7 @@ pub fn build_manifest(kind: TemplateKind) -> TemplateManifest {
                 "mentor".into(),
                 "ops".into(),
             ],
-            member_tiers: vec![
-                "silver".into(),
-                "gold".into(),
-                "vip".into(),
-                "black".into(),
-            ],
+            member_tiers: vec!["silver".into(), "gold".into(), "vip".into(), "black".into()],
             zero_fake_members: true,
             objects: vec![ObjectDef {
                 universal_id: "vivian.object.member_intake".into(),
@@ -461,14 +456,18 @@ pub fn apply_install(
             next_rev,
             def_canonical,
             def_digest,
-            format!("Install template {} v{}", manifest.template_id, manifest.template_version),
+            format!(
+                "Install template {} v{}",
+                manifest.template_id, manifest.template_version
+            ),
             actor_user_id,
             now,
         ],
     )?;
 
     let install_id = format!("tpl_{}", Uuid::new_v4().simple());
-    let manifest_json = canonical_json(&serde_json::to_value(&manifest).unwrap_or_else(|_| json!({})));
+    let manifest_json =
+        canonical_json(&serde_json::to_value(&manifest).unwrap_or_else(|_| json!({})));
     tx.execute(
         "INSERT INTO business_template_installs(
             install_id, template_id, template_version, definition_revision,

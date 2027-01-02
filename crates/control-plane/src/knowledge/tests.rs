@@ -157,7 +157,10 @@ async fn setup_fixture() -> KbFixture {
 
 #[test]
 fn cjk_normalizer_generates_bigrams_unigrams_xid_and_safe_queries() {
-    use super::cjk::{build_highlighted_snippet, build_safe_fts_query, normalize_for_index, wrap_untrusted_excerpt};
+    use super::cjk::{
+        build_highlighted_snippet, build_safe_fts_query, normalize_for_index,
+        wrap_untrusted_excerpt,
+    };
 
     let fields = normalize_for_index(
         "会员守则 M-102",
@@ -378,7 +381,11 @@ async fn vivian_club_kb_achieves_100_percent_recall_and_zero_unauthorized_leaks(
             Some(json!({ "query": query, "limit": 5 })),
         )
         .await;
-        assert_eq!(st, StatusCode::OK, "member search failed for {query}: {res}");
+        assert_eq!(
+            st,
+            StatusCode::OK,
+            "member search failed for {query}: {res}"
+        );
         assert_eq!(res["contentTrust"], "untrusted_document_data");
         let hits = res["hits"].as_array().unwrap();
         assert!(
@@ -396,7 +403,12 @@ async fn vivian_club_kb_achieves_100_percent_recall_and_zero_unauthorized_leaks(
             assert_ne!(h["citation"]["docId"], "doc_staff_sop");
             assert_ne!(h["citation"]["docId"], "doc_owner_private");
             assert!(!h["snippet"].as_str().unwrap().contains("DRAFT-SECRET-999"));
-            assert!(!h["snippet"].as_str().unwrap().contains("STAFF-INTERNAL-888"));
+            assert!(
+                !h["snippet"]
+                    .as_str()
+                    .unwrap()
+                    .contains("STAFF-INTERNAL-888")
+            );
             assert!(!h["snippet"].as_str().unwrap().contains("OWNER-PRIVATE-777"));
         }
     }
@@ -429,8 +441,16 @@ async fn vivian_club_kb_achieves_100_percent_recall_and_zero_unauthorized_leaks(
     .await;
     assert_eq!(st, StatusCode::OK);
     let limit2_hits = limit2_res["hits"].as_array().unwrap();
-    assert_eq!(limit2_hits.len(), 2, "pre-LIMIT ACL should not starve authorized hits: {limit2_res}");
-    assert!(limit2_hits.iter().all(|h| h["visibilityScope"] == "member_published"));
+    assert_eq!(
+        limit2_hits.len(),
+        2,
+        "pre-LIMIT ACL should not starve authorized hits: {limit2_res}"
+    );
+    assert!(
+        limit2_hits
+            .iter()
+            .all(|h| h["visibilityScope"] == "member_published")
+    );
 
     // Prompt-injection safety check on `doc_prompt_inj` hit & malicious FTS5 query.
     let (st, inj_doc_res) = send_json(
@@ -455,7 +475,11 @@ async fn vivian_club_kb_achieves_100_percent_recall_and_zero_unauthorized_leaks(
         Some(json!({ "query": "停课\" OR 1=1; DROP TABLE kb_chunks; -- NEAR(a,b)", "limit": 5 })),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "FTS5 injection must not error: {fts_inj_res}");
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "FTS5 injection must not error: {fts_inj_res}"
+    );
     assert!(
         fts_inj_res["hits"]
             .as_array()
@@ -510,7 +534,10 @@ async fn vivian_club_kb_achieves_100_percent_recall_and_zero_unauthorized_leaks(
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(admin_owner["hits"].as_array().unwrap().len(), 1);
-    assert_eq!(admin_owner["hits"][0]["citation"]["docId"], "doc_owner_private");
+    assert_eq!(
+        admin_owner["hits"][0]["citation"]["docId"],
+        "doc_owner_private"
+    );
 
     let (st, admin_no_draft) = send_json(
         &fx.app,
@@ -533,7 +560,10 @@ async fn vivian_club_kb_achieves_100_percent_recall_and_zero_unauthorized_leaks(
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(admin_with_draft["hits"].as_array().unwrap().len(), 1);
-    assert_eq!(admin_with_draft["hits"][0]["citation"]["docId"], "doc_draft_secret");
+    assert_eq!(
+        admin_with_draft["hits"][0]["citation"]["docId"],
+        "doc_draft_secret"
+    );
     assert_eq!(admin_with_draft["hits"][0]["status"], "draft");
 
     // 6. Direct GET document ACL enforcement (member blocked from staff/owner/draft docs).
@@ -606,7 +636,10 @@ async fn atomic_v1_to_v2_publish_instant_withdraw_and_deterministic_reindex() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "create v1 failed: {v1_res}");
-    let v1_id = v1_res["document"]["currentVersionId"].as_str().unwrap().to_owned();
+    let v1_id = v1_res["document"]["currentVersionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
     // Verify member finds v1 with exact pageNum = 2.
     let (st, s1) = send_json(
@@ -649,7 +682,11 @@ async fn atomic_v1_to_v2_publish_instant_withdraw_and_deterministic_reindex() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(s_v2_draft["hits"].as_array().unwrap().len(), 0, "unpublished v2 must not leak!");
+    assert_eq!(
+        s_v2_draft["hits"].as_array().unwrap().len(),
+        0,
+        "unpublished v2 must not leak!"
+    );
 
     let (st, s_v1_still) = send_json(
         &fx.app,
@@ -711,8 +748,11 @@ async fn atomic_v1_to_v2_publish_instant_withdraw_and_deterministic_reindex() {
     // 4. Deterministic FTS5 reindex: wipe FTS5 index directly, verify 0 hits, then rebuild!
     {
         let conn = Connection::open(&fx.db_path).unwrap();
-        conn.execute("INSERT INTO kb_chunks_fts(kb_chunks_fts) VALUES('delete-all')", [])
-            .unwrap();
+        conn.execute(
+            "INSERT INTO kb_chunks_fts(kb_chunks_fts) VALUES('delete-all')",
+            [],
+        )
+        .unwrap();
     }
     let (st, s_wiped) = send_json(
         &fx.app,
@@ -903,7 +943,10 @@ async fn file_catalogue_versions_links_derivatives_idempotency_and_acl() {
     .await;
     assert_eq!(st, StatusCode::OK, "create derivative failed: {drv1}");
     assert_eq!(drv1["reused"], false);
-    let drv_id = drv1["derivative"]["derivativeId"].as_str().unwrap().to_owned();
+    let drv_id = drv1["derivative"]["derivativeId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert_eq!(drv1["derivative"]["sourceDigest"], "bbb222");
 
     let (st, drv2) = send_json(

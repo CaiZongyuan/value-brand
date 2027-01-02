@@ -119,7 +119,12 @@ async fn fresh_db_migrates_and_serves_full_standalone_lifecycle_without_node() {
         // 80 existing tables + 11 DataSpace/Durable Jobs + 16 Business/CSCAP + 4 Zero-DDL/Rules
         // + 3 File Catalogue + 4 KB regular + 1 FTS5 virtual + 4 FTS5 shadow + 2 Analytics
         // + 2 Business Assistant + 2 Resumable Upload Sessions = 129 tables.
-        assert_eq!(tables.len(), 129, "expected 129 tables, got {}", tables.len());
+        assert_eq!(
+            tables.len(),
+            129,
+            "expected 129 tables, got {}",
+            tables.len()
+        );
         for required in [
             "instance",
             "auth_local",

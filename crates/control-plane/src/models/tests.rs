@@ -1374,13 +1374,19 @@ fn catalog_model_input_modalities_defaults_aliases_and_vision_detection() {
         "maxTokens": 4096
     });
     let parsed_alias: CatalogModel = serde_json::from_value(alias_json).unwrap();
-    assert_eq!(parsed_alias.input, vec!["text".to_owned(), "image".to_owned()]);
+    assert_eq!(
+        parsed_alias.input,
+        vec!["text".to_owned(), "image".to_owned()]
+    );
     assert!(parsed_alias.supports_image());
 
     // 3. Mock catalog declares vision support cleanly.
     let mock_cat = load_catalog(&ModelEnvConfig::mock_default()).unwrap();
     assert_eq!(mock_cat.models[0].id, "faux-1");
-    assert_eq!(mock_cat.models[0].input, vec!["text".to_owned(), "image".to_owned()]);
+    assert_eq!(
+        mock_cat.models[0].input,
+        vec!["text".to_owned(), "image".to_owned()]
+    );
 
     // 4. Direct catalog supports explicit `input`, `inputModalities`, `vision` flag, known vision models, and explicit text-only override.
     let direct_env = ModelEnvConfig {
@@ -1401,12 +1407,33 @@ fn catalog_model_input_modalities_defaults_aliases_and_vision_detection() {
         ..Default::default()
     };
     let cat = load_catalog(&direct_env).unwrap();
-    assert_eq!(cat.find_model("plain-text-model").unwrap().input, vec!["text"]);
-    assert_eq!(cat.find_model("explicit-vision").unwrap().input, vec!["text", "image"]);
-    assert_eq!(cat.find_model("alias-vision").unwrap().input, vec!["text", "image"]);
-    assert_eq!(cat.find_model("gpt-4o").unwrap().input, vec!["text", "image"]);
-    assert_eq!(cat.find_model("gpt-4o-text-only").unwrap().input, vec!["text"]);
+    assert_eq!(
+        cat.find_model("plain-text-model").unwrap().input,
+        vec!["text"]
+    );
+    assert_eq!(
+        cat.find_model("explicit-vision").unwrap().input,
+        vec!["text", "image"]
+    );
+    assert_eq!(
+        cat.find_model("alias-vision").unwrap().input,
+        vec!["text", "image"]
+    );
+    assert_eq!(
+        cat.find_model("gpt-4o").unwrap().input,
+        vec!["text", "image"]
+    );
+    assert_eq!(
+        cat.find_model("gpt-4o-text-only").unwrap().input,
+        vec!["text"]
+    );
     assert_eq!(cat.find_model("glm-5.3").unwrap().input, vec!["text"]);
-    assert_eq!(cat.find_model("glm-5.4").unwrap().input, vec!["text", "image"]);
-    assert_eq!(cat.find_model("claude-sonnet-4-5").unwrap().input, vec!["text", "image"]);
+    assert_eq!(
+        cat.find_model("glm-5.4").unwrap().input,
+        vec!["text", "image"]
+    );
+    assert_eq!(
+        cat.find_model("claude-sonnet-4-5").unwrap().input,
+        vec!["text", "image"]
+    );
 }

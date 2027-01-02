@@ -200,7 +200,10 @@ fn tokenize_text(input: &str, for_query: bool) -> (Vec<String>, Vec<String>) {
             while i < chars.len() && chars[i].is_alphanumeric() && !is_cjk_char(chars[i]) {
                 i += 1;
             }
-            let word: String = chars[start..i].iter().flat_map(|ch| ch.to_lowercase()).collect();
+            let word: String = chars[start..i]
+                .iter()
+                .flat_map(|ch| ch.to_lowercase())
+                .collect();
             if for_query {
                 push_unique(&mut tokens, &mut token_seen, word);
             } else {
@@ -242,7 +245,7 @@ pub fn normalize_for_index(
     let (path_tokens, path_codes) = tokenize_text(rel_path, false);
 
     let mut code_seen: HashSet<String> = codes.iter().cloned().collect();
-    for c in body_codes.into_iter().chain(path_codes.into_iter()) {
+    for c in body_codes.into_iter().chain(path_codes) {
         push_unique(&mut codes, &mut code_seen, c);
     }
     let mut all_title = title_tokens;
@@ -280,10 +283,7 @@ fn quote_fts_token(token: &str) -> Option<String> {
 /// Returns `None` if the query contains no searchable terms (e.g. punctuation/operators only).
 pub fn build_safe_fts_query(raw_query: &str) -> Option<SafeFtsQuery> {
     let (tokens, _) = tokenize_text(raw_query, true);
-    let quoted: Vec<String> = tokens
-        .iter()
-        .filter_map(|t| quote_fts_token(t))
-        .collect();
+    let quoted: Vec<String> = tokens.iter().filter_map(|t| quote_fts_token(t)).collect();
     if quoted.is_empty() {
         return None;
     }
@@ -342,14 +342,17 @@ fn extract_highlight_terms(raw_query: &str) -> Vec<String> {
             while i < chars.len() && chars[i].is_alphanumeric() && !is_cjk_char(chars[i]) {
                 i += 1;
             }
-            let word: String = chars[start..i].iter().flat_map(|ch| ch.to_lowercase()).collect();
+            let word: String = chars[start..i]
+                .iter()
+                .flat_map(|ch| ch.to_lowercase())
+                .collect();
             push_unique(&mut terms, &mut seen, word);
         } else {
             i += 1;
         }
     }
     // Prefer longer terms first so full CJK phrases highlight cleanly before sub-bigrams.
-    terms.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
+    terms.sort_by_key(|a| std::cmp::Reverse(a.chars().count()));
     terms
 }
 
@@ -382,7 +385,11 @@ fn escape_xml_attr(text: &str) -> String {
 }
 
 /// Generates an XSS-safe, UTF-8-boundary-safe highlighted snippet directly from `kb_chunks.raw_text`.
-pub fn build_highlighted_snippet(raw_text: &str, raw_query: &str, max_chars: Option<usize>) -> String {
+pub fn build_highlighted_snippet(
+    raw_text: &str,
+    raw_query: &str,
+    max_chars: Option<usize>,
+) -> String {
     let budget = max_chars.unwrap_or(DEFAULT_SNIPPET_CHARS).max(40);
     let chars: Vec<(usize, char)> = raw_text.char_indices().collect();
     if chars.is_empty() {
@@ -390,10 +397,7 @@ pub fn build_highlighted_snippet(raw_text: &str, raw_query: &str, max_chars: Opt
     }
 
     let terms = extract_highlight_terms(raw_query);
-    let lower_chars: Vec<char> = chars
-        .iter()
-        .map(|(_, c)| c.to_ascii_lowercase())
-        .collect();
+    let lower_chars: Vec<char> = chars.iter().map(|(_, c)| c.to_ascii_lowercase()).collect();
 
     // Find all non-overlapping character-index match ranges (greedy longest-first).
     let mut matches: Vec<(usize, usize)> = Vec::new();

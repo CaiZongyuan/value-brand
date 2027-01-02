@@ -373,9 +373,7 @@ impl S3Client {
                 &extra_headers,
                 &payload_sha256,
             )?;
-            if !body.is_empty()
-                || method == reqwest::Method::PUT
-                || method == reqwest::Method::POST
+            if !body.is_empty() || method == reqwest::Method::PUT || method == reqwest::Method::POST
             {
                 req = req.body(body.clone());
             }
@@ -529,9 +527,7 @@ impl S3Client {
             .get(header::ETAG)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
-        let stream = resp
-            .bytes_stream()
-            .map(|res| res.map_err(io::Error::other));
+        let stream = resp.bytes_stream().map(|res| res.map_err(io::Error::other));
         Ok(S3ObjectStream {
             stream: Box::pin(stream),
             content_length,
@@ -970,7 +966,8 @@ impl S3Client {
                 offset += len;
                 part_number += 1;
             }
-            self.complete_multipart_upload(key, &upload_id, &parts).await
+            self.complete_multipart_upload(key, &upload_id, &parts)
+                .await
         }
         .await;
 
@@ -1020,7 +1017,9 @@ async fn hash_file_slice(path: &Path, offset: u64, len: u64) -> Result<String, S
             .await
             .map_err(|e| S3Error::Http(e.to_string()))?;
         if n == 0 {
-            return Err(S3Error::Integrity("staged file truncated during hash".into()));
+            return Err(S3Error::Integrity(
+                "staged file truncated during hash".into(),
+            ));
         }
         hasher.update(&buf[..n]);
         remaining -= n as u64;

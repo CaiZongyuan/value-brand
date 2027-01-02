@@ -24,7 +24,11 @@ use crate::{
 };
 
 pub(crate) type JobActionHandler = Arc<
-    dyn Fn(Snapshot, Arc<SpaceNotifier>, DurableJob) -> Pin<Box<dyn Future<Output = JobOutcome> + Send>>
+    dyn Fn(
+            Snapshot,
+            Arc<SpaceNotifier>,
+            DurableJob,
+        ) -> Pin<Box<dyn Future<Output = JobOutcome> + Send>>
         + Send
         + Sync,
 >;
@@ -174,7 +178,9 @@ async fn run_dataspace_upsert(
             .optional()?;
 
         let Some((role, member_subject)) = member else {
-            return Err(JobError::Forbidden("member_revoked_or_space_deleted".into()));
+            return Err(JobError::Forbidden(
+                "member_revoked_or_space_deleted".into(),
+            ));
         };
         if !matches!(role.as_str(), "owner" | "editor") {
             return Err(JobError::Forbidden("forbidden_viewer".into()));
@@ -276,7 +282,9 @@ async fn run_dataspace_notify(
             })
             .optional()?;
         let Some((head_seq, subject_id)) = member else {
-            return Err(JobError::Forbidden("member_revoked_or_space_deleted".into()));
+            return Err(JobError::Forbidden(
+                "member_revoked_or_space_deleted".into(),
+            ));
         };
 
         // If targeting another user in the space, ensure target is also an active member.

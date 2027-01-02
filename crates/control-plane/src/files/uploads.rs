@@ -166,9 +166,15 @@ async fn ensure_dir_0700(dir: &Path) -> io::Result<()> {
     builder.recursive(true).create(dir).await
 }
 
-async fn create_temp_chunk_file(session_dir: &Path, chunk_index: u32) -> io::Result<(PathBuf, File)> {
+async fn create_temp_chunk_file(
+    session_dir: &Path,
+    chunk_index: u32,
+) -> io::Result<(PathBuf, File)> {
     ensure_dir_0700(session_dir).await?;
-    let path = session_dir.join(format!("chunk_{chunk_index:06}.{}.tmp", Uuid::new_v4().simple()));
+    let path = session_dir.join(format!(
+        "chunk_{chunk_index:06}.{}.tmp",
+        Uuid::new_v4().simple()
+    ));
     let mut opts = OpenOptions::new();
     #[cfg(unix)]
     {
@@ -400,22 +406,17 @@ pub(super) async fn upload_chunk(
         let mut hasher = Sha256::new();
         let mut written = 0u64;
         while let Some(frame) = body_stream.next().await {
-            let bytes = frame.map_err(|_| {
-                ApiError(StatusCode::BAD_REQUEST, "读取分片数据流失败，请重试。")
-            })?;
+            let bytes = frame
+                .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "读取分片数据流失败，请重试。"))?;
             if bytes.is_empty() {
                 continue;
             }
             for slice in bytes.chunks(CHUNK_READ_BUFFER_BYTES) {
-                let next_written = written
-                    .checked_add(slice.len() as u64)
-                    .ok_or(CORRUPT)?;
+                let next_written = written.checked_add(slice.len() as u64).ok_or(CORRUPT)?;
                 if next_written > expected_len {
-                    return Err(ApiError(
-                        StatusCode::BAD_REQUEST,
-                        "分片大小超出预期字节范围。",
-                    )
-                    .into());
+                    return Err(
+                        ApiError(StatusCode::BAD_REQUEST, "分片大小超出预期字节范围。").into(),
+                    );
                 }
                 hasher.update(slice);
                 file.write_all(slice).await?;
@@ -423,21 +424,13 @@ pub(super) async fn upload_chunk(
             }
         }
         if written != expected_len {
-            return Err(ApiError(
-                StatusCode::BAD_REQUEST,
-                "分片实际字节数与预期不符。",
-            )
-            .into());
+            return Err(ApiError(StatusCode::BAD_REQUEST, "分片实际字节数与预期不符。").into());
         }
         let digest = hex::encode(hasher.finalize());
         if let Some(ref want) = expected_chunk_sha
             && &digest != want
         {
-            return Err(ApiError(
-                StatusCode::BAD_REQUEST,
-                "分片 SHA-256 校验不匹配。",
-            )
-            .into());
+            return Err(ApiError(StatusCode::BAD_REQUEST, "分片 SHA-256 校验不匹配。").into());
         }
         file.sync_all().await?;
         drop(file);
@@ -548,7 +541,7 @@ pub(super) async fn get_upload_session(
 
     let resp = spawn_blocking(move || -> Result<UploadSessionStatusResponse> {
         caller.transaction(TransactionBehavior::Deferred, |tx| {
-            let row: Option<(
+            type SessionStatusRow = (
                 String,
                 String,
                 String,
@@ -559,7 +552,8 @@ pub(super) async fn get_upload_session(
                 Option<String>,
                 Option<String>,
                 i64,
-            )> = tx
+            );
+            let row: Option<SessionStatusRow> = tx
                 .query_row(
                     "SELECT owner_id, filename, declared_mime, total_bytes, chunk_size,
                             total_chunks, status, file_id, version_id, expires_at
@@ -654,7 +648,8 @@ pub(super) async fn complete_upload(
         let sid_c = session_id.clone();
         spawn_blocking(move || -> Result<SessionCompletePlan> {
             caller_c.transaction(TransactionBehavior::Deferred, |tx| {
-                let row: Option<(String, String, i64, i64, Option<String>, String, i64)> = tx
+                type SessionCompleteRow = (String, String, i64, i64, Option<String>, String, i64);
+                let row: Option<SessionCompleteRow> = tx
                     .query_row(
                         "SELECT owner_id, filename, total_bytes, total_chunks, expected_sha256, status, expires_at
                          FROM upload_sessions WHERE session_id=?1",
@@ -900,7 +895,8 @@ pub(super) async fn complete_upload(
     }
 
     if let Err(err) = files.storage.commit_stage(&file_id, &mut staged).await {
-        let _ = super::maintenance::discard_write(&files.storage, state.db.writer(), &file_id).await;
+        let _ =
+            super::maintenance::discard_write(&files.storage, state.db.writer(), &file_id).await;
         return Err(err);
     }
 
@@ -918,13 +914,7 @@ pub(super) async fn complete_upload(
                     "UPDATE upload_sessions
                      SET status='completed', file_id=?1, version_id=?2, updated_at=?3
                      WHERE session_id=?4 AND owner_id=?5 AND status='open'",
-                    params![
-                        file_id_c,
-                        version_id_c,
-                        ts,
-                        sid_c,
-                        caller_c.session.user_id,
-                    ],
+                    params![file_id_c, version_id_c, ts, sid_c, caller_c.session.user_id,],
                 )?;
                 if updated_session != 1 {
                     return Err(SESSION_NOT_OPEN.into());
@@ -962,7 +952,8 @@ pub(super) async fn complete_upload(
     };
 
     if let Err(err) = finalize_res {
-        let _ = super::maintenance::discard_write(&files.storage, state.db.writer(), &file_id).await;
+        let _ =
+            super::maintenance::discard_write(&files.storage, state.db.writer(), &file_id).await;
         return Err(err);
     }
 
@@ -1056,10 +1047,8 @@ pub(crate) async fn cleanup_expired_sessions(
                 "SELECT session_id FROM upload_sessions
                  WHERE status='open' AND expires_at<=?1",
             )?;
-            let rows = stmt
-                .query_map([now_ms], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows
+            stmt.query_map([now_ms], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
         };
         for sid in &ids {
             tx.execute(

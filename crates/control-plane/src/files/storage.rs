@@ -97,7 +97,11 @@ pub(super) fn authorize(caller: &Caller, id: &str, storage_key: &str) -> Result<
                         storage: row.get(4)?,
                         backup: row.get(5)?,
                     };
-                    Ok((file, row.get::<_, String>(6)?, row.get::<_, Option<i64>>(7)?))
+                    Ok((
+                        file,
+                        row.get::<_, String>(6)?,
+                        row.get::<_, Option<i64>>(7)?,
+                    ))
                 },
             )
             .optional()?

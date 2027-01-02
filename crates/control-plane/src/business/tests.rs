@@ -143,7 +143,12 @@ impl TestHarness {
         (signing_key, key_id)
     }
 
-    async fn mint_agent_token(&self, token: &str, label: &str, max_risk_tier: &str) -> (String, String) {
+    async fn mint_agent_token(
+        &self,
+        token: &str,
+        label: &str,
+        max_risk_tier: &str,
+    ) -> (String, String) {
         let (st, body) = send_json(
             &self.app,
             "POST",
@@ -209,7 +214,14 @@ async fn template_install_vivian_and_blank_and_full_crud_without_ai() {
     let (signing_key, key_id) = h.register_p256_key(&h.admin_token, "Admin Mac").await;
 
     // 1. Verify catalog NEVER registers approval.confirm.
-    let (st, cat) = send_json(&h.app, "GET", "/api/business/catalog", Some(&h.admin_token), None).await;
+    let (st, cat) = send_json(
+        &h.app,
+        "GET",
+        "/api/business/catalog",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     let cmds = cat["commands"].as_array().unwrap();
     assert!(cmds.len() >= 20);
@@ -231,7 +243,10 @@ async fn template_install_vivian_and_blank_and_full_crud_without_ai() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(prev["needsConfirmation"], true);
-    assert_eq!(prev["after"]["servicesToCreate"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        prev["after"]["servicesToCreate"].as_array().unwrap().len(),
+        5
+    );
     assert_eq!(prev["after"]["fakeMembersSeeded"], 0);
 
     let (st, exec_tpl) = send_json(
@@ -251,8 +266,14 @@ async fn template_install_vivian_and_blank_and_full_crud_without_ai() {
     let apr_id = exec_tpl["approvalId"].as_str().unwrap().to_owned();
 
     // Before confirmation, services must still be empty.
-    let (st, svcs_before) =
-        send_json(&h.app, "GET", "/api/business/services", Some(&h.admin_token), None).await;
+    let (st, svcs_before) = send_json(
+        &h.app,
+        "GET",
+        "/api/business/services",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(svcs_before["services"].as_array().unwrap().len(), 0);
 
@@ -265,8 +286,14 @@ async fn template_install_vivian_and_blank_and_full_crud_without_ai() {
     assert_eq!(confirmed["data"]["fakeMembersSeeded"], 0);
 
     // Verify 5 services, 6 teams, and ZERO fake members/employees!
-    let (st, desc) =
-        send_json(&h.app, "GET", "/api/business/describe", Some(&h.admin_token), None).await;
+    let (st, desc) = send_json(
+        &h.app,
+        "GET",
+        "/api/business/describe",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(desc["counts"]["services"], 5);
     assert_eq!(desc["counts"]["teams"], 6);
@@ -344,7 +371,10 @@ async fn template_install_vivian_and_blank_and_full_crud_without_ai() {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(llm_row, 0, "business_members must stay decoupled from membership_users");
+        assert_eq!(
+            llm_row, 0,
+            "business_members must stay decoupled from membership_users"
+        );
     }
 
     // Create custom service + create & complete task.
@@ -383,7 +413,10 @@ async fn template_install_vivian_and_blank_and_full_crud_without_ai() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let task_id = task_res["data"]["task"]["taskId"].as_str().unwrap().to_owned();
+    let task_id = task_res["data"]["task"]["taskId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
     let (st, done_res) = send_json(
         &h.app,
@@ -397,7 +430,14 @@ async fn template_install_vivian_and_blank_and_full_crud_without_ai() {
     assert_eq!(done_res["data"]["task"]["status"], "completed");
 
     // Verify audit.list works and never leaks sensitive values.
-    let (st, audit) = send_json(&h.app, "GET", "/api/business/audit", Some(&h.admin_token), None).await;
+    let (st, audit) = send_json(
+        &h.app,
+        "GET",
+        "/api/business/audit",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     let audit_str = audit.to_string();
     assert!(!audit["entries"].as_array().unwrap().is_empty());
@@ -518,7 +558,10 @@ async fn appointment_interval_overlap_and_capacity_limit_atomically_rejected() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "booking 1 failed: {b1}");
-    let appt1_id = b1["data"]["appointment"]["appointmentId"].as_str().unwrap().to_owned();
+    let appt1_id = b1["data"]["appointment"]["appointmentId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
     // 2. Overlapping [10:30, 11:30) for coach_a -> REJECTED 409 coach_time_overlap!
     let (st, overlap_resp) = send_json(
@@ -695,7 +738,10 @@ async fn csv_import_preview_detects_duplicates_and_errors_and_commit_requires_cs
     assert_eq!(preview["needsConfirmation"], true);
     assert_eq!(preview["data"]["totalRows"], 6);
     assert_eq!(preview["data"]["willCreateCount"], 2);
-    assert_eq!(preview["data"]["duplicateRows"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        preview["data"]["duplicateRows"].as_array().unwrap().len(),
+        2
+    );
     assert_eq!(preview["data"]["errorRows"].as_array().unwrap().len(), 2);
     assert_eq!(preview["collisions"].as_array().unwrap().len(), 2);
 
@@ -712,8 +758,14 @@ async fn csv_import_preview_detects_duplicates_and_errors_and_commit_requires_cs
     assert_eq!(exec_csv["status"], "needs_confirmation");
     let apr_id = exec_csv["approvalId"].as_str().unwrap().to_owned();
 
-    let (st, before_list) =
-        send_json(&h.app, "GET", "/api/business/members", Some(&h.admin_token), None).await;
+    let (st, before_list) = send_json(
+        &h.app,
+        "GET",
+        "/api/business/members",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(before_list["members"].as_array().unwrap().len(), 1);
 
@@ -724,8 +776,14 @@ async fn csv_import_preview_detects_duplicates_and_errors_and_commit_requires_cs
     assert_eq!(st, StatusCode::OK, "csv confirm failed: {confirmed}");
     assert_eq!(confirmed["data"]["createdCount"], 2);
 
-    let (st, after_list) =
-        send_json(&h.app, "GET", "/api/business/members", Some(&h.admin_token), None).await;
+    let (st, after_list) = send_json(
+        &h.app,
+        "GET",
+        "/api/business/members",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(after_list["members"].as_array().unwrap().len(), 3);
 }
@@ -792,7 +850,11 @@ async fn cscap_all_six_security_proofs() {
         None,
     )
     .await;
-    assert_eq!(st, StatusCode::FORBIDDEN, "agent must get 403 on /challenge: {err}");
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "agent must get 403 on /challenge: {err}"
+    );
     assert_eq!(err["code"], "human_interactive_required");
 
     let (st, err) = send_json(
@@ -803,7 +865,11 @@ async fn cscap_all_six_security_proofs() {
         Some(json!({ "serverNonce": "forged", "signature": "forged" })),
     )
     .await;
-    assert_eq!(st, StatusCode::FORBIDDEN, "agent must get 403 on /confirm: {err}");
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "agent must get 403 on /confirm: {err}"
+    );
     assert_eq!(err["code"], "human_interactive_required");
 
     let (st, _) = send_json(
@@ -816,7 +882,14 @@ async fn cscap_all_six_security_proofs() {
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
-    let (st, _) = send_json(&h.app, "GET", "/api/auth/agent-tokens", Some(&agent_token), None).await;
+    let (st, _) = send_json(
+        &h.app,
+        "GET",
+        "/api/auth/agent-tokens",
+        Some(&agent_token),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
     let (st, _) = send_json(
@@ -1029,7 +1102,8 @@ async fn cscap_all_six_security_proofs() {
     )
     .await;
     assert_eq!(ch_st, StatusCode::OK);
-    let exp_sig: Signature = signing_key.sign(exp_ch["challengeMessage"].as_str().unwrap().as_bytes());
+    let exp_sig: Signature =
+        signing_key.sign(exp_ch["challengeMessage"].as_str().unwrap().as_bytes());
     {
         let conn = Connection::open(&h.db_path).unwrap();
         conn.execute(
@@ -1130,12 +1204,28 @@ async fn cscap_all_six_security_proofs() {
     .await;
     assert_eq!(st, StatusCode::OK);
 
-    let (st, _) = send_json(&h.app, "GET", "/api/business/describe", Some(&agent_token), None).await;
+    let (st, _) = send_json(
+        &h.app,
+        "GET",
+        "/api/business/describe",
+        Some(&agent_token),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 
     // Also verify R0-only agent token is blocked on R1 writes!
-    let (r0_token, _) = h.mint_agent_token(&h.admin_token, "ReadOnly Agent", "R0").await;
-    let (st, _) = send_json(&h.app, "GET", "/api/business/describe", Some(&r0_token), None).await;
+    let (r0_token, _) = h
+        .mint_agent_token(&h.admin_token, "ReadOnly Agent", "R0")
+        .await;
+    let (st, _) = send_json(
+        &h.app,
+        "GET",
+        "/api/business/describe",
+        Some(&r0_token),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     let (st, err) = send_json(
         &h.app,
@@ -1171,7 +1261,10 @@ async fn idempotency_key_replay_returns_original_receipt_without_duplicate_side_
     assert_eq!(r1["status"], "executed");
     assert_eq!(r1["replayed"], false);
     let rcpt1 = r1["receiptId"].as_str().unwrap().to_owned();
-    let mid1 = r1["data"]["member"]["memberId"].as_str().unwrap().to_owned();
+    let mid1 = r1["data"]["member"]["memberId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
     // Exact replay returns original receiptId & memberId with zero duplicate rows!
     let (st2, r2) = send_json(
@@ -1188,7 +1281,14 @@ async fn idempotency_key_replay_returns_original_receipt_without_duplicate_side_
     assert_eq!(r2["receiptId"], rcpt1);
     assert_eq!(r2["data"]["member"]["memberId"], mid1);
 
-    let (st, list) = send_json(&h.app, "GET", "/api/business/members", Some(&h.admin_token), None).await;
+    let (st, list) = send_json(
+        &h.app,
+        "GET",
+        "/api/business/members",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(list["members"].as_array().unwrap().len(), 1);
 
@@ -1231,7 +1331,11 @@ async fn cscap_db_plan_tamper_cancel_sec1_der_and_r2_idempotency() {
         Some(json!({ "deviceLabel": "Android StrongBox", "publicKey": sec1_hex })),
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "SEC1 hex key registration failed: {reg_key}");
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "SEC1 hex key registration failed: {reg_key}"
+    );
     assert_eq!(reg_key["keyFormat"], "sec1_hex");
 
     // Seed a member to test cancel + tamper + R2 idempotency.
@@ -1475,8 +1579,14 @@ async fn scenario_flagship_day_seeds_all_10_tabs_fts5_live_cscap_and_preserves_a
     assert_eq!(agent_tokens_before, 1);
 
     // 1. GET /api/business/scenarios lists all 5 packs.
-    let (st, list_res) =
-        send_json(&h.app, "GET", "/api/business/scenarios", Some(&h.admin_token), None).await;
+    let (st, list_res) = send_json(
+        &h.app,
+        "GET",
+        "/api/business/scenarios",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "list scenarios failed: {list_res}");
     assert_eq!(list_res["packs"].as_array().unwrap().len(), 5);
 
@@ -1528,8 +1638,14 @@ async fn scenario_flagship_day_seeds_all_10_tabs_fts5_live_cscap_and_preserves_a
     assert_eq!(loaded["counts"]["rules"], 2);
 
     // 4. Verify activePackId + FTS5 Chinese SOP search + Analytics Artifacts + Dynamic Intakes.
-    let (st, after_list) =
-        send_json(&h.app, "GET", "/api/business/scenarios", Some(&h.admin_token), None).await;
+    let (st, after_list) = send_json(
+        &h.app,
+        "GET",
+        "/api/business/scenarios",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(after_list["activePackId"], "vivian_flagship_day");
     assert_eq!(after_list["liveCounts"]["members"], 28);
@@ -1551,8 +1667,14 @@ async fn scenario_flagship_day_seeds_all_10_tabs_fts5_live_cscap_and_preserves_a
         "expected doc_scn_skincare_sop in hits: {kb_res}"
     );
 
-    let (st, art_res) =
-        send_json(&h.app, "GET", "/api/analytics/artifacts", Some(&h.admin_token), None).await;
+    let (st, art_res) = send_json(
+        &h.app,
+        "GET",
+        "/api/analytics/artifacts",
+        Some(&h.admin_token),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(art_res["artifacts"].as_array().unwrap().len(), 3);
 
@@ -1624,7 +1746,11 @@ async fn scenario_flagship_day_seeds_all_10_tabs_fts5_live_cscap_and_preserves_a
         None,
     )
     .await;
-    assert_eq!(st, StatusCode::OK, "renewal sprint load failed: {ren_loaded}");
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "renewal sprint load failed: {ren_loaded}"
+    );
     assert_eq!(ren_loaded["counts"]["members"], 16);
     assert_eq!(ren_loaded["counts"]["pendingApprovals"], 3);
 
@@ -1642,7 +1768,11 @@ async fn scenario_flagship_day_seeds_all_10_tabs_fts5_live_cscap_and_preserves_a
         let (cst, cres) = h
             .confirm_with_p256(&h.admin_token, apr_id, &signing_key, Some(&key_id))
             .await;
-        assert_eq!(cst, StatusCode::OK, "renewal approval {apr_id} failed: {cres}");
+        assert_eq!(
+            cst,
+            StatusCode::OK,
+            "renewal approval {apr_id} failed: {cres}"
+        );
     }
 
     // 7. Switch to vivian_pilates_peak, then reset to vivian_clean_template and blank.
@@ -1694,18 +1824,27 @@ async fn scenario_flagship_day_seeds_all_10_tabs_fts5_live_cscap_and_preserves_a
             auth_users_before
         );
         assert_eq!(
-            conn.query_row("SELECT count(*) FROM auth_session", [], |r| r.get::<_, i64>(0))
+            conn.query_row("SELECT count(*) FROM auth_session", [], |r| r
+                .get::<_, i64>(0))
                 .unwrap(),
             auth_sessions_before
         );
         assert_eq!(
-            conn.query_row("SELECT count(*) FROM auth_approval_keys WHERE key_id=?1", [&key_id], |r| r.get::<_, i64>(0))
-                .unwrap(),
+            conn.query_row(
+                "SELECT count(*) FROM auth_approval_keys WHERE key_id=?1",
+                [&key_id],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
             approval_keys_before
         );
         assert_eq!(
-            conn.query_row("SELECT count(*) FROM auth_agent_tokens WHERE token_id=?1", [&agent_token_id], |r| r.get::<_, i64>(0))
-                .unwrap(),
+            conn.query_row(
+                "SELECT count(*) FROM auth_agent_tokens WHERE token_id=?1",
+                [&agent_token_id],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
             agent_tokens_before
         );
     }
@@ -1795,8 +1934,14 @@ async fn scenario_analytics_density_and_readonly_sql_security() {
     assert_eq!(masked_res["truncated"], true);
     let phone = masked_res["rows"][0]["phone"].as_str().unwrap();
     let email = masked_res["rows"][0]["email"].as_str().unwrap();
-    assert!(phone.starts_with("***"), "staff phone must be masked: {phone}");
-    assert!(email.contains("***@"), "staff email must be masked: {email}");
+    assert!(
+        phone.starts_with("***"),
+        "staff phone must be masked: {phone}"
+    );
+    assert!(
+        email.contains("***@"),
+        "staff email must be masked: {email}"
+    );
 
     // 3. Reject forbidden tables, PRAGMA, DML, multi-statement, and system metadata!
     for bad_sql in [
@@ -1811,13 +1956,9 @@ async fn scenario_analytics_density_and_readonly_sql_security() {
         "SELECT 1; DROP TABLE business_members",
         "SELECT load_extension('evil')",
     ] {
-        let err = crate::analytics::dataset::run_readonly_sql_sync(
-            &state,
-            &admin_actor,
-            bad_sql,
-            10,
-        )
-        .expect_err(&format!("expected SQL rejection for: {bad_sql}"));
+        let err =
+            crate::analytics::dataset::run_readonly_sql_sync(&state, &admin_actor, bad_sql, 10)
+                .expect_err(&format!("expected SQL rejection for: {bad_sql}"));
         assert!(
             matches!(err.status, StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN),
             "unexpected status for {bad_sql}: {:?}",
@@ -1855,7 +1996,15 @@ async fn business_assistant_sse_stream_sessions_cscap_kb_analytics_and_r1_writes
     .await;
     assert_eq!(st, StatusCode::OK);
     let event_names: Vec<&str> = evs.iter().map(|(n, _)| n.as_str()).collect();
-    for required in ["meta", "thinking", "tool_call", "tool_result", "proposal", "delta", "done"] {
+    for required in [
+        "meta",
+        "thinking",
+        "tool_call",
+        "tool_result",
+        "proposal",
+        "delta",
+        "done",
+    ] {
         assert!(
             event_names.contains(&required),
             "missing SSE event `{required}` in {event_names:?}"
@@ -1966,9 +2115,18 @@ async fn business_assistant_sse_stream_sessions_cscap_kb_analytics_and_r1_writes
 
     // Confirm the assistant-created CSCAP approval with human P-256 key -> succeeds cleanly!
     let (cst, cres) = h
-        .confirm_with_p256(&h.admin_token, &assistant_apr_id, &signing_key, Some(&key_id))
+        .confirm_with_p256(
+            &h.admin_token,
+            &assistant_apr_id,
+            &signing_key,
+            Some(&key_id),
+        )
         .await;
-    assert_eq!(cst, StatusCode::OK, "assistant approval confirm failed: {cres}");
+    assert_eq!(
+        cst,
+        StatusCode::OK,
+        "assistant approval confirm failed: {cres}"
+    );
     assert_eq!(cres["status"], "executed");
 
     // 3. Real KB Citations turn!
@@ -2012,7 +2170,12 @@ async fn business_assistant_sse_stream_sessions_cscap_kb_analytics_and_r1_writes
         .map(|(_, v)| v.clone())
         .expect("expected analytics SQL proposal event");
     assert_eq!(ana_prop["chartKind"], "bar");
-    assert!(ana_prop["sql"].as_str().unwrap().contains("business_appointments"));
+    assert!(
+        ana_prop["sql"]
+            .as_str()
+            .unwrap()
+            .contains("business_appointments")
+    );
     assert!(ana_prop["rowCount"].as_u64().unwrap() > 0);
 
     // 5. Real R1 write (task.create) via assistant!

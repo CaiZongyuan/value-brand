@@ -98,6 +98,7 @@ jobs:
         run: |
           corepack enable
           pnpm install --filter . --frozen-lockfile --ignore-scripts
+          node scripts/stage-duckdb-ext.mjs
           node_modules/.bin/vite build apps/web --logLevel error
           node scripts/precompress.mjs
           node scripts/build-worker.mjs

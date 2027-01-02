@@ -769,13 +769,18 @@ pub fn validate_definition(doc: &BusinessDefinitionDoc) -> BusinessResult<()> {
         if obj_opt.is_none() && !is_fixed_core_target(&target_canonical) {
             return Err(BusinessError::bad_request(
                 "unknown_view_object",
-                format!("视图「{}」绑定了不存在的对象「{}」", view.id, view.object_id),
+                format!(
+                    "视图「{}」绑定了不存在的对象「{}」",
+                    view.id, view.object_id
+                ),
             ));
         }
         if let Some(obj) = obj_opt {
             for col in &view.columns {
-                let is_builtin =
-                    matches!(col.as_str(), "recordId" | "subjectId" | "updatedAt" | "revision");
+                let is_builtin = matches!(
+                    col.as_str(),
+                    "recordId" | "subjectId" | "updatedAt" | "revision"
+                );
                 if !is_builtin && obj.find_field(col).is_none() {
                     return Err(BusinessError::bad_request(
                         "unknown_view_column",
@@ -1199,7 +1204,10 @@ pub fn classify_and_convert_value(old_val: &Value, target: &FieldDef) -> Convers
 
 /// Extracts `(val_text, val_num)` for `business_field_index` storage.
 /// Returns `None` if the value is `Null` (indicating no index row should exist).
-pub fn extract_index_values(field: &FieldDef, value: &Value) -> Option<(Option<String>, Option<f64>)> {
+pub fn extract_index_values(
+    field: &FieldDef,
+    value: &Value,
+) -> Option<(Option<String>, Option<f64>)> {
     if value.is_null() {
         return None;
     }
@@ -1228,9 +1236,12 @@ pub fn extract_index_values(field: &FieldDef, value: &Value) -> Option<(Option<S
             let text = ryu_js::Buffer::new().format(f).to_owned();
             (Some(text), Some(f))
         }),
-        FieldType::Date => value
-            .as_str()
-            .map(|s| (Some(s.to_owned()), parse_date_epoch_ms(s).map(|ms| ms as f64))),
+        FieldType::Date => value.as_str().map(|s| {
+            (
+                Some(s.to_owned()),
+                parse_date_epoch_ms(s).map(|ms| ms as f64),
+            )
+        }),
         FieldType::Datetime => {
             let ms = parse_datetime_epoch_ms(value);
             let text = match value {

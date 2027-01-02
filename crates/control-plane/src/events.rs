@@ -150,9 +150,7 @@ fn check_space_hint(
            AND m.revoked_at IS NULL AND s.deleted_at IS NULL",
     ) {
         Ok(stmt) => stmt,
-        Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
-            if msg.contains("no such table") =>
-        {
+        Err(rusqlite::Error::SqliteFailure(_, Some(ref msg))) if msg.contains("no such table") => {
             return Ok(false);
         }
         Err(err) => return Err(err.into()),

@@ -531,11 +531,7 @@ fn build_app(
             SpaceNotifier::shared(),
         ));
         business_definition::register_job_handlers(&job_executor);
-        tasks.push(job_scheduler.spawn(
-            state.clone(),
-            job_executor,
-            shutdown_rx.clone(),
-        ));
+        tasks.push(job_scheduler.spawn(state.clone(), job_executor, shutdown_rx.clone()));
         if !push_channels.is_empty() {
             tasks.push(PushDrainer::new(state.clone(), push_channels).spawn(shutdown_rx.clone()));
         }

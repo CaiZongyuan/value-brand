@@ -99,9 +99,7 @@ fn extract_agent_bearer(headers: &HeaderMap) -> Option<Result<String, ApiError>>
     let Ok(raw) = header.to_str() else {
         return None;
     };
-    let Some((scheme, value)) = raw.split_once(' ') else {
-        return None;
-    };
+    let (scheme, value) = raw.split_once(' ')?;
     if !scheme.eq_ignore_ascii_case("Bearer") {
         return None;
     }
@@ -231,11 +229,12 @@ impl Auth {
             .as_millis() as i64;
         let state = self.state.clone();
         let headers = headers.clone();
-        spawn_blocking(move || -> Result<Option<(AuthSession, User, PrincipalKind)>, ApiError> {
-            let db = state.read_connection()?;
-            let row = db
-                .prepare_cached(
-                    "SELECT t.token_id, t.user_id, t.max_risk_tier, t.expires_at,
+        spawn_blocking(
+            move || -> Result<Option<(AuthSession, User, PrincipalKind)>, ApiError> {
+                let db = state.read_connection()?;
+                let row = db
+                    .prepare_cached(
+                        "SELECT t.token_id, t.user_id, t.max_risk_tier, t.expires_at,
                             u.name, u.email,
                             CASE WHEN u.role='admin' THEN 'admin' ELSE 'user' END AS role
                      FROM auth_agent_tokens t
@@ -244,46 +243,47 @@ impl Auth {
                        AND t.revoked_at IS NULL
                        AND t.expires_at > ?2
                        AND (SELECT id FROM instance) = ?3",
-                )?
-                .query_row(params![token_hash, now_ms, &state.instance_id], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, i64>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, String>(5)?,
-                        row.get::<_, String>(6)?,
-                    ))
-                })
-                .optional()?;
-            let Some((token_id, user_id, max_risk_tier, expires_ms, name, email, role)) = row
-            else {
-                return Ok(None);
-            };
-            check_expected(&headers, &user_id)?;
-            let expires_at = DateTime::from_timestamp_millis(expires_ms)
-                .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
-                .unwrap_or_else(|| expires_ms.to_string());
-            let session = AuthSession {
-                instance_id: state.instance_id.clone(),
-                user_id: user_id.clone(),
-                session_id: format!("vba:{token_id}"),
-                expires_at,
-                role: role.clone(),
-            };
-            let user = User {
-                id: user_id,
-                name,
-                email,
-                role,
-            };
-            let principal = PrincipalKind::AgentDelegated {
-                token_id,
-                max_risk_tier,
-            };
-            Ok(Some((session, user, principal)))
-        })
+                    )?
+                    .query_row(params![token_hash, now_ms, &state.instance_id], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, i64>(3)?,
+                            row.get::<_, String>(4)?,
+                            row.get::<_, String>(5)?,
+                            row.get::<_, String>(6)?,
+                        ))
+                    })
+                    .optional()?;
+                let Some((token_id, user_id, max_risk_tier, expires_ms, name, email, role)) = row
+                else {
+                    return Ok(None);
+                };
+                check_expected(&headers, &user_id)?;
+                let expires_at = DateTime::from_timestamp_millis(expires_ms)
+                    .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
+                    .unwrap_or_else(|| expires_ms.to_string());
+                let session = AuthSession {
+                    instance_id: state.instance_id.clone(),
+                    user_id: user_id.clone(),
+                    session_id: format!("vba:{token_id}"),
+                    expires_at,
+                    role: role.clone(),
+                };
+                let user = User {
+                    id: user_id,
+                    name,
+                    email,
+                    role,
+                };
+                let principal = PrincipalKind::AgentDelegated {
+                    token_id,
+                    max_risk_tier,
+                };
+                Ok(Some((session, user, principal)))
+            },
+        )
         .await
         .map_err(|_| INTERNAL_ERROR)?
     }

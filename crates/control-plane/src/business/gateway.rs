@@ -749,7 +749,10 @@ fn find_descriptor(command_id: &str) -> BusinessResult<CommandDescriptor> {
         })
 }
 
-pub(crate) fn authorize_command_actor(actor: &VerifiedActor, command_id: &str) -> BusinessResult<()> {
+pub(crate) fn authorize_command_actor(
+    actor: &VerifiedActor,
+    command_id: &str,
+) -> BusinessResult<()> {
     if !actor.has_any_business_access() {
         return Err(BusinessError::forbidden(
             "forbidden_business_role",
@@ -1059,11 +1062,8 @@ fn query_employees(conn: &Connection, input: &Value) -> BusinessResult<Vec<Emplo
                 return false;
             }
             if !query.is_empty() {
-                let hay = format!(
-                    "{} {} {} {}",
-                    e.employee_id, e.name, e.phone, e.email
-                )
-                .to_lowercase();
+                let hay =
+                    format!("{} {} {} {}", e.employee_id, e.name, e.phone, e.email).to_lowercase();
                 if !hay.contains(&query) {
                     return false;
                 }
@@ -1479,13 +1479,15 @@ struct ValidatedBooking {
     existing_slot_seats: i64,
 }
 
-fn validate_appointment_booking(conn: &Connection, input: &Value) -> BusinessResult<ValidatedBooking> {
+fn validate_appointment_booking(
+    conn: &Connection,
+    input: &Value,
+) -> BusinessResult<ValidatedBooking> {
     let service_id = req_str(input, "serviceId")?;
     let member_id = req_str(input, "memberId")?;
     let coach_employee_id = req_str(input, "coachEmployeeId")?;
-    let start_at = opt_i64(input, "startAt").ok_or_else(|| {
-        BusinessError::bad_request("invalid_input", "缺少必填时间戳字段 startAt")
-    })?;
+    let start_at = opt_i64(input, "startAt")
+        .ok_or_else(|| BusinessError::bad_request("invalid_input", "缺少必填时间戳字段 startAt"))?;
     let seats = opt_i64(input, "seats").unwrap_or(1);
     if seats < 1 {
         return Err(BusinessError::bad_request(
@@ -1564,10 +1566,7 @@ fn validate_appointment_booking(conn: &Connection, input: &Value) -> BusinessRes
         if svc_id != service_id || s_at != start_at || e_at != end_at {
             return Err(BusinessError::conflict(
                 "coach_time_overlap",
-                format!(
-                    "教练 {} 在该时间区间已有冲突预约 ({appt_id})",
-                    coach.name
-                ),
+                format!("教练 {} 在该时间区间已有冲突预约 ({appt_id})", coach.name),
             )
             .with_details(json!({
                 "conflictingAppointmentId": appt_id,
@@ -1609,7 +1608,10 @@ fn validate_appointment_booking(conn: &Connection, input: &Value) -> BusinessRes
     if let Some(conflicting_id) = member_conflict {
         return Err(BusinessError::conflict(
             "member_time_overlap",
-            format!("会员 {} 在该时间区间已有其他预约 ({conflicting_id})", member.name),
+            format!(
+                "会员 {} 在该时间区间已有其他预约 ({conflicting_id})",
+                member.name
+            ),
         )
         .with_details(json!({
             "conflictingAppointmentId": conflicting_id,
@@ -1851,7 +1853,10 @@ fn analyze_member_csv(conn: &Connection, input: &Value) -> BusinessResult<CsvImp
             .get("status")
             .cloned()
             .unwrap_or_else(|| "active".into());
-        if !matches!(status.as_str(), "active" | "paused" | "expired" | "archived") {
+        if !matches!(
+            status.as_str(),
+            "active" | "paused" | "expired" | "archived"
+        ) {
             error_rows.push(json!({
                 "rowNumber": row_num,
                 "reason": "invalid_status",
@@ -1975,8 +1980,7 @@ fn analyze_member_csv(conn: &Connection, input: &Value) -> BusinessResult<CsvImp
             continue;
         }
 
-        let resolved_id =
-            member_id.unwrap_or_else(|| format!("mem_{}", Uuid::new_v4().simple()));
+        let resolved_id = member_id.unwrap_or_else(|| format!("mem_{}", Uuid::new_v4().simple()));
         rows_to_create.push(json!({
             "rowNumber": row_num,
             "memberId": resolved_id,
@@ -1996,7 +2000,10 @@ fn analyze_member_csv(conn: &Connection, input: &Value) -> BusinessResult<CsvImp
         warnings.push(format!("检测到 {} 行重复数据", duplicate_rows.len()));
     }
     if !error_rows.is_empty() {
-        warnings.push(format!("检测到 {} 行格式或校验异常行（将跳过）", error_rows.len()));
+        warnings.push(format!(
+            "检测到 {} 行格式或校验异常行（将跳过）",
+            error_rows.len()
+        ));
     }
 
     Ok(CsvImportAnalysis {
@@ -2292,7 +2299,11 @@ fn build_command_plan(
                 &target_key,
                 now,
             )?;
-            let effective_risk = if escalated { RiskTier::R2 } else { RiskTier::R1 };
+            let effective_risk = if escalated {
+                RiskTier::R2
+            } else {
+                RiskTier::R1
+            };
             let after = json!({
                 "employeeId": employee_id,
                 "accountId": account_id,
@@ -2398,11 +2409,7 @@ fn build_command_plan(
                     "员工状态仅支持 active 或 inactive（归档请使用 employee.archive）",
                 ));
             }
-            let mut custom_obj = existing
-                .custom
-                .as_object()
-                .cloned()
-                .unwrap_or_default();
+            let mut custom_obj = existing.custom.as_object().cloned().unwrap_or_default();
             if let Some(patch_obj) = as_obj(input).get("custom").and_then(Value::as_object) {
                 for (k, v) in patch_obj {
                     custom_obj.insert(k.clone(), v.clone());
@@ -2418,7 +2425,11 @@ fn build_command_plan(
                 &target_key,
                 now,
             )?;
-            let effective_risk = if escalated { RiskTier::R2 } else { RiskTier::R1 };
+            let effective_risk = if escalated {
+                RiskTier::R2
+            } else {
+                RiskTier::R1
+            };
             let before = serde_json::to_value(&existing).unwrap_or_else(|_| json!({}));
             let after = json!({
                 "employeeId": employee_id,
@@ -2434,7 +2445,9 @@ fn build_command_plan(
             });
             let mut warnings = Vec::new();
             if escalated {
-                warnings.push("5 分钟内多次写入不同人员资料触发防切片保护，已升级为 R2 人工确认".into());
+                warnings.push(
+                    "5 分钟内多次写入不同人员资料触发防切片保护，已升级为 R2 人工确认".into(),
+                );
             }
             Ok(BuiltCommandPlan {
                 base_risk: RiskTier::R1,
@@ -2606,7 +2619,11 @@ fn build_command_plan(
                 &target_key,
                 now,
             )?;
-            let effective_risk = if escalated { RiskTier::R2 } else { RiskTier::R1 };
+            let effective_risk = if escalated {
+                RiskTier::R2
+            } else {
+                RiskTier::R1
+            };
             let after = json!({
                 "memberId": member_id,
                 "accountId": account_id,
@@ -2732,11 +2749,7 @@ fn build_command_plan(
                 None => existing.expires_on.clone(),
             };
             let notes = opt_str(input, "notes").unwrap_or_else(|| existing.notes.clone());
-            let mut custom_obj = existing
-                .custom
-                .as_object()
-                .cloned()
-                .unwrap_or_default();
+            let mut custom_obj = existing.custom.as_object().cloned().unwrap_or_default();
             if let Some(patch_obj) = as_obj(input).get("custom").and_then(Value::as_object) {
                 for (k, v) in patch_obj {
                     custom_obj.insert(k.clone(), v.clone());
@@ -2752,7 +2765,11 @@ fn build_command_plan(
                 &target_key,
                 now,
             )?;
-            let effective_risk = if escalated { RiskTier::R2 } else { RiskTier::R1 };
+            let effective_risk = if escalated {
+                RiskTier::R2
+            } else {
+                RiskTier::R1
+            };
             let before = serde_json::to_value(&existing).unwrap_or_else(|_| json!({}));
             let after = json!({
                 "memberId": member_id,
@@ -2770,7 +2787,9 @@ fn build_command_plan(
             });
             let mut warnings = Vec::new();
             if escalated {
-                warnings.push("5 分钟内连续修改超过 3 名不同会员，已触发防切片机制升级为 R2 人工确认".into());
+                warnings.push(
+                    "5 分钟内连续修改超过 3 名不同会员，已触发防切片机制升级为 R2 人工确认".into(),
+                );
             }
             Ok(BuiltCommandPlan {
                 base_risk: RiskTier::R1,
@@ -2910,7 +2929,10 @@ fn build_command_plan(
                 diff: json!({ "before": before, "after": after }),
                 warnings: vec![],
                 collisions: vec![],
-                spoken_summary: format!("即将批量更新 {} 名会员的归属与等级，请人工确认。", dedup_ids.len()),
+                spoken_summary: format!(
+                    "即将批量更新 {} 名会员的归属与等级，请人工确认。",
+                    dedup_ids.len()
+                ),
                 canonical_plan: json!({
                     "commandId": command_id,
                     "memberIds": dedup_ids,
@@ -3121,7 +3143,9 @@ fn build_command_plan(
                 diff: json!({ "create": after }),
                 warnings: vec![],
                 collisions: vec![],
-                spoken_summary: format!("新增服务项目「{name}」（{unit_minutes} 分钟，容量 {default_capacity}）。"),
+                spoken_summary: format!(
+                    "新增服务项目「{name}」（{unit_minutes} 分钟，容量 {default_capacity}）。"
+                ),
                 canonical_plan: json!({
                     "commandId": command_id,
                     "serviceId": service_id,
@@ -3655,7 +3679,11 @@ fn build_command_plan(
                 &target_key,
                 now,
             )?;
-            let effective_risk = if escalated { RiskTier::R2 } else { RiskTier::R1 };
+            let effective_risk = if escalated {
+                RiskTier::R2
+            } else {
+                RiskTier::R1
+            };
             let after = json!({
                 "objectId": prep.object_id,
                 "recordId": prep.record_id,
@@ -3701,7 +3729,11 @@ fn build_command_plan(
                 &target_key,
                 now,
             )?;
-            let effective_risk = if escalated { RiskTier::R2 } else { RiskTier::R1 };
+            let effective_risk = if escalated {
+                RiskTier::R2
+            } else {
+                RiskTier::R1
+            };
             let mut warnings = Vec::new();
             if escalated {
                 warnings.push("5 分钟内批量写入触发防切片保护，已自动升级为 R2 人工确认".into());
@@ -3833,7 +3865,10 @@ fn build_command_plan(
                 before: json!(null),
                 after: canonical_plan.clone(),
                 diff: json!({ "create": canonical_plan }),
-                warnings: vec!["规则默认处于禁用状态（enabled=false），需通过 rule.enable 经 CSCAP 确认启用".into()],
+                warnings: vec![
+                    "规则默认处于禁用状态（enabled=false），需通过 rule.enable 经 CSCAP 确认启用"
+                        .into(),
+                ],
                 collisions: vec![],
                 spoken_summary: format!("新建业务规则「{name}」（默认禁用）。"),
                 canonical_plan,
@@ -4457,7 +4492,8 @@ pub(crate) fn execute_canonical_plan_with_depth(
                     now,
                 ],
             )?;
-            let record = load_appointment(tx, &appointment_id)?.ok_or_else(BusinessError::internal)?;
+            let record =
+                load_appointment(tx, &appointment_id)?.ok_or_else(BusinessError::internal)?;
             Ok(PlanExecutionOutput {
                 data: json!({ "appointment": record }),
                 target_kind: "appointment".into(),
@@ -4484,7 +4520,8 @@ pub(crate) fn execute_canonical_plan_with_depth(
                     "预约不存在或已非排期状态",
                 ));
             }
-            let record = load_appointment(tx, &appointment_id)?.ok_or_else(BusinessError::internal)?;
+            let record =
+                load_appointment(tx, &appointment_id)?.ok_or_else(BusinessError::internal)?;
             Ok(PlanExecutionOutput {
                 data: json!({ "appointment": record }),
                 target_kind: "appointment".into(),
@@ -4739,7 +4776,10 @@ pub(crate) fn execute_rule_action_in_tx(
             receipt_id: None,
             target_kind: "approval".into(),
             target_id: created.approval_id.clone(),
-            summary: format!("规则触发 R2 动作，已创建待确认审批单 {}", created.approval_id),
+            summary: format!(
+                "规则触发 R2 动作，已创建待确认审批单 {}",
+                created.approval_id
+            ),
             diff: json!({ "approvalId": created.approval_id, "planDigest": created.plan_digest }),
             data: json!({
                 "status": "needs_confirmation",
@@ -5140,9 +5180,7 @@ pub(crate) async fn preview_command(
     body: Option<Json<CommandPreviewRequest>>,
 ) -> BusinessResult<Json<CommandPreviewResponse>> {
     spawn_blocking(move || {
-        let input = body
-            .map(|Json(req)| req.input)
-            .unwrap_or_else(|| json!({}));
+        let input = body.map(|Json(req)| req.input).unwrap_or_else(|| json!({}));
         let res = preview_command_sync(&state, &principal, &command_id, &input)?;
         Ok(Json(res))
     })
@@ -5193,22 +5231,9 @@ fn parse_raw_query_filters(raw: Option<String>) -> Value {
                     map.insert(key.to_owned(), json!(n));
                 }
             }
-            "query"
-            | "role"
-            | "teamId"
-            | "tier"
-            | "status"
-            | "ownerEmployeeId"
-            | "expiringBefore"
-            | "moduleKey"
-            | "coachEmployeeId"
-            | "memberId"
-            | "serviceId"
-            | "assigneeEmployeeId"
-            | "priority"
-            | "commandId"
-            | "actorUserId"
-            | "targetKind" => {
+            "query" | "role" | "teamId" | "tier" | "status" | "ownerEmployeeId"
+            | "expiringBefore" | "moduleKey" | "coachEmployeeId" | "memberId" | "serviceId"
+            | "assigneeEmployeeId" | "priority" | "commandId" | "actorUserId" | "targetKind" => {
                 map.insert(key.to_owned(), json!(val));
             }
             _ => {}
@@ -5248,7 +5273,13 @@ pub(crate) async fn rest_employees(
     principal: RequestPrincipal,
     RawQuery(q): RawQuery,
 ) -> BusinessResult<Json<Value>> {
-    run_read_command(state, principal, "employee.search", parse_raw_query_filters(q)).await
+    run_read_command(
+        state,
+        principal,
+        "employee.search",
+        parse_raw_query_filters(q),
+    )
+    .await
 }
 
 pub(crate) async fn rest_members(
@@ -5256,7 +5287,13 @@ pub(crate) async fn rest_members(
     principal: RequestPrincipal,
     RawQuery(q): RawQuery,
 ) -> BusinessResult<Json<Value>> {
-    run_read_command(state, principal, "member.search", parse_raw_query_filters(q)).await
+    run_read_command(
+        state,
+        principal,
+        "member.search",
+        parse_raw_query_filters(q),
+    )
+    .await
 }
 
 pub(crate) async fn rest_services(
@@ -5272,7 +5309,13 @@ pub(crate) async fn rest_appointments(
     principal: RequestPrincipal,
     RawQuery(q): RawQuery,
 ) -> BusinessResult<Json<Value>> {
-    run_read_command(state, principal, "appointment.list", parse_raw_query_filters(q)).await
+    run_read_command(
+        state,
+        principal,
+        "appointment.list",
+        parse_raw_query_filters(q),
+    )
+    .await
 }
 
 pub(crate) async fn rest_tasks(

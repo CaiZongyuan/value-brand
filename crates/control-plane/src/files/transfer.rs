@@ -104,13 +104,16 @@ impl Transfers {
         if counters.active >= self.concurrency * 4 {
             return Err(Error::Throttled(2));
         }
-        let usage = counters.accounts.entry(owner.into()).or_insert_with(|| Usage {
-            active: 0,
-            requests: 0,
-            bytes: 0,
-            until: now,
-            byte_window: VecDeque::new(),
-        });
+        let usage = counters
+            .accounts
+            .entry(owner.into())
+            .or_insert_with(|| Usage {
+                active: 0,
+                requests: 0,
+                bytes: 0,
+                until: now,
+                byte_window: VecDeque::new(),
+            });
         usage.prune_bytes(now);
         if usage.until <= now {
             usage.requests = 0;
@@ -483,7 +486,13 @@ pub(super) async fn receive_staged(
         let detect_name = name.clone();
         let detect_path = staged.path().to_path_buf();
         let mime = spawn_blocking(move || {
-            formats::detect_staged(&detect_name, &header_buf, written, text_status, &detect_path)
+            formats::detect_staged(
+                &detect_name,
+                &header_buf,
+                written,
+                text_status,
+                &detect_path,
+            )
         })
         .await
         .map_err(|_| INTERNAL_ERROR)??;

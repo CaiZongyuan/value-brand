@@ -109,9 +109,7 @@ async fn stage_stream_to_dir(staging_dir: &Path, mut stream: ByteStream) -> Resu
             let chunk = chunk?;
             hasher.update(&chunk);
             file.write_all(&chunk).await?;
-            size = size
-                .checked_add(chunk.len() as u64)
-                .ok_or(CORRUPT)?;
+            size = size.checked_add(chunk.len() as u64).ok_or(CORRUPT)?;
         }
         file.sync_all().await?;
         drop(file);
@@ -143,9 +141,7 @@ impl VerifyingStream {
         expected_size: u64,
         expected_digest: Option<&str>,
     ) -> Self {
-        let digest = expected_digest
-            .filter(|d| !d.is_empty())
-            .map(str::to_owned);
+        let digest = expected_digest.filter(|d| !d.is_empty()).map(str::to_owned);
         let hasher = digest.as_ref().map(|_| Sha256::new());
         Self {
             inner,
@@ -231,10 +227,7 @@ pub(crate) trait StoragePort: Send + Sync {
         range: Option<Range<u64>>,
     ) -> BoxFuture<'a, Result<ByteStream>>;
 
-    fn stage_from_stream<'a>(
-        &'a self,
-        stream: ByteStream,
-    ) -> BoxFuture<'a, Result<StagedObject>>;
+    fn stage_from_stream<'a>(&'a self, stream: ByteStream) -> BoxFuture<'a, Result<StagedObject>>;
 
     fn commit_stage<'a>(
         &'a self,
@@ -328,16 +321,14 @@ impl StoragePort for LocalFsStorage {
                 file.seek(SeekFrom::Start(span.start)).await?;
             }
             let limited = file.take(span_len);
-            let reader: ByteStream = Box::pin(ReaderStream::with_capacity(limited, STREAM_CHUNK_SIZE));
+            let reader: ByteStream =
+                Box::pin(ReaderStream::with_capacity(limited, STREAM_CHUNK_SIZE));
             let verify_digest = full.then_some(expected_digest);
             Ok(Box::pin(VerifyingStream::new(reader, span_len, verify_digest)) as ByteStream)
         })
     }
 
-    fn stage_from_stream<'a>(
-        &'a self,
-        stream: ByteStream,
-    ) -> BoxFuture<'a, Result<StagedObject>> {
+    fn stage_from_stream<'a>(&'a self, stream: ByteStream) -> BoxFuture<'a, Result<StagedObject>> {
         Box::pin(async move { stage_stream_to_dir(&self.staging, stream).await })
     }
 
@@ -459,15 +450,15 @@ impl StoragePort for S3Storage {
                 .await
                 .map_err(|_| CORRUPT)?;
             let verify_digest = full.then_some(expected_digest);
-            Ok(Box::pin(VerifyingStream::new(obj.stream, expected_len, verify_digest))
-                as ByteStream)
+            Ok(Box::pin(VerifyingStream::new(
+                obj.stream,
+                expected_len,
+                verify_digest,
+            )) as ByteStream)
         })
     }
 
-    fn stage_from_stream<'a>(
-        &'a self,
-        stream: ByteStream,
-    ) -> BoxFuture<'a, Result<StagedObject>> {
+    fn stage_from_stream<'a>(&'a self, stream: ByteStream) -> BoxFuture<'a, Result<StagedObject>> {
         Box::pin(async move { stage_stream_to_dir(&self.staging, stream).await })
     }
 

@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     chunker::ChunkDraft,
-    cjk::{build_highlighted_snippet, build_safe_fts_query, normalize_for_index, wrap_untrusted_excerpt},
+    cjk::{
+        build_highlighted_snippet, build_safe_fts_query, normalize_for_index,
+        wrap_untrusted_excerpt,
+    },
 };
 use crate::business::{BusinessError, BusinessResult, VerifiedActor};
 
@@ -215,9 +218,8 @@ fn delete_fts_for_doc_version(
     version_id: &str,
 ) -> BusinessResult<()> {
     let rowids: Vec<i64> = {
-        let mut stmt = tx.prepare_cached(
-            "SELECT chunk_id FROM kb_chunks WHERE doc_id=?1 AND version_id=?2",
-        )?;
+        let mut stmt =
+            tx.prepare_cached("SELECT chunk_id FROM kb_chunks WHERE doc_id=?1 AND version_id=?2")?;
         stmt.query_map(params![doc_id, version_id], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?
     };
@@ -239,9 +241,8 @@ fn delete_fts_for_doc_except_version(
     keep_version_id: &str,
 ) -> BusinessResult<()> {
     let rowids: Vec<i64> = {
-        let mut stmt = tx.prepare_cached(
-            "SELECT chunk_id FROM kb_chunks WHERE doc_id=?1 AND version_id<>?2",
-        )?;
+        let mut stmt =
+            tx.prepare_cached("SELECT chunk_id FROM kb_chunks WHERE doc_id=?1 AND version_id<>?2")?;
         stmt.query_map(params![doc_id, keep_version_id], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?
     };
@@ -485,7 +486,16 @@ pub(crate) fn reindex_knowledge_tx(
 
     // Either full reindex or scoped to a single kb_id.
     if let Some(target_kb) = kb_id {
-        let doc_rows: Vec<(String, String, String, String, Option<String>, String, String)> = {
+        type ReindexDocRow = (
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            String,
+            String,
+        );
+        let doc_rows: Vec<ReindexDocRow> = {
             let mut stmt = tx.prepare_cached(
                 "SELECT doc_id, title, rel_path, current_version_id, published_version_id, status, visibility_scope
                  FROM knowledge_documents WHERE kb_id=?1",
@@ -531,7 +541,10 @@ pub(crate) fn reindex_knowledge_tx(
     }
 
     // Full deterministic wipe & rebuild using FTS5 'delete-all' command!
-    tx.execute("INSERT INTO kb_chunks_fts(kb_chunks_fts) VALUES('delete-all')", [])?;
+    tx.execute(
+        "INSERT INTO kb_chunks_fts(kb_chunks_fts) VALUES('delete-all')",
+        [],
+    )?;
     let rows: Vec<(i64, String, String, String, String, String)> = {
         let mut stmt = tx.prepare_cached(
             "SELECT c.chunk_id, c.doc_id, d.title, d.rel_path, c.heading_path, c.raw_text
@@ -719,7 +732,8 @@ fn run_fts_phase(
          WHERE kb_chunks_fts MATCH ?",
     );
 
-    let mut bind_vals: Vec<SqlValue> = Vec::with_capacity(2 + allowed_scopes.len() + exclude_chunk_ids.len() + 2);
+    let mut bind_vals: Vec<SqlValue> =
+        Vec::with_capacity(2 + allowed_scopes.len() + exclude_chunk_ids.len() + 2);
     bind_vals.push(SqlValue::Text(fts_match_expr.to_owned()));
 
     if include_drafts {

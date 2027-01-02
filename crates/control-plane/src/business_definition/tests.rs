@@ -395,7 +395,9 @@ async fn dynamic_object_plan_apply_projections_and_subject_acl_isolation() {
     assert_eq!(applied["data"]["definitionRevision"], 1);
 
     // Verify saved view & object are persisted via `definition.get`.
-    let (st, got_def) = h.exec_cmd(&h.admin_token, "definition.get", json!({})).await;
+    let (st, got_def) = h
+        .exec_cmd(&h.admin_token, "definition.get", json!({}))
+        .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(got_def["data"]["definitionRevision"], 1);
     assert_eq!(
@@ -431,7 +433,11 @@ async fn dynamic_object_plan_apply_projections_and_subject_acl_isolation() {
                 }),
             )
             .await;
-        assert_eq!(st, StatusCode::OK, "record.create {rec_id} failed: {rec_res}");
+        assert_eq!(
+            st,
+            StatusCode::OK,
+            "record.create {rec_id} failed: {rec_res}"
+        );
         assert_eq!(rec_res["data"]["record"]["subjectId"], mid);
     }
 
@@ -578,7 +584,10 @@ async fn dynamic_object_plan_apply_projections_and_subject_acl_isolation() {
     assert_eq!(st_missing, StatusCode::BAD_REQUEST);
     assert_eq!(err_hidden["code"], "invalid_relation_target");
     assert_eq!(err_missing["code"], "invalid_relation_target");
-    assert_eq!(err_hidden, err_missing, "relation error must have zero existence oracle");
+    assert_eq!(
+        err_hidden, err_missing,
+        "relation error must have zero existence oracle"
+    );
 
     // 8. Cap max 8 indexed fields per object is enforced!
     let mut nine_fields = Vec::new();
@@ -686,7 +695,12 @@ async fn type_change_raw_history_rollback_archive_hiding_and_on_delete_integrity
 
     // Seed 9 records covering lossless ("42"), lossy ("98.7"), 6 parse_errors ("bad-*"), and null!
     let records = [
-        ("pet_lossless", Some("42"), Some("M-RESTRICT"), Some("M-NULLIFY")),
+        (
+            "pet_lossless",
+            Some("42"),
+            Some("M-RESTRICT"),
+            Some("M-NULLIFY"),
+        ),
         ("pet_lossy", Some("98.7"), None, None),
         ("pet_null", None, None, None),
         ("pet_err_1", Some("bad-a"), None, None),
@@ -1131,7 +1145,10 @@ async fn template_three_way_upgrade_and_pure_template_export() {
     assert_eq!(pdata["hasConflicts"], true);
     let conflicts = pdata["conflicts"].as_array().unwrap();
     assert_eq!(conflicts.len(), 1);
-    assert_eq!(conflicts[0]["universalId"], "vivian.field.member_intake.goal");
+    assert_eq!(
+        conflicts[0]["universalId"],
+        "vivian.field.member_intake.goal"
+    );
     assert_eq!(conflicts[0]["property"], "label");
 
     // Verify populated removed field `allergies` was detached (`detach_to_custom`)!
@@ -1153,15 +1170,30 @@ async fn template_three_way_upgrade_and_pure_template_export() {
 
     // Check every field outcome:
     let goal = fields.iter().find(|f| f["id"] == "goal").unwrap();
-    assert_eq!(goal["label"]["zhCN"], "企业定制目标", "conflict defaults to keeping enterprise");
-    assert_eq!(goal["required"], true, "untouched property fast-forwarded to v2");
+    assert_eq!(
+        goal["label"]["zhCN"], "企业定制目标",
+        "conflict defaults to keeping enterprise"
+    );
+    assert_eq!(
+        goal["required"], true,
+        "untouched property fast-forwarded to v2"
+    );
 
     let allergies = fields.iter().find(|f| f["id"] == "allergies").unwrap();
-    assert_eq!(allergies["origin"], "custom", "removed populated field detached to custom");
-    assert_eq!(allergies["status"], "active", "removed populated field stays active");
+    assert_eq!(
+        allergies["origin"], "custom",
+        "removed populated field detached to custom"
+    );
+    assert_eq!(
+        allergies["status"], "active",
+        "removed populated field stays active"
+    );
 
     let vip_code = fields.iter().find(|f| f["id"] == "vipCode").unwrap();
-    assert_eq!(vip_code["origin"], "custom", "enterprise custom field preserved");
+    assert_eq!(
+        vip_code["origin"], "custom",
+        "enterprise custom field preserved"
+    );
 
     let pref = fields.iter().find(|f| f["id"] == "preferredTime").unwrap();
     assert_eq!(pref["origin"], "template", "new v2 template field added");
@@ -1185,7 +1217,7 @@ async fn template_three_way_upgrade_and_pure_template_export() {
     assert_eq!(st, StatusCode::OK, "template.export failed: {exported}");
     let exp_data = &exported["data"];
     assert_eq!(exp_data["containsBusinessData"], false);
-    assert!(exp_data["objects"].as_array().unwrap().len() >= 1);
+    assert!(!exp_data["objects"].as_array().unwrap().is_empty());
     // Personal view MUST NOT be exported!
     let exp_views = exp_data["views"].as_array().unwrap();
     assert!(
@@ -1683,11 +1715,15 @@ async fn cycle_proof_rules_engine_cscap_edge_trigger_breaker_and_disable_fence()
         )
         .await;
     assert_eq!(st, StatusCode::OK);
-    let any_auto_paused = rules_now["data"]["rules"].as_array().unwrap().iter().any(|r| {
-        r["enabled"] == false
-            && r["pausedReason"] == "cycle_breaker_tripped"
-            && r["cycleTrips"].as_i64().unwrap_or(0) >= 3
-    });
+    let any_auto_paused = rules_now["data"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| {
+            r["enabled"] == false
+                && r["pausedReason"] == "cycle_breaker_tripped"
+                && r["cycleTrips"].as_i64().unwrap_or(0) >= 3
+        });
     assert!(
         any_auto_paused,
         "recursive rule must auto-pause after 3 rapid cycle trips: {rules_now}"
@@ -1770,7 +1806,11 @@ async fn cascade_archive_fenced_backfill_and_r3_hard_purge_guards() {
         .unwrap();
         let tx = conn.transaction().unwrap();
         let admin_uid: String = tx
-            .query_row("SELECT id FROM auth_user WHERE email='admin@example.test'", [], |r| r.get(0))
+            .query_row(
+                "SELECT id FROM auth_user WHERE email='admin@example.test'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         business_definition::plan::enqueue_backfill_chunk_in_tx(
             &tx,
@@ -1883,6 +1923,10 @@ async fn cascade_archive_fenced_backfill_and_r3_hard_purge_guards() {
     assert_eq!(r3_prop["riskTier"], "R3");
     let r3_apr = r3_prop["approvalId"].as_str().unwrap();
     let (st, r3_done) = h.confirm_approval(r3_apr).await;
-    assert_eq!(st, StatusCode::OK, "R3 hard_purge confirm failed: {r3_done}");
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "R3 hard_purge confirm failed: {r3_done}"
+    );
     assert_eq!(r3_done["data"]["purgedObjectId"], "styling_consultation");
 }

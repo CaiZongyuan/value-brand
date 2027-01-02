@@ -624,10 +624,8 @@ fn tool_dataspace_upsert(
         base_values: arguments.get("baseValues").cloned(),
     };
 
-    let (response, hints) =
-        apply_tool_op(db, space_id, &scope.requester_id, &op_input).map_err(|err| {
-            format!("{} ({})", err.message, err.code)
-        })?;
+    let (response, hints) = apply_tool_op(db, space_id, &scope.requester_id, &op_input)
+        .map_err(|err| format!("{} ({})", err.message, err.code))?;
 
     let notifier = SpaceNotifier::shared();
     for hint in hints {
@@ -3391,11 +3389,8 @@ fn build_chat_run_input(
     source_attachments: &[MessageAttachmentRef],
     supports_image: bool,
 ) -> RunInput {
-    let formatted = format_message_with_attachments(
-        source_text,
-        source_attachments,
-        Some(supports_image),
-    );
+    let formatted =
+        format_message_with_attachments(source_text, source_attachments, Some(supports_image));
     if !supports_image || source_attachments.is_empty() {
         return RunInput::Text(formatted);
     }

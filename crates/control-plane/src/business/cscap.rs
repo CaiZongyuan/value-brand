@@ -121,15 +121,15 @@ pub fn parse_p256_signature(raw: &str) -> BusinessResult<Signature> {
         .or_else(|_| STANDARD.decode(trimmed))
         .or_else(|_| URL_SAFE_NO_PAD.decode(trimmed))
         .or_else(|_| URL_SAFE.decode(trimmed))
-        .map_err(|_| {
-            BusinessError::forbidden("invalid_approval_signature", "无法解码审批签名")
-        })?;
+        .map_err(|_| BusinessError::forbidden("invalid_approval_signature", "无法解码审批签名"))?;
     let sig = if bytes.len() == 64 {
         Signature::from_slice(&bytes)
     } else {
         Signature::from_der(&bytes)
     }
-    .map_err(|_| BusinessError::forbidden("invalid_approval_signature", "无效的 ECDSA P-256 签名"))?;
+    .map_err(|_| {
+        BusinessError::forbidden("invalid_approval_signature", "无效的 ECDSA P-256 签名")
+    })?;
     Ok(sig.normalize_s().unwrap_or(sig))
 }
 
@@ -401,7 +401,10 @@ pub fn should_escalate_salami(
     let (max_distinct, max_writes) = if principal.is_human_interactive() {
         (SALAMI_HUMAN_MAX_DISTINCT_TARGETS, 120)
     } else {
-        (SALAMI_AGENT_MAX_DISTINCT_TARGETS, SALAMI_AGENT_MAX_TOTAL_WRITES)
+        (
+            SALAMI_AGENT_MAX_DISTINCT_TARGETS,
+            SALAMI_AGENT_MAX_TOTAL_WRITES,
+        )
     };
 
     Ok(projected_distinct > max_distinct || projected_writes > max_writes)
@@ -685,9 +688,7 @@ pub(crate) async fn revoke_agent_token(
         )?;
         if updated == 0 {
             let exists: bool = tx
-                .prepare_cached(
-                    "SELECT 1 FROM auth_agent_tokens WHERE token_id=?1 AND user_id=?2",
-                )?
+                .prepare_cached("SELECT 1 FROM auth_agent_tokens WHERE token_id=?1 AND user_id=?2")?
                 .exists(params![token_id, actor.user_id])?;
             if !exists {
                 return Err(BusinessError::not_found(
@@ -712,7 +713,9 @@ pub(crate) async fn revoke_agent_token(
             now,
         )?;
         tx.commit()?;
-        Ok(Json(json!({ "ok": true, "tokenId": token_id, "revokedAt": now })))
+        Ok(Json(
+            json!({ "ok": true, "tokenId": token_id, "revokedAt": now }),
+        ))
     })
     .await
     .map_err(|_| BusinessError::internal())?
@@ -854,7 +857,9 @@ pub(crate) async fn revoke_approval_key(
             }
         }
         tx.commit()?;
-        Ok(Json(json!({ "ok": true, "keyId": key_id, "revokedAt": now })))
+        Ok(Json(
+            json!({ "ok": true, "keyId": key_id, "revokedAt": now }),
+        ))
     })
     .await
     .map_err(|_| BusinessError::internal())?
@@ -1311,7 +1316,11 @@ pub(crate) async fn confirm_approval(
 
         // Verify immutable canonical plan integrity against stored plan_digest.
         let recomputed_plan_digest = sha256_hex(canonical_plan_json.as_bytes());
-        if !bool::from(recomputed_plan_digest.as_bytes().ct_eq(plan_digest.as_bytes())) {
+        if !bool::from(
+            recomputed_plan_digest
+                .as_bytes()
+                .ct_eq(plan_digest.as_bytes()),
+        ) {
             return Err(BusinessError::forbidden(
                 "approval_plan_tampered",
                 "审批计划摘要校验失败",
@@ -1326,7 +1335,11 @@ pub(crate) async fn confirm_approval(
             ));
         }
         if let Some(client_state_hash) = req.base_state_hash.as_deref()
-            && !bool::from(client_state_hash.as_bytes().ct_eq(base_state_hash.as_bytes()))
+            && !bool::from(
+                client_state_hash
+                    .as_bytes()
+                    .ct_eq(base_state_hash.as_bytes()),
+            )
         {
             return Err(BusinessError::conflict(
                 "stale_approval_state",
@@ -1403,8 +1416,8 @@ pub(crate) async fn confirm_approval(
                         )
                     })?;
                 let bytes = hex::decode(sec1_hex).map_err(|_| BusinessError::internal())?;
-                let vk = VerifyingKey::from_sec1_bytes(&bytes)
-                    .map_err(|_| BusinessError::internal())?;
+                let vk =
+                    VerifyingKey::from_sec1_bytes(&bytes).map_err(|_| BusinessError::internal())?;
                 verify_p256_signature(&vk, &challenge_message, &sig)
             } else {
                 active_keys.iter().any(|(_, sec1_hex)| {
@@ -1448,8 +1461,8 @@ pub(crate) async fn confirm_approval(
         }
 
         // 4. Recompute live base_state_hash inside the SAME transaction; abort with 409 on drift!
-        let base_spec: BaseStateSpec = serde_json::from_str(&base_state_spec_json)
-            .map_err(|_| BusinessError::internal())?;
+        let base_spec: BaseStateSpec =
+            serde_json::from_str(&base_state_spec_json).map_err(|_| BusinessError::internal())?;
         let live_state_hash = compute_base_state_hash(&tx, &base_spec)?;
         if !bool::from(live_state_hash.as_bytes().ct_eq(base_state_hash.as_bytes())) {
             return Err(BusinessError::conflict(
@@ -1463,8 +1476,8 @@ pub(crate) async fn confirm_approval(
         }
 
         // 5. Execute the immutable stored canonical plan and write receipt + audit log atomically.
-        let canonical_plan: Value = serde_json::from_str(&canonical_plan_json)
-            .map_err(|_| BusinessError::internal())?;
+        let canonical_plan: Value =
+            serde_json::from_str(&canonical_plan_json).map_err(|_| BusinessError::internal())?;
         let exec = gateway::execute_canonical_plan(&tx, &actor, &command_id, &canonical_plan, now)?;
 
         let receipt_id = format!("rcpt_{}", Uuid::new_v4().simple());

@@ -81,12 +81,11 @@ fn decode_snapshot_cursor(token: &str) -> Result<SnapshotCursor, DataSpaceError>
             "snapshot cursor 无效",
         ));
     }
-    let bytes = URL_SAFE_NO_PAD.decode(token).map_err(|_| {
-        DataSpaceError::bad_request("invalid_query", "snapshot cursor 编码无效")
-    })?;
-    let parsed: SnapshotCursor = serde_json::from_slice(&bytes).map_err(|_| {
-        DataSpaceError::bad_request("invalid_query", "snapshot cursor 格式无效")
-    })?;
+    let bytes = URL_SAFE_NO_PAD
+        .decode(token)
+        .map_err(|_| DataSpaceError::bad_request("invalid_query", "snapshot cursor 编码无效"))?;
+    let parsed: SnapshotCursor = serde_json::from_slice(&bytes)
+        .map_err(|_| DataSpaceError::bad_request("invalid_query", "snapshot cursor 格式无效"))?;
     if !is_safe_name(&parsed.c, 128) || !is_safe_name(&parsed.r, 256) {
         return Err(DataSpaceError::bad_request(
             "invalid_query",
@@ -164,13 +163,11 @@ fn parse_snapshot_query(raw: &str) -> Result<SnapshotQuery, DataSpaceError> {
                 }
                 fields = Some(parsed);
             }
-            "grantId" => {
-                if !is_safe_name(&value, 128) {
-                    return Err(DataSpaceError::bad_request(
-                        "invalid_query",
-                        "grantId 参数无效",
-                    ));
-                }
+            "grantId" if !is_safe_name(&value, 128) => {
+                return Err(DataSpaceError::bad_request(
+                    "invalid_query",
+                    "grantId 参数无效",
+                ));
             }
             _ => {}
         }
@@ -293,8 +290,8 @@ async fn snapshot(
                 let collection: String = row.get(0)?;
                 let record_id: String = row.get(1)?;
                 let body_raw: String = row.get(5)?;
-                let body: Value = serde_json::from_str(&body_raw)
-                    .map_err(|_| DataSpaceError::internal())?;
+                let body: Value =
+                    serde_json::from_str(&body_raw).map_err(|_| DataSpaceError::internal())?;
                 let body = project_body(body, fields_ref);
                 last_key = Some((collection.clone(), record_id.clone()));
                 records.push(json!({

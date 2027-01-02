@@ -178,18 +178,20 @@ pub struct ComputedDefinitionPlan {
     pub preview_data: Value,
 }
 
-fn apply_ops_in_memory(
-    before: &BusinessDefinitionDoc,
-    ops: &[DefinitionPatchOp],
-    actor: &VerifiedActor,
-    now: i64,
-) -> BusinessResult<(
+type InMemoryApplyPlan = (
     BusinessDefinitionDoc,
     Vec<(String, String, FieldDef, FieldDef)>, // type/enum changes: (obj_id, field_id, old_field, new_field)
     Vec<(String, Option<String>)>,             // archived targets: (obj_id, Option<field_id>)
     Vec<(String, String, bool)>,               // index changes: (obj_id, field_id, needs_rebuild)
     Vec<String>,                               // touched object IDs
-)> {
+);
+
+fn apply_ops_in_memory(
+    before: &BusinessDefinitionDoc,
+    ops: &[DefinitionPatchOp],
+    actor: &VerifiedActor,
+    now: i64,
+) -> BusinessResult<InMemoryApplyPlan> {
     let mut doc = before.clone();
     let mut type_changes = Vec::new();
     let mut archived_targets = Vec::new();
@@ -238,7 +240,10 @@ fn apply_ops_in_memory(
                     ));
                 }
                 let obj = doc.find_object_mut(object_id).ok_or_else(|| {
-                    BusinessError::not_found("object_not_found", format!("对象「{object_id}」不存在"))
+                    BusinessError::not_found(
+                        "object_not_found",
+                        format!("对象「{object_id}」不存在"),
+                    )
                 })?;
                 if let Some(l) = label {
                     obj.label = l.clone();
@@ -256,7 +261,10 @@ fn apply_ops_in_memory(
                     ));
                 }
                 let obj = doc.find_object_mut(object_id).ok_or_else(|| {
-                    BusinessError::not_found("object_not_found", format!("对象「{object_id}」不存在"))
+                    BusinessError::not_found(
+                        "object_not_found",
+                        format!("对象「{object_id}」不存在"),
+                    )
                 })?;
                 obj.status = DefinitionStatus::Archived;
                 obj.archived_at = Some(now);
@@ -265,7 +273,10 @@ fn apply_ops_in_memory(
             }
             DefinitionPatchOp::RestoreObject { object_id } => {
                 let obj = doc.find_object_mut(object_id).ok_or_else(|| {
-                    BusinessError::not_found("object_not_found", format!("对象「{object_id}」不存在"))
+                    BusinessError::not_found(
+                        "object_not_found",
+                        format!("对象「{object_id}」不存在"),
+                    )
                 })?;
                 obj.status = DefinitionStatus::Active;
                 obj.archived_at = None;
@@ -284,7 +295,10 @@ fn apply_ops_in_memory(
                     ));
                 }
                 let obj = doc.find_object_mut(object_id).ok_or_else(|| {
-                    BusinessError::not_found("object_not_found", format!("对象「{object_id}」不存在"))
+                    BusinessError::not_found(
+                        "object_not_found",
+                        format!("对象「{object_id}」不存在"),
+                    )
                 })?;
                 if obj.find_field(&field.id).is_some() {
                     return Err(BusinessError::conflict(
@@ -320,7 +334,10 @@ fn apply_ops_in_memory(
                     ));
                 }
                 let obj = doc.find_object_mut(object_id).ok_or_else(|| {
-                    BusinessError::not_found("object_not_found", format!("对象「{object_id}」不存在"))
+                    BusinessError::not_found(
+                        "object_not_found",
+                        format!("对象「{object_id}」不存在"),
+                    )
                 })?;
                 let field = obj.find_field_mut(field_id).ok_or_else(|| {
                     BusinessError::not_found(
@@ -384,7 +401,10 @@ fn apply_ops_in_memory(
                     ));
                 }
                 let obj = doc.find_object_mut(object_id).ok_or_else(|| {
-                    BusinessError::not_found("object_not_found", format!("对象「{object_id}」不存在"))
+                    BusinessError::not_found(
+                        "object_not_found",
+                        format!("对象「{object_id}」不存在"),
+                    )
                 })?;
                 let field = obj.find_field_mut(field_id).ok_or_else(|| {
                     BusinessError::not_found(
@@ -405,7 +425,10 @@ fn apply_ops_in_memory(
                 field_id,
             } => {
                 let obj = doc.find_object_mut(object_id).ok_or_else(|| {
-                    BusinessError::not_found("object_not_found", format!("对象「{object_id}」不存在"))
+                    BusinessError::not_found(
+                        "object_not_found",
+                        format!("对象「{object_id}」不存在"),
+                    )
                 })?;
                 let field = obj.find_field_mut(field_id).ok_or_else(|| {
                     BusinessError::not_found(
@@ -443,7 +466,10 @@ fn apply_ops_in_memory(
                     .iter_mut()
                     .find(|v| v.id == *view_id)
                     .ok_or_else(|| {
-                        BusinessError::not_found("view_not_found", format!("视图「{view_id}」不存在"))
+                        BusinessError::not_found(
+                            "view_not_found",
+                            format!("视图「{view_id}」不存在"),
+                        )
                     })?;
                 view.status = DefinitionStatus::Archived;
             }
@@ -453,7 +479,13 @@ fn apply_ops_in_memory(
     validate_definition(&doc)?;
     let mut touched_vec: Vec<String> = touched_objects.into_iter().collect();
     touched_vec.sort();
-    Ok((doc, type_changes, archived_targets, index_changes, touched_vec))
+    Ok((
+        doc,
+        type_changes,
+        archived_targets,
+        index_changes,
+        touched_vec,
+    ))
 }
 
 /// R0 read-only dry-run planner for `definition.plan` and pre-approval calculation for `definition.apply`.
@@ -1042,9 +1074,7 @@ pub(crate) fn enqueue_backfill_chunk_in_tx(
         "backfill:{definition_id}:r{definition_revision}:{object_id}:{field_id}:{cursor_suffix}"
     );
     let existing: Option<String> = tx
-        .prepare_cached(
-            "SELECT job_id FROM durable_jobs WHERE space_id=?1 AND idempotency_key=?2",
-        )?
+        .prepare_cached("SELECT job_id FROM durable_jobs WHERE space_id=?1 AND idempotency_key=?2")?
         .query_row(params![space_id, &idem_key], |r| r.get(0))
         .optional()?;
     if let Some(job_id) = existing {
@@ -1135,7 +1165,8 @@ pub(crate) async fn run_backfill_field_index_job(
         assert_fencing_token(&tx, &job_id, fencing_token)?;
 
         // 2. Check live definition still marks object & field active + indexed.
-        let (live_rev, doc) = load_definition(&tx, &definition_id).map_err(|_| JobError::Internal)?;
+        let (live_rev, doc) =
+            load_definition(&tx, &definition_id).map_err(|_| JobError::Internal)?;
         let Some(obj_def) = doc.find_object(&object_id) else {
             tx.commit()?;
             return Ok(json!({ "skipped": true, "reason": "object_removed" }));
@@ -1175,10 +1206,10 @@ pub(crate) async fn run_backfill_field_index_job(
                      ORDER BY record_id ASC
                      LIMIT ?3",
                 )?;
-                let mapped = stmt.query_map(
-                    params![&space_id, &object_id, chunk_size as i64],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                )?;
+                let mapped = stmt
+                    .query_map(params![&space_id, &object_id, chunk_size as i64], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    })?;
                 mapped.collect::<rusqlite::Result<_>>()?
             }
         };
@@ -1202,13 +1233,7 @@ pub(crate) async fn run_backfill_field_index_job(
                                    updated_at=excluded.updated_at",
                 )?
                 .execute(params![
-                    &space_id,
-                    &object_id,
-                    &field_id,
-                    val_text,
-                    val_num,
-                    record_id,
-                    subject_id,
+                    &space_id, &object_id, &field_id, val_text, val_num, record_id, subject_id,
                     updated_at,
                 ])?;
                 indexed += 1;
@@ -1417,10 +1442,7 @@ pub(crate) fn plan_definition_rollback(
         base_revision,
         target_revision,
         plan_digest,
-        affected_count: records_to_restore
-            + restored_objects.len()
-            + restored_fields.len()
-            + 1,
+        affected_count: records_to_restore + restored_objects.len() + restored_fields.len() + 1,
         target_doc,
         current_doc,
         canonical_plan,
@@ -1703,7 +1725,10 @@ pub(crate) fn plan_hard_purge(
         }
         Some(fid) => {
             let field = obj.find_field(fid).ok_or_else(|| {
-                BusinessError::not_found("field_not_found", format!("字段「{object_id}.{fid}」不存在"))
+                BusinessError::not_found(
+                    "field_not_found",
+                    format!("字段「{object_id}.{fid}」不存在"),
+                )
             })?;
             if field.status != DefinitionStatus::Archived {
                 return Err(BusinessError::conflict(
@@ -1733,7 +1758,9 @@ pub(crate) fn plan_hard_purge(
             if active_rule_refs > 0 {
                 return Err(BusinessError::conflict(
                     "hard_purge_blocked_by_rules",
-                    format!("字段「{object_id}.{fid}」仍有 {active_rule_refs} 条活跃规则引用，禁止硬清理"),
+                    format!(
+                        "字段「{object_id}.{fid}」仍有 {active_rule_refs} 条活跃规则引用，禁止硬清理"
+                    ),
                 ));
             }
         }
@@ -2223,9 +2250,7 @@ pub(crate) fn plan_template_upgrade(
                             let populated =
                                 count_populated_field_records(conn, &space_id, &e_obj.id, &e_f.id)?;
                             let mut kept = e_f.clone();
-                            if populated > 0
-                                || e_f != o_f
-                                || e_f.origin == DefinitionOrigin::Custom
+                            if populated > 0 || e_f != o_f || e_f.origin == DefinitionOrigin::Custom
                             {
                                 kept.origin = DefinitionOrigin::Custom;
                                 kept.status = DefinitionStatus::Active;

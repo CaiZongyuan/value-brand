@@ -382,7 +382,10 @@ pub fn scenario_catalog() -> Vec<ScenarioPackSummary> {
     ]
 }
 
-pub(crate) fn compute_live_counts(conn: &Connection, now: i64) -> BusinessResult<ScenarioEntityCounts> {
+pub(crate) fn compute_live_counts(
+    conn: &Connection,
+    now: i64,
+) -> BusinessResult<ScenarioEntityCounts> {
     let q = |sql: &str| -> BusinessResult<i64> { Ok(conn.query_row(sql, [], |r| r.get(0))?) };
     let pending_approvals: i64 = conn.query_row(
         "SELECT count(*) FROM approval_intents WHERE status='pending' AND expires_at > ?1",
@@ -410,7 +413,9 @@ pub(crate) fn compute_live_counts(conn: &Connection, now: i64) -> BusinessResult
     })
 }
 
-pub(crate) fn active_scenario_meta(conn: &Connection) -> BusinessResult<(Option<String>, Option<i64>)> {
+pub(crate) fn active_scenario_meta(
+    conn: &Connection,
+) -> BusinessResult<(Option<String>, Option<i64>)> {
     let row: Option<(String, i64)> = conn
         .query_row(
             "SELECT manifest_json, installed_at
@@ -557,7 +562,8 @@ fn load_scenario_sync(
             )
             .optional()?
             .unwrap_or_else(|| "{}".into());
-        let mut parsed: Value = serde_json::from_str(&existing_manifest).unwrap_or_else(|_| json!({}));
+        let mut parsed: Value =
+            serde_json::from_str(&existing_manifest).unwrap_or_else(|_| json!({}));
         if let Some(obj) = parsed.as_object_mut() {
             obj.insert("scenarioPackId".into(), json!(pack_id));
             obj.insert("scenarioLoadedAt".into(), json!(now));
@@ -1478,39 +1484,301 @@ fn seed_flagship_day(tx: &Transaction<'_>, actor: &VerifiedActor, now: i64) -> B
 
     // 3. 28 members: 4 black, 8 vip, 10 gold, 6 silver; 5 expiring within 3-14 days, 2 paused, 1 archived.
     // Tuple: (id, name, tier, status, owner_emp, exp_days_offset, notes, skin_or_tag)
-    let members: [(&str, &str, &str, &str, &str, i64, &str, &str); 28] = [
+    type FlagshipMemberRow<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a str,
+        i64,
+        &'a str,
+        &'a str,
+    );
+    let members: [FlagshipMemberRow<'_>; 28] = [
         // 4 Black
-        ("mem_01", "沈知微", "black", "active", "emp_lin", 180, "黑卡创始会员；敏感肌轻度玫瑰痤疮史，忌酒精及高浓度果酸；偏好晚宴珍珠珠宝搭配", "敏感肌/玫瑰痤疮史"),
-        ("mem_02", "秦书瑶", "black", "active", "emp_lin", 145, "黑卡会员；产后核心修复与肩颈理疗；携柯基犬「年糕」常做静音烘干洗护", "产后核心修复/柯基犬"),
-        ("mem_03", "江映月", "black", "active", "emp_lu", 92, "黑卡会员；高定晚宴穿搭与祖母绿鉴赏常客；仅预约上午安静时段", "晚宴珠宝搭配"),
-        ("mem_04", "温南枝", "black", "active", "emp_su", 5, "黑卡会员，5 天后到期！重度敏感肌，仅使用冷藏神经酰胺修护系列，重点续费对象", "即将到期/敏感肌"),
+        (
+            "mem_01",
+            "沈知微",
+            "black",
+            "active",
+            "emp_lin",
+            180,
+            "黑卡创始会员；敏感肌轻度玫瑰痤疮史，忌酒精及高浓度果酸；偏好晚宴珍珠珠宝搭配",
+            "敏感肌/玫瑰痤疮史",
+        ),
+        (
+            "mem_02",
+            "秦书瑶",
+            "black",
+            "active",
+            "emp_lin",
+            145,
+            "黑卡会员；产后核心修复与肩颈理疗；携柯基犬「年糕」常做静音烘干洗护",
+            "产后核心修复/柯基犬",
+        ),
+        (
+            "mem_03",
+            "江映月",
+            "black",
+            "active",
+            "emp_lu",
+            92,
+            "黑卡会员；高定晚宴穿搭与祖母绿鉴赏常客；仅预约上午安静时段",
+            "晚宴珠宝搭配",
+        ),
+        (
+            "mem_04",
+            "温南枝",
+            "black",
+            "active",
+            "emp_su",
+            5,
+            "黑卡会员，5 天后到期！重度敏感肌，仅使用冷藏神经酰胺修护系列，重点续费对象",
+            "即将到期/敏感肌",
+        ),
         // 8 VIP (3 expiring in 3-12 days)
-        ("mem_05", "叶清欢", "vip", "active", "emp_su", 4, "VIP 会员，4 天后到期！关注春季精油芳疗沙龙与面部紧致护理，对柑橘类光敏精油敏感", "即将到期/精油敏感"),
-        ("mem_06", "姜明舒", "vip", "active", "emp_su", 8, "VIP 会员，8 天后到期！普拉提核心床固定周课学员，有意升级黑卡", "即将到期/普拉提"),
-        ("mem_07", "唐若琳", "vip", "active", "emp_han", 12, "VIP 会员，12 天后到期！产后 8 个月腹直肌修复阶段，偏好周明远总监私教", "即将到期/产后修复"),
-        ("mem_08", "许嘉宁", "vip", "active", "emp_xu", 85, "VIP 会员；混合偏干肌，换季易泛红，每月固定两次美容护肤", "换季泛红"),
-        ("mem_09", "宋知意", "vip", "active", "emp_zhou", 120, "VIP 会员；普拉提核心塑形与体态矫正，周三周六高频到店", "体态矫正"),
-        ("mem_10", "程以宁", "vip", "active", "emp_lu", 110, "VIP 会员；春季职场与晚宴胶囊衣橱规划中，偏好极简铂金饰品", "胶囊衣橱"),
-        ("mem_11", "傅浅浅", "vip", "active", "emp_shen", 76, "VIP 会员；家中两只比熊犬每月双次洗护+口腔护理，疫苗记录齐全", "比熊犬洗护"),
-        ("mem_12", "白露宁", "vip", "paused", "emp_han", 65, "VIP 会员；因海外出差申请会籍暂停 45 天，下月返沪恢复", "出差暂停"),
+        (
+            "mem_05",
+            "叶清欢",
+            "vip",
+            "active",
+            "emp_su",
+            4,
+            "VIP 会员，4 天后到期！关注春季精油芳疗沙龙与面部紧致护理，对柑橘类光敏精油敏感",
+            "即将到期/精油敏感",
+        ),
+        (
+            "mem_06",
+            "姜明舒",
+            "vip",
+            "active",
+            "emp_su",
+            8,
+            "VIP 会员，8 天后到期！普拉提核心床固定周课学员，有意升级黑卡",
+            "即将到期/普拉提",
+        ),
+        (
+            "mem_07",
+            "唐若琳",
+            "vip",
+            "active",
+            "emp_han",
+            12,
+            "VIP 会员，12 天后到期！产后 8 个月腹直肌修复阶段，偏好周明远总监私教",
+            "即将到期/产后修复",
+        ),
+        (
+            "mem_08",
+            "许嘉宁",
+            "vip",
+            "active",
+            "emp_xu",
+            85,
+            "VIP 会员；混合偏干肌，换季易泛红，每月固定两次美容护肤",
+            "换季泛红",
+        ),
+        (
+            "mem_09",
+            "宋知意",
+            "vip",
+            "active",
+            "emp_zhou",
+            120,
+            "VIP 会员；普拉提核心塑形与体态矫正，周三周六高频到店",
+            "体态矫正",
+        ),
+        (
+            "mem_10",
+            "程以宁",
+            "vip",
+            "active",
+            "emp_lu",
+            110,
+            "VIP 会员；春季职场与晚宴胶囊衣橱规划中，偏好极简铂金饰品",
+            "胶囊衣橱",
+        ),
+        (
+            "mem_11",
+            "傅浅浅",
+            "vip",
+            "active",
+            "emp_shen",
+            76,
+            "VIP 会员；家中两只比熊犬每月双次洗护+口腔护理，疫苗记录齐全",
+            "比熊犬洗护",
+        ),
+        (
+            "mem_12",
+            "白露宁",
+            "vip",
+            "paused",
+            "emp_han",
+            65,
+            "VIP 会员；因海外出差申请会籍暂停 45 天，下月返沪恢复",
+            "出差暂停",
+        ),
         // 10 Gold (1 expiring in 10 days, 1 paused)
-        ("mem_13", "何婉容", "gold", "active", "emp_han", 10, "金卡会员，10 天后到期！热衷知识学院财富与美学沙龙，意向续费并升级 VIP", "即将到期/知识学院"),
-        ("mem_14", "孟初夏", "gold", "active", "emp_gu", 130, "金卡会员；普拉提小班团课忠实学员，已连续打卡 18 节", "团课打卡"),
-        ("mem_15", "夏云溪", "gold", "active", "emp_xu", 95, "金卡会员；熬夜暗沉肤质，偏好温和补水与肩颈精油放松", "补水舒缓"),
-        ("mem_16", "梁思语", "gold", "active", "emp_chen", 140, "金卡会员；报名春季女性领导力与艺术鉴赏工作坊", "艺术鉴赏"),
-        ("mem_17", "谢语嫣", "gold", "active", "emp_shen", 88, "金卡会员；布偶猫「棉花」每月一次低应激洗护与去浮毛护理", "布偶猫洗护"),
-        ("mem_18", "董清秋", "gold", "active", "emp_gu", 74, "金卡会员；久坐办公族，专注脊柱灵活度与普拉提呼吸训练", "脊柱灵活"),
-        ("mem_19", "姚静姝", "gold", "active", "emp_su", 115, "金卡会员；敏感肌角质偏薄，只做无创低温导入与舒缓修护", "敏感肌无创"),
-        ("mem_20", "严诗涵", "gold", "active", "emp_lu", 160, "金卡会员；备婚阶段，预约定制礼服与珍珠耳饰试戴咨询", "备婚穿搭"),
-        ("mem_21", "彭子衿", "gold", "active", "emp_chen", 68, "金卡会员；常参加周末花艺与香氛手作沙龙", "手作沙龙"),
-        ("mem_22", "袁漫妮", "gold", "paused", "emp_han", 50, "金卡会员；孕早期按医嘱暂缓器械课程，已办理会籍冻结", "孕期暂停"),
+        (
+            "mem_13",
+            "何婉容",
+            "gold",
+            "active",
+            "emp_han",
+            10,
+            "金卡会员，10 天后到期！热衷知识学院财富与美学沙龙，意向续费并升级 VIP",
+            "即将到期/知识学院",
+        ),
+        (
+            "mem_14",
+            "孟初夏",
+            "gold",
+            "active",
+            "emp_gu",
+            130,
+            "金卡会员；普拉提小班团课忠实学员，已连续打卡 18 节",
+            "团课打卡",
+        ),
+        (
+            "mem_15",
+            "夏云溪",
+            "gold",
+            "active",
+            "emp_xu",
+            95,
+            "金卡会员；熬夜暗沉肤质，偏好温和补水与肩颈精油放松",
+            "补水舒缓",
+        ),
+        (
+            "mem_16",
+            "梁思语",
+            "gold",
+            "active",
+            "emp_chen",
+            140,
+            "金卡会员；报名春季女性领导力与艺术鉴赏工作坊",
+            "艺术鉴赏",
+        ),
+        (
+            "mem_17",
+            "谢语嫣",
+            "gold",
+            "active",
+            "emp_shen",
+            88,
+            "金卡会员；布偶猫「棉花」每月一次低应激洗护与去浮毛护理",
+            "布偶猫洗护",
+        ),
+        (
+            "mem_18",
+            "董清秋",
+            "gold",
+            "active",
+            "emp_gu",
+            74,
+            "金卡会员；久坐办公族，专注脊柱灵活度与普拉提呼吸训练",
+            "脊柱灵活",
+        ),
+        (
+            "mem_19",
+            "姚静姝",
+            "gold",
+            "active",
+            "emp_su",
+            115,
+            "金卡会员；敏感肌角质偏薄，只做无创低温导入与舒缓修护",
+            "敏感肌无创",
+        ),
+        (
+            "mem_20",
+            "严诗涵",
+            "gold",
+            "active",
+            "emp_lu",
+            160,
+            "金卡会员；备婚阶段，预约定制礼服与珍珠耳饰试戴咨询",
+            "备婚穿搭",
+        ),
+        (
+            "mem_21",
+            "彭子衿",
+            "gold",
+            "active",
+            "emp_chen",
+            68,
+            "金卡会员；常参加周末花艺与香氛手作沙龙",
+            "手作沙龙",
+        ),
+        (
+            "mem_22",
+            "袁漫妮",
+            "gold",
+            "paused",
+            "emp_han",
+            50,
+            "金卡会员；孕早期按医嘱暂缓器械课程，已办理会籍冻结",
+            "孕期暂停",
+        ),
         // 6 Silver (1 archived)
-        ("mem_23", "方小满", "silver", "active", "emp_xu", 150, "银卡新会员；首单体验美容护肤后转化，关注基础补水套餐", "新客转化"),
-        ("mem_24", "曹安琪", "silver", "active", "emp_gu", 112, "银卡会员；周末普拉提入门团课，希望改善圆肩驼背", "体态入门"),
-        ("mem_25", "丁悦然", "silver", "active", "emp_shen", 98, "银卡会员；雪纳瑞「豆丁」定期修毛与耳道清洁", "雪纳瑞洗护"),
-        ("mem_26", "邓可欣", "silver", "active", "emp_chen", 135, "银卡会员；知识学院在线课程与线下讲座常客", "知识讲座"),
-        ("mem_27", "钟舒雅", "silver", "active", "emp_han", 104, "银卡会员；朋友闺蜜券体验后入会，对春季芳疗沙龙感兴趣", "闺蜜转介绍"),
-        ("mem_28", "魏青瓷", "silver", "archived", "emp_han", -15, "已迁居外地并完成退会结算归档，保留历史服务记录", "迁居归档"),
+        (
+            "mem_23",
+            "方小满",
+            "silver",
+            "active",
+            "emp_xu",
+            150,
+            "银卡新会员；首单体验美容护肤后转化，关注基础补水套餐",
+            "新客转化",
+        ),
+        (
+            "mem_24",
+            "曹安琪",
+            "silver",
+            "active",
+            "emp_gu",
+            112,
+            "银卡会员；周末普拉提入门团课，希望改善圆肩驼背",
+            "体态入门",
+        ),
+        (
+            "mem_25",
+            "丁悦然",
+            "silver",
+            "active",
+            "emp_shen",
+            98,
+            "银卡会员；雪纳瑞「豆丁」定期修毛与耳道清洁",
+            "雪纳瑞洗护",
+        ),
+        (
+            "mem_26",
+            "邓可欣",
+            "silver",
+            "active",
+            "emp_chen",
+            135,
+            "银卡会员；知识学院在线课程与线下讲座常客",
+            "知识讲座",
+        ),
+        (
+            "mem_27",
+            "钟舒雅",
+            "silver",
+            "active",
+            "emp_han",
+            104,
+            "银卡会员；朋友闺蜜券体验后入会，对春季芳疗沙龙感兴趣",
+            "闺蜜转介绍",
+        ),
+        (
+            "mem_28",
+            "魏青瓷",
+            "silver",
+            "archived",
+            "emp_han",
+            -15,
+            "已迁居外地并完成退会结算归档，保留历史服务记录",
+            "迁居归档",
+        ),
     ];
     for (idx, (id, name, tier, status, owner, exp_days, notes, tag)) in members.iter().enumerate() {
         let exp_str = iso_date_offset(now, *exp_days);
@@ -1543,14 +1811,94 @@ fn seed_flagship_day(tx: &Transaction<'_>, actor: &VerifiedActor, now: i64) -> B
     // 4. 24 appointments: 8 past 14d completed, 6 today scheduled (including a 4/4 full Pilates class!),
     //    8 next 7d scheduled, 2 cancelled.
     let past_appts = [
-        ("appt_past_01", "svc_beauty", "mem_01", "emp_su", -13, 10, 60, 1, "敏感肌低温神经酰胺修护完成"),
-        ("appt_past_02", "svc_pilates", "mem_02", "emp_zhou", -11, 14, 50, 4, "产后核心稳定性私教评估完成"),
-        ("appt_past_03", "svc_styling", "mem_03", "emp_lu", -9, 15, 75, 1, "慈善晚宴珍珠胸针搭配确认"),
-        ("appt_past_04", "svc_pet", "mem_11", "emp_shen", -8, 11, 60, 1, "比熊双宠洗护+耳道护理完成"),
-        ("appt_past_05", "svc_academy", "mem_13", "emp_chen", -6, 19, 90, 12, "春季私享美学讲座签到完成"),
-        ("appt_past_06", "svc_aroma", "mem_05", "emp_xu", -5, 16, 75, 6, "无柑橘定制花香调香体验完成"),
-        ("appt_past_07", "svc_beauty", "mem_04", "emp_su", -3, 11, 60, 1, "屏障舒缓护理，续费意向沟通中"),
-        ("appt_past_08", "svc_pilates", "mem_06", "emp_gu", -2, 10, 50, 4, "核心床进阶脊柱延展完成"),
+        (
+            "appt_past_01",
+            "svc_beauty",
+            "mem_01",
+            "emp_su",
+            -13,
+            10,
+            60,
+            1,
+            "敏感肌低温神经酰胺修护完成",
+        ),
+        (
+            "appt_past_02",
+            "svc_pilates",
+            "mem_02",
+            "emp_zhou",
+            -11,
+            14,
+            50,
+            4,
+            "产后核心稳定性私教评估完成",
+        ),
+        (
+            "appt_past_03",
+            "svc_styling",
+            "mem_03",
+            "emp_lu",
+            -9,
+            15,
+            75,
+            1,
+            "慈善晚宴珍珠胸针搭配确认",
+        ),
+        (
+            "appt_past_04",
+            "svc_pet",
+            "mem_11",
+            "emp_shen",
+            -8,
+            11,
+            60,
+            1,
+            "比熊双宠洗护+耳道护理完成",
+        ),
+        (
+            "appt_past_05",
+            "svc_academy",
+            "mem_13",
+            "emp_chen",
+            -6,
+            19,
+            90,
+            12,
+            "春季私享美学讲座签到完成",
+        ),
+        (
+            "appt_past_06",
+            "svc_aroma",
+            "mem_05",
+            "emp_xu",
+            -5,
+            16,
+            75,
+            6,
+            "无柑橘定制花香调香体验完成",
+        ),
+        (
+            "appt_past_07",
+            "svc_beauty",
+            "mem_04",
+            "emp_su",
+            -3,
+            11,
+            60,
+            1,
+            "屏障舒缓护理，续费意向沟通中",
+        ),
+        (
+            "appt_past_08",
+            "svc_pilates",
+            "mem_06",
+            "emp_gu",
+            -2,
+            10,
+            50,
+            4,
+            "核心床进阶脊柱延展完成",
+        ),
     ];
     for (id, svc, mem, coach, d, h, mins, cap, notes) in past_appts {
         let s = day_hour_ms(now, d, h, 0);
@@ -1630,14 +1978,94 @@ fn seed_flagship_day(tx: &Transaction<'_>, actor: &VerifiedActor, now: i64) -> B
 
     // 8 next 7d scheduled (including `appt_scn_resched` targeted by seeded pending CSCAP cancel approval!)
     let future_appts = [
-        ("appt_fut_01", "svc_aroma", "mem_04", "emp_xu", 1, 14, 75, 6, "春季芳疗沙龙黑卡品鉴预留"),
-        ("appt_fut_02", "svc_styling", "mem_10", "emp_lu", 1, 16, 75, 1, "晚宴礼服与珠宝搭配一对一"),
-        ("appt_fut_03", "svc_pilates", "mem_07", "emp_zhou", 2, 10, 50, 4, "产后核心评估与呼吸训练"),
-        ("appt_fut_04", "svc_beauty", "mem_08", "emp_su", 2, 14, 60, 1, "换季舒缓补水护理"),
-        ("appt_fut_05", "svc_academy", "mem_16", "emp_chen", 3, 19, 90, 12, "女性艺术品鉴赏夜场沙龙"),
-        ("appt_fut_06", "svc_pet", "mem_25", "emp_shen", 4, 11, 60, 1, "雪纳瑞定期修毛与耳道清理"),
-        ("appt_fut_07", "svc_pilates", "mem_18", "emp_gu", 5, 15, 50, 4, "脊柱灵活度小班课"),
-        ("appt_scn_resched", "svc_styling", "mem_20", "emp_lu", 6, 14, 75, 1, "会员申请改期至下周，待审批取消原时段"),
+        (
+            "appt_fut_01",
+            "svc_aroma",
+            "mem_04",
+            "emp_xu",
+            1,
+            14,
+            75,
+            6,
+            "春季芳疗沙龙黑卡品鉴预留",
+        ),
+        (
+            "appt_fut_02",
+            "svc_styling",
+            "mem_10",
+            "emp_lu",
+            1,
+            16,
+            75,
+            1,
+            "晚宴礼服与珠宝搭配一对一",
+        ),
+        (
+            "appt_fut_03",
+            "svc_pilates",
+            "mem_07",
+            "emp_zhou",
+            2,
+            10,
+            50,
+            4,
+            "产后核心评估与呼吸训练",
+        ),
+        (
+            "appt_fut_04",
+            "svc_beauty",
+            "mem_08",
+            "emp_su",
+            2,
+            14,
+            60,
+            1,
+            "换季舒缓补水护理",
+        ),
+        (
+            "appt_fut_05",
+            "svc_academy",
+            "mem_16",
+            "emp_chen",
+            3,
+            19,
+            90,
+            12,
+            "女性艺术品鉴赏夜场沙龙",
+        ),
+        (
+            "appt_fut_06",
+            "svc_pet",
+            "mem_25",
+            "emp_shen",
+            4,
+            11,
+            60,
+            1,
+            "雪纳瑞定期修毛与耳道清理",
+        ),
+        (
+            "appt_fut_07",
+            "svc_pilates",
+            "mem_18",
+            "emp_gu",
+            5,
+            15,
+            50,
+            4,
+            "脊柱灵活度小班课",
+        ),
+        (
+            "appt_scn_resched",
+            "svc_styling",
+            "mem_20",
+            "emp_lu",
+            6,
+            14,
+            75,
+            1,
+            "会员申请改期至下周，待审批取消原时段",
+        ),
     ];
     for (id, svc, mem, coach, d, h, mins, cap, notes) in future_appts {
         let s = day_hour_ms(now, d, h, 0);
@@ -1697,24 +2125,185 @@ fn seed_flagship_day(tx: &Transaction<'_>, actor: &VerifiedActor, now: i64) -> B
 
     // 5. 16 tasks: 3 urgent expiring VIP renewals, 5 high, 6 normal, 2 completed.
     let tasks = [
-        ("tsk_01", "紧急续费：致电黑卡温南枝确认年度续约礼遇", "5 天内到期，需准备冷藏修护礼盒与 1v1 续费方案", "open", "urgent", Some("emp_lin"), Some("mem_04"), Some(day_hour_ms(now, 1, 18, 0)), None),
-        ("tsk_02", "紧急续费：回访 VIP 叶清欢沟通春季芳疗续约优惠", "4 天内到期，提醒已为其剔除柑橘类过敏精油", "in_progress", "urgent", Some("emp_su"), Some("mem_05"), Some(day_hour_ms(now, 1, 15, 0)), None),
-        ("tsk_03", "紧急续费：跟进 VIP 姜明舒升级黑卡方案", "8 天内到期，普拉提高频会员，重点介绍黑卡优先锁课权益", "open", "urgent", Some("emp_su"), Some("mem_06"), Some(day_hour_ms(now, 2, 18, 0)), None),
-        ("tsk_04", "核查今日 14:00 沈知微护理无酒精套盒备料", "玫瑰痤疮敏感肌禁忌，提前预冷医用修护敷料", "in_progress", "high", Some("emp_su"), Some("mem_01"), Some(day_hour_ms(now, 0, 13, 0)), None),
-        ("tsk_05", "处理今日 10:00 普拉提 4/4 满班候补加场评估", "已有 2 位金卡会员询问加开 11:30 场次", "open", "high", Some("emp_zhou"), Some("mem_14"), Some(day_hour_ms(now, 0, 16, 0)), None),
-        ("tsk_06", "跟进 VIP 唐若琳产后核心复评与续费沟通", "12 天内到期，联动周明远总监出具阶段体态报告", "open", "high", Some("emp_han"), Some("mem_07"), Some(day_hour_ms(now, 3, 18, 0)), None),
-        ("tsk_07", "复核金卡何婉容续费并升级 VIP 预算方案", "10 天内到期，对知识学院闭门沙龙兴趣浓厚", "open", "high", Some("emp_han"), Some("mem_13"), Some(day_hour_ms(now, 3, 17, 0)), None),
-        ("tsk_08", "核验春季香氛沙龙受邀名单过敏禁忌表", "发布策划案前须与美容部核对全部 12 位嘉宾成分过敏项", "open", "high", Some("emp_xu"), Some("mem_05"), Some(day_hour_ms(now, 2, 16, 0)), None),
-        ("tsk_09", "确认布偶猫「棉花」最新年度联苗电子卡归档", "今日 15:30 到店洗护前复查疫苗有效期", "open", "normal", Some("emp_shen"), Some("mem_17"), Some(day_hour_ms(now, 0, 15, 0)), None),
-        ("tsk_10", "准备程以宁晚宴礼服搭配备选珠宝 3 套", "明日 16:00 一对一鉴赏使用", "open", "normal", Some("emp_lu"), Some("mem_10"), Some(day_hour_ms(now, 1, 14, 0)), None),
-        ("tsk_11", "整理本周知识学院女性领导力工作坊讲义", "周四晚场 12 席已报满 9 席", "in_progress", "normal", Some("emp_chen"), Some("mem_16"), Some(day_hour_ms(now, 2, 18, 0)), None),
-        ("tsk_12", "新客方小满首单 7 天护肤体感回访", "确认补水护理后无泛红刺激并邀约复购", "open", "normal", Some("emp_xu"), Some("mem_23"), Some(day_hour_ms(now, 4, 17, 0)), None),
-        ("tsk_13", "核对下月暂停会籍恢复清单（白露宁）", "提前 5 天微信提醒返沪首课预约", "open", "normal", Some("emp_han"), Some("mem_12"), Some(day_hour_ms(now, 6, 12, 0)), None),
-        ("tsk_14", "检查 4 台普拉提核心床弹簧与防滑袜库存", "周五高峰前完成例行安全巡检", "open", "normal", Some("emp_zhao"), None, Some(day_hour_ms(now, 2, 20, 0)), None),
-        ("tsk_15", "完成秦书瑶柯基犬静音烘干偏好建档", "已标注在宠物部档案并同步至洗护师", "completed", "normal", Some("emp_shen"), Some("mem_02"), Some(day_hour_ms(now, -2, 18, 0)), Some(day_hour_ms(now, -2, 16, 30))),
-        ("tsk_16", "更新 2027 Q1 敏感肌应急处置冷敷包备品", "冷藏生理盐水与医用敷料已补充至 20 份", "completed", "high", Some("emp_su"), None, Some(day_hour_ms(now, -1, 18, 0)), Some(day_hour_ms(now, -1, 15, 0))),
+        (
+            "tsk_01",
+            "紧急续费：致电黑卡温南枝确认年度续约礼遇",
+            "5 天内到期，需准备冷藏修护礼盒与 1v1 续费方案",
+            "open",
+            "urgent",
+            Some("emp_lin"),
+            Some("mem_04"),
+            Some(day_hour_ms(now, 1, 18, 0)),
+            None,
+        ),
+        (
+            "tsk_02",
+            "紧急续费：回访 VIP 叶清欢沟通春季芳疗续约优惠",
+            "4 天内到期，提醒已为其剔除柑橘类过敏精油",
+            "in_progress",
+            "urgent",
+            Some("emp_su"),
+            Some("mem_05"),
+            Some(day_hour_ms(now, 1, 15, 0)),
+            None,
+        ),
+        (
+            "tsk_03",
+            "紧急续费：跟进 VIP 姜明舒升级黑卡方案",
+            "8 天内到期，普拉提高频会员，重点介绍黑卡优先锁课权益",
+            "open",
+            "urgent",
+            Some("emp_su"),
+            Some("mem_06"),
+            Some(day_hour_ms(now, 2, 18, 0)),
+            None,
+        ),
+        (
+            "tsk_04",
+            "核查今日 14:00 沈知微护理无酒精套盒备料",
+            "玫瑰痤疮敏感肌禁忌，提前预冷医用修护敷料",
+            "in_progress",
+            "high",
+            Some("emp_su"),
+            Some("mem_01"),
+            Some(day_hour_ms(now, 0, 13, 0)),
+            None,
+        ),
+        (
+            "tsk_05",
+            "处理今日 10:00 普拉提 4/4 满班候补加场评估",
+            "已有 2 位金卡会员询问加开 11:30 场次",
+            "open",
+            "high",
+            Some("emp_zhou"),
+            Some("mem_14"),
+            Some(day_hour_ms(now, 0, 16, 0)),
+            None,
+        ),
+        (
+            "tsk_06",
+            "跟进 VIP 唐若琳产后核心复评与续费沟通",
+            "12 天内到期，联动周明远总监出具阶段体态报告",
+            "open",
+            "high",
+            Some("emp_han"),
+            Some("mem_07"),
+            Some(day_hour_ms(now, 3, 18, 0)),
+            None,
+        ),
+        (
+            "tsk_07",
+            "复核金卡何婉容续费并升级 VIP 预算方案",
+            "10 天内到期，对知识学院闭门沙龙兴趣浓厚",
+            "open",
+            "high",
+            Some("emp_han"),
+            Some("mem_13"),
+            Some(day_hour_ms(now, 3, 17, 0)),
+            None,
+        ),
+        (
+            "tsk_08",
+            "核验春季香氛沙龙受邀名单过敏禁忌表",
+            "发布策划案前须与美容部核对全部 12 位嘉宾成分过敏项",
+            "open",
+            "high",
+            Some("emp_xu"),
+            Some("mem_05"),
+            Some(day_hour_ms(now, 2, 16, 0)),
+            None,
+        ),
+        (
+            "tsk_09",
+            "确认布偶猫「棉花」最新年度联苗电子卡归档",
+            "今日 15:30 到店洗护前复查疫苗有效期",
+            "open",
+            "normal",
+            Some("emp_shen"),
+            Some("mem_17"),
+            Some(day_hour_ms(now, 0, 15, 0)),
+            None,
+        ),
+        (
+            "tsk_10",
+            "准备程以宁晚宴礼服搭配备选珠宝 3 套",
+            "明日 16:00 一对一鉴赏使用",
+            "open",
+            "normal",
+            Some("emp_lu"),
+            Some("mem_10"),
+            Some(day_hour_ms(now, 1, 14, 0)),
+            None,
+        ),
+        (
+            "tsk_11",
+            "整理本周知识学院女性领导力工作坊讲义",
+            "周四晚场 12 席已报满 9 席",
+            "in_progress",
+            "normal",
+            Some("emp_chen"),
+            Some("mem_16"),
+            Some(day_hour_ms(now, 2, 18, 0)),
+            None,
+        ),
+        (
+            "tsk_12",
+            "新客方小满首单 7 天护肤体感回访",
+            "确认补水护理后无泛红刺激并邀约复购",
+            "open",
+            "normal",
+            Some("emp_xu"),
+            Some("mem_23"),
+            Some(day_hour_ms(now, 4, 17, 0)),
+            None,
+        ),
+        (
+            "tsk_13",
+            "核对下月暂停会籍恢复清单（白露宁）",
+            "提前 5 天微信提醒返沪首课预约",
+            "open",
+            "normal",
+            Some("emp_han"),
+            Some("mem_12"),
+            Some(day_hour_ms(now, 6, 12, 0)),
+            None,
+        ),
+        (
+            "tsk_14",
+            "检查 4 台普拉提核心床弹簧与防滑袜库存",
+            "周五高峰前完成例行安全巡检",
+            "open",
+            "normal",
+            Some("emp_zhao"),
+            None,
+            Some(day_hour_ms(now, 2, 20, 0)),
+            None,
+        ),
+        (
+            "tsk_15",
+            "完成秦书瑶柯基犬静音烘干偏好建档",
+            "已标注在宠物部档案并同步至洗护师",
+            "completed",
+            "normal",
+            Some("emp_shen"),
+            Some("mem_02"),
+            Some(day_hour_ms(now, -2, 18, 0)),
+            Some(day_hour_ms(now, -2, 16, 30)),
+        ),
+        (
+            "tsk_16",
+            "更新 2027 Q1 敏感肌应急处置冷敷包备品",
+            "冷藏生理盐水与医用敷料已补充至 20 份",
+            "completed",
+            "high",
+            Some("emp_su"),
+            None,
+            Some(day_hour_ms(now, -1, 18, 0)),
+            Some(day_hour_ms(now, -1, 15, 0)),
+        ),
     ];
-    for (idx, (id, title, desc, status, prio, assignee, mem, due, done)) in tasks.iter().enumerate() {
+    for (idx, (id, title, desc, status, prio, assignee, mem, due, done)) in tasks.iter().enumerate()
+    {
         insert_task(
             tx,
             id,
@@ -1733,19 +2322,77 @@ fn seed_flagship_day(tx: &Transaction<'_>, actor: &VerifiedActor, now: i64) -> B
 
     // 6. 10 dynamic `member_intake` records (`app_records` + `business_field_index`).
     let intakes = [
-        ("int_01", "mem_01", "敏感肌屏障修护与抗初老", "玫瑰痤疮史；严禁酒精、高浓度果酸、视黄醇及热喷"),
-        ("int_02", "mem_02", "产后核心修复与骨盆稳定", "无明确护肤过敏；剖腹产 10 个月，避免高冲击跳跃"),
-        ("int_03", "mem_03", "晚宴高级珠宝与礼服形象管理", "镍金属耳针轻度过敏，仅佩戴 18K 金或铂金材质"),
-        ("int_04", "mem_04", "重度敏感肌舒缓维稳", "香精、水杨酸与薄荷醇过敏，仅接受低温生理盐水与神经酰胺"),
-        ("int_05", "mem_05", "春季精油芳疗助眠与面部紧致", "对柑橘类（佛手柑/甜橙）光敏精油过敏，偏好真实薰衣草"),
-        ("int_06", "mem_06", "普拉提核心塑形与体态改善", "左膝旧伤，避免过度跪姿承重；无药物过敏"),
-        ("int_07", "mem_07", "产后腹直肌闭合与肩颈减压", "哺乳期慎用含维 A 醇护肤品及强渗透精油"),
-        ("int_08", "mem_08", "换季泛红修护与水油平衡", "海藻提取物轻度致痘，换季期禁用磨砂去角质"),
-        ("int_09", "mem_13", "女性审美成长与跨界社交沙龙", "对坚果类茶歇过敏，沙龙点心需标注无坚果"),
-        ("int_10", "mem_19", "角质薄弱修护与温和提亮", "对含尼泊金酯防腐剂面膜刺痛，需提前耳后皮试"),
+        (
+            "int_01",
+            "mem_01",
+            "敏感肌屏障修护与抗初老",
+            "玫瑰痤疮史；严禁酒精、高浓度果酸、视黄醇及热喷",
+        ),
+        (
+            "int_02",
+            "mem_02",
+            "产后核心修复与骨盆稳定",
+            "无明确护肤过敏；剖腹产 10 个月，避免高冲击跳跃",
+        ),
+        (
+            "int_03",
+            "mem_03",
+            "晚宴高级珠宝与礼服形象管理",
+            "镍金属耳针轻度过敏，仅佩戴 18K 金或铂金材质",
+        ),
+        (
+            "int_04",
+            "mem_04",
+            "重度敏感肌舒缓维稳",
+            "香精、水杨酸与薄荷醇过敏，仅接受低温生理盐水与神经酰胺",
+        ),
+        (
+            "int_05",
+            "mem_05",
+            "春季精油芳疗助眠与面部紧致",
+            "对柑橘类（佛手柑/甜橙）光敏精油过敏，偏好真实薰衣草",
+        ),
+        (
+            "int_06",
+            "mem_06",
+            "普拉提核心塑形与体态改善",
+            "左膝旧伤，避免过度跪姿承重；无药物过敏",
+        ),
+        (
+            "int_07",
+            "mem_07",
+            "产后腹直肌闭合与肩颈减压",
+            "哺乳期慎用含维 A 醇护肤品及强渗透精油",
+        ),
+        (
+            "int_08",
+            "mem_08",
+            "换季泛红修护与水油平衡",
+            "海藻提取物轻度致痘，换季期禁用磨砂去角质",
+        ),
+        (
+            "int_09",
+            "mem_13",
+            "女性审美成长与跨界社交沙龙",
+            "对坚果类茶歇过敏，沙龙点心需标注无坚果",
+        ),
+        (
+            "int_10",
+            "mem_19",
+            "角质薄弱修护与温和提亮",
+            "对含尼泊金酯防腐剂面膜刺痛，需提前耳后皮试",
+        ),
     ];
     for (idx, (rid, mid, goal, allergies)) in intakes.iter().enumerate() {
-        insert_intake_record(tx, rid, mid, goal, allergies, &actor.user_id, now - (10 - idx as i64) * 3_600_000)?;
+        insert_intake_record(
+            tx,
+            rid,
+            mid,
+            goal,
+            allergies,
+            &actor.user_id,
+            now - (10 - idx as i64) * 3_600_000,
+        )?;
     }
 
     // 7. 2 declarative business rules (1 enabled VIP intake rule, 1 disabled draft rule ready for `rule.enable`).
@@ -1828,24 +2475,132 @@ fn seed_flagship_day(tx: &Transaction<'_>, actor: &VerifiedActor, now: i64) -> B
 
     // 10. 18 realistic sanitized `business_audit_log` entries (written before approvals).
     let audit_entries = [
-        ("template.install", "R2", "template", "vivian_club", "安装 Vivian Club 标准业务模板（6 部门 × 5 服务）"),
-        ("service.create", "R1", "service", "svc_aroma", "新增特色服务：春季精油芳疗沙龙（¥499 / 75 分钟）"),
-        ("employee.create", "R1", "employee", "emp_lin", "创建运营经理林婉清档案"),
-        ("employee.create", "R1", "employee", "emp_su", "创建首席美容顾问苏晴档案"),
-        ("employee.create", "R1", "employee", "emp_zhou", "创建普拉提康复总监周明远档案"),
-        ("member.create", "R1", "member", "mem_01", "建档黑卡会员沈知微（已标注敏感肌禁忌）"),
-        ("member.create", "R1", "member", "mem_04", "建档黑卡会员温南枝（14 天内到期续费重点关注）"),
-        ("member.create", "R1", "member", "mem_05", "建档 VIP 会员叶清欢（已标注柑橘精油过敏）"),
-        ("record.create", "R1", "member_intake", "int_01", "录入沈知微健康建档问卷并同步索引"),
-        ("record.create", "R1", "member_intake", "int_04", "录入温南枝敏感肌禁忌档案"),
-        ("appointment.book", "R1", "appointment", "appt_today_pil_1", "预约今日 10:00 核心床小班（席位 1/4）"),
-        ("appointment.book", "R1", "appointment", "appt_today_pil_2", "预约今日 10:00 核心床小班（席位 2/4）"),
-        ("appointment.book", "R1", "appointment", "appt_today_pil_3", "预约今日 10:00 核心床小班（席位 3/4）"),
-        ("appointment.book", "R1", "appointment", "appt_today_pil_4", "预约今日 10:00 核心床小班（席位 4/4 满班）"),
-        ("appointment.book", "R1", "appointment", "appt_today_05", "预约今日 14:00 黑卡敏感肌冰导修护"),
-        ("task.create", "R1", "task", "tsk_01", "创建紧急续费跟进任务：黑卡温南枝"),
-        ("task.complete", "R1", "task", "tsk_16", "完成 2027 Q1 敏感肌应急冷敷备品补充"),
-        ("rule.create", "R1", "business_rule", "rule_scn_vip_intake", "创建敏感肌建档自动复核任务规则"),
+        (
+            "template.install",
+            "R2",
+            "template",
+            "vivian_club",
+            "安装 Vivian Club 标准业务模板（6 部门 × 5 服务）",
+        ),
+        (
+            "service.create",
+            "R1",
+            "service",
+            "svc_aroma",
+            "新增特色服务：春季精油芳疗沙龙（¥499 / 75 分钟）",
+        ),
+        (
+            "employee.create",
+            "R1",
+            "employee",
+            "emp_lin",
+            "创建运营经理林婉清档案",
+        ),
+        (
+            "employee.create",
+            "R1",
+            "employee",
+            "emp_su",
+            "创建首席美容顾问苏晴档案",
+        ),
+        (
+            "employee.create",
+            "R1",
+            "employee",
+            "emp_zhou",
+            "创建普拉提康复总监周明远档案",
+        ),
+        (
+            "member.create",
+            "R1",
+            "member",
+            "mem_01",
+            "建档黑卡会员沈知微（已标注敏感肌禁忌）",
+        ),
+        (
+            "member.create",
+            "R1",
+            "member",
+            "mem_04",
+            "建档黑卡会员温南枝（14 天内到期续费重点关注）",
+        ),
+        (
+            "member.create",
+            "R1",
+            "member",
+            "mem_05",
+            "建档 VIP 会员叶清欢（已标注柑橘精油过敏）",
+        ),
+        (
+            "record.create",
+            "R1",
+            "member_intake",
+            "int_01",
+            "录入沈知微健康建档问卷并同步索引",
+        ),
+        (
+            "record.create",
+            "R1",
+            "member_intake",
+            "int_04",
+            "录入温南枝敏感肌禁忌档案",
+        ),
+        (
+            "appointment.book",
+            "R1",
+            "appointment",
+            "appt_today_pil_1",
+            "预约今日 10:00 核心床小班（席位 1/4）",
+        ),
+        (
+            "appointment.book",
+            "R1",
+            "appointment",
+            "appt_today_pil_2",
+            "预约今日 10:00 核心床小班（席位 2/4）",
+        ),
+        (
+            "appointment.book",
+            "R1",
+            "appointment",
+            "appt_today_pil_3",
+            "预约今日 10:00 核心床小班（席位 3/4）",
+        ),
+        (
+            "appointment.book",
+            "R1",
+            "appointment",
+            "appt_today_pil_4",
+            "预约今日 10:00 核心床小班（席位 4/4 满班）",
+        ),
+        (
+            "appointment.book",
+            "R1",
+            "appointment",
+            "appt_today_05",
+            "预约今日 14:00 黑卡敏感肌冰导修护",
+        ),
+        (
+            "task.create",
+            "R1",
+            "task",
+            "tsk_01",
+            "创建紧急续费跟进任务：黑卡温南枝",
+        ),
+        (
+            "task.complete",
+            "R1",
+            "task",
+            "tsk_16",
+            "完成 2027 Q1 敏感肌应急冷敷备品补充",
+        ),
+        (
+            "rule.create",
+            "R1",
+            "business_rule",
+            "rule_scn_vip_intake",
+            "创建敏感肌建档自动复核任务规则",
+        ),
     ];
     for (idx, (cmd, tier, tk, tid, summary)) in audit_entries.iter().enumerate() {
         write_audit_log(
@@ -1896,16 +2651,68 @@ fn seed_flagship_day(tx: &Transaction<'_>, actor: &VerifiedActor, now: i64) -> B
 // Pack 2: vivian_renewal_sprint
 // ============================================================================
 
-fn seed_renewal_sprint(tx: &Transaction<'_>, actor: &VerifiedActor, now: i64) -> BusinessResult<()> {
+fn seed_renewal_sprint(
+    tx: &Transaction<'_>,
+    actor: &VerifiedActor,
+    now: i64,
+) -> BusinessResult<()> {
     projections::ensure_business_space(tx, BUSINESS_WORKSPACE_SPACE_ID, &actor.user_id, now)?;
 
     let employees = [
-        EmpSeed { id: "emp_lin", account_id: Some(actor.user_id.as_str()), name: "林婉清", role: "manager", team_id: "team_ops", phone: "13800201001", email: "wanqing.lin@vivian.club" },
-        EmpSeed { id: "emp_su", account_id: None, name: "苏晴", role: "consultant", team_id: "team_beauty", phone: "13800201002", email: "qing.su@vivian.club" },
-        EmpSeed { id: "emp_han", account_id: None, name: "韩若溪", role: "consultant", team_id: "team_ops", phone: "13800201003", email: "ruoxi.han@vivian.club" },
-        EmpSeed { id: "emp_zhou", account_id: None, name: "周明远", role: "coach", team_id: "team_pilates", phone: "13800201004", email: "mingyuan.zhou@vivian.club" },
-        EmpSeed { id: "emp_lu", account_id: None, name: "陆星辰", role: "stylist", team_id: "team_styling", phone: "13800201005", email: "xingchen.lu@vivian.club" },
-        EmpSeed { id: "emp_zhao", account_id: None, name: "赵一鸣", role: "ops", team_id: "team_ops", phone: "13800201006", email: "yiming.zhao@vivian.club" },
+        EmpSeed {
+            id: "emp_lin",
+            account_id: Some(actor.user_id.as_str()),
+            name: "林婉清",
+            role: "manager",
+            team_id: "team_ops",
+            phone: "13800201001",
+            email: "wanqing.lin@vivian.club",
+        },
+        EmpSeed {
+            id: "emp_su",
+            account_id: None,
+            name: "苏晴",
+            role: "consultant",
+            team_id: "team_beauty",
+            phone: "13800201002",
+            email: "qing.su@vivian.club",
+        },
+        EmpSeed {
+            id: "emp_han",
+            account_id: None,
+            name: "韩若溪",
+            role: "consultant",
+            team_id: "team_ops",
+            phone: "13800201003",
+            email: "ruoxi.han@vivian.club",
+        },
+        EmpSeed {
+            id: "emp_zhou",
+            account_id: None,
+            name: "周明远",
+            role: "coach",
+            team_id: "team_pilates",
+            phone: "13800201004",
+            email: "mingyuan.zhou@vivian.club",
+        },
+        EmpSeed {
+            id: "emp_lu",
+            account_id: None,
+            name: "陆星辰",
+            role: "stylist",
+            team_id: "team_styling",
+            phone: "13800201005",
+            email: "xingchen.lu@vivian.club",
+        },
+        EmpSeed {
+            id: "emp_zhao",
+            account_id: None,
+            name: "赵一鸣",
+            role: "ops",
+            team_id: "team_ops",
+            phone: "13800201006",
+            email: "yiming.zhao@vivian.club",
+        },
     ];
     for (i, e) in employees.iter().enumerate() {
         insert_employee(tx, e, now - (20 - i as i64) * 86_400_000)?;
@@ -1913,22 +2720,150 @@ fn seed_renewal_sprint(tx: &Transaction<'_>, actor: &VerifiedActor, now: i64) ->
 
     // 16 members: 10 expiring in 3-10 days concentrated on overloaded consultant `emp_su`!
     let members = [
-        ("mem_ren_01", "温南枝", "black", "active", "emp_su", 3, "3 天后到期！黑卡高价值续费，敏感肌重点维护"),
-        ("mem_ren_02", "叶清欢", "vip", "active", "emp_su", 4, "4 天后到期！意向升级黑卡，需主管确认礼遇"),
-        ("mem_ren_03", "姜明舒", "vip", "active", "emp_su", 5, "5 天后到期！普拉提与美容双频会员"),
-        ("mem_ren_04", "唐若琳", "vip", "active", "emp_su", 6, "6 天后到期！询问季度分期与转卡政策"),
-        ("mem_ren_05", "何婉容", "gold", "active", "emp_su", 7, "7 天后到期！关注升级 VIP 权益阶梯"),
-        ("mem_ren_06", "许嘉宁", "vip", "active", "emp_su", 7, "7 天后到期！换季敏感肌护理刚需"),
-        ("mem_ren_07", "宋知意", "gold", "active", "emp_su", 8, "8 天后到期！普拉提年卡续约意向高"),
-        ("mem_ren_08", "程以宁", "vip", "active", "emp_su", 9, "9 天后到期！关注私人穿搭季度礼券"),
-        ("mem_ren_09", "傅浅浅", "gold", "active", "emp_su", 9, "9 天后到期！携宠洗护需求稳定"),
-        ("mem_ren_10", "严诗涵", "gold", "active", "emp_su", 10, "10 天后到期！备婚周期即将结束，需跟进续约"),
-        ("mem_ren_11", "沈知微", "black", "active", "emp_lin", 160, "黑卡长期会员，已完成年度续费"),
-        ("mem_ren_12", "秦书瑶", "black", "active", "emp_lin", 140, "黑卡会员，服务满意度 5/5"),
-        ("mem_ren_13", "孟初夏", "gold", "active", "emp_han", 110, "金卡会员，普拉提月均到店 6 次"),
-        ("mem_ren_14", "夏云溪", "silver", "active", "emp_han", 95, "银卡会员，护肤体验转化"),
-        ("mem_ren_15", "方小满", "silver", "active", "emp_han", 125, "银卡会员，潜力升金卡客户"),
-        ("mem_ren_16", "魏青瓷", "silver", "paused", "emp_han", -10, "已过期迁居外地并结清余额，待审批归档"),
+        (
+            "mem_ren_01",
+            "温南枝",
+            "black",
+            "active",
+            "emp_su",
+            3,
+            "3 天后到期！黑卡高价值续费，敏感肌重点维护",
+        ),
+        (
+            "mem_ren_02",
+            "叶清欢",
+            "vip",
+            "active",
+            "emp_su",
+            4,
+            "4 天后到期！意向升级黑卡，需主管确认礼遇",
+        ),
+        (
+            "mem_ren_03",
+            "姜明舒",
+            "vip",
+            "active",
+            "emp_su",
+            5,
+            "5 天后到期！普拉提与美容双频会员",
+        ),
+        (
+            "mem_ren_04",
+            "唐若琳",
+            "vip",
+            "active",
+            "emp_su",
+            6,
+            "6 天后到期！询问季度分期与转卡政策",
+        ),
+        (
+            "mem_ren_05",
+            "何婉容",
+            "gold",
+            "active",
+            "emp_su",
+            7,
+            "7 天后到期！关注升级 VIP 权益阶梯",
+        ),
+        (
+            "mem_ren_06",
+            "许嘉宁",
+            "vip",
+            "active",
+            "emp_su",
+            7,
+            "7 天后到期！换季敏感肌护理刚需",
+        ),
+        (
+            "mem_ren_07",
+            "宋知意",
+            "gold",
+            "active",
+            "emp_su",
+            8,
+            "8 天后到期！普拉提年卡续约意向高",
+        ),
+        (
+            "mem_ren_08",
+            "程以宁",
+            "vip",
+            "active",
+            "emp_su",
+            9,
+            "9 天后到期！关注私人穿搭季度礼券",
+        ),
+        (
+            "mem_ren_09",
+            "傅浅浅",
+            "gold",
+            "active",
+            "emp_su",
+            9,
+            "9 天后到期！携宠洗护需求稳定",
+        ),
+        (
+            "mem_ren_10",
+            "严诗涵",
+            "gold",
+            "active",
+            "emp_su",
+            10,
+            "10 天后到期！备婚周期即将结束，需跟进续约",
+        ),
+        (
+            "mem_ren_11",
+            "沈知微",
+            "black",
+            "active",
+            "emp_lin",
+            160,
+            "黑卡长期会员，已完成年度续费",
+        ),
+        (
+            "mem_ren_12",
+            "秦书瑶",
+            "black",
+            "active",
+            "emp_lin",
+            140,
+            "黑卡会员，服务满意度 5/5",
+        ),
+        (
+            "mem_ren_13",
+            "孟初夏",
+            "gold",
+            "active",
+            "emp_han",
+            110,
+            "金卡会员，普拉提月均到店 6 次",
+        ),
+        (
+            "mem_ren_14",
+            "夏云溪",
+            "silver",
+            "active",
+            "emp_han",
+            95,
+            "银卡会员，护肤体验转化",
+        ),
+        (
+            "mem_ren_15",
+            "方小满",
+            "silver",
+            "active",
+            "emp_han",
+            125,
+            "银卡会员，潜力升金卡客户",
+        ),
+        (
+            "mem_ren_16",
+            "魏青瓷",
+            "silver",
+            "paused",
+            "emp_han",
+            -10,
+            "已过期迁居外地并结清余额，待审批归档",
+        ),
     ];
     for (i, (id, name, tier, status, owner, exp_days, notes)) in members.iter().enumerate() {
         let exp_str = iso_date_offset(now, *exp_days);
@@ -1964,7 +2899,11 @@ fn seed_renewal_sprint(tx: &Transaction<'_>, actor: &VerifiedActor, now: i64) ->
             1 => ("svc_pilates", "emp_zhou", 50, 4),
             _ => ("svc_styling", "emp_lu", 75, 1),
         };
-        let status = if day_off < 0 { "completed" } else { "scheduled" };
+        let status = if day_off < 0 {
+            "completed"
+        } else {
+            "scheduled"
+        };
         insert_appointment(
             tx,
             &format!("appt_ren_{:02}", i + 1),
@@ -1989,7 +2928,11 @@ fn seed_renewal_sprint(tx: &Transaction<'_>, actor: &VerifiedActor, now: i64) ->
         insert_task(
             tx,
             &format!("tsk_ren_{i:02}"),
-            &format!("续费冲刺 T-{}: 跟进 {} 续约礼遇确认", i + 2, members[(i - 1) as usize].1),
+            &format!(
+                "续费冲刺 T-{}: 跟进 {} 续约礼遇确认",
+                i + 2,
+                members[(i - 1) as usize].1
+            ),
             "苏晴当前到期名单超载，请核对续约折扣、敏感肌礼盒或转派主管协办",
             if i <= 2 { "in_progress" } else { "open" },
             if i <= 5 { "urgent" } else { "high" },
@@ -2004,15 +2947,43 @@ fn seed_renewal_sprint(tx: &Transaction<'_>, actor: &VerifiedActor, now: i64) ->
 
     // 4 intake records + 2 rules (1 enabled, 1 disabled for `rule.enable` CSCAP approval)
     for (idx, (rid, mid, goal, alg)) in [
-        ("int_ren_01", "mem_ren_01", "重度敏感肌维稳与黑卡续约", "酒精与酸类过敏"),
-        ("int_ren_02", "mem_ren_02", "VIP 升级黑卡年度规划", "柑橘类精油光敏"),
-        ("int_ren_03", "mem_ren_03", "普拉提核心续课与体态维持", "左膝避免跪姿"),
-        ("int_ren_04", "mem_ren_06", "换季敏感肌修护续约", "海藻提取物致痘"),
+        (
+            "int_ren_01",
+            "mem_ren_01",
+            "重度敏感肌维稳与黑卡续约",
+            "酒精与酸类过敏",
+        ),
+        (
+            "int_ren_02",
+            "mem_ren_02",
+            "VIP 升级黑卡年度规划",
+            "柑橘类精油光敏",
+        ),
+        (
+            "int_ren_03",
+            "mem_ren_03",
+            "普拉提核心续课与体态维持",
+            "左膝避免跪姿",
+        ),
+        (
+            "int_ren_04",
+            "mem_ren_06",
+            "换季敏感肌修护续约",
+            "海藻提取物致痘",
+        ),
     ]
     .iter()
     .enumerate()
     {
-        insert_intake_record(tx, rid, mid, goal, alg, &actor.user_id, now - (5 - idx as i64) * 3_600_000)?;
+        insert_intake_record(
+            tx,
+            rid,
+            mid,
+            goal,
+            alg,
+            &actor.user_id,
+            now - (5 - idx as i64) * 3_600_000,
+        )?;
     }
 
     insert_rule(
@@ -2148,14 +3119,78 @@ fn seed_pilates_peak(tx: &Transaction<'_>, actor: &VerifiedActor, now: i64) -> B
 
     // 8 employees: 4 pilates coaches + 4 ops/support
     let employees = [
-        EmpSeed { id: "emp_lin", account_id: Some(actor.user_id.as_str()), name: "林婉清", role: "manager", team_id: "team_ops", phone: "13800301001", email: "wanqing.lin@vivian.club" },
-        EmpSeed { id: "emp_zhou", account_id: None, name: "周明远", role: "coach", team_id: "team_pilates", phone: "13800301002", email: "mingyuan.zhou@vivian.club" },
-        EmpSeed { id: "emp_gu", account_id: None, name: "顾嘉禾", role: "coach", team_id: "team_pilates", phone: "13800301003", email: "jiahe.gu@vivian.club" },
-        EmpSeed { id: "emp_xiao", account_id: None, name: "萧然", role: "coach", team_id: "team_pilates", phone: "13800301004", email: "ran.xiao@vivian.club" },
-        EmpSeed { id: "emp_pei", account_id: None, name: "裴清欢", role: "coach", team_id: "team_pilates", phone: "13800301005", email: "qinghuan.pei@vivian.club" },
-        EmpSeed { id: "emp_zhao", account_id: None, name: "赵一鸣", role: "ops", team_id: "team_ops", phone: "13800301006", email: "yiming.zhao@vivian.club" },
-        EmpSeed { id: "emp_han", account_id: None, name: "韩若溪", role: "consultant", team_id: "team_ops", phone: "13800301007", email: "ruoxi.han@vivian.club" },
-        EmpSeed { id: "emp_su", account_id: None, name: "苏晴", role: "consultant", team_id: "team_beauty", phone: "13800301008", email: "qing.su@vivian.club" },
+        EmpSeed {
+            id: "emp_lin",
+            account_id: Some(actor.user_id.as_str()),
+            name: "林婉清",
+            role: "manager",
+            team_id: "team_ops",
+            phone: "13800301001",
+            email: "wanqing.lin@vivian.club",
+        },
+        EmpSeed {
+            id: "emp_zhou",
+            account_id: None,
+            name: "周明远",
+            role: "coach",
+            team_id: "team_pilates",
+            phone: "13800301002",
+            email: "mingyuan.zhou@vivian.club",
+        },
+        EmpSeed {
+            id: "emp_gu",
+            account_id: None,
+            name: "顾嘉禾",
+            role: "coach",
+            team_id: "team_pilates",
+            phone: "13800301003",
+            email: "jiahe.gu@vivian.club",
+        },
+        EmpSeed {
+            id: "emp_xiao",
+            account_id: None,
+            name: "萧然",
+            role: "coach",
+            team_id: "team_pilates",
+            phone: "13800301004",
+            email: "ran.xiao@vivian.club",
+        },
+        EmpSeed {
+            id: "emp_pei",
+            account_id: None,
+            name: "裴清欢",
+            role: "coach",
+            team_id: "team_pilates",
+            phone: "13800301005",
+            email: "qinghuan.pei@vivian.club",
+        },
+        EmpSeed {
+            id: "emp_zhao",
+            account_id: None,
+            name: "赵一鸣",
+            role: "ops",
+            team_id: "team_ops",
+            phone: "13800301006",
+            email: "yiming.zhao@vivian.club",
+        },
+        EmpSeed {
+            id: "emp_han",
+            account_id: None,
+            name: "韩若溪",
+            role: "consultant",
+            team_id: "team_ops",
+            phone: "13800301007",
+            email: "ruoxi.han@vivian.club",
+        },
+        EmpSeed {
+            id: "emp_su",
+            account_id: None,
+            name: "苏晴",
+            role: "consultant",
+            team_id: "team_beauty",
+            phone: "13800301008",
+            email: "qing.su@vivian.club",
+        },
     ];
     for (i, e) in employees.iter().enumerate() {
         insert_employee(tx, e, now - (25 - i as i64) * 86_400_000)?;
@@ -2163,10 +3198,30 @@ fn seed_pilates_peak(tx: &Transaction<'_>, actor: &VerifiedActor, now: i64) -> B
 
     // 24 active pilates/club members
     let names = [
-        "沈知微", "秦书瑶", "江映月", "温南枝", "叶清欢", "姜明舒",
-        "唐若琳", "许嘉宁", "宋知意", "程以宁", "傅浅浅", "白露宁",
-        "何婉容", "孟初夏", "夏云溪", "梁思语", "谢语嫣", "董清秋",
-        "姚静姝", "严诗涵", "彭子衿", "袁漫妮", "方小满", "曹安琪",
+        "沈知微",
+        "秦书瑶",
+        "江映月",
+        "温南枝",
+        "叶清欢",
+        "姜明舒",
+        "唐若琳",
+        "许嘉宁",
+        "宋知意",
+        "程以宁",
+        "傅浅浅",
+        "白露宁",
+        "何婉容",
+        "孟初夏",
+        "夏云溪",
+        "梁思语",
+        "谢语嫣",
+        "董清秋",
+        "姚静姝",
+        "严诗涵",
+        "彭子衿",
+        "袁漫妮",
+        "方小满",
+        "曹安琪",
     ];
     let coaches = ["emp_zhou", "emp_gu", "emp_xiao", "emp_pei"];
     for (i, name) in names.iter().enumerate() {
@@ -2201,12 +3256,42 @@ fn seed_pilates_peak(tx: &Transaction<'_>, actor: &VerifiedActor, now: i64) -> B
     // 32 appointments tightly packed today & tomorrow (including 6 full 4/4 classes + 8 private/overflow slots = 32!)
     // Group slots: 6 full classes * 4 members = 24 appointments
     let full_slots: [(&str, i64, u32, usize, &str); 6] = [
-        ("emp_zhou", 0, 9, 0, "今日 09:00 产后核心修复团课（4/4 满班）"),
-        ("emp_zhou", 0, 10, 4, "今日 10:00 脊柱核心床进阶（4/4 满班）"),
+        (
+            "emp_zhou",
+            0,
+            9,
+            0,
+            "今日 09:00 产后核心修复团课（4/4 满班）",
+        ),
+        (
+            "emp_zhou",
+            0,
+            10,
+            4,
+            "今日 10:00 脊柱核心床进阶（4/4 满班）",
+        ),
         ("emp_gu", 0, 14, 8, "今日 14:00 蜜桃臀核心塑形（4/4 满班）"),
-        ("emp_xiao", 0, 16, 12, "今日 16:00 办公室肩颈减压（4/4 满班）"),
-        ("emp_zhou", 1, 10, 16, "明日 10:00 周末黄金核心床（4/4 满班）"),
-        ("emp_pei", 1, 15, 20, "明日 15:00 流动普拉提小班（4/4 满班）"),
+        (
+            "emp_xiao",
+            0,
+            16,
+            12,
+            "今日 16:00 办公室肩颈减压（4/4 满班）",
+        ),
+        (
+            "emp_zhou",
+            1,
+            10,
+            16,
+            "明日 10:00 周末黄金核心床（4/4 满班）",
+        ),
+        (
+            "emp_pei",
+            1,
+            15,
+            20,
+            "明日 15:00 流动普拉提小班（4/4 满班）",
+        ),
     ];
     let mut appt_idx = 0usize;
     for (coach, day_off, hour, mem_offset, note) in full_slots {
@@ -2234,15 +3319,88 @@ fn seed_pilates_peak(tx: &Transaction<'_>, actor: &VerifiedActor, now: i64) -> B
         }
     }
     // 8 additional tightly packed slots across coaches today & tomorrow (total = 32)
-    let extra_slots: [(&str, &str, &str, i64, u32, i64, i64, &str); 8] = [
-        ("appt_pil_25", "svc_pilates", "emp_zhou", 0, 11, 50, 4, "今日 11:00 午间加场（1/4 开放候补）"),
-        ("appt_pil_26", "svc_pilates", "emp_zhou", 0, 15, 50, 4, "今日 15:00 高阶器械连堂"),
-        ("appt_pil_27", "svc_pilates", "emp_gu", 0, 16, 50, 4, "今日 16:00 核心控制"),
-        ("appt_pil_28", "svc_pilates", "emp_xiao", 1, 11, 50, 4, "明日 11:00 脊柱延展"),
-        ("appt_pil_29", "svc_pilates", "emp_pei", 0, 19, 50, 4, "今晚 19:00 晚间舒缓普拉提"),
-        ("appt_pil_30", "svc_beauty", "emp_su", 0, 11, 60, 1, "课后舒缓补水护理"),
-        ("appt_pil_31", "svc_pilates", "emp_gu", 1, 14, 50, 4, "明日 14:00 腹横肌激活"),
-        ("appt_pil_cancel_target", "svc_pilates", "emp_pei", 1, 17, 50, 4, "学员申请改至下周，待 CSCAP 审批取消"),
+    type PeakSlotRow<'a> = (&'a str, &'a str, &'a str, i64, u32, i64, i64, &'a str);
+    let extra_slots: [PeakSlotRow<'_>; 8] = [
+        (
+            "appt_pil_25",
+            "svc_pilates",
+            "emp_zhou",
+            0,
+            11,
+            50,
+            4,
+            "今日 11:00 午间加场（1/4 开放候补）",
+        ),
+        (
+            "appt_pil_26",
+            "svc_pilates",
+            "emp_zhou",
+            0,
+            15,
+            50,
+            4,
+            "今日 15:00 高阶器械连堂",
+        ),
+        (
+            "appt_pil_27",
+            "svc_pilates",
+            "emp_gu",
+            0,
+            16,
+            50,
+            4,
+            "今日 16:00 核心控制",
+        ),
+        (
+            "appt_pil_28",
+            "svc_pilates",
+            "emp_xiao",
+            1,
+            11,
+            50,
+            4,
+            "明日 11:00 脊柱延展",
+        ),
+        (
+            "appt_pil_29",
+            "svc_pilates",
+            "emp_pei",
+            0,
+            19,
+            50,
+            4,
+            "今晚 19:00 晚间舒缓普拉提",
+        ),
+        (
+            "appt_pil_30",
+            "svc_beauty",
+            "emp_su",
+            0,
+            11,
+            60,
+            1,
+            "课后舒缓补水护理",
+        ),
+        (
+            "appt_pil_31",
+            "svc_pilates",
+            "emp_gu",
+            1,
+            14,
+            50,
+            4,
+            "明日 14:00 腹横肌激活",
+        ),
+        (
+            "appt_pil_cancel_target",
+            "svc_pilates",
+            "emp_pei",
+            1,
+            17,
+            50,
+            4,
+            "学员申请改至下周，待 CSCAP 审批取消",
+        ),
     ];
     for (idx, (id, svc, coach, d, h, mins, cap, note)) in extra_slots.iter().enumerate() {
         let start = day_hour_ms(now, *d, *h, 0);
@@ -2289,7 +3447,11 @@ fn seed_pilates_peak(tx: &Transaction<'_>, actor: &VerifiedActor, now: i64) -> B
             tx,
             &format!("int_pil_{i:02}"),
             &format!("mem_pil_{i:02}"),
-            if i % 2 == 0 { "产后核心稳定性评估" } else { "脊柱侧弯矫正与核心床强化" },
+            if i % 2 == 0 {
+                "产后核心稳定性评估"
+            } else {
+                "脊柱侧弯矫正与核心床强化"
+            },
             "课前需完成体态评估，无药物过敏",
             &actor.user_id,
             now - (7 - i as i64) * 3_600_000,
@@ -2446,12 +3608,12 @@ fn seed_analytics_density(
         ("ops", "team_ops"),
     ];
     let emp_surnames = [
-        "林", "苏", "许", "周", "顾", "陈", "沈", "陆", "韩", "赵",
-        "萧", "裴", "唐", "宋", "程", "傅", "白", "何", "孟", "夏",
+        "林", "苏", "许", "周", "顾", "陈", "沈", "陆", "韩", "赵", "萧", "裴", "唐", "宋", "程",
+        "傅", "白", "何", "孟", "夏",
     ];
     let emp_givens = [
-        "婉清", "晴", "安然", "明远", "嘉禾", "思源", "小满", "星辰", "若溪", "一鸣",
-        "然", "清欢", "知行", "书恒", "景明", "言蹊", "清扬", "望舒", "辞镜", "云深",
+        "婉清", "晴", "安然", "明远", "嘉禾", "思源", "小满", "星辰", "若溪", "一鸣", "然", "清欢",
+        "知行", "书恒", "景明", "言蹊", "清扬", "望舒", "辞镜", "云深",
     ];
     for i in 0..20usize {
         let emp_id = format!("emp_den_{:02}", i + 1);
@@ -2475,9 +3637,8 @@ fn seed_analytics_density(
 
     // 300 deterministic members across 4 tiers & 12-month cohorts
     let surnames = [
-        "沈", "秦", "江", "温", "叶", "姜", "唐", "许", "宋", "程",
-        "傅", "白", "何", "孟", "夏", "梁", "谢", "董", "姚", "严",
-        "彭", "袁", "方", "曹", "丁", "邓", "钟", "魏", "苏", "陆",
+        "沈", "秦", "江", "温", "叶", "姜", "唐", "许", "宋", "程", "傅", "白", "何", "孟", "夏",
+        "梁", "谢", "董", "姚", "严", "彭", "袁", "方", "曹", "丁", "邓", "钟", "魏", "苏", "陆",
     ];
     let givens = [
         "知微", "书瑶", "映月", "南枝", "清欢", "明舒", "若琳", "嘉宁", "知意", "以宁",
@@ -2485,7 +3646,11 @@ fn seed_analytics_density(
     let tiers = ["black", "vip", "gold", "silver"];
     for i in 0..300usize {
         let member_id = format!("mem_den_{:03}", i + 1);
-        let name = format!("{}{}", surnames[i % surnames.len()], givens[(i / 30) % givens.len()]);
+        let name = format!(
+            "{}{}",
+            surnames[i % surnames.len()],
+            givens[(i / 30) % givens.len()]
+        );
         // Realistic club pyramid: 10% black, 25% vip, 40% gold, 25% silver
         let tier = match i % 20 {
             0 | 1 => tiers[0],
@@ -2597,7 +3762,11 @@ fn seed_analytics_density(
         let emp_id = format!("emp_den_{:02}", (i % 20) + 1);
         let mem_id = format!("mem_den_{:03}", (i % 280) + 1);
         let due = day_hour_ms(now, (i as i64 % 14) - 2, 18, 0);
-        let done = if status == "completed" { Some(now - 3_600_000) } else { None };
+        let done = if status == "completed" {
+            Some(now - 3_600_000)
+        } else {
+            None
+        };
         insert_task(
             tx,
             &format!("tsk_den_{:03}", i + 1),

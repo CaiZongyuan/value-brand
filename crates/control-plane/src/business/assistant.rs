@@ -219,7 +219,11 @@ fn resolve_runtime_capability(
         && check_model_access(conn, &catalog, &subject, &model.id, now).is_ok()
     {
         let model_id = model.id.clone();
-        return ("llm".into(), model_id, Some((catalog, model, sel.reasoning)));
+        return (
+            "llm".into(),
+            model_id,
+            Some((catalog, model, sel.reasoning)),
+        );
     }
     ("fallback".into(), FALLBACK_MODEL_ID.into(), None)
 }
@@ -992,8 +996,22 @@ fn execute_assistant_tool_sync(
                 Err(e) => tool_err(&e),
             }
         }
-        "biz_employee_search" => run_gateway_read_tool(state, &pi_principal, "employee.search", args, "employees", "位员工"),
-        "biz_service_list" => run_gateway_read_tool(state, &pi_principal, "service.list", args, "services", "项服务"),
+        "biz_employee_search" => run_gateway_read_tool(
+            state,
+            &pi_principal,
+            "employee.search",
+            args,
+            "employees",
+            "位员工",
+        ),
+        "biz_service_list" => run_gateway_read_tool(
+            state,
+            &pi_principal,
+            "service.list",
+            args,
+            "services",
+            "项服务",
+        ),
         "biz_appointment_list" => {
             let mut result = run_gateway_read_tool(
                 state,
@@ -1014,7 +1032,9 @@ fn execute_assistant_tool_sync(
             }
             result
         }
-        "biz_task_list" => run_gateway_read_tool(state, &pi_principal, "task.list", args, "tasks", "条任务"),
+        "biz_task_list" => {
+            run_gateway_read_tool(state, &pi_principal, "task.list", args, "tasks", "条任务")
+        }
         "biz_pending_approvals" => match run_tool_pending_approvals(state, &pi_principal, now) {
             Ok((summary, data, proposals)) => ToolExecResult {
                 ok: true,
@@ -1125,10 +1145,9 @@ fn run_gateway_r1_tool(
             if res.status == "needs_confirmation" {
                 // Anti-salami escalated R1 -> R2 CSCAP approval!
                 let apr_id = res.approval_id.clone().unwrap_or_default();
-                let summary = res
-                    .spoken_summary
-                    .clone()
-                    .unwrap_or_else(|| format!("操作 {command_id} 已触发防切片升级，等待 CSCAP 审批"));
+                let summary = res.spoken_summary.clone().unwrap_or_else(|| {
+                    format!("操作 {command_id} 已触发防切片升级，等待 CSCAP 审批")
+                });
                 let proposal = json!({
                     "id": format!("prop_{}", Uuid::new_v4().simple()),
                     "kind": "approval",
@@ -1298,7 +1317,10 @@ fn run_tool_pending_approvals(
     for item in items {
         let apr_id = item["approvalId"].as_str().unwrap_or_default().to_owned();
         let cmd_id = item["commandId"].as_str().unwrap_or_default().to_owned();
-        let summary = item["spokenSummary"].as_str().unwrap_or_default().to_owned();
+        let summary = item["spokenSummary"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         let risk = item["riskTier"].as_str().unwrap_or("R2").to_owned();
         proposals.push(json!({
             "id": format!("prop_{}", Uuid::new_v4().simple()),
@@ -1851,7 +1873,7 @@ async fn run_llm_engine(
     let rid_res = run_id.clone();
     let subj_res = subject.clone();
     let mid_res = selected.id.clone();
-    let max_out = selected.max_tokens.min(4096).max(512);
+    let max_out = selected.max_tokens.clamp(512, 4096);
     let input_est = ((user_text.len() as i64) / 3).max(128) + 800;
 
     let reservation = spawn_blocking(move || {
@@ -1985,8 +2007,7 @@ async fn run_llm_engine(
                 }));
                 rprops.lock().unwrap().extend(res.proposals.clone());
 
-                let serialized =
-                    serde_json::to_string(&res.data).unwrap_or_else(|_| "{}".into());
+                let serialized = serde_json::to_string(&res.data).unwrap_or_else(|_| "{}".into());
                 if res.ok {
                     HostToolCallResult::ok_text(serialized)
                 } else {
@@ -2084,8 +2105,8 @@ async fn run_llm_engine(
 
     let tools_vec = recorded_tools.lock().unwrap().clone();
     let props_vec = recorded_proposals.lock().unwrap().clone();
-    let has_emitted = emitted_any_delta.load(std::sync::atomic::Ordering::Acquire)
-        || !tools_vec.is_empty();
+    let has_emitted =
+        emitted_any_delta.load(std::sync::atomic::Ordering::Acquire) || !tools_vec.is_empty();
 
     match outcome {
         Ok(res) => {
@@ -2093,10 +2114,18 @@ async fn run_llm_engine(
             let st_set = state.clone();
             let rid_set = run_id.clone();
             let call_id = reservation.id;
-            let has_result = res.status == "done" || res.text.as_deref().is_some_and(|s| !s.is_empty());
+            let has_result =
+                res.status == "done" || res.text.as_deref().is_some_and(|s| !s.is_empty());
             let _ = spawn_blocking(move || {
                 if let Ok(conn) = st_set.write_connection() {
-                    let _ = settle_call(&conn, call_id, &rid_set, Some(&raw_usage), Some(200), has_result);
+                    let _ = settle_call(
+                        &conn,
+                        call_id,
+                        &rid_set,
+                        Some(&raw_usage),
+                        Some(200),
+                        has_result,
+                    );
                 }
             })
             .await;
@@ -2193,21 +2222,54 @@ fn classify_intent(msg: &str) -> LocalIntent {
     let lower = msg.to_ascii_lowercase();
     if contains_any(
         &lower,
-        &["批量分配", "批量分派", "分派", "续费分配", "batch_assign", "转给", "重分配"],
+        &[
+            "批量分配",
+            "批量分派",
+            "分派",
+            "续费分配",
+            "batch_assign",
+            "转给",
+            "重分配",
+        ],
     ) {
         return LocalIntent::BatchAssignApproval;
     }
     if contains_any(
         &lower,
-        &["创建任务", "新建任务", "加一个任务", "建个任务", "跟进任务", "提醒", "create task"],
+        &[
+            "创建任务",
+            "新建任务",
+            "加一个任务",
+            "建个任务",
+            "跟进任务",
+            "提醒",
+            "create task",
+        ],
     ) {
         return LocalIntent::CreateTask;
     }
     if contains_any(
         &lower,
         &[
-            "sop", "规范", "过敏", "敏感肌", "退费", "退款", "须知", "疫苗", "知识库", "政策",
-            "怎么处理", "手册", "策略", "沙龙", "应急", "转卡", "红线", "候补", "爽约",
+            "sop",
+            "规范",
+            "过敏",
+            "敏感肌",
+            "退费",
+            "退款",
+            "须知",
+            "疫苗",
+            "知识库",
+            "政策",
+            "怎么处理",
+            "手册",
+            "策略",
+            "沙龙",
+            "应急",
+            "转卡",
+            "红线",
+            "候补",
+            "爽约",
         ],
     ) {
         return LocalIntent::KnowledgeQa;
@@ -2215,8 +2277,19 @@ fn classify_intent(msg: &str) -> LocalIntent {
     if contains_any(
         &lower,
         &[
-            "分析", "统计", "报表", "sql", "营收", "收入", "分布", "柱状图", "饼图", "负载",
-            "排课", "chart", "analytics",
+            "分析",
+            "统计",
+            "报表",
+            "sql",
+            "营收",
+            "收入",
+            "分布",
+            "柱状图",
+            "饼图",
+            "负载",
+            "排课",
+            "chart",
+            "analytics",
         ],
     ) {
         return LocalIntent::AnalyticsSql;
@@ -2226,7 +2299,16 @@ fn classify_intent(msg: &str) -> LocalIntent {
     }
     if contains_any(
         &lower,
-        &["预约", "排班", "满课", "教练", "课程", "冲突", "appointment", "schedule"],
+        &[
+            "预约",
+            "排班",
+            "满课",
+            "教练",
+            "课程",
+            "冲突",
+            "appointment",
+            "schedule",
+        ],
     ) {
         return LocalIntent::AppointmentsSchedule;
     }
@@ -2235,7 +2317,9 @@ fn classify_intent(msg: &str) -> LocalIntent {
     }
     if contains_any(
         &lower,
-        &["概览", "经营", "简报", "汇总", "今日", "日报", "总结", "summary", "overview"],
+        &[
+            "概览", "经营", "简报", "汇总", "今日", "日报", "总结", "summary", "overview",
+        ],
     ) {
         return LocalIntent::OverviewBrief;
     }
@@ -2272,7 +2356,11 @@ impl<'a> LocalRunnerCtx<'a> {
 
     async fn call_tool(&mut self, name: &str, args: Value) -> ToolExecResult {
         self.call_seq += 1;
-        let call_id = format!("tc_{}_{}", self.call_seq, &self.run_id[self.run_id.len().saturating_sub(6)..]);
+        let call_id = format!(
+            "tc_{}_{}",
+            self.call_seq,
+            &self.run_id[self.run_id.len().saturating_sub(6)..]
+        );
         let risk = tool_risk_tier(name);
         let label = tool_display_label(name);
         let read_only = tool_is_readonly(name);
@@ -2501,7 +2589,9 @@ async fn run_deterministic_engine(
     };
 
     if let Some(reason) = fallback_reason {
-        ctx.emit_thinking(&format!("外部模型暂不可用（{reason}），已自动切换至 Vivian 本地实时工具引擎执行。"));
+        ctx.emit_thinking(&format!(
+            "外部模型暂不可用（{reason}），已自动切换至 Vivian 本地实时工具引擎执行。"
+        ));
     }
 
     let intent = classify_intent(user_text);
@@ -2526,9 +2616,7 @@ async fn run_deterministic_engine(
 
             let c = &ov.data["counts"];
             let table_md = render_sql_markdown_table(&sql_res.data, 10);
-            let apr_count = apr.data["approvals"]
-                .as_array()
-                .map_or(0, Vec::len);
+            let apr_count = apr.data["approvals"].as_array().map_or(0, Vec::len);
             format!(
                 "### Vivian Club 今日经营简报\n\n\
 - **核心实体体量**：{} 个部门 · {} 位员工 · {} 位会员 · {} 项服务\n\
@@ -2563,7 +2651,10 @@ async fn run_deterministic_engine(
                 .unwrap_or_default();
             if mems.is_empty() {
                 mem_res = ctx
-                    .call_tool("biz_member_search", json!({ "status": "active", "limit": 5 }))
+                    .call_tool(
+                        "biz_member_search",
+                        json!({ "status": "active", "limit": 5 }),
+                    )
                     .await;
                 mems = mem_res.data["members"]
                     .as_array()
@@ -2572,7 +2663,9 @@ async fn run_deterministic_engine(
             }
 
             ctx.emit_thinking("2. 检索在职顾问与运营经理列表以确定目标负责人…");
-            let emp_res = ctx.call_tool("biz_employee_search", json!({ "limit": 30 })).await;
+            let emp_res = ctx
+                .call_tool("biz_employee_search", json!({ "limit": 30 }))
+                .await;
             let emps = emp_res.data["employees"]
                 .as_array()
                 .cloned()
@@ -2581,7 +2674,10 @@ async fn run_deterministic_engine(
             let target_emp = mentions
                 .iter()
                 .find(|m| m.kind == "employee")
-                .and_then(|m| emps.iter().find(|e| e["employeeId"].as_str() == Some(&m.id)))
+                .and_then(|m| {
+                    emps.iter()
+                        .find(|e| e["employeeId"].as_str() == Some(&m.id))
+                })
                 .or_else(|| {
                     emps.iter().find(|e| {
                         e["name"]
@@ -2598,10 +2694,7 @@ async fn run_deterministic_engine(
                 .filter_map(|m| m["memberId"].as_str().map(str::to_owned))
                 .collect();
 
-            if member_ids.is_empty() || target_emp.is_none() {
-                "当前工作区暂无可批量分配的会员或员工档案，请先加载 Vivian 场景包或新建档案后再发起批量分配审批。".into()
-            } else {
-                let emp = target_emp.unwrap();
+            if let Some(emp) = target_emp.filter(|_| !member_ids.is_empty()) {
                 let emp_id = emp["employeeId"].as_str().unwrap_or_default();
                 let emp_name = emp["name"].as_str().unwrap_or(emp_id);
                 let mem_names: Vec<String> = mems
@@ -2660,6 +2753,8 @@ async fn run_deterministic_engine(
                         prop_res.summary
                     )
                 }
+            } else {
+                "当前工作区暂无可批量分配的会员或员工档案，请先加载 Vivian 场景包或新建档案后再发起批量分配审批。".into()
             }
         }
         LocalIntent::CreateTask => {
@@ -2672,8 +2767,12 @@ async fn run_deterministic_engine(
                 "normal"
             };
             ctx.emit_thinking("1. 正在匹配关联员工与会员档案以补充任务上下文…");
-            let emp_res = ctx.call_tool("biz_employee_search", json!({ "limit": 20 })).await;
-            let mem_res = ctx.call_tool("biz_member_search", json!({ "limit": 30 })).await;
+            let emp_res = ctx
+                .call_tool("biz_employee_search", json!({ "limit": 20 }))
+                .await;
+            let mem_res = ctx
+                .call_tool("biz_member_search", json!({ "limit": 30 }))
+                .await;
 
             let assignee_id = mentions
                 .iter()
@@ -2758,7 +2857,9 @@ async fn run_deterministic_engine(
         }
         LocalIntent::KnowledgeQa => {
             let query = pick_kb_search_query(user_text);
-            ctx.emit_thinking(&format!("1. 正在检索 FTS5 企业中文知识库（关键词：{query}），严格执行当前角色可见性 ACL…"));
+            ctx.emit_thinking(&format!(
+                "1. 正在检索 FTS5 企业中文知识库（关键词：{query}），严格执行当前角色可见性 ACL…"
+            ));
             let kb_res = ctx
                 .call_tool(
                     "kb_search",
@@ -2816,16 +2917,19 @@ async fn run_deterministic_engine(
         }
         LocalIntent::AnalyticsSql => {
             let lower = user_text.to_ascii_lowercase();
-            let (sql, chart_kind, title) = if contains_any(
-                &lower,
-                &["营收", "收入", "项目", "服务", "柱状图", "bar"],
-            ) {
-                (SQL_SERVICE_REVENUE_BAR, "bar", "服务项目预约量与营收排名（元）")
-            } else if contains_any(&lower, &["教练", "负载", "排课", "排班", "table"]) {
-                (SQL_SCHEDULE_TABLE, "table", "在职教练与顾问排班负载统计")
-            } else {
-                (SQL_TIER_PIE, "pie", "在籍会员等级结构分布")
-            };
+            let (sql, chart_kind, title) =
+                if contains_any(&lower, &["营收", "收入", "项目", "服务", "柱状图", "bar"])
+                {
+                    (
+                        SQL_SERVICE_REVENUE_BAR,
+                        "bar",
+                        "服务项目预约量与营收排名（元）",
+                    )
+                } else if contains_any(&lower, &["教练", "负载", "排课", "排班", "table"]) {
+                    (SQL_SCHEDULE_TABLE, "table", "在职教练与顾问排班负载统计")
+                } else {
+                    (SQL_TIER_PIE, "pie", "在籍会员等级结构分布")
+                };
 
             ctx.emit_thinking(&format!("1. 在隔离只读连接上执行授权 SQL 分析：{title}…"));
             let sql_res = ctx
@@ -2885,7 +2989,9 @@ async fn run_deterministic_engine(
                 "当前没有待确认的 CSCAP 审批单。所有高风险变更均已处理或尚未发起。".into()
             } else {
                 let mut md = format!("### 待确认 CSCAP 审批清单（共 {} 条）\n\n", list.len());
-                md.push_str("| 审批单号 | 命令 | 风险等级 | 摘要说明 |\n| --- | --- | --- | --- |\n");
+                md.push_str(
+                    "| 审批单号 | 命令 | 风险等级 | 摘要说明 |\n| --- | --- | --- | --- |\n",
+                );
                 for item in &list {
                     md.push_str(&format!(
                         "| `{}` | `{}` | `{}` | {} |\n",
@@ -2902,7 +3008,10 @@ async fn run_deterministic_engine(
         LocalIntent::AppointmentsSchedule => {
             ctx.emit_thinking("1. 正在读取已排期预约列表与服务项目容量配置…");
             let appts_res = ctx
-                .call_tool("biz_appointment_list", json!({ "status": "scheduled", "limit": 30 }))
+                .call_tool(
+                    "biz_appointment_list",
+                    json!({ "status": "scheduled", "limit": 30 }),
+                )
                 .await;
             let svcs_res = ctx.call_tool("biz_service_list", json!({})).await;
             let _ = ctx
@@ -2984,14 +3093,11 @@ async fn run_deterministic_engine(
                 "暂未检索到符合条件的会员记录。".into()
             } else {
                 let mut md = format!("### 会员检索结果（展示前 {} 位）\n\n", mems.len().min(10));
-                md.push_str("| 会员 | 等级 | 状态 | 到期日 | 备注摘要 |\n| --- | --- | --- | --- | --- |\n");
+                md.push_str(
+                    "| 会员 | 等级 | 状态 | 到期日 | 备注摘要 |\n| --- | --- | --- | --- | --- |\n",
+                );
                 for m in mems.iter().take(10) {
-                    let note: String = m["notes"]
-                        .as_str()
-                        .unwrap_or("")
-                        .chars()
-                        .take(36)
-                        .collect();
+                    let note: String = m["notes"].as_str().unwrap_or("").chars().take(36).collect();
                     md.push_str(&format!(
                         "| {} (`{}`) | `{}` | `{}` | {} | {} |\n",
                         m["name"].as_str().unwrap_or(""),

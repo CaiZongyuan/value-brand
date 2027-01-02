@@ -15,9 +15,10 @@ RUN --mount=type=cache,id=value-brand-npm,target=/pnpm/store pnpm install --filt
 COPY tsconfig.json ./
 COPY apps/ ./apps/
 COPY products/ ./products/
-COPY scripts/precompress.mjs scripts/build-worker.mjs ./scripts/
+COPY scripts/precompress.mjs scripts/build-worker.mjs scripts/stage-duckdb-ext.mjs ./scripts/
 COPY packages/ ./packages/
 COPY modules/ ./modules/
+RUN node scripts/stage-duckdb-ext.mjs
 RUN node_modules/.bin/vite build apps/web --logLevel error
 RUN node scripts/precompress.mjs
 RUN node scripts/build-worker.mjs

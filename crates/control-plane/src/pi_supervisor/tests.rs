@@ -1014,7 +1014,10 @@ async fn dataspace_records_upsert_tool_enforces_receipts_cas_unique_key_and_noti
             break;
         }
     }
-    assert!(saw_hint, "expected SpaceNotifier broadcast from tool_dataspace_upsert");
+    assert!(
+        saw_hint,
+        "expected SpaceNotifier broadcast from tool_dataspace_upsert"
+    );
 
     // 2. Idempotent replay with identical opId + payload returns replayed=true without advancing revision.
     let replay = super::runner::execute_domain_tool(
@@ -1044,7 +1047,11 @@ async fn dataspace_records_upsert_tool_enforces_receipts_cas_unique_key_and_noti
     );
     assert!(!dup_uk.ok);
     assert!(
-        dup_uk.error.as_deref().unwrap_or("").contains("unique_key_conflict"),
+        dup_uk
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("unique_key_conflict"),
         "expected unique_key_conflict, got {:?}",
         dup_uk.error
     );
@@ -1065,7 +1072,11 @@ async fn dataspace_records_upsert_tool_enforces_receipts_cas_unique_key_and_noti
     );
     assert!(!stale_upd.ok);
     assert!(
-        stale_upd.error.as_deref().unwrap_or("").contains("version_conflict"),
+        stale_upd
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("version_conflict"),
         "expected version_conflict, got {:?}",
         stale_upd.error
     );
@@ -1270,7 +1281,7 @@ fn contains_image_url(val: &Value, expected_mime: &str) -> bool {
 
 #[tokio::test]
 async fn attachment_only_private_and_group_followup_preserve_attachments_and_pass_real_vision_blocks()
-{
+ {
     let worker_path = prebuilt_worker_path();
     assert!(
         worker_path.is_file(),
@@ -1450,7 +1461,15 @@ async fn attachment_only_private_and_group_followup_preserve_attachments_and_pas
         .to_owned();
 
     // u2 accepts the group invitation so u2 is an active room member before the photo is shared.
-    let (st, inv_raw, _) = send_req(&social_app, "GET", "/api/invitations", Some(&s2), None, None).await;
+    let (st, inv_raw, _) = send_req(
+        &social_app,
+        "GET",
+        "/api/invitations",
+        Some(&s2),
+        None,
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     let invs: Value = serde_json::from_str(&inv_raw).unwrap();
     for inv in invs.as_array().unwrap() {
@@ -1758,7 +1777,8 @@ fn files_tools_enforce_audience_intersection_start_seq_room_isolation_and_bounde
     let unshared_id = Uuid::new_v4().to_string();
     let other_id = Uuid::new_v4().to_string();
 
-    let csv_body = "姓名,城市,备注\n安然,上海,柔焦花园与自然光测试第一行\n林新,北京,普拉提课程记录第二行\n";
+    let csv_body =
+        "姓名,城市,备注\n安然,上海,柔焦花园与自然光测试第一行\n林新,北京,普拉提课程记录第二行\n";
     let csv_digest = insert_test_attachment(
         &dir,
         &state,
@@ -1863,7 +1883,12 @@ fn files_tools_enforce_audience_intersection_start_seq_room_isolation_and_bounde
         .unwrap();
 
         let sender_u1 = json!({ "id": &u1, "kind": "human", "name": "安然" }).to_string();
-        let insert_msg = |room: &str, seq: i64, att_id: &str, name: &str, mime: &str, size: usize| {
+        let insert_msg = |room: &str,
+                          seq: i64,
+                          att_id: &str,
+                          name: &str,
+                          mime: &str,
+                          size: usize| {
             db.execute(
                 "INSERT INTO chat_messages(id, conversationId, seq, senderId, sender, createdAt, text, status, mentions, attachments)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', 'sent', '[]', ?7)",
@@ -1879,14 +1904,56 @@ fn files_tools_enforce_audience_intersection_start_seq_room_isolation_and_bounde
             )
             .unwrap();
         };
-        insert_msg(&group_room, 1, &old_txt_id, "old-secret.txt", "text/plain", 24);
-        insert_msg(&group_room, 4, &csv_id, "members.csv", "text/csv", csv_body.len());
-        insert_msg(&group_room, 5, &pdf_id, "handbook.pdf", "application/pdf", 29);
+        insert_msg(
+            &group_room,
+            1,
+            &old_txt_id,
+            "old-secret.txt",
+            "text/plain",
+            24,
+        );
+        insert_msg(
+            &group_room,
+            4,
+            &csv_id,
+            "members.csv",
+            "text/csv",
+            csv_body.len(),
+        );
+        insert_msg(
+            &group_room,
+            5,
+            &pdf_id,
+            "handbook.pdf",
+            "application/pdf",
+            29,
+        );
         insert_msg(&group_room, 6, &audio_id, "voice.wav", "audio/wav", 44);
         insert_msg(&group_room, 7, &gif_id, "anim.gif", "image/gif", 14);
-        insert_msg(&group_room, 8, &img_id, "inline.png", "image/png", TINY_PNG.len());
-        insert_msg(&group_room, 9, &unshared_id, "no-grant.txt", "text/plain", 17);
-        insert_msg(&other_room, 1, &other_id, "other-room.json", "application/json", 24);
+        insert_msg(
+            &group_room,
+            8,
+            &img_id,
+            "inline.png",
+            "image/png",
+            TINY_PNG.len(),
+        );
+        insert_msg(
+            &group_room,
+            9,
+            &unshared_id,
+            "no-grant.txt",
+            "text/plain",
+            17,
+        );
+        insert_msg(
+            &other_room,
+            1,
+            &other_id,
+            "other-room.json",
+            "application/json",
+            24,
+        );
 
         // Grant attachment_access:
         // Note old_txt_id STILL has a stale grant for u2 from before leaving!
@@ -1910,7 +1977,11 @@ fn files_tools_enforce_audience_intersection_start_seq_room_isolation_and_bounde
         .unwrap();
     }
 
-    let file_tools = vec!["files_list".into(), "files_stat".into(), "files_read".into()];
+    let file_tools = vec![
+        "files_list".into(),
+        "files_stat".into(),
+        "files_read".into(),
+    ];
     let u2_scope = ToolRunScope {
         run_id: "run-u2".into(),
         room_id: group_room.clone(),
@@ -1977,8 +2048,14 @@ fn files_tools_enforce_audience_intersection_start_seq_room_isolation_and_bounde
         assert!(ids.contains(&audio_id.as_str()));
         assert!(ids.contains(&gif_id.as_str()));
         assert!(ids.contains(&img_id.as_str()));
-        assert!(!ids.contains(&old_txt_id.as_str()), "pre-startSeq file leaked!");
-        assert!(!ids.contains(&unshared_id.as_str()), "unshared file leaked!");
+        assert!(
+            !ids.contains(&old_txt_id.as_str()),
+            "pre-startSeq file leaked!"
+        );
+        assert!(
+            !ids.contains(&unshared_id.as_str()),
+            "unshared file leaked!"
+        );
         assert!(!ids.contains(&other_id.as_str()), "other room file leaked!");
     }
 
@@ -1986,18 +2063,25 @@ fn files_tools_enforce_audience_intersection_start_seq_room_isolation_and_bounde
     for forbidden_id in [&old_txt_id, &unshared_id, &other_id] {
         for sc in [&u2_scope, &u1_group_scope] {
             assert!(
-                !execute_domain_tool(&state, sc, "files_stat", &json!({ "fileId": forbidden_id })).ok,
+                !execute_domain_tool(&state, sc, "files_stat", &json!({ "fileId": forbidden_id }))
+                    .ok,
                 "expected files_stat denial for {forbidden_id}"
             );
             assert!(
-                !execute_domain_tool(&state, sc, "files_read", &json!({ "fileId": forbidden_id })).ok,
+                !execute_domain_tool(&state, sc, "files_read", &json!({ "fileId": forbidden_id }))
+                    .ok,
                 "expected files_read denial for {forbidden_id}"
             );
         }
     }
 
     // 4. `files_stat` returns authoritative metadata for visible file
-    let stat_csv = execute_domain_tool(&state, &u2_scope, "files_stat", &json!({ "fileId": &csv_id }));
+    let stat_csv = execute_domain_tool(
+        &state,
+        &u2_scope,
+        "files_stat",
+        &json!({ "fileId": &csv_id }),
+    );
     assert!(stat_csv.ok);
     let st_json: Value = serde_json::from_str(stat_csv.content.as_deref().unwrap()).unwrap();
     assert_eq!(st_json["fileId"], csv_id);
@@ -2038,7 +2122,12 @@ fn files_tools_enforce_audience_intersection_start_seq_room_isolation_and_bounde
 
     // 6. PDF & Audio without extractor MUST return explicit `NEEDS_EXTRACTION` (never fabricate!)
     for need_id in [&pdf_id, &audio_id] {
-        let r = execute_domain_tool(&state, &u2_scope, "files_read", &json!({ "fileId": need_id }));
+        let r = execute_domain_tool(
+            &state,
+            &u2_scope,
+            "files_read",
+            &json!({ "fileId": need_id }),
+        );
         assert!(r.ok);
         assert!(r.content_blocks.is_none());
         let v: Value = serde_json::from_str(r.content.as_deref().unwrap()).unwrap();
@@ -2046,21 +2135,36 @@ fn files_tools_enforce_audience_intersection_start_seq_room_isolation_and_bounde
     }
 
     // 7. GIF / unsupported format MUST return explicit `UNSUPPORTED_FORMAT`
-    let gif_r = execute_domain_tool(&state, &u2_scope, "files_read", &json!({ "fileId": &gif_id }));
+    let gif_r = execute_domain_tool(
+        &state,
+        &u2_scope,
+        "files_read",
+        &json!({ "fileId": &gif_id }),
+    );
     assert!(gif_r.ok);
     let gif_v: Value = serde_json::from_str(gif_r.content.as_deref().unwrap()).unwrap();
     assert_eq!(gif_v["status"], "UNSUPPORTED_FORMAT");
 
     // 8. Vision image from `storage='sqlite'` returns `ContentBlock::Image`!
-    let img_r = execute_domain_tool(&state, &u2_scope, "files_read", &json!({ "fileId": &img_id }));
+    let img_r = execute_domain_tool(
+        &state,
+        &u2_scope,
+        "files_read",
+        &json!({ "fileId": &img_id }),
+    );
     assert!(img_r.ok, "sqlite image read failed: {:?}", img_r.error);
-    let blocks = img_r.content_blocks.expect("expected content_blocks for vision image");
+    let blocks = img_r
+        .content_blocks
+        .expect("expected content_blocks for vision image");
     assert_eq!(blocks.len(), 2);
-    assert!(matches!(&blocks[1], ContentBlock::Image { mime_type, data } if mime_type == "image/png" && !data.is_empty()));
+    assert!(
+        matches!(&blocks[1], ContentBlock::Image { mime_type, data } if mime_type == "image/png" && !data.is_empty())
+    );
 }
 
 #[test]
-fn files_extract_enforces_room_visibility_fence_reads_cached_derivatives_and_escapes_untrusted_data() {
+fn files_extract_enforces_room_visibility_fence_reads_cached_derivatives_and_escapes_untrusted_data()
+ {
     let (dir, state) = test_db();
     let (u1, _) = create_session(&state, "user1@example.test");
     let (u2, _) = create_session(&state, "user2@example.test");
@@ -2324,10 +2428,11 @@ async fn journaled_device_session_preserves_visible_run_history() {
     let (u1, s1) = create_session(&state, "user1@example.test");
 
     // Seed a local OpenAI stub server so we can inspect the EXACT messages sent by `JournaledDeviceSession`!
-    let (base_url, mock_state, server_handle) = spawn_mock_openai_server(vec![
-        MockOpenAiReply::Text("已结合历史记录和设备上下文完成回答。".into()),
-    ])
-    .await;
+    let (base_url, mock_state, server_handle) =
+        spawn_mock_openai_server(vec![MockOpenAiReply::Text(
+            "已结合历史记录和设备上下文完成回答。".into(),
+        )])
+        .await;
 
     let env = ModelEnvConfig {
         model_gateway: Some("direct".into()),

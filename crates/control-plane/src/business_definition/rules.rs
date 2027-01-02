@@ -198,9 +198,9 @@ fn parse_ast_node(raw: &Value, depth: usize) -> BusinessResult<FilterAst> {
                 BusinessError::bad_request("invalid_filter_ast", "谓词缺少合法的 field 标识")
             })?
             .to_owned();
-        let op_raw = obj.get("op").ok_or_else(|| {
-            BusinessError::bad_request("invalid_filter_ast", "谓词缺少操作符 op")
-        })?;
+        let op_raw = obj
+            .get("op")
+            .ok_or_else(|| BusinessError::bad_request("invalid_filter_ast", "谓词缺少操作符 op"))?;
         let op: FilterOp = serde_json::from_value(op_raw.clone()).map_err(|_| {
             BusinessError::bad_request(
                 "invalid_filter_op",
@@ -261,9 +261,7 @@ pub fn eval_filter_ast(
         FilterAst::Not { condition } => !eval_filter_ast(condition, old_body, new_body, now),
         FilterAst::Predicate { field, op, value } => {
             let new_val = new_body.get(field).unwrap_or(&Value::Null);
-            let old_val = old_body
-                .and_then(|o| o.get(field))
-                .unwrap_or(&Value::Null);
+            let old_val = old_body.and_then(|o| o.get(field)).unwrap_or(&Value::Null);
             match op {
                 FilterOp::Eq => compare_json_eq(new_val, value),
                 FilterOp::Ne => !compare_json_eq(new_val, value),
@@ -405,7 +403,10 @@ fn map_rule_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BusinessRuleRecord> {
     })
 }
 
-pub(crate) fn load_rule(conn: &Connection, rule_id: &str) -> BusinessResult<Option<BusinessRuleRecord>> {
+pub(crate) fn load_rule(
+    conn: &Connection,
+    rule_id: &str,
+) -> BusinessResult<Option<BusinessRuleRecord>> {
     conn.prepare_cached(
         "SELECT rule_id, definition_id, object_id, name, event_kind,
                 watch_fields_json, filter_ast_json, action_command_id, action_template_json,
@@ -419,7 +420,10 @@ pub(crate) fn load_rule(conn: &Connection, rule_id: &str) -> BusinessResult<Opti
     .map_err(Into::into)
 }
 
-pub(crate) fn list_rules(conn: &Connection, input: &Value) -> BusinessResult<Vec<BusinessRuleRecord>> {
+pub(crate) fn list_rules(
+    conn: &Connection,
+    input: &Value,
+) -> BusinessResult<Vec<BusinessRuleRecord>> {
     let object_id = input
         .get("objectId")
         .and_then(Value::as_str)
@@ -700,16 +704,17 @@ pub(crate) fn execute_rule_create(
         .get("eventKind")
         .and_then(Value::as_str)
         .unwrap_or("record.updated");
-    let watch_json =
-        serde_json::to_string(plan.get("watchFields").unwrap_or(&json!([]))).unwrap_or_else(|_| "[]".into());
-    let filter_json =
-        serde_json::to_string(plan.get("filterAst").unwrap_or(&json!({}))).unwrap_or_else(|_| "{}".into());
+    let watch_json = serde_json::to_string(plan.get("watchFields").unwrap_or(&json!([])))
+        .unwrap_or_else(|_| "[]".into());
+    let filter_json = serde_json::to_string(plan.get("filterAst").unwrap_or(&json!({})))
+        .unwrap_or_else(|_| "{}".into());
     let action_command_id = plan
         .get("actionCommandId")
         .and_then(Value::as_str)
         .ok_or_else(|| BusinessError::bad_request("invalid_plan", "缺少 actionCommandId"))?;
     let action_template_json =
-        serde_json::to_string(plan.get("actionTemplate").unwrap_or(&json!({}))).unwrap_or_else(|_| "{}".into());
+        serde_json::to_string(plan.get("actionTemplate").unwrap_or(&json!({})))
+            .unwrap_or_else(|_| "{}".into());
     let max_per_hour = plan
         .get("maxPerHour")
         .and_then(Value::as_i64)
@@ -764,8 +769,9 @@ pub(crate) fn prepare_rule_enable(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| BusinessError::bad_request("invalid_input", "缺少 ruleId"))?;
-    let rule = load_rule(conn, rule_id)?
-        .ok_or_else(|| BusinessError::not_found("rule_not_found", format!("未找到规则「{rule_id}」")))?;
+    let rule = load_rule(conn, rule_id)?.ok_or_else(|| {
+        BusinessError::not_found("rule_not_found", format!("未找到规则「{rule_id}」"))
+    })?;
 
     let (_, doc) = load_definition(conn, &rule.definition_id)?;
     let space_id = doc.effective_space_id();
@@ -908,7 +914,8 @@ fn compute_actor_grant_hash(conn: &Connection, user_id: &str) -> BusinessResult<
         .optional()?
         .unwrap_or_else(|| "NONE".into());
     Ok(sha256_hex(
-        format!("{user_id}|{auth_role}|e{epoch_sum}|b{active_bindings}|emp:{emp_status}").as_bytes(),
+        format!("{user_id}|{auth_role}|e{epoch_sum}|b{active_bindings}|emp:{emp_status}")
+            .as_bytes(),
     ))
 }
 
@@ -955,7 +962,10 @@ pub(crate) fn enqueue_matching_rules_in_tx(
         }
 
         // Deterministic idempotency key per ADR 0027: `rule:{ruleId}:r{ruleRev}:ev:{eventId}:a{idx}`
-        let run_key = format!("rule:{}:r{}:ev:{}:a0", rule.rule_id, rule.revision, event_id);
+        let run_key = format!(
+            "rule:{}:r{}:ev:{}:a0",
+            rule.rule_id, rule.revision, event_id
+        );
         let existing_job: Option<String> = tx
             .prepare_cached(
                 "SELECT job_id FROM durable_jobs WHERE space_id=?1 AND idempotency_key=?2",
@@ -1056,9 +1066,12 @@ pub fn render_action_template(template: &Value, ctx: &Value) -> Value {
             }
             Value::Object(out)
         }
-        Value::Array(items) => {
-            Value::Array(items.iter().map(|i| render_action_template(i, ctx)).collect())
-        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|i| render_action_template(i, ctx))
+                .collect(),
+        ),
         Value::String(s) => {
             let trimmed = s.trim();
             // Whole-value placeholder preserves original JSON type (numbers, booleans, nulls).
@@ -1144,6 +1157,7 @@ fn load_live_rule_actor(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn record_rule_run_status(
     tx: &Transaction<'_>,
     run_key: &str,
@@ -1228,7 +1242,11 @@ pub(crate) async fn run_rule_execute_job(
         .get("recordBody")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    let depth = job.payload.get("depth").and_then(Value::as_i64).unwrap_or(1);
+    let depth = job
+        .payload
+        .get("depth")
+        .and_then(Value::as_i64)
+        .unwrap_or(1);
     let expected_grant_hash = job
         .payload
         .get("grantHash")

@@ -29,9 +29,7 @@ use uuid::Uuid;
 
 use crate::{
     ApiError, AuthSession, PrincipalKind, Snapshot, UNAUTHORIZED, VerifiedIdentity, check_expected,
-    jobs::JobScheduler,
-    models::ModelRuntime,
-    pi_supervisor::PiSupervisor,
+    jobs::JobScheduler, models::ModelRuntime, pi_supervisor::PiSupervisor,
 };
 
 #[allow(dead_code)]
@@ -47,13 +45,22 @@ pub(crate) fn router_with_runtime(
     let assistant_rt = assistant::AssistantRuntime::new(models, supervisor, scheduler.clone());
     router()
         // Streaming Business Agent Assistant + Session Store
-        .route("/api/business/assistant/sessions", get(assistant::list_sessions))
+        .route(
+            "/api/business/assistant/sessions",
+            get(assistant::list_sessions),
+        )
         .route(
             "/api/business/assistant/sessions/{sessionId}",
             get(assistant::get_session).delete(assistant::delete_session),
         )
-        .route("/api/business/assistant/cancel", post(assistant::cancel_run))
-        .route("/api/business/assistant/stream", post(assistant::stream_chat))
+        .route(
+            "/api/business/assistant/cancel",
+            post(assistant::cancel_run),
+        )
+        .route(
+            "/api/business/assistant/stream",
+            post(assistant::stream_chat),
+        )
         .layer(Extension(scheduler))
         .layer(Extension(assistant_rt))
 }
@@ -102,7 +109,10 @@ pub(crate) fn router() -> Router<Snapshot> {
         .route("/api/business/employees", get(gateway::rest_employees))
         .route("/api/business/members", get(gateway::rest_members))
         .route("/api/business/services", get(gateway::rest_services))
-        .route("/api/business/appointments", get(gateway::rest_appointments))
+        .route(
+            "/api/business/appointments",
+            get(gateway::rest_appointments),
+        )
         .route("/api/business/tasks", get(gateway::rest_tasks))
         .route("/api/business/audit", get(gateway::rest_audit))
         // Vivian Club Golden Scenario Packs

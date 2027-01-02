@@ -348,12 +348,7 @@ fn bounded_excerpt(text: &str, max_chars: usize) -> String {
     text[..end].to_owned()
 }
 
-fn shared_extract_access(
-    db: &Connection,
-    caller: &Caller,
-    id: &str,
-    owner: &str,
-) -> Result<bool> {
+fn shared_extract_access(db: &Connection, caller: &Caller, id: &str, owner: &str) -> Result<bool> {
     if !db.table_exists(None, "attachment_access")? {
         return Ok(false);
     }
@@ -378,11 +373,7 @@ fn shared_extract_access(
     ])?)
 }
 
-fn authorize_for_extract(
-    caller: &Caller,
-    id: &str,
-    storage_key: &str,
-) -> Result<ExtractFileMeta> {
+fn authorize_for_extract(caller: &Caller, id: &str, storage_key: &str) -> Result<ExtractFileMeta> {
     caller.transaction(TransactionBehavior::Deferred, |tx| {
         let row: Option<(String, String, i64, String, String, bool)> = tx
             .query_row(
@@ -391,7 +382,16 @@ fn authorize_for_extract(
                  WHERE id=?1 AND state='ready'
                    AND (storage=?2 OR storage='sqlite')",
                 params![id, storage_key],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
             )
             .optional()?;
         let Some((owner_id, mime, raw_size, digest, storage, backup)) = row else {
@@ -1059,7 +1059,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(get_resp.status(), StatusCode::OK);
-        assert_eq!(get_resp.headers()[header::ETAG], format!("\"{expected_digest}\""));
+        assert_eq!(
+            get_resp.headers()[header::ETAG],
+            format!("\"{expected_digest}\"")
+        );
         assert_eq!(
             get_resp.headers()[header::CONTENT_LENGTH],
             payload.len().to_string()
@@ -1126,7 +1129,13 @@ mod tests {
         nul_late_txt.push(0);
         let rej_nul = app
             .clone()
-            .oneshot(multipart_request("B3", "late.txt", &nul_late_txt, &auth, 16_384))
+            .oneshot(multipart_request(
+                "B3",
+                "late.txt",
+                &nul_late_txt,
+                &auth,
+                16_384,
+            ))
             .await
             .unwrap();
         assert_eq!(rej_nul.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
@@ -1134,7 +1143,13 @@ mod tests {
         let tail_moov_m4a = build_mp4(b"soun", 80_000, true);
         let ok_m4a = app
             .clone()
-            .oneshot(multipart_request("B4", "voice.m4a", &tail_moov_m4a, &auth, 16_384))
+            .oneshot(multipart_request(
+                "B4",
+                "voice.m4a",
+                &tail_moov_m4a,
+                &auth,
+                16_384,
+            ))
             .await
             .unwrap();
         assert_eq!(ok_m4a.status(), StatusCode::OK);
@@ -1251,7 +1266,10 @@ mod tests {
         assert!(throttled.headers().contains_key(header::RETRY_AFTER));
     }
 
-    fn add_user_u2(snapshot: &Snapshot, instance_id: &str) -> (VerifiedIdentity, AuthSession, User) {
+    fn add_user_u2(
+        snapshot: &Snapshot,
+        instance_id: &str,
+    ) -> (VerifiedIdentity, AuthSession, User) {
         {
             let db = snapshot.write_connection().unwrap();
             db.execute_batch(
@@ -1378,13 +1396,22 @@ mod tests {
         assert_eq!(chunk_size, 256 * 1024);
         assert_eq!(total_chunks, 3);
         assert_eq!(init_json["status"], "open");
-        assert!(dir.path().join("upload-sessions").join(&session_id).is_dir());
+        assert!(
+            dir.path()
+                .join("upload-sessions")
+                .join(&session_id)
+                .is_dir()
+        );
 
         let chunks: Vec<&[u8]> = payload.chunks(chunk_size).collect();
         assert_eq!(chunks.len(), 3);
 
         // Upload chunk 0 and chunk 2 out of order; verify idempotent retry of chunk 0.
-        for &(idx, data) in &[(0usize, chunks[0]), (2usize, chunks[2]), (0usize, chunks[0])] {
+        for &(idx, data) in &[
+            (0usize, chunks[0]),
+            (2usize, chunks[2]),
+            (0usize, chunks[0]),
+        ] {
             let stream_parts: Vec<Result<Bytes, std::io::Error>> = data
                 .chunks(16_384)
                 .map(|c| Ok(Bytes::copy_from_slice(c)))
@@ -1508,7 +1535,12 @@ mod tests {
         let version_id = comp["versionId"].as_str().unwrap().to_owned();
 
         // Verify temporary chunk staging directory was cleaned up!
-        assert!(!dir.path().join("upload-sessions").join(&session_id).exists());
+        assert!(
+            !dir.path()
+                .join("upload-sessions")
+                .join(&session_id)
+                .exists()
+        );
 
         // Verify atomic file_versions + upload_sessions persistence.
         {
@@ -1546,7 +1578,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(dl.status(), StatusCode::OK);
-        let dl_bytes = to_bytes(dl.into_body(), payload.len() + 1024).await.unwrap();
+        let dl_bytes = to_bytes(dl.into_body(), payload.len() + 1024)
+            .await
+            .unwrap();
         assert_eq!(dl_bytes.as_ref(), payload);
 
         // 3. Expected SHA-256 mismatch on complete -> 400!
@@ -1637,13 +1671,12 @@ mod tests {
             ))
             .await
             .unwrap();
-        let exp_sid = serde_json::from_slice::<Value>(
-            &to_bytes(exp_init.into_body(), 4096).await.unwrap(),
-        )
-        .unwrap()["sessionId"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        let exp_sid =
+            serde_json::from_slice::<Value>(&to_bytes(exp_init.into_body(), 4096).await.unwrap())
+                .unwrap()["sessionId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
         let exp_dir = dir.path().join("upload-sessions").join(&exp_sid);
         assert!(exp_dir.is_dir());
         {
@@ -1673,17 +1706,22 @@ mod tests {
         let csv = "name,plan\n林知夏,普拉提私教\n陈安然,季卡\n";
         let up_csv = app
             .clone()
-            .oneshot(multipart_request("ECSV", "members.csv", csv.as_bytes(), &auth1, 1024))
+            .oneshot(multipart_request(
+                "ECSV",
+                "members.csv",
+                csv.as_bytes(),
+                &auth1,
+                1024,
+            ))
             .await
             .unwrap();
         assert_eq!(up_csv.status(), StatusCode::OK);
-        let csv_id = serde_json::from_slice::<Value>(
-            &to_bytes(up_csv.into_body(), 4096).await.unwrap(),
-        )
-        .unwrap()["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        let csv_id =
+            serde_json::from_slice::<Value>(&to_bytes(up_csv.into_body(), 4096).await.unwrap())
+                .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
 
         // Stranger u2 denied before attachment_access grant!
         let denied = app
@@ -1739,17 +1777,22 @@ mod tests {
         let pdf_bytes = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n";
         let up_pdf = app
             .clone()
-            .oneshot(multipart_request("EPDF", "manual.pdf", pdf_bytes, &auth1, 1024))
+            .oneshot(multipart_request(
+                "EPDF",
+                "manual.pdf",
+                pdf_bytes,
+                &auth1,
+                1024,
+            ))
             .await
             .unwrap();
         assert_eq!(up_pdf.status(), StatusCode::OK);
-        let pdf_id = serde_json::from_slice::<Value>(
-            &to_bytes(up_pdf.into_body(), 4096).await.unwrap(),
-        )
-        .unwrap()["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        let pdf_id =
+            serde_json::from_slice::<Value>(&to_bytes(up_pdf.into_body(), 4096).await.unwrap())
+                .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
 
         let needs_resp = app
             .clone()
@@ -1791,7 +1834,12 @@ mod tests {
             serde_json::from_slice(&to_bytes(submit_pdf.into_body(), 8192).await.unwrap()).unwrap();
         assert_eq!(sub_json["status"], "ready");
         assert_eq!(sub_json["cached"], false);
-        assert!(sub_json["excerpt"].as_str().unwrap().contains("普拉提热身规范"));
+        assert!(
+            sub_json["excerpt"]
+                .as_str()
+                .unwrap()
+                .contains("普拉提热身规范")
+        );
         let pdf_drv = sub_json["derivativeId"].as_str().unwrap().to_owned();
 
         // Idempotent replay with same (version_id, kind, processor, options_hash) -> cached=true!

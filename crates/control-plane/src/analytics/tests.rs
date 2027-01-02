@@ -170,7 +170,8 @@ async fn setup_fixture() -> AnalyticsFixture {
 }
 
 #[tokio::test]
-async fn dataset_prepare_and_stream_exports_valid_gzip_arrow_ipc_with_exact_types_and_keyset_pagination() {
+async fn dataset_prepare_and_stream_exports_valid_gzip_arrow_ipc_with_exact_types_and_keyset_pagination()
+ {
     let fx = setup_fixture().await;
 
     // 1. Describe lists all 5 core business tables and NEVER leaks auth_/approval_/chat_ tables.
@@ -198,7 +199,12 @@ async fn dataset_prepare_and_stream_exports_valid_gzip_arrow_ipc_with_exact_type
     ] {
         assert!(table_names.contains(&required), "missing {required}");
     }
-    for forbidden in ["auth_session", "auth_user", "approval_intents", "chat_messages"] {
+    for forbidden in [
+        "auth_session",
+        "auth_user",
+        "approval_intents",
+        "chat_messages",
+    ] {
         assert!(!table_names.contains(&forbidden), "leaked {forbidden}");
     }
 
@@ -225,14 +231,8 @@ async fn dataset_prepare_and_stream_exports_valid_gzip_arrow_ipc_with_exact_type
     let stream_url = manifest["streamUrl"].as_str().unwrap().to_owned();
 
     // 3. Stream gzipped Arrow IPC bytes and verify headers, SHA-256 digest, and StreamReader roundtrip!
-    let (st, headers, gz_bytes) = send_raw(
-        &fx.app,
-        "GET",
-        &stream_url,
-        Some(&fx.admin_token),
-        None,
-    )
-    .await;
+    let (st, headers, gz_bytes) =
+        send_raw(&fx.app, "GET", &stream_url, Some(&fx.admin_token), None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(headers[CONTENT_TYPE], "application/vnd.apache.arrow.stream");
     assert_eq!(headers[CONTENT_ENCODING], "gzip");
@@ -279,7 +279,10 @@ async fn dataset_prepare_and_stream_exports_valid_gzip_arrow_ipc_with_exact_type
             .unwrap();
         for i in 0..batch.num_rows() {
             member_ids.push(ids.value(i).to_owned());
-            assert!(phones.value(i).starts_with("1391234"), "admin sees unmasked phone");
+            assert!(
+                phones.value(i).starts_with("1391234"),
+                "admin sees unmasked phone"
+            );
             // 2027-06-15 is 20984 days after 1970-01-01
             assert_eq!(dates.value(i), 20984);
             assert!(revs.value(i) >= 1);
@@ -331,8 +334,16 @@ async fn dataset_prepare_and_stream_exports_valid_gzip_arrow_ipc_with_exact_type
             .downcast_ref::<StringArray>()
             .unwrap();
         for i in 0..batch.num_rows() {
-            assert!(phones.value(i).starts_with("***"), "expected masked phone: {}", phones.value(i));
-            assert!(emails.value(i).contains("***@"), "expected masked email: {}", emails.value(i));
+            assert!(
+                phones.value(i).starts_with("***"),
+                "expected masked phone: {}",
+                phones.value(i)
+            );
+            assert!(
+                emails.value(i).contains("***@"),
+                "expected masked email: {}",
+                emails.value(i)
+            );
         }
     }
     assert_eq!(staff_rows, 5);
@@ -344,7 +355,13 @@ async fn rejects_unauthorized_tables_non_admin_members_cross_user_streams_and_ex
     let fx = setup_fixture().await;
 
     // 1. Sensitive system tables strictly rejected EVEN FOR ADMIN!
-    for forbidden_table in ["auth_session", "approval_intents", "auth_user", "chat_messages", "files_attachments"] {
+    for forbidden_table in [
+        "auth_session",
+        "approval_intents",
+        "auth_user",
+        "chat_messages",
+        "files_attachments",
+    ] {
         let (st, body) = send_json(
             &fx.app,
             "POST",
@@ -427,8 +444,11 @@ async fn multi_chunk_5k_keyset_export_streams_over_5000_rows_accurately() {
             )
             .unwrap();
         for i in 0..5_250_usize {
-            stmt.execute(rusqlite::params![format!("tsk_{i:06}"), format!("跟进任务 {i}")])
-                .unwrap();
+            stmt.execute(rusqlite::params![
+                format!("tsk_{i:06}"),
+                format!("跟进任务 {i}")
+            ])
+            .unwrap();
         }
         drop(stmt);
         tx.commit().unwrap();
@@ -572,7 +592,10 @@ async fn artifact_crud_and_live_stale_detection_on_business_mutation() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(stale_check["stale"], true, "expected stale=true after mutation: {stale_check}");
+    assert_eq!(
+        stale_check["stale"], true,
+        "expected stale=true after mutation: {stale_check}"
+    );
     assert_eq!(stale_check["latestMutationMs"], newer_ts);
 
     // 4. Refreshing artifact (upsert with new `asOfMs`) bumps revision -> `stale` returns to `false`!
@@ -700,17 +723,34 @@ async fn dynamic_object_export_preserves_float64_boolean_date32_and_revoked_gran
     let stream_url = manifest["streamUrl"].as_str().unwrap().to_owned();
 
     // Stream & verify Arrow types: Float64, Boolean, Date32, Int64!
-    let (st, _, gz_bytes) = send_raw(&fx.app, "GET", &stream_url, Some(&fx.staff_token), None).await;
+    let (st, _, gz_bytes) =
+        send_raw(&fx.app, "GET", &stream_url, Some(&fx.staff_token), None).await;
     assert_eq!(st, StatusCode::OK);
     let reader = StreamReader::try_new(GzDecoder::new(Cursor::new(&gz_bytes)), None).unwrap();
     let batches: Vec<_> = reader.map(|r| r.unwrap()).collect();
     assert_eq!(batches.len(), 1);
     let batch = &batches[0];
     assert_eq!(batch.num_rows(), 1);
-    let scores = batch.column(1).as_any().downcast_ref::<Float64Array>().unwrap();
-    let convs = batch.column(2).as_any().downcast_ref::<BooleanArray>().unwrap();
-    let dates = batch.column(3).as_any().downcast_ref::<Date32Array>().unwrap();
-    let visits = batch.column(4).as_any().downcast_ref::<Int64Array>().unwrap();
+    let scores = batch
+        .column(1)
+        .as_any()
+        .downcast_ref::<Float64Array>()
+        .unwrap();
+    let convs = batch
+        .column(2)
+        .as_any()
+        .downcast_ref::<BooleanArray>()
+        .unwrap();
+    let dates = batch
+        .column(3)
+        .as_any()
+        .downcast_ref::<Date32Array>()
+        .unwrap();
+    let visits = batch
+        .column(4)
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .unwrap();
     assert!((scores.value(0) - 92.5).abs() < 1e-6);
     assert!(convs.value(0));
     assert_eq!(dates.value(0), 20819); // 2027-01-01 days since 1970-01-01

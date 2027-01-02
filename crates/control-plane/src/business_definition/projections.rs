@@ -81,9 +81,7 @@ pub(crate) fn resolve_caller_scope(
         return Ok(CallerScope::SpaceWide { can_write: true });
     }
     let active_employee: bool = conn
-        .prepare_cached(
-            "SELECT 1 FROM business_employees WHERE account_id=?1 AND status='active'",
-        )?
+        .prepare_cached("SELECT 1 FROM business_employees WHERE account_id=?1 AND status='active'")?
         .exists([&actor.user_id])?;
     if active_employee {
         return Ok(CallerScope::SpaceWide { can_write: true });
@@ -608,7 +606,13 @@ fn enforce_inbound_links_recursive(
         tx.execute(
             "DELETE FROM business_record_links
              WHERE space_id=?1 AND src_object=?2 AND src_id=?3 AND field_id=?4 AND dst_id=?5",
-            params![space_id, &link.src_object, &link.src_id, &link.field_id, dst_id],
+            params![
+                space_id,
+                &link.src_object,
+                &link.src_id,
+                &link.field_id,
+                dst_id
+            ],
         )?;
         *nullified += 1;
     }
@@ -693,7 +697,13 @@ fn enforce_inbound_links_recursive(
             tx.execute(
                 "DELETE FROM business_record_links
                  WHERE space_id=?1 AND src_object=?2 AND src_id=?3 AND field_id=?4 AND dst_id=?5",
-                params![space_id, &link.src_object, &link.src_id, &link.field_id, dst_id],
+                params![
+                    space_id,
+                    &link.src_object,
+                    &link.src_id,
+                    &link.field_id,
+                    dst_id
+                ],
             )?;
         }
     }
@@ -727,7 +737,10 @@ fn load_active_dynamic_object(
 ) -> BusinessResult<(BusinessDefinitionDoc, ObjectDef)> {
     let (_rev, doc) = load_definition(conn, definition_id)?;
     let obj = doc.find_object(object_id).ok_or_else(|| {
-        BusinessError::not_found("object_not_found", format!("动态业务对象「{object_id}」不存在"))
+        BusinessError::not_found(
+            "object_not_found",
+            format!("动态业务对象「{object_id}」不存在"),
+        )
     })?;
     if obj.status != DefinitionStatus::Active {
         return Err(BusinessError::not_found(
@@ -755,6 +768,7 @@ fn resolve_space_id(doc: &BusinessDefinitionDoc, input: &Value) -> String {
         .unwrap_or_else(|| doc.effective_space_id().to_owned())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_and_validate_record_body(
     conn: &Connection,
     doc: &BusinessDefinitionDoc,
@@ -803,9 +817,8 @@ fn resolve_and_validate_record_body(
             && let Some(dst_id) = normalized.as_str()
             && let Some(target_obj) = field.target_object.as_deref()
         {
-            let canonical_target = verify_relation_target(
-                conn, doc, space_id, target_obj, dst_id, scope, &field.id,
-            )?;
+            let canonical_target =
+                verify_relation_target(conn, doc, space_id, target_obj, dst_id, scope, &field.id)?;
             if canonical_target == "business_members" && member_rel_subject.is_none() {
                 member_rel_subject = Some(dst_id.to_owned());
             }
@@ -944,7 +957,10 @@ pub(crate) fn prepare_record_create(
     {
         Some(id) => {
             if !is_safe_name(id, 256) {
-                return Err(BusinessError::bad_request("invalid_record_id", "recordId 无效"));
+                return Err(BusinessError::bad_request(
+                    "invalid_record_id",
+                    "recordId 无效",
+                ));
             }
             let exists: Option<Option<String>> = conn
                 .prepare_cached(
@@ -1058,7 +1074,8 @@ pub(crate) fn execute_record_create(
     )?;
 
     ensure_actor_space_member(tx, &space_id, actor, &scope, now)?;
-    let body_json = serde_json::to_string(&validated_body).map_err(|_| BusinessError::internal())?;
+    let body_json =
+        serde_json::to_string(&validated_body).map_err(|_| BusinessError::internal())?;
 
     let existing: Option<(i64, Option<i64>)> = tx
         .prepare_cached(
@@ -1396,7 +1413,8 @@ pub(crate) fn execute_record_update(
 
     ensure_actor_space_member(tx, &space_id, actor, &scope, now)?;
     let next_rev = current_rev + 1;
-    let body_json = serde_json::to_string(&validated_body).map_err(|_| BusinessError::internal())?;
+    let body_json =
+        serde_json::to_string(&validated_body).map_err(|_| BusinessError::internal())?;
 
     tx.execute(
         "UPDATE app_records
@@ -1668,7 +1686,14 @@ pub(crate) fn execute_record_archive(
         "UPDATE app_records
          SET deleted_at=?1, revision=?2, updated_by=?3, updated_at=?1
          WHERE space_id=?4 AND collection=?5 AND record_id=?6",
-        params![now, next_rev, &actor.user_id, &space_id, object_id, record_id],
+        params![
+            now,
+            next_rev,
+            &actor.user_id,
+            &space_id,
+            object_id,
+            record_id
+        ],
     )?;
     let head_seq: i64 = tx.query_row(
         "UPDATE data_spaces SET head_seq = head_seq + 1, updated_at = ?1
@@ -1904,7 +1929,9 @@ pub(crate) fn query_dynamic_records(
         .cloned()
         .map(serde_json::from_value)
         .transpose()
-        .map_err(|err| BusinessError::bad_request("invalid_filters", format!("filters 无效: {err}")))?
+        .map_err(|err| {
+            BusinessError::bad_request("invalid_filters", format!("filters 无效: {err}"))
+        })?
         .unwrap_or_default();
 
     let mut link_filter: Option<LinkFilterInput> = input
@@ -1966,7 +1993,10 @@ pub(crate) fn query_dynamic_records(
         if let Some(fdef) = obj_def.find_field(&f.field)
             && fdef.status == DefinitionStatus::Active
             && fdef.indexed
-            && matches!(f.op.as_str(), "eq" | "gt" | "gte" | "lt" | "lte" | "prefix" | "in")
+            && matches!(
+                f.op.as_str(),
+                "eq" | "gt" | "gte" | "lt" | "lte" | "prefix" | "in"
+            )
         {
             primary_index_filter = Some((idx, fdef, f));
             break;
@@ -2149,7 +2179,8 @@ pub(crate) fn query_dynamic_records(
 
     let total = candidates.len();
     let mut records = Vec::with_capacity(limit.min(total));
-    for (rec_id, subj, rev, raw_body, updated_by, updated_at) in candidates.into_iter().take(limit) {
+    for (rec_id, subj, rev, raw_body, updated_by, updated_at) in candidates.into_iter().take(limit)
+    {
         let links = if include_links {
             Some(load_visible_links(
                 conn, &space_id, object_id, &rec_id, &scope,

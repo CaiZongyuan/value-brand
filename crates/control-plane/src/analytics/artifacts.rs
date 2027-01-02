@@ -189,7 +189,13 @@ pub(crate) async fn list_artifacts(
             {
                 continue;
             }
-            if can_read_artifact(&conn, &actor, &item.actor_id, &item.scope_kind, &item.scope_id)? {
+            if can_read_artifact(
+                &conn,
+                &actor,
+                &item.actor_id,
+                &item.scope_kind,
+                &item.scope_id,
+            )? {
                 visible.push(item);
                 if visible.len() as i64 >= limit {
                     break;
@@ -260,7 +266,7 @@ pub(crate) async fn create_artifact(
             serde_json::to_string(&params_val).map_err(|_| BusinessError::internal())?;
 
         // Support creating a new artifact or revising an existing one owned by caller/admin.
-        let (artifact_id, revision, created_at) = if let Some(ref existing_id) = req
+        let (artifact_id, revision, created_at) = if let Some(existing_id) = req
             .artifact_id
             .as_deref()
             .map(str::trim)
@@ -270,7 +276,7 @@ pub(crate) async fn create_artifact(
                 .prepare_cached(
                     "SELECT revision, actor_id, created_at FROM analytics_artifacts WHERE artifact_id=?1",
                 )?
-                .query_row([*existing_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .query_row([existing_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
                 .optional()?;
             if let Some((prev_rev, owner_id, prev_created)) = existing {
                 if owner_id != actor.user_id && !actor.is_admin_or_manager() {
@@ -298,10 +304,10 @@ pub(crate) async fn create_artifact(
                         result_digest,
                         as_of_ms,
                         now,
-                        *existing_id,
+                        existing_id,
                     ],
                 )?;
-                ((*existing_id).to_owned(), next_rev, prev_created)
+                (existing_id.to_owned(), next_rev, prev_created)
             } else {
                 tx.execute(
                     "INSERT INTO analytics_artifacts(
@@ -310,7 +316,7 @@ pub(crate) async fn create_artifact(
                         result_digest, as_of_ms, created_at, updated_at
                      ) VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
                     params![
-                        *existing_id,
+                        existing_id,
                         actor.user_id,
                         scope_kind,
                         scope_id,
@@ -324,7 +330,7 @@ pub(crate) async fn create_artifact(
                         now,
                     ],
                 )?;
-                ((*existing_id).to_owned(), 1, now)
+                (existing_id.to_owned(), 1, now)
             }
         } else {
             let new_id = format!("art_{}", Uuid::new_v4().simple());

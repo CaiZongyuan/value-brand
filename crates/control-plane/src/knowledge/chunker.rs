@@ -63,7 +63,13 @@ pub fn chunk_text(text: &str, max_chars: usize) -> Vec<ChunkDraft> {
         let mut heading_stack: Vec<(usize, String)> = Vec::new();
         for (idx, page_str) in text.split('\u{000C}').enumerate() {
             let page_num = (idx + 1) as i64;
-            chunk_single_stream(page_str, Some(page_num), max_chars, &mut heading_stack, &mut out);
+            chunk_single_stream(
+                page_str,
+                Some(page_num),
+                max_chars,
+                &mut heading_stack,
+                &mut out,
+            );
         }
         out
     } else {
@@ -138,9 +144,7 @@ fn chunk_single_stream(
             in_fence = !in_fence;
         }
 
-        if !in_fence
-            && let Some((level, title)) = parse_markdown_heading(line)
-        {
+        if !in_fence && let Some((level, title)) = parse_markdown_heading(line) {
             let prev_path = format_heading_path(heading_stack);
             flush_buffer(&mut buf_lines, &prev_path, page_num, out);
 

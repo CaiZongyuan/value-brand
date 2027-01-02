@@ -330,7 +330,6 @@ async fn retries_old_blob_after_an_interrupted_migration() {
 
 #[tokio::test]
 async fn maintenance_migrates_sqlite_blob_and_gcs_expired_object_in_s3_mode() {
-    use std::collections::HashMap;
     use axum::{
         Router,
         body::{Body, Bytes},
@@ -339,6 +338,7 @@ async fn maintenance_migrates_sqlite_blob_and_gcs_expired_object_in_s3_mode() {
         response::Response,
         routing::put,
     };
+    use std::collections::HashMap;
     use tokio::net::TcpListener;
 
     use super::storage_port::S3Storage;
@@ -353,15 +353,24 @@ async fn maintenance_migrates_sqlite_blob_and_gcs_expired_object_in_s3_mode() {
                 |State(store): State<Store>,
                  AxumPath((bucket, key)): AxumPath<(String, String)>,
                  body: Bytes| async move {
-                    store.lock().unwrap().insert(format!("{bucket}/{key}"), body.to_vec());
-                    Response::builder().status(StatusCode::OK).body(Body::empty()).unwrap()
+                    store
+                        .lock()
+                        .unwrap()
+                        .insert(format!("{bucket}/{key}"), body.to_vec());
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .body(Body::empty())
+                        .unwrap()
                 },
             )
             .delete(
                 |State(store): State<Store>,
                  AxumPath((bucket, key)): AxumPath<(String, String)>| async move {
                     store.lock().unwrap().remove(&format!("{bucket}/{key}"));
-                    Response::builder().status(StatusCode::NO_CONTENT).body(Body::empty()).unwrap()
+                    Response::builder()
+                        .status(StatusCode::NO_CONTENT)
+                        .body(Body::empty())
+                        .unwrap()
                 },
             ),
         )
@@ -411,14 +420,27 @@ async fn maintenance_migrates_sqlite_blob_and_gcs_expired_object_in_s3_mode() {
 
     // Verify mig-1 was migrated to S3 and exp-1 was deleted from both S3 and SQLite!
     assert_eq!(
-        objects.lock().unwrap().get("gc-bucket/attachments/mig-1").map(Vec::as_slice),
+        objects
+            .lock()
+            .unwrap()
+            .get("gc-bucket/attachments/mig-1")
+            .map(Vec::as_slice),
         Some(b"hello".as_slice())
     );
-    assert!(!objects.lock().unwrap().contains_key("gc-bucket/attachments/exp-1"));
+    assert!(
+        !objects
+            .lock()
+            .unwrap()
+            .contains_key("gc-bucket/attachments/exp-1")
+    );
 
     let conn = db.lock().unwrap();
     let mig_storage: String = conn
-        .query_row("SELECT storage FROM files_attachments WHERE id='mig-1'", [], |r| r.get(0))
+        .query_row(
+            "SELECT storage FROM files_attachments WHERE id='mig-1'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(mig_storage, storage_key);
     let exp_exists: bool = conn

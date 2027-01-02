@@ -32,10 +32,7 @@ use crate::{
 pub(crate) fn router() -> Router<Snapshot> {
     Router::new()
         // Enterprise Knowledge Spaces & Folders
-        .route(
-            "/api/knowledge/spaces",
-            get(list_spaces).post(create_space),
-        )
+        .route("/api/knowledge/spaces", get(list_spaces).post(create_space))
         .route(
             "/api/knowledge/spaces/{kbId}/folders",
             get(list_folders).post(create_folder),
@@ -45,10 +42,7 @@ pub(crate) fn router() -> Router<Snapshot> {
             "/api/knowledge/documents",
             get(list_documents).post(create_document),
         )
-        .route(
-            "/api/knowledge/documents/{docId}",
-            get(get_document),
-        )
+        .route("/api/knowledge/documents/{docId}", get(get_document))
         .route(
             "/api/knowledge/documents/{docId}/versions",
             post(create_document_version),
@@ -67,10 +61,7 @@ pub(crate) fn router() -> Router<Snapshot> {
         )
         .route("/api/knowledge/reindex", post(reindex_all))
         // Enterprise Knowledge Search (GET & POST)
-        .route(
-            "/api/knowledge/search",
-            get(search_get).post(search_post),
-        )
+        .route("/api/knowledge/search", get(search_get).post(search_post))
         // Unified File Catalogue (uses `{id}` to match existing `/api/files/{id}` in files.rs!)
         .route(
             "/api/files/{id}/versions",
@@ -80,10 +71,7 @@ pub(crate) fn router() -> Router<Snapshot> {
             "/api/files/{id}/links",
             get(list_file_links).post(create_file_link),
         )
-        .route(
-            "/api/files/{id}/links/{linkId}",
-            delete(revoke_file_link),
-        )
+        .route("/api/files/{id}/links/{linkId}", delete(revoke_file_link))
         .route(
             "/api/files/{id}/derivatives",
             get(list_file_derivatives).post(create_file_derivative),
@@ -822,7 +810,17 @@ async fn create_document_version(
         let actor = verify_live_principal(&tx, &principal)?;
         let role = resolve_knowledge_role(&tx, &actor)?;
 
-        let row: Option<(String, String, String, String, String, Option<String>, String, String)> = tx
+        type DocVersionRow = (
+            String,
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            String,
+            String,
+        );
+        let row: Option<DocVersionRow> = tx
             .prepare_cached(
                 "SELECT kb_id, file_id, title, rel_path, current_version_id, published_version_id, visibility_scope, status
                  FROM knowledge_documents WHERE doc_id=?1",
@@ -1039,7 +1037,9 @@ async fn list_documents(
             })?
             .collect::<rusqlite::Result<_>>()?;
 
-        Ok(Json(json!({ "documents": docs, "actorRole": role.as_str() })))
+        Ok(Json(
+            json!({ "documents": docs, "actorRole": role.as_str() }),
+        ))
     })
     .await
     .map_err(|_| BusinessError::internal())?
@@ -1273,8 +1273,7 @@ async fn reindex_all(
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let actor = verify_live_principal(&tx, &principal)?;
         let role = resolve_knowledge_role(&tx, &actor)?;
-        let summary =
-            reindex_knowledge_tx(&tx, role, req.kb_id.as_deref(), req.doc_id.as_deref())?;
+        let summary = reindex_knowledge_tx(&tx, role, req.kb_id.as_deref(), req.doc_id.as_deref())?;
         tx.commit()?;
         Ok(Json(json!({ "ok": true, "summary": summary })))
     })
@@ -1888,7 +1887,9 @@ async fn revoke_file_link(
             }
         }
         tx.commit()?;
-        Ok(Json(json!({ "ok": true, "fileId": file_id, "linkId": link_id, "revokedAt": now })))
+        Ok(Json(
+            json!({ "ok": true, "fileId": file_id, "linkId": link_id, "revokedAt": now }),
+        ))
     })
     .await
     .map_err(|_| BusinessError::internal())?
@@ -1935,7 +1936,9 @@ async fn list_file_derivatives(
                 .collect::<rusqlite::Result<_>>()?
         };
 
-        Ok(Json(json!({ "fileId": file_id, "derivatives": derivatives })))
+        Ok(Json(
+            json!({ "fileId": file_id, "derivatives": derivatives }),
+        ))
     })
     .await
     .map_err(|_| BusinessError::internal())?

@@ -22,7 +22,9 @@ use axum::{
 };
 use chrono::NaiveDate;
 use flate2::{Compression, write::GzEncoder};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params, types::Value as SqlValue};
+use rusqlite::{
+    Connection, OptionalExtension, TransactionBehavior, params, types::Value as SqlValue,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -165,9 +167,7 @@ fn is_forbidden_system_table(table: &str) -> bool {
     let norm = table.trim().to_ascii_lowercase();
     is_protected_object_id(&norm)
         || FORBIDDEN_EXACT_TABLES.contains(&norm.as_str())
-        || FORBIDDEN_TABLE_PREFIXES
-            .iter()
-            .any(|p| norm.starts_with(p))
+        || FORBIDDEN_TABLE_PREFIXES.iter().any(|p| norm.starts_with(p))
 }
 
 // ============================================================================
@@ -407,7 +407,10 @@ fn core_table_sources() -> Vec<TableSource> {
     ]
 }
 
-fn dynamic_table_sources(conn: &Connection, space_override: Option<&str>) -> BusinessResult<Vec<TableSource>> {
+fn dynamic_table_sources(
+    conn: &Connection,
+    space_override: Option<&str>,
+) -> BusinessResult<Vec<TableSource>> {
     let (_rev, doc) = load_definition(conn, DEFAULT_DEFINITION_ID)?;
     let effective_space = space_override
         .map(str::trim)
@@ -597,7 +600,11 @@ fn mask_email(email: &str) -> String {
         return String::new();
     }
     if let Some((local, domain)) = trimmed.split_once('@') {
-        let prefix = local.chars().next().map(|c| c.to_string()).unwrap_or_default();
+        let prefix = local
+            .chars()
+            .next()
+            .map(|c| c.to_string())
+            .unwrap_or_default();
         format!("{prefix}***@{domain}")
     } else {
         "***".to_owned()
@@ -786,10 +793,7 @@ fn build_record_batch(
 // Filter Validation & Keyset Chunk Fetching
 // ============================================================================
 
-fn validate_filters(
-    filters: &[DatasetFilter],
-    table_columns: &[ColumnSpec],
-) -> BusinessResult<()> {
+fn validate_filters(filters: &[DatasetFilter], table_columns: &[ColumnSpec]) -> BusinessResult<()> {
     let allowed: HashSet<&str> = table_columns.iter().map(|c| c.name.as_str()).collect();
     for f in filters {
         if !allowed.contains(f.column.as_str()) {
@@ -800,7 +804,15 @@ fn validate_filters(
         }
         if !matches!(
             f.op.as_str(),
-            "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "contains" | "in" | "is_null" | "is_not_null"
+            "eq" | "ne"
+                | "gt"
+                | "gte"
+                | "lt"
+                | "lte"
+                | "contains"
+                | "in"
+                | "is_null"
+                | "is_not_null"
         ) {
             return Err(BusinessError::bad_request(
                 "invalid_filter_op",
@@ -890,19 +902,26 @@ fn matches_dynamic_filter(cell: &CellValue, filter: &DatasetFilter) -> bool {
                 }
                 _ => None,
             };
-            match (filter.op.as_str(), cmp) {
-                ("gt", Some(std::cmp::Ordering::Greater)) => true,
-                ("gte", Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)) => true,
-                ("lt", Some(std::cmp::Ordering::Less)) => true,
-                ("lte", Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)) => true,
-                _ => false,
-            }
+            matches!(
+                (filter.op.as_str(), cmp),
+                ("gt", Some(std::cmp::Ordering::Greater))
+                    | (
+                        "gte",
+                        Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+                    )
+                    | ("lt", Some(std::cmp::Ordering::Less))
+                    | (
+                        "lte",
+                        Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+                    )
+            )
         }
         _ => false,
     }
 }
 
 /// Reads ONE 5k-keyset page from a core business table using an isolated RO connection.
+#[allow(clippy::too_many_arguments)]
 fn fetch_core_keyset_chunk(
     conn: &Connection,
     table_name: &str,
@@ -920,7 +939,10 @@ fn fetch_core_keyset_chunk(
         select_parts.push(c.name.clone());
     }
 
-    let mut sql = format!("SELECT {} FROM {table_name} WHERE 1=1", select_parts.join(", "));
+    let mut sql = format!(
+        "SELECT {} FROM {table_name} WHERE 1=1",
+        select_parts.join(", ")
+    );
     let mut binds: Vec<SqlValue> = Vec::new();
 
     for f in filters {
@@ -1006,7 +1028,10 @@ fn fetch_core_keyset_chunk(
     Ok(out)
 }
 
+type DynamicKeysetChunk = (Vec<(String, Vec<CellValue>)>, Option<String>, bool);
+
 /// Reads ONE 5k-keyset page from a dynamic business object in `app_records`.
+#[allow(clippy::too_many_arguments)]
 fn fetch_dynamic_keyset_chunk(
     conn: &Connection,
     space_id: &str,
@@ -1016,7 +1041,7 @@ fn fetch_dynamic_keyset_chunk(
     filters: &[DatasetFilter],
     last_pk: Option<&str>,
     fetch_limit: usize,
-) -> BusinessResult<(Vec<(String, Vec<CellValue>)>, Option<String>, bool)> {
+) -> BusinessResult<DynamicKeysetChunk> {
     let mut sql = String::from(
         "SELECT record_id, subject_id, revision, updated_at, body_json
          FROM app_records
@@ -1043,8 +1068,10 @@ fn fetch_dynamic_keyset_chunk(
     let raw_reached_limit = raw_rows.len() >= fetch_limit;
     let last_scanned_pk = raw_rows.last().map(|r| r.0.clone());
 
-    let col_types: HashMap<&str, ArrowColType> =
-        all_cols.iter().map(|c| (c.name.as_str(), c.col_type)).collect();
+    let col_types: HashMap<&str, ArrowColType> = all_cols
+        .iter()
+        .map(|c| (c.name.as_str(), c.col_type))
+        .collect();
 
     let mut matched = Vec::with_capacity(raw_rows.len());
     for (record_id, subject_id, revision, updated_at, body_raw) in raw_rows {
@@ -1387,11 +1414,7 @@ pub(crate) fn run_readonly_sql_sync(
     })?;
 
     let col_count = stmt.column_count();
-    let col_names: Vec<String> = stmt
-        .column_names()
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+    let col_names: Vec<String> = stmt.column_names().map(str::to_owned).collect();
     let mut col_types: Vec<String> = vec![String::new(); col_count];
     let col_masks: Vec<Option<PiiMask>> = col_names
         .iter()
@@ -1414,10 +1437,7 @@ pub(crate) fn run_readonly_sql_sync(
         let mut obj = serde_json::Map::with_capacity(col_count);
         for i in 0..col_count {
             let val_ref = row.get_ref(i).map_err(|err| {
-                BusinessError::bad_request(
-                    "sql_execution_error",
-                    format!("读取列值失败: {err}"),
-                )
+                BusinessError::bad_request("sql_execution_error", format!("读取列值失败: {err}"))
             })?;
             let (json_val, inferred_ty) = match val_ref {
                 rusqlite::types::ValueRef::Null => (Value::Null, ""),
@@ -1722,9 +1742,7 @@ pub(crate) async fn prepare_dataset(
         }
 
         // Step 4: Finalize Arrow IPC EOS, Gzip trailer, fsync, and atomic rename.
-        ipc_writer
-            .finish()
-            .map_err(|_| BusinessError::internal())?;
+        ipc_writer.finish().map_err(|_| BusinessError::internal())?;
         let gz_encoder = ipc_writer
             .into_inner()
             .map_err(|_| BusinessError::internal())?;

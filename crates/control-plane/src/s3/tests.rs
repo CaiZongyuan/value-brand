@@ -746,7 +746,10 @@ async fn s3_storage_port_streams_without_readback_enforces_strict_mime_and_suppo
         .unwrap();
     assert_eq!(fallback_resp.status(), StatusCode::OK);
     assert_eq!(
-        to_bytes(fallback_resp.into_body(), 1024).await.unwrap().as_ref(),
+        to_bytes(fallback_resp.into_body(), 1024)
+            .await
+            .unwrap()
+            .as_ref(),
         legacy
     );
 }
@@ -761,7 +764,10 @@ fn sigv4_presign_url_matches_official_aws_vector_and_clamps_expiry() {
         region: "us-east-1",
         service: "s3",
     };
-    let ts = Utc.with_ymd_and_hms(2013, 5, 24, 0, 0, 0).unwrap().timestamp();
+    let ts = Utc
+        .with_ymd_and_hms(2013, 5, 24, 0, 0, 0)
+        .unwrap()
+        .timestamp();
     let signed_url = presign_url(
         &creds,
         "GET",
@@ -874,11 +880,19 @@ fn parse_complete_xml_parts(xml: &str) -> Vec<(u32, String)> {
         let block = &after[..end];
         let pnum = block
             .find("<PartNumber>")
-            .and_then(|s| block[s + 12..].find("</PartNumber>").map(|e| &block[s + 12..s + 12 + e]))
+            .and_then(|s| {
+                block[s + 12..]
+                    .find("</PartNumber>")
+                    .map(|e| &block[s + 12..s + 12 + e])
+            })
             .and_then(|n| n.trim().parse::<u32>().ok());
         let etag = block
             .find("<ETag>")
-            .and_then(|s| block[s + 6..].find("</ETag>").map(|e| &block[s + 6..s + 6 + e]))
+            .and_then(|s| {
+                block[s + 6..]
+                    .find("</ETag>")
+                    .map(|e| &block[s + 6..s + 6 + e])
+            })
             .map(|e| e.trim().to_owned());
         if let (Some(n), Some(e)) = (pnum, etag) {
             out.push((n, e));
@@ -1224,7 +1238,12 @@ async fn s3_presigned_put_and_get_urls_authenticate_via_query_sigv4() {
     let get_resp = http.get(&get_url).send().await.unwrap();
     assert_eq!(get_resp.status(), StatusCode::OK);
     assert_eq!(get_resp.bytes().await.unwrap().as_ref(), payload);
-    assert!(mock.objects.lock().unwrap().contains_key("presign-bkt/attachments/pre-01"));
+    assert!(
+        mock.objects
+            .lock()
+            .unwrap()
+            .contains_key("presign-bkt/attachments/pre-01")
+    );
 }
 
 #[tokio::test]
@@ -1253,7 +1272,10 @@ async fn s3_storage_commit_stage_uses_3_part_multipart_and_aborts_on_part_failur
     tokio::fs::write(&stage_path, &payload).await.unwrap();
     let mut staged = StagedObject::new(stage_path, payload.len() as u64, expected_digest.clone());
 
-    storage.commit_stage("mp-file-01", &mut staged).await.unwrap();
+    storage
+        .commit_stage("mp-file-01", &mut staged)
+        .await
+        .unwrap();
     assert_eq!(mock.upload_part_count.load(Ordering::SeqCst), 3);
     assert_eq!(mock.complete_count.load(Ordering::SeqCst), 1);
     assert_eq!(mock.abort_count.load(Ordering::SeqCst), 0);
