@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apkName, checksum, output } from './artifacts.mjs'
@@ -20,15 +20,24 @@ function apksigner(...args) {
   ], { encoding: 'utf8' })
 }
 
+function findApk(...candidates) {
+  for (const rel of candidates) {
+    const file = join(apkDir, rel)
+    if (existsSync(file)) return file
+  }
+  throw new Error(`APK not found in ${apkDir} (checked: ${candidates.join(', ')})`)
+}
+
 function sign() {
   requireSigning(['ANDROID_KEYSTORE_BASE64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD', 'ANDROID_CERT_SHA256'])
   const dir = mkdtempSync(join(tmpdir(), 'android-sign-'))
   try {
     const store = join(dir, 'release.jks')
     writeFileSync(store, Buffer.from(process.env.ANDROID_KEYSTORE_BASE64, 'base64'), { mode: 0o600 })
+    const unsignedApk = findApk('direct/release/app-direct-release-unsigned.apk', 'release/app-release-unsigned.apk')
     apksigner('sign', '--ks', store, '--ks-key-alias', process.env.ANDROID_KEY_ALIAS,
       '--ks-pass', 'env:ANDROID_KEYSTORE_PASSWORD', '--key-pass', 'env:ANDROID_KEY_PASSWORD',
-      '--v4-signing-enabled', 'false', '--out', apk, join(apkDir, 'release/app-release-unsigned.apk'))
+      '--v4-signing-enabled', 'false', '--out', apk, unsignedApk)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -36,7 +45,7 @@ function sign() {
 
 rmSync(dest, { recursive: true, force: true })
 mkdirSync(dest, { recursive: true })
-if (context.test) copyFileSync(join(apkDir, 'debug/app-debug.apk'), apk)
+if (context.test) copyFileSync(findApk('direct/debug/app-direct-debug.apk', 'debug/app-debug.apk'), apk)
 else sign()
 const certs = apksigner('verify', '--print-certs', apk)
 if (!context.test) {

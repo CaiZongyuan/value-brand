@@ -183,3 +183,7 @@ tasks.named('preBuild') {
 tasks.register('testDebugUnitTest') {
     dependsOn 'testDirectDebugUnitTest', 'testPlayStoreDebugUnitTest'
 }
+
+tasks.register('lintDebug') {
+    dependsOn 'lintDirectDebug', 'lintPlayStoreDebug'
+}
