@@ -31,7 +31,8 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    ApiError, INTERNAL_ERROR, Snapshot,
+    ApiError, AuthSession, INTERNAL_ERROR, PrincipalKind, Snapshot,
+    business::{RequestPrincipal, assistant as biz_assistant, verify_live_principal},
     community::reports::attendance_report,
     dataspace::{
         SpaceNotifier, canonical_json,
@@ -221,6 +222,70 @@ pub fn execute_domain_tool(
         return HostToolCallResult::err(msg);
     }
 
+    if name.starts_with("biz_") || name.starts_with("kb_") || name == "analytics_query" {
+        if !state.community {
+            return HostToolCallResult::err("业务模块未启用。");
+        }
+        if !is_private_personal_room(scope) {
+            return HostToolCallResult::err("业务管理工具仅限本人的私人助手会话使用。");
+        }
+        let pi_principal = RequestPrincipal {
+            session: AuthSession {
+                session_id: format!("pi:{}", scope.run_id),
+                user_id: scope.requester_id.clone(),
+                instance_id: state.instance_id.clone(),
+                expires_at: String::new(),
+                role: scope.requester_role.clone(),
+            },
+            principal: PrincipalKind::PiServerRun {
+                run_id: scope.run_id.clone(),
+            },
+        };
+        let actor = match verify_live_principal(&db, &pi_principal) {
+            Ok(actor) => actor,
+            Err(err) => return HostToolCallResult::err(err.message),
+        };
+        if !user_has_business_access(&db, &actor.user_id, &actor.auth_role) {
+            return HostToolCallResult::err("当前账号未授予业务工作区访问权限。");
+        }
+        // Release SQLite write lock before delegating into business gateway/KB/analytics queries.
+        drop(db);
+
+        let res = biz_assistant::execute_assistant_tool_sync(
+            state,
+            None,
+            &actor,
+            &scope.run_id,
+            name,
+            arguments,
+        );
+        if !res.ok {
+            return HostToolCallResult::err(res.summary);
+        }
+        let mut payload = res.data;
+        if let Some(approval_id) = payload
+            .get("approvalId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            let guidance = format!(
+                "已生成高风险 CSCAP 待审批提案（approvalId: {approval_id}），操作未直接落库生效。请明确引导用户前往「业务控制台 -> 待审批」核对变更预览并完成人工确认。"
+            );
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("summary".into(), json!(res.summary));
+                obj.insert("approvalGuidance".into(), json!(guidance));
+            }
+        }
+        let Ok(content) = serde_json::to_string(&payload) else {
+            return HostToolCallResult::err("序列化失败");
+        };
+        return if content.len() > MAX_TOOL_OUTPUT_BYTES {
+            HostToolCallResult::err("工具返回内容过长，请缩小查询范围。")
+        } else {
+            HostToolCallResult::ok_text(content)
+        };
+    }
+
     if matches!(
         name,
         "files_list" | "files_stat" | "files_read" | "files_extract"
@@ -324,6 +389,32 @@ fn verify_live_run_scope(db: &Connection, scope: &ToolRunScope) -> Result<(), St
 fn is_private_personal_room(scope: &ToolRunScope) -> bool {
     matches!(scope.room_kind.as_str(), "main" | "topic")
         && scope.agent_id == format!("agent:{}", scope.requester_id)
+}
+
+fn user_has_business_access(db: &Connection, user_id: &str, user_role: &str) -> bool {
+    if user_role == "admin" {
+        return true;
+    }
+    let active_employee = db.table_exists(None, "business_employees").unwrap_or(false)
+        && db
+            .prepare_cached(
+                "SELECT 1 FROM business_employees WHERE account_id=?1 AND status='active' LIMIT 1",
+            )
+            .and_then(|mut s| s.exists([user_id]))
+            .unwrap_or(false);
+    if active_employee {
+        return true;
+    }
+    db.table_exists(None, "business_role_bindings")
+        .unwrap_or(false)
+        && db
+            .prepare_cached(
+                "SELECT 1 FROM business_role_bindings
+                 WHERE subject_kind='user' AND subject_id=?1 AND revoked_at IS NULL
+                 LIMIT 1",
+            )
+            .and_then(|mut s| s.exists([user_id]))
+            .unwrap_or(false)
 }
 
 fn tool_list_personal(db: &Connection, scope: &ToolRunScope, kind: &str) -> Result<String, String> {
@@ -2159,6 +2250,7 @@ struct ClaimedChatRun {
     room_kind: String,
     requester_id: String,
     requester_role: String,
+    has_business_access: bool,
     agent_id: String,
     source_id: String,
     source_text: String,
@@ -2523,6 +2615,7 @@ impl ChatRunPump {
         } else {
             BillingSubject::user(&requester_id, &requester_role)
         };
+        let has_business_access = user_has_business_access(&tx, &requester_id, &requester_role);
 
         tx.commit()?;
         Ok(Some(ClaimedChatRun {
@@ -2531,6 +2624,7 @@ impl ChatRunPump {
             room_kind,
             requester_id,
             requester_role,
+            has_business_access,
             agent_id,
             source_id,
             source_text,
@@ -3211,6 +3305,7 @@ impl ChatRunPump {
             room_kind: run.room_kind.clone(),
             requester_id: run.requester_id.clone(),
             requester_role: run.requester_role.clone(),
+            has_business_access: run.has_business_access,
             agent_id: run.agent_id.clone(),
             source_id: run.source_id.clone(),
             source_text: String::new(),
@@ -3234,6 +3329,7 @@ impl ChatRunPump {
                             room_kind: run_delta.room_kind.clone(),
                             requester_id: run_delta.requester_id.clone(),
                             requester_role: run_delta.requester_role.clone(),
+                            has_business_access: run_delta.has_business_access,
                             agent_id: run_delta.agent_id.clone(),
                             source_id: run_delta.source_id.clone(),
                             source_text: String::new(),
@@ -3272,6 +3368,7 @@ impl ChatRunPump {
             room_kind: run.room_kind.clone(),
             requester_id: run.requester_id.clone(),
             requester_role: run.requester_role.clone(),
+            has_business_access: run.has_business_access,
             agent_id: run.agent_id.clone(),
             source_id: run.source_id.clone(),
             source_text: String::new(),
@@ -3565,6 +3662,16 @@ fn build_scoped_tools(run: &ClaimedChatRun, community: bool) -> Vec<WorkerToolDe
                 replay: Some("safe".into()),
                 max_output_bytes: None,
             });
+        }
+        if matches!(run.room_kind.as_str(), "main" | "topic")
+            && run.agent_id == format!("agent:{}", run.requester_id)
+            && run.has_business_access
+        {
+            for tool in biz_assistant::curated_tool_definitions() {
+                if tool.name != "ui_navigate" {
+                    tools.push(tool);
+                }
+            }
         }
     }
     tools.push(WorkerToolDefinition {
