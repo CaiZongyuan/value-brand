@@ -1,11 +1,11 @@
-import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
+import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import Volume from 'kubai-icons-react/line/icons/volume-2'
 import Pause from 'kubai-icons-react/line/icons/pause'
 import Play from 'kubai-icons-react/line/icons/play'
 import { Button, IconButton } from '../../packages/ui/controls'
 import { Square } from '../../packages/ui/icons'
 import { getLocale, t } from '../../packages/ui/i18n'
-import { createReader, localVoice, SpeechService, subscribeVoices } from './localSpeech'
+import { createReader, SpeechService } from './localSpeech'
 import { useVoicePreferences } from './VoiceSettings'
 import { VoiceText } from './VoiceCall'
 
@@ -17,8 +17,8 @@ type Props = {
   toast: (message: string) => void
 }
 
-const unavailable = () => t('请安装匹配语言的朗读语音或启用 NeuTTS。', 'Install a matching local voice or enable NeuTTS.')
-const failedReading = () => t('朗读失败，请重试', 'Could not read aloud. Try again.')
+const unavailable = () => t('本机 NeuTTS 语音尚未就绪，请先配置端侧 NeuTTS 模型。', 'On-device NeuTTS is not ready yet. Stage the local NeuTTS model first.')
+const failedReading = () => t('NeuTTS 朗读失败，请检查端侧模型后重试', 'NeuTTS playback failed. Check the on-device model and try again.')
 
 export function NativeReading({ text, paused, automatic, done }: {
   text: string; paused: boolean; automatic: boolean; done(error?: string): void
@@ -31,7 +31,7 @@ export function NativeReading({ text, paused, automatic, done }: {
   useLayoutEffect(() => {
     const spoken = body.current?.textContent?.trim()
     if (!spoken || document.hidden) return finish()
-    if (!service && !localVoice(spoken)) return finish(automatic ? undefined : unavailable())
+    if (!service) return finish(automatic ? undefined : unavailable())
     const output = createReader(() => {}, failed => {
       if (reader.current === output) finish(failed ? failedReading() : undefined)
     }, { service, speaker })
@@ -49,7 +49,7 @@ export function NativeReading({ text, paused, automatic, done }: {
 export function ReadAloud({ answer, text, seq, toast, automatic }: Props) {
   const service = useContext(SpeechService)
   const speaker = useVoicePreferences()?.speaker
-  const available = useSyncExternalStore(subscribeVoices, () => !!service || !!localVoice(text), () => false)
+  const available = !!service
   const [reading, setReading] = useState(false)
   const [paused, setPaused] = useState(false)
   const reader = useRef<ReturnType<typeof createReader>>(null)

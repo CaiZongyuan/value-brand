@@ -172,8 +172,8 @@ function runLocalBinarySynthesis({ binaryPath, modelDir, text, speaker, language
  * - Locates pinned `neutts-plain750` model directory (`neutts-backbone-q8_0.gguf`, `neutts-decoder-q8_0.gguf`, `model.json`).
  * - Verifies SHA-256 digests against `scripts/neutts-model.mjs` pins before synthesis.
  * - Streams local PCM/WAV through a local binary/worker when installed.
- * - Gracefully returns `{ engine: "os-speech-fallback", reason: "model_not_staged" }` when model weights
- *   are not staged — NEVER calls any remote or cloud TTS service.
+ * - Returns `{ engine: "neutts-unavailable", reason: "model_not_staged" }` when model weights
+ *   are not staged — NEVER calls OS system speech or any remote/cloud TTS service.
  */
 function createLocalNeuTtsManager(options = {}) {
   const pins = { ...NEUTTS_MODEL_PINS, ...(options.pins || {}) }
@@ -261,8 +261,9 @@ function createLocalNeuTtsManager(options = {}) {
     if (!check.exists || check.missingFiles.length > 0) {
       return {
         ready: false,
-        engine: 'os-speech-fallback',
+        engine: 'neutts-unavailable',
         reason: 'model_not_staged',
+        osSpeechFallback: false,
         remoteCallsAllowed: false,
         sampleRate: NEUTTS_SAMPLE_RATE,
         modelDir: check.modelDir,
@@ -274,8 +275,9 @@ function createLocalNeuTtsManager(options = {}) {
     if (check.invalidFiles.length > 0) {
       return {
         ready: false,
-        engine: 'os-speech-fallback',
+        engine: 'neutts-unavailable',
         reason: 'digest_mismatch',
+        osSpeechFallback: false,
         remoteCallsAllowed: false,
         sampleRate: NEUTTS_SAMPLE_RATE,
         modelDir: check.modelDir,
@@ -287,9 +289,10 @@ function createLocalNeuTtsManager(options = {}) {
     if (!hasWorker && !binaryPath) {
       return {
         ready: false,
-        engine: 'os-speech-fallback',
+        engine: 'neutts-unavailable',
         reason: 'runtime_not_installed',
         weightsVerified: true,
+        osSpeechFallback: false,
         remoteCallsAllowed: false,
         sampleRate: NEUTTS_SAMPLE_RATE,
         modelDir: check.modelDir,
@@ -303,6 +306,7 @@ function createLocalNeuTtsManager(options = {}) {
       engine: 'neutts-local',
       reason: 'ready',
       weightsVerified: true,
+      osSpeechFallback: false,
       remoteCallsAllowed: false,
       sampleRate: NEUTTS_SAMPLE_RATE,
       modelDir: check.modelDir,
@@ -334,8 +338,9 @@ function createLocalNeuTtsManager(options = {}) {
     if (!currentStatus.ready) {
       return {
         ok: false,
-        engine: 'os-speech-fallback',
+        engine: 'neutts-unavailable',
         reason: currentStatus.reason,
+        osSpeechFallback: false,
         remoteCallsAllowed: false,
         fallbackText: text,
         language,

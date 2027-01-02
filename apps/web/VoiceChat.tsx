@@ -9,7 +9,7 @@ import { Check, X } from '../../packages/ui/icons'
 import { t, useLocale } from '../../packages/ui/i18n'
 import type { useChatDraft } from './ChatDraft'
 import { listen } from './localTranscription'
-import { SpeechService, stopReading, voiceForLanguage } from './localSpeech'
+import { SpeechService, stopReading } from './localSpeech'
 import { Elapsed, useDictationGesture, VoiceWave } from './VoiceInput'
 import { VoiceCall } from './VoiceCall'
 import { useVoicePreferences } from './VoiceSettings'
@@ -177,8 +177,8 @@ export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, t
     toast(message)
   }
   const captureError = t('请检查麦克风权限和本机语音模型后重试。', 'Check microphone permissions and the local recognition model, then try again.')
-  const voiceError = service?.onDevice ? t('本机语音合成失败，请重试。', 'On-device synthesis failed. Try again.')
-    : t('请安装本机朗读语音或启用 NeuTTS。', 'Install a local voice or enable NeuTTS.')
+  const voiceError = service?.onDevice ? t('本机 NeuTTS 语音合成失败，请检查端侧模型后重试。', 'On-device NeuTTS synthesis failed. Check the local model and try again.')
+    : t('请先启用端侧 NeuTTS 语音引擎。', 'Enable on-device NeuTTS to use voice playback.')
   function insert(text: string) {
     const range = selection.current
     if (!range || draft.snapshot() !== range.draft) return fail(t('草稿已变更，请重新听写。', 'Draft changed. Dictate again.'))
@@ -192,7 +192,7 @@ export function useVoiceSession(voice: VoiceOptions | undefined, draft: Draft, t
   async function start(choice: Mode, range?: { start: number; end: number }) {
     if (capture.current || !voice || document.hidden || voice.approval) return
     if (choice === 'live') {
-      if (!service && !voiceForLanguage(lang)) return fail(voiceError)
+      if (!service) return fail(voiceError)
       if (!mode && !emptyDraft(draft.snapshot())) return
     } else {
       const current = draft.snapshot()

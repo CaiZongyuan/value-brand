@@ -1,35 +1,21 @@
 import { createContext } from 'react'
-import { speechLanguage } from '../../packages/contracts'
 import type { SpeechClip, VoiceService } from './speechService'
 import { PcmOutput, PcmPlayback, wavLevels, type WatchLevel } from './pcmPlayback'
 import { speechSegment, spokenText } from './speechText'
 
 export const SpeechService = createContext<VoiceService | undefined>(undefined)
 
-export function localVoice(text: string) {
-  const language = speechLanguage(text)
-  return voiceForLanguage(language === 'zh' ? 'zh-CN' : 'en-US')
+// On-device speech uses NeuTTS exclusively; OS/browser SpeechSynthesis is intentionally disabled.
+export function localVoice(_text: string): undefined {
+  return undefined
 }
 
-function deviceVoices() {
-  const synth = window.speechSynthesis
-  if (!synth?.speak || !synth.cancel || typeof window.SpeechSynthesisUtterance !== 'function') return []
-  try {
-    return synth.getVoices().filter(voice => voice.localService)
-  } catch {
-    return []
-  }
+export function voiceForLanguage(_language: string): undefined {
+  return undefined
 }
 
-export function voiceForLanguage(language: string) {
-  const voices = deviceVoices().filter(voice => voice.lang.split(/[-_]/)[0].toLowerCase() === language.slice(0, 2))
-  return voices.find(voice => voice.lang === language) ?? voices[0]
-}
-
-export function subscribeVoices(update: () => void) {
-  const synth = window.speechSynthesis
-  synth?.addEventListener?.('voiceschanged', update)
-  return () => synth?.removeEventListener?.('voiceschanged', update)
+export function subscribeVoices(_update: () => void) {
+  return () => {}
 }
 
 // SpeechSynthesis has one queue per window. Only its current owner may cancel it.
@@ -51,16 +37,14 @@ type ReaderOptions = {
 }
 
 export function createReader(playing: (active: boolean) => void, done: (failed: boolean) => void, options: ReaderOptions = {}) {
-  const { service, speaker, audible, preview } = options
+  const { service, speaker, audible } = options
   stopReading()
-  const synth = window.speechSynthesis
   const controller = new AbortController()
   const { signal } = controller
   let spoken = ''
   let body = ''
   let final = false
   let paused = false
-  let current: SpeechSynthesisUtterance | undefined
   let player: HTMLAudioElement | PcmPlayback | undefined
   let device: SpeechClip | undefined
   let output: PcmOutput | undefined
@@ -87,41 +71,12 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
     device = undefined
     releaseAudio()
     output?.stop()
-    if (current) {
-      synth.cancel()
-      if (paused) synth.resume?.()
-    }
     playing(false)
     audible?.(false)
     done(failed)
   }
   function stop() {
     finish()
-  }
-  function speakLocal(segment: string) {
-    const voice = localVoice(body)
-    if (!voice) return finish(true)
-    try {
-      const utterance = new SpeechSynthesisUtterance(segment)
-      current = utterance
-      utterance.voice = voice
-      utterance.lang = voice.lang
-      utterance.onstart = () => { if (!signal.aborted && current === utterance) audible?.(true) }
-      utterance.onend = () => {
-        if (signal.aborted || current !== utterance) return
-        audible?.(false)
-        current = undefined
-        next()
-      }
-      utterance.onerror = () => {
-        if (current !== utterance) return
-        current = undefined
-        finish(true)
-      }
-      synth.speak(utterance)
-    } catch {
-      finish(true)
-    }
   }
   async function synthesize(engine: VoiceService, clip: Clip) {
     try {
@@ -221,12 +176,12 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
     } catch {
       if (signal.aborted || paused && player && !clip.pcm) return
       releaseAudio()
-      if (service?.onDevice || preview || speaker) return finish(true)
-      speakLocal(clip.segment.trim())
+      // Never fall back to OS/browser speechSynthesis; on-device TTS uses NeuTTS exclusively.
+      return finish(true)
     }
   }
   function next() {
-    if (paused || current || signal.aborted) return
+    if (paused || signal.aborted) return
     // At most one clip ahead. Never commit a prefetched sentence until it still matches the visible text.
     if (queued) {
       if (!queued.wav && !queued.pcm?.ready && !queued.ready && !queued.failed) return
@@ -258,14 +213,12 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
       spoken += segment
       return queueMicrotask(next)
     }
-    playing(true)
-    if (service) {
-      queued = { segment }
-      void synthesize(service, queued)
-    } else {
-      spoken += segment
-      speakLocal(segment.trim())
+    if (!service) {
+      return finish(true)
     }
+    playing(true)
+    queued = { segment }
+    void synthesize(service, queued)
   }
   owner = stop
   document.addEventListener('visibilitychange', stop, { signal })
@@ -286,12 +239,6 @@ export function createReader(playing: (active: boolean) => void, done: (failed: 
       } else if (player && !(player instanceof PcmPlayback)) {
         if (paused) player.pause()
         else void player.play().catch(() => { if (!paused) finish(true) })
-      } else if (current) {
-        if (paused) synth.pause?.()
-        else {
-          synth.resume?.()
-          audible?.(true)
-        }
       } else if (!paused) next()
     },
     update(text: string, complete: boolean) {

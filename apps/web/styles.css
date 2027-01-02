@@ -31,6 +31,12 @@ body, #root { margin: 0; height: 100dvh; overflow: hidden }
 [data-desktop-platform] :is(.vb-topbar, .vb-aside .vb-brand, .vb-login-main > header, .vb-login-photo, .vb-loading) {
   -webkit-app-region: drag;
 }
+/* Background layers portaled into .vb-topbar must reset inherited drag to initial (none) so they
+   neither turn the viewport into an unclickable drag surface nor block dragging the topbar itself. */
+[data-desktop-platform] :is(.garden-landscape, .vb-chat-aura-wrap) {
+  -webkit-app-region: initial;
+  app-region: initial;
+}
 [data-desktop-platform] :is(.vb-topbar, .vb-aside .vb-brand, .vb-login-main > header)
   :is(button, a, input, textarea, select, [role='button'], [tabindex]) {
   -webkit-app-region: no-drag;
@@ -43,10 +49,14 @@ body, #root { margin: 0; height: 100dvh; overflow: hidden }
   [data-slot='popover-content'],
   [data-slot='menu-content'],
   [data-slot='select-content'],
+  .assistant-panel,
+  .assistant-shade,
+  .bc-approval-portal,
   .vb-modal,
   .vb-drawer,
   .vb-drawer-shade,
-  .vb-update-notice
+  .vb-update-notice,
+  .vb-view
 ) {
   -webkit-app-region: no-drag;
 }

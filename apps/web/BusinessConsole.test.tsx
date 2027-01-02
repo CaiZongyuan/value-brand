@@ -28,6 +28,8 @@ import {
 import { HttpError } from '../../packages/client-runtime'
 import { setLocale } from '../../packages/ui/i18n'
 import { BusinessConsole, createGuardedBusinessAgent } from './BusinessConsole'
+import { SpeechService } from './localSpeech'
+import type { VoiceService } from './speechService'
 import { isStopPhrase, useVoiceChat, type VoiceOptions } from './VoiceChat'
 import type { useChatDraft } from './ChatDraft'
 
@@ -1357,18 +1359,35 @@ describe('VoiceChat approval pause and local stop-phrase interception', () => {
         this.onstart?.()
       }
     }
+    const osSpeak = vi.fn()
     vi.stubGlobal('webkitSpeechRecognition', MockRecognition)
     vi.stubGlobal(
       'speechSynthesis',
       Object.assign(new EventTarget(), {
         getVoices: () => [{ name: 'Local', lang: 'zh-CN', localService: true }],
-        speak: vi.fn(),
+        speak: osSpeak,
         cancel: vi.fn(),
       }),
     )
     vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} })
+    const neuTtsService: VoiceService = {
+      onDevice: true,
+      prepare: vi.fn(),
+      list: vi.fn(async () => []),
+      add: vi.fn(async () => ({ id: 'katy', name: 'Katy' })),
+      remove: vi.fn(async () => {}),
+      stream: vi.fn(async () => {}),
+      openClip: () => ({
+        ready: Promise.resolve(),
+        pause: vi.fn(),
+        stop: vi.fn(),
+        watchLevel: () => () => {},
+      }),
+    }
     return {
       sessions,
+      osSpeak,
+      neuTtsService,
       emit(finalText: string, provisionalText = '') {
         const current = sessions.at(-1)!
         const results: { isFinal: boolean; 0: { transcript: string } }[] = []
@@ -1437,23 +1456,36 @@ describe('VoiceChat approval pause and local stop-phrase interception', () => {
     const speech = setupSpeechMock()
     const modeChanged = vi.fn()
 
-    const page = render(<Harness approval={false} modeChanged={modeChanged} />)
+    const page = render(
+      <SpeechService value={speech.neuTtsService}>
+        <Harness approval={false} modeChanged={modeChanged} />
+      </SpeechService>,
+    )
     await user.click(screen.getByRole('button', { name: '开始实时对话' }))
     await waitFor(() => expect(speech.sessions).toHaveLength(1))
     expect(screen.getByTestId('voice-mode').textContent).toBe('live')
 
     // Opening an approval must pause mic capture and keep live mode intact (NOT call close()!).
-    page.rerender(<Harness approval={true} modeChanged={modeChanged} />)
+    page.rerender(
+      <SpeechService value={speech.neuTtsService}>
+        <Harness approval={true} modeChanged={modeChanged} />
+      </SpeechService>,
+    )
     expect(screen.getByTestId('voice-mode').textContent).toBe('live')
     expect(speech.sessions[0].abort).toHaveBeenCalledOnce()
     expect(screen.getByText(/实时通话已暂停 · 请手动确认后自动恢复/)).toBeTruthy()
     expect(modeChanged).not.toHaveBeenLastCalledWith(undefined)
 
     // Clearing approval resumes a fresh live recognition session seamlessly.
-    page.rerender(<Harness approval={false} modeChanged={modeChanged} />)
+    page.rerender(
+      <SpeechService value={speech.neuTtsService}>
+        <Harness approval={false} modeChanged={modeChanged} />
+      </SpeechService>,
+    )
     await waitFor(() => expect(speech.sessions).toHaveLength(2))
     expect(screen.getByTestId('voice-mode').textContent).toBe('live')
     expect(screen.queryByText(/实时通话已暂停/)).toBeNull()
+    expect(speech.osSpeak).not.toHaveBeenCalled()
   })
 
   test('detects local stop phrases immediately without 550ms delay and aborts streaming without sending', async () => {
@@ -1495,7 +1527,11 @@ describe('VoiceChat approval pause and local stop-phrase interception', () => {
     const send = vi.fn(async () => sentMsg)
     const stop = vi.fn(async () => {})
 
-    const page = render(<Harness approval={false} messages={[sentMsg, streamingReply]} send={send} stop={stop} />)
+    const page = render(
+      <SpeechService value={speech.neuTtsService}>
+        <Harness approval={false} messages={[sentMsg, streamingReply]} send={send} stop={stop} />
+      </SpeechService>,
+    )
     await user.click(screen.getByRole('button', { name: '开始实时对话' }))
     await waitFor(() => expect(speech.sessions).toHaveLength(1))
 
@@ -1509,7 +1545,11 @@ describe('VoiceChat approval pause and local stop-phrase interception', () => {
 
     // Rerender with streaming reply attached and emit stop phrase in provisional transcript:
     // Must call stop(streamingReply) immediately with 0ms timer advance and NEVER send "先别做"!
-    page.rerender(<Harness approval={false} messages={[sentMsg, streamingReply]} send={send} stop={stop} />)
+    page.rerender(
+      <SpeechService value={speech.neuTtsService}>
+        <Harness approval={false} messages={[sentMsg, streamingReply]} send={send} stop={stop} />
+      </SpeechService>,
+    )
     act(() => speech.emit('帮我查会员', '先别做'))
     expect(stop).toHaveBeenCalledWith(streamingReply)
 
@@ -1911,17 +1951,33 @@ describe('W3 Dynamic Schema/Rules Studio, Voice CRM Disambiguation & Privacy spo
     )
 
     const spokenTexts: string[] = []
+    const osSpeak = vi.fn()
     vi.stubGlobal(
       'speechSynthesis',
       Object.assign(new EventTarget(), {
         getVoices: () => [{ name: 'Local ZH', lang: 'zh-CN', localService: true }],
-        speak: vi.fn((u: { text: string }) => {
-          spokenTexts.push(u.text)
-        }),
+        speak: osSpeak,
         cancel: vi.fn(),
       }),
     )
     vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} })
+    const prevFiolySpeech = window.fiolySpeech
+    window.fiolySpeech = {
+      status: vi.fn(async () => ({ ready: true, engine: 'neutts-local' as const, reason: 'ready', remoteCallsAllowed: false as const })),
+      synthesizeLocal: vi.fn(async (req) => {
+        spokenTexts.push(req.text)
+        return {
+          ok: true,
+          engine: 'neutts-local' as const,
+          remoteCallsAllowed: false as const,
+          mime: 'audio/wav',
+          audioBase64: 'UklGRg==',
+        }
+      }),
+    }
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    try {
 
     const streamPayloads: Array<Record<string, unknown>> = []
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1975,17 +2031,22 @@ describe('W3 Dynamic Schema/Rules Studio, Voice CRM Disambiguation & Privacy spo
       mentions: [{ kind: 'member', id: 'M-302', name: '林心' }],
     })
 
-    // Privacy TTS speaks redacted summary only (no raw phone or internal IDs!)
+    // Privacy TTS speaks redacted summary via on-device NeuTTS ONLY (never browser speechSynthesis or raw PII!)
     await waitFor(() => expect(spokenTexts).toHaveLength(1))
+    expect(osSpeak).not.toHaveBeenCalled()
     expect(spokenTexts[0]).toContain('139****9000')
     expect(spokenTexts[0]).not.toContain('13900139000')
     expect(spokenTexts[0]).not.toContain('mem_302abc')
     expect(spokenTexts[0]).not.toContain('apr_776655')
+    } finally {
+      window.fiolySpeech = prevFiolySpeech
+    }
   })
 
-  test('VoiceChat sanitizes approvalSummary with buildPrivacySpokenSummary before speaking aloud', async () => {
+  test('VoiceChat sanitizes approvalSummary with buildPrivacySpokenSummary before speaking aloud via NeuTTS only', async () => {
     const user = userEvent.setup()
     const spoken: string[] = []
+    const osSpeak = vi.fn()
     const sessions: MockRecognition[] = []
     class MockRecognition {
       static available = vi.fn(async () => 'available')
@@ -2015,11 +2076,36 @@ describe('W3 Dynamic Schema/Rules Studio, Voice CRM Disambiguation & Privacy spo
       'speechSynthesis',
       Object.assign(new EventTarget(), {
         getVoices: () => [{ name: 'Local ZH', lang: 'zh-CN', localService: true }],
-        speak: vi.fn((u: { text: string }) => spoken.push(u.text)),
+        speak: osSpeak,
         cancel: vi.fn(),
       }),
     )
     vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} })
+    const prevFiolySpeech = window.fiolySpeech
+    window.fiolySpeech = {
+      status: vi.fn(async () => ({ ready: true, engine: 'neutts-local' as const, reason: 'ready', remoteCallsAllowed: false as const })),
+      synthesizeLocal: vi.fn(async (req) => {
+        spoken.push(req.text)
+        return {
+          ok: true,
+          engine: 'neutts-local' as const,
+          remoteCallsAllowed: false as const,
+          mime: 'audio/wav',
+          audioBase64: 'UklGRg==',
+        }
+      }),
+    }
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    const neuTtsService: VoiceService = {
+      onDevice: true,
+      prepare: vi.fn(),
+      list: vi.fn(async () => []),
+      add: vi.fn(async () => ({ id: 'katy', name: 'Katy' })),
+      remove: vi.fn(async () => {}),
+      stream: vi.fn(async () => {}),
+      openClip: () => ({ ready: Promise.resolve(), pause: vi.fn(), stop: vi.fn(), watchLevel: () => () => {} }),
+    }
 
     function ApprovalVoiceHarness({ approval, approvalSummary }: { approval: boolean; approvalSummary?: string }) {
       const input = useRef<HTMLTextAreaElement>(null)
@@ -2050,24 +2136,35 @@ describe('W3 Dynamic Schema/Rules Studio, Voice CRM Disambiguation & Privacy spo
       )
     }
 
-    const page = render(<ApprovalVoiceHarness approval={false} />)
-    await user.click(screen.getByRole('button', { name: '开始实时对话' }))
-    await waitFor(() => expect(sessions).toHaveLength(1))
-    await screen.findByRole('dialog', { name: /Vivian · 实时对话/ })
+    try {
+      const page = render(
+        <SpeechService value={neuTtsService}>
+          <ApprovalVoiceHarness approval={false} />
+        </SpeechService>,
+      )
+      await user.click(screen.getByRole('button', { name: '开始实时对话' }))
+      await waitFor(() => expect(sessions).toHaveLength(1))
+      await screen.findByRole('dialog', { name: /Vivian · 实时对话/ })
 
-    page.rerender(
-      <ApprovalVoiceHarness
-        approval
-        approvalSummary="待确认审批单 apr_991122：归档会员 **林欣** (`mem_112233`) 手机 13800138000 邮箱 lin@vivian.club"
-      />,
-    )
+      page.rerender(
+        <SpeechService value={neuTtsService}>
+          <ApprovalVoiceHarness
+            approval
+            approvalSummary="待确认审批单 apr_991122：归档会员 **林欣** (`mem_112233`) 手机 13800138000 邮箱 lin@vivian.club"
+          />
+        </SpeechService>,
+      )
 
-    await waitFor(() => expect(spoken).toHaveLength(1))
-    expect(spoken[0]).toContain('138****8000')
-    expect(spoken[0]).not.toContain('13800138000')
-    expect(spoken[0]).not.toContain('lin@vivian.club')
-    expect(spoken[0]).not.toContain('mem_112233')
-    expect(spoken[0]).not.toContain('apr_991122')
+      await waitFor(() => expect(spoken).toHaveLength(1))
+      expect(osSpeak).not.toHaveBeenCalled()
+      expect(spoken[0]).toContain('138****8000')
+      expect(spoken[0]).not.toContain('13800138000')
+      expect(spoken[0]).not.toContain('lin@vivian.club')
+      expect(spoken[0]).not.toContain('mem_112233')
+      expect(spoken[0]).not.toContain('apr_991122')
+    } finally {
+      window.fiolySpeech = prevFiolySpeech
+    }
   })
 })
 

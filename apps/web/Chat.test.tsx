@@ -22,6 +22,7 @@ import type { FrameOptions } from '../../packages/light-apps/projects/contract'
 import * as sandbox from '../../packages/light-apps/widgets/sandbox'
 import { prepareWidget } from '../../packages/light-apps/widgets/engine'
 import { Chat } from './Chat'
+import * as speechServiceModule from './speechService'
 import { AutoReadButton, VoicePreferences } from './VoiceSettings'
 
 Object.assign(globalThis, { __UI_SDK_STRICT__: true })
@@ -66,7 +67,7 @@ afterEach(() => {
   touch = false
 })
 
-function open(room: Conversation, voiceSettings = false, supportsLocalOnly = true) {
+function open(room: Conversation, voiceSettings = false, supportsLocalOnly = true, speech?: speechServiceModule.VoiceService) {
   const drafts: Draft[] = []
   const receipt = vi.fn(async () => {})
   const files = vi.fn(async (file: File) => ({ id: 'owned', name: file.name, size: file.size, mime: file.type }))
@@ -98,6 +99,8 @@ function open(room: Conversation, voiceSettings = false, supportsLocalOnly = tru
           <CompanionProvider storageKey={storageKey + ':companion'}>
             {me ? <AgentControlsSettings /> : voiceSettings ? <VoicePreferences key={storageKey} storageKey={storageKey + ':voice'}>
               <AutoReadButton />
+              <Chat {...props} view={current} room={next} instanceId={instanceId} />
+            </VoicePreferences> : speech ? <VoicePreferences key={storageKey} storageKey={storageKey + ':voice'}>
               <Chat {...props} view={current} room={next} instanceId={instanceId} />
             </VoicePreferences> : <Chat {...props} view={current} room={next} instanceId={instanceId} />}
           </CompanionProvider>
@@ -946,12 +949,58 @@ test('麦克风只在用户要求时启动，拒绝可重试，取消释放音�
 })
 
 function speechDevice() {
-  const speak = vi.fn<(utterance: SpeechSynthesisUtterance) => void>()
-  const cancel = vi.fn()
+  const osSpeak = vi.fn()
   vi.stubGlobal('speechSynthesis', Object.assign(new EventTarget(), {
-    speak, cancel, pause: vi.fn(), resume: vi.fn(), getVoices: () => [{ localService: true, lang: 'zh-CN' }],
+    speak: osSpeak, cancel: vi.fn(), pause: vi.fn(), resume: vi.fn(), getVoices: () => [{ localService: true, lang: 'zh-CN' }],
   }))
   vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} })
+  type ClipHandle = {
+    text: string
+    emit: (type: speechServiceModule.ClipEvent) => void
+    pause: ReturnType<typeof vi.fn>
+    stop: ReturnType<typeof vi.fn>
+  }
+  const clips: ClipHandle[] = []
+  const speak = vi.fn<(clip: ClipHandle) => void>()
+  const cancel = vi.fn()
+  const pause = vi.fn()
+  const resume = vi.fn()
+  const neuTts: speechServiceModule.VoiceService = {
+    onDevice: true,
+    prepare: vi.fn(),
+    list: vi.fn(async () => []),
+    add: vi.fn(async () => ({ id: 'katy', name: 'Katy' })),
+    remove: vi.fn(async () => {}),
+    stream: vi.fn(async () => {}),
+    openClip(input, emit) {
+      let pausedState = false
+      let started = false
+      const clipPause = vi.fn((value: boolean) => {
+        if (!started) {
+          started = true
+          return
+        }
+        if (value && !pausedState) {
+          pausedState = true
+          pause()
+        } else if (!value && pausedState) {
+          pausedState = false
+          resume()
+        }
+      })
+      const clipStop = vi.fn(() => { cancel() })
+      const handle: ClipHandle = { text: input.text, emit, pause: clipPause, stop: clipStop }
+      clips.push(handle)
+      speak(handle)
+      return {
+        ready: Promise.resolve(),
+        pause: clipPause,
+        stop: clipStop,
+        watchLevel: () => () => {},
+      }
+    },
+  }
+  vi.spyOn(speechServiceModule, 'voiceService').mockReturnValue(neuTts)
   const sessions: Recognition[] = []
   class Recognition {
     static available = vi.fn(async () => 'available')
@@ -969,7 +1018,7 @@ function speechDevice() {
       results: parts.map(part => ({ isFinal: !part.startsWith('~'), 0: { transcript: part.replace(/^~/, '') } })),
     }))
   }
-  return { sessions, hear, speak, cancel, available: Recognition.available }
+  return { sessions, hear, speak, cancel, pause, resume, clips, neuTts, osSpeak, available: Recognition.available }
 }
 
 test('麦克风直接听写，临时修订替换选区，确认前保留草稿，可取消和编辑', async () => {
@@ -1058,18 +1107,25 @@ test('长按麦克风松开后直接结束听写，单击可继续听写', async
   expect(field().value).toBe('按住说话')
 })
 
-test('自动朗读只接管当前窗口新请求的回复，停止、换房和开关均不重播', async () => {
-  const { speak, cancel } = speechDevice()
+test('自动朗读默认关闭，开启后只接管当前窗口新请求的回复，停止、换房和开关均不重播', async () => {
+  const { speak, cancel, osSpeak } = speechDevice()
   const main = await f.create({ kind: 'main' })
   const topic = await f.create({ kind: 'topic', title: '别的话题' })
   f.chat.send(f.alice, main.id, { text: '历史文字', clientMessageId: 'past' })
   await f.messages(main.id)
   const { user, show } = open(main, true)
   await screen.findByText('回复 历史文字')
+  // Default OFF: sending before enabling must NOT trigger auto-read.
+  expect(button('开启自动朗读')).toBeTruthy()
+  await user.type(field(), '默认静音{Enter}')
+  show()
+  await screen.findByText('回复 默认静音')
   expect(speak).not.toHaveBeenCalled()
+  await user.click(button('开启自动朗读'))
   await user.type(field(), '现在朗读{Enter}')
   await waitFor(() => expect(speak).toHaveBeenCalledOnce())
   expect(speak.mock.calls[0][0].text).toBe('回复 现在朗读')
+  expect(osSpeak).not.toHaveBeenCalled()
   await user.click(button('关闭自动朗读'))
   expect(cancel).toHaveBeenCalledOnce()
   await user.type(field(), '保持安静{Enter}')
@@ -1084,6 +1140,7 @@ test('自动朗读只接管当前窗口新请求的回复，停止、换房和�
   show(main)
   await screen.findByText('回复 现在朗读')
   expect(speak).toHaveBeenCalledOnce()
+  expect(osSpeak).not.toHaveBeenCalled()
 })
 
 test('手机按住说话支持上滑取消、右滑转文字、松开发送和中断清理', async () => {
@@ -1159,8 +1216,8 @@ test('本机引擎自行结束后仍由用户确认写入，英文草稿保留�
 test('实时对话按稳定话轮发送，增量朗读当前正文，开口打断并忽略旧回调', async () => {
   f.hold()
   const room = await f.create({ kind: 'topic', title: '旅行' })
-  const { sessions, hear, speak, cancel } = speechDevice()
-  const { user, drafts, show } = open(room)
+  const { sessions, hear, speak, cancel, pause, resume, neuTts, osSpeak } = speechDevice()
+  const { user, drafts, show } = open(room, false, true, neuTts)
   await screen.findByRole('button', { name: '开始实时对话' })
   expect((await agent.act({ steps: [{ ref: '开始实时对话', action: 'press' }] })).ok).toBe(false)
   await user.click(button('开始实时对话'))
@@ -1178,9 +1235,9 @@ test('实时对话按稳定话轮发送，增量朗读当前正文，开口打�
   const first = speak.mock.calls[0][0]
   expect(first.text).toBe('上午九点。')
   hear('明天', '几点', '~换')
-  expect(window.speechSynthesis.pause).toHaveBeenCalledOnce()
+  expect(pause).toHaveBeenCalledOnce()
   hear('明天', '几点')
-  expect(window.speechSynthesis.resume).toHaveBeenCalledOnce()
+  expect(resume).toHaveBeenCalledOnce()
   expect(cancel).not.toHaveBeenCalled()
   hear('明天', '几点', '换一天')
   await waitFor(() => expect(f.controls).toHaveLength(2), { timeout: 2500 })
@@ -1194,24 +1251,25 @@ test('实时对话按稳定话轮发送，增量朗读当前正文，开口打�
   show()
   await waitFor(() => expect(speak).toHaveBeenCalledTimes(2), { timeout: 2000 })
   expect(speak.mock.calls[1][0].text).toBe('后天有空。')
-  act(() => first.onend?.(new Event('end') as SpeechSynthesisEvent))
+  act(() => first.emit('ended'))
   expect(speak).toHaveBeenCalledTimes(2)
   await user.click(button('停止播报'))
   expect(cancel).toHaveBeenCalledTimes(2)
   await user.click(button('结束对话'))
   expect(sessions[0].abort).toHaveBeenCalledOnce()
   expect(field().value).toBe('')
+  expect(osSpeak).not.toHaveBeenCalled()
 })
 
 test('通话静音释放采集并撤销未发话轮，助手播报继续，解除静音后只接受新会话的结果', async () => {
-  const { sessions, hear, speak, cancel } = speechDevice()
-  const { user, drafts } = open(await f.create({ kind: 'main' }))
+  const { sessions, hear, speak, cancel, neuTts, osSpeak } = speechDevice()
+  const { user, drafts } = open(await f.create({ kind: 'main' }), false, true, neuTts)
   await user.click(await screen.findByRole('button', { name: '开始实时对话' }))
   const call = screen.getByRole('dialog', { name: 'Vivian · 实时对话' })
   expect(call.querySelector('.companion')?.getAttribute('data-activity')).toBe('listening')
   hear('第一句')
   await waitFor(() => expect(speak).toHaveBeenCalledOnce(), { timeout: 2500 })
-  act(() => speak.mock.calls[0][0].onstart?.(new Event('start') as SpeechSynthesisEvent))
+  act(() => speak.mock.calls[0][0].emit('playing'))
   expect(call.querySelector('.companion')?.getAttribute('data-activity')).toBe('speaking')
   expect(call.querySelector('.vb-call-aura')).toBeTruthy()
   await user.click(button('通话字幕'))
@@ -1232,11 +1290,12 @@ test('通话静音释放采集并撤销未发话轮，助手播报继续，解�
   await user.click(button('结束对话'))
   expect(sessions[2].abort).toHaveBeenCalledOnce()
   expect(document.querySelector('.vb-call-aura')).toBeNull()
+  expect(osSpeak).not.toHaveBeenCalled()
 })
 
 test('实时发送丢失回执后保留同一条待重试消息', async () => {
-  const { hear, sessions } = speechDevice()
-  const { user, receipt, drafts } = open(await f.create({ kind: 'main' }))
+  const { hear, sessions, neuTts } = speechDevice()
+  const { user, receipt, drafts } = open(await f.create({ kind: 'main' }), false, true, neuTts)
   receipt.mockRejectedValueOnce(new Error('lost'))
   await user.click(await screen.findByRole('button', { name: '开始实时对话' }))
   hear('重试这句')
@@ -1250,10 +1309,10 @@ test('实时发送丢失回执后保留同一条待重试消息', async () => {
 })
 
 test('离线、切换话题和后台使识别失效，群聊没有自动发送入口', async () => {
-  const { sessions, hear } = speechDevice()
+  const { sessions, hear, neuTts } = speechDevice()
   const room = await f.create({ kind: 'main' })
   const other = await group()
-  const { user, show, drafts } = open(room)
+  const { user, show, drafts } = open(room, false, true, neuTts)
   for (const leave of ['offline', 'visibilitychange', 'switch']) {
     await user.click(await screen.findByRole('button', { name: '开始实时对话' }))
     hear('撤销')

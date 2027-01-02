@@ -275,7 +275,7 @@ describe('Desktop CSCAP isolated approval & P-256 signing', () => {
 })
 
 describe('Desktop on-device NeuTTS local manager', () => {
-  it('matches official scripts/neutts-model.mjs SHA-256 pins and gracefully falls back when weights are unstaged without remote calls', async () => {
+  it('matches official scripts/neutts-model.mjs SHA-256 pins and reports neutts-unavailable without OS speech or remote calls when weights are unstaged', async () => {
     const modelScript = fs.readFileSync(path.resolve('scripts/neutts-model.mjs'), 'utf8')
     for (const [file, digest] of Object.entries(neutts.NEUTTS_MODEL_PINS)) {
       expect(modelScript).toContain(file)
@@ -291,16 +291,18 @@ describe('Desktop on-device NeuTTS local manager', () => {
     const st = await manager.status()
     expect(st).toMatchObject({
       ready: false,
-      engine: 'os-speech-fallback',
+      engine: 'neutts-unavailable',
       reason: 'model_not_staged',
+      osSpeechFallback: false,
       remoteCallsAllowed: false,
     })
 
     const synth = await manager.synthesizeLocal({ text: '您好，欢迎来到 Vivian Club。', speaker: 'katy', language: 'zh' })
     expect(synth).toMatchObject({
       ok: false,
-      engine: 'os-speech-fallback',
+      engine: 'neutts-unavailable',
       reason: 'model_not_staged',
+      osSpeechFallback: false,
       remoteCallsAllowed: false,
       fallbackText: '您好，欢迎来到 Vivian Club。',
     })
@@ -364,8 +366,9 @@ describe('Desktop on-device NeuTTS local manager', () => {
     const badStatus = await manager.status()
     expect(badStatus).toMatchObject({
       ready: false,
-      engine: 'os-speech-fallback',
+      engine: 'neutts-unavailable',
       reason: 'digest_mismatch',
+      osSpeechFallback: false,
     })
     expect(badStatus.invalidFiles).toHaveLength(1)
     expect(badStatus.invalidFiles[0].file).toBe('model.json')

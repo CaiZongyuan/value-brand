@@ -15,7 +15,7 @@ import { GardenPicker, Scenery } from './GardenPicker'
 import { readScene, sceneForDay, selectedViews, type Scene } from './gardenScenes'
 import { NativePage, type NativePageProps } from './useNativeChat'
 import { petNames } from './NativeVoice'
-import { createReader, isReading, localVoice } from './localSpeech'
+import { createReader, isReading } from './localSpeech'
 import { useVoicePreferences } from './VoiceSettings'
 import './garden.css'
 
@@ -215,8 +215,8 @@ function useGardenGreeting(active: boolean, speak: boolean) {
       const text = lines[index++ % lines.length]
       setLine(text)
       clear = window.setTimeout(() => setLine(''), 3300)
-      if (speak && (service?.onDevice || localVoice(text))) {
-        reader = createReader(() => {}, () => {}, { service: service?.onDevice ? service : undefined, speaker })
+      if (speak && service?.onDevice) {
+        reader = createReader(() => {}, () => {}, { service, speaker })
         reader.update(text, true)
       }
     }

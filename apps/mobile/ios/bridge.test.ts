@@ -246,17 +246,23 @@ test('delegateHeavySqlToDesktop validates read-only SELECT/WITH SQL, clamps rows
 test('synthesizeOnDevice invokes native iOS NeuTTS plugin when present and degrades cleanly on-device without remote calls', async () => {
   await expect(synthesizeOnDevice({ text: '   ' })).rejects.toThrow()
 
-  // Unavailable native speech & no browser speechSynthesis -> clean on-device unavailable state (never remote!)
+  // Unavailable native NeuTTS never falls back to browser speechSynthesis or remote cloud TTS
+  const osSpeak = vi.fn()
+  vi.stubGlobal('speechSynthesis', { speak: osSpeak, cancel: vi.fn(), getVoices: () => [{ localService: true, lang: 'zh-CN' }] })
+  vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} })
   native.available.delete('ValueBrandSpeech')
   const unavailable = await synthesizeOnDevice({ text: '欢迎来到 Vivian Club', language: 'zh' })
   expect(unavailable).toMatchObject({
     ok: false,
     engine: 'unavailable',
-    reason: 'on_device_speech_unavailable',
+    reason: 'neutts_unavailable',
+    osSpeechFallback: false,
     remoteCallsAllowed: false,
   })
+  expect(osSpeak).not.toHaveBeenCalled()
+  vi.unstubAllGlobals()
 
-  // Native ValueBrandSpeech available -> routes directly to iOS NeuTtsEngine / AVSpeechSynthesizer
+  // Native ValueBrandSpeech available -> routes directly to iOS NeuTtsEngine
   native.available.add('ValueBrandSpeech')
   native.ValueBrandSpeech.synthesizeLocal.mockResolvedValueOnce({
     ok: true,

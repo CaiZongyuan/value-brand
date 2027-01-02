@@ -109,8 +109,9 @@ export interface DelegatedSqlReceipt {
 
 export interface OnDeviceSpeechStatus {
   ready: boolean
-  engine: 'neutts-local' | 'os-speech-fallback' | 'avspeech-fallback' | 'unavailable'
+  engine: 'neutts-local' | 'neutts-unavailable' | 'unavailable'
   reason: string
+  osSpeechFallback?: false
   remoteCallsAllowed: false
   sampleRate?: number
   modelDir?: string | null
@@ -128,7 +129,8 @@ export interface OnDeviceSpeechRequest {
 
 export interface OnDeviceSpeechResult {
   ok: boolean
-  engine: 'neutts-local' | 'os-speech-fallback' | 'avspeech-fallback' | 'web-speech-fallback' | 'unavailable'
+  engine: 'neutts-local' | 'neutts-unavailable' | 'unavailable'
+  osSpeechFallback?: false
   remoteCallsAllowed: false
   reason?: string
   fallbackText?: string
@@ -484,8 +486,9 @@ export async function delegateHeavySqlToDesktop(request: DelegateHeavySqlRequest
 }
 
 /**
- * 100% on-device speech synthesis across Desktop (`neutts-local.cjs`), Mobile (`SpeechEngine.kt` / `NeuTtsEngine.swift`),
- * and Web (`speechSynthesis` fallback). Never calls any remote or cloud TTS API.
+ * 100% on-device NeuTTS speech synthesis across Desktop (`neutts-local.cjs`) and Mobile
+ * (`SpeechEngine.kt` / `NeuTtsEngine.swift`). Never falls back to OS/browser `speechSynthesis`
+ * and never calls any remote or cloud TTS API.
  */
 export async function synthesizeOnDevice(request: OnDeviceSpeechRequest): Promise<OnDeviceSpeechResult> {
   request.signal?.throwIfAborted()
@@ -500,30 +503,19 @@ export async function synthesizeOnDevice(request: OnDeviceSpeechRequest): Promis
   const desktopSpeech = typeof window === 'undefined' ? undefined : window.fiolySpeech
   if (desktopSpeech && typeof desktopSpeech.synthesizeLocal === 'function') {
     const res = await desktopSpeech.synthesizeLocal({ text, speaker, language, format })
-    return { ...res, remoteCallsAllowed: false }
+    return { ...res, osSpeechFallback: false, remoteCallsAllowed: false }
   }
 
   if (isMobile && pluginAvailable('ValueBrandSpeech') && typeof speechPlugin?.synthesizeLocal === 'function') {
     const res = await speechPlugin.synthesizeLocal({ text, speaker, language, format })
-    return { ...res, remoteCallsAllowed: false }
-  }
-
-  if (typeof window !== 'undefined' && typeof window.speechSynthesis?.speak === 'function' && typeof SpeechSynthesisUtterance !== 'undefined') {
-    const utterance = new SpeechSynthesisUtterance(text)
-    utterance.lang = language === 'en' ? 'en-US' : 'zh-CN'
-    window.speechSynthesis.speak(utterance)
-    return {
-      ok: true,
-      engine: 'web-speech-fallback',
-      remoteCallsAllowed: false,
-      fallbackText: text,
-    }
+    return { ...res, osSpeechFallback: false, remoteCallsAllowed: false }
   }
 
   return {
     ok: false,
     engine: 'unavailable',
-    reason: 'on_device_speech_unavailable',
+    reason: 'neutts_unavailable',
+    osSpeechFallback: false,
     remoteCallsAllowed: false,
     fallbackText: text,
   }

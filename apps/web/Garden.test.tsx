@@ -206,3 +206,12 @@ test('seeded shuffles cover every subset of mountain, forest and lake', () => {
   const combinations = new Set(Array.from({ length: 128 }, (_, seed) => selectedViews(shuffleScene(seed).view).join()))
   expect(combinations.size).toBe(8)
 })
+
+test('desktop frameless CSS resets inherited drag on .garden-landscape and keeps .vb-view clickable', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { resolve } = await import('node:path')
+  const css = readFileSync(resolve(import.meta.dirname, 'styles.css'), 'utf8')
+  expect(css).toMatch(/\[data-desktop-platform\]\s*:is\(\.garden-landscape,\s*\.vb-chat-aura-wrap\)\s*\{[^}]*-webkit-app-region:\s*initial/s)
+  expect(css).toMatch(/\.vb-view[\s\S]*?-webkit-app-region:\s*no-drag/)
+  expect(css).toMatch(/\.assistant-panel[\s\S]*?-webkit-app-region:\s*no-drag/)
+})

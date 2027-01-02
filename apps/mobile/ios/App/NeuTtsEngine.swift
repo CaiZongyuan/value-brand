@@ -13,18 +13,19 @@ struct NeuTtsDeviceVoice: Equatable {
 
 enum NeuTtsBackendMode: String, Equatable {
     case localModel = "neutts-local"
-    case systemFallback = "avspeech-fallback"
 }
 
 enum NeuTtsError: LocalizedError {
     case emptyText
     case cancelled
+    case modelNotReady
     case audioEngineFailed(String)
 
     var errorDescription: String? {
         switch self {
         case .emptyText: return "朗读文本不能为空"
         case .cancelled: return "本地语音合成已取消"
+        case .modelNotReady: return "本地 NeuTTS 语音模型尚未就绪（已禁用系统朗读回退）"
         case .audioEngineFailed(let detail): return "音频引擎启动失败：\(detail)"
         }
     }
@@ -47,9 +48,8 @@ protocol NeuTtsLocalBackend: AnyObject {
 /// for streaming 24 kHz Float32 PCM playback from local `neutts-plain750` weights.
 ///
 /// Mirrors Android `SpeechEngine.kt` (`prepare`, `synthesize`, `cancel`, `releaseVoice`)
-/// and falls back cleanly to on-device `AVSpeechSynthesizer` when GGUF/CoreML weights
-/// are not bundled — ZERO remote or cloud TTS calls!
-final class NeuTtsEngine: NSObject, AVSpeechSynthesizerDelegate {
+/// using on-device NeuTTS exclusively — ZERO OS system speech (`AVSpeechSynthesizer`) or cloud calls!
+final class NeuTtsEngine: NSObject {
     static let sampleRate: Double = 24_000
 
     /// Official SHA-256 pins matching `scripts/neutts-model.mjs` (`neutts-plain750` v1.0.0).
@@ -62,7 +62,6 @@ final class NeuTtsEngine: NSObject, AVSpeechSynthesizerDelegate {
     private let audioEngine = AVAudioEngine()
     private let playerNode = AVAudioPlayerNode()
     private let pcmFormat: AVAudioFormat
-    private let speechSynthesizer = AVSpeechSynthesizer()
     private let workQueue = DispatchQueue(label: "com.valuebrand.fioly.neutts", qos: .userInitiated)
     private let stateLock = NSLock()
 
@@ -73,7 +72,6 @@ final class NeuTtsEngine: NSObject, AVSpeechSynthesizerDelegate {
     private var preparedLanguage: String?
     private var engineConfigured = false
     private var cancelledFlag = false
-    private var pendingFallbackCompletion: ((Result<NeuTtsBackendMode, Error>) -> Void)?
 
     init(
         modelDirectoryURL: URL? = nil,
@@ -88,7 +86,6 @@ final class NeuTtsEngine: NSObject, AVSpeechSynthesizerDelegate {
         self.modelDirectoryURL = modelDirectoryURL ?? Self.defaultModelDirectory()
         self.localBackend = localBackend
         super.init()
-        self.speechSynthesizer.delegate = self
     }
 
     static func defaultModelDirectory() -> URL {
@@ -134,9 +131,8 @@ final class NeuTtsEngine: NSObject, AVSpeechSynthesizerDelegate {
         stateLock.unlock()
     }
 
-    /// Synthesizes `text` 100% on-device:
-    /// - Streams 24 kHz Float32 PCM chunks through `AVAudioPlayerNode` when local NeuTTS weights + backend are ready.
-    /// - Falls back cleanly to on-device `AVSpeechSynthesizer` when weights are not bundled.
+    /// Synthesizes `text` 100% on-device using local NeuTTS weights + `AVAudioPlayerNode`.
+    /// Never falls back to OS system speech (`AVSpeechSynthesizer`) or remote TTS.
     func synthesize(
         voice: NeuTtsDeviceVoice,
         text: String,
@@ -171,7 +167,9 @@ final class NeuTtsEngine: NSObject, AVSpeechSynthesizerDelegate {
                     completion: completion
                 )
             } else {
-                self.synthesizeWithSystemFallback(text: trimmed, language: language, completion: completion)
+                DispatchQueue.main.async {
+                    completion(.failure(NeuTtsError.modelNotReady))
+                }
             }
         }
     }
@@ -183,16 +181,6 @@ final class NeuTtsEngine: NSObject, AVSpeechSynthesizerDelegate {
             playerNode.stop()
         }
         playerNode.reset()
-        if speechSynthesizer.isSpeaking {
-            speechSynthesizer.stopSpeaking(at: .immediate)
-        }
-        stateLock.lock()
-        let pending = pendingFallbackCompletion
-        pendingFallbackCompletion = nil
-        stateLock.unlock()
-        if let pending {
-            DispatchQueue.main.async { pending(.failure(NeuTtsError.cancelled)) }
-        }
     }
 
     /// Releases the prepared speaker context and stops the audio engine when idle.
@@ -282,26 +270,6 @@ final class NeuTtsEngine: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
 
-    private func synthesizeWithSystemFallback(
-        text: String,
-        language: String,
-        completion: @escaping (Result<NeuTtsBackendMode, Error>) -> Void
-    ) {
-        let localeCode = language.lowercased().hasPrefix("en") ? "en-US" : "zh-CN"
-        let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: localeCode)
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
-
-        stateLock.lock()
-        pendingFallbackCompletion = completion
-        stateLock.unlock()
-
-        DispatchQueue.main.async { [weak self] in
-            guard let self, !self.isCancelled() else { return }
-            self.speechSynthesizer.speak(utterance)
-        }
-    }
-
     private func makePcmBuffer(from samples: [Float]) -> AVAudioPCMBuffer? {
         let frameCount = AVAudioFrameCount(samples.count)
         guard let buffer = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: frameCount),
@@ -342,27 +310,5 @@ final class NeuTtsEngine: NSObject, AVSpeechSynthesizerDelegate {
             hasher.update(data: Data(buffer[0..<read]))
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
-    }
-
-    // MARK: - AVSpeechSynthesizerDelegate
-
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        stateLock.lock()
-        let callback = pendingFallbackCompletion
-        pendingFallbackCompletion = nil
-        stateLock.unlock()
-        if let callback {
-            DispatchQueue.main.async { callback(.success(.systemFallback)) }
-        }
-    }
-
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        stateLock.lock()
-        let callback = pendingFallbackCompletion
-        pendingFallbackCompletion = nil
-        stateLock.unlock()
-        if let callback {
-            DispatchQueue.main.async { callback(.failure(NeuTtsError.cancelled)) }
-        }
     }
 }

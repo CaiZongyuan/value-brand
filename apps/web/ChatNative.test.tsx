@@ -24,6 +24,7 @@ import { gardens, sceneForDay, selectedViews } from './gardenScenes'
 import { setLocale } from '../../packages/ui/i18n'
 import { Workspace } from './Workspace'
 import { PersonalMode } from './PersonalMode'
+import * as speechServiceModule from './speechService'
 import * as transcription from './localTranscription'
 
 const plugin = vi.hoisted(() => ({
@@ -903,23 +904,79 @@ test('compose voice switches to hold-to-talk with the draft and reply intact and
   expect(sent).toHaveLength(0)
 })
 
-function voiceDevice() {
-  vi.stubGlobal('speechSynthesis', { speak: vi.fn(), cancel: vi.fn(), pause: vi.fn(), resume: vi.fn(),
-    getVoices: () => [{ localService: true, lang: 'en-US' }, { localService: true, lang: 'zh-CN' }] })
-  vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} })
-  return vi.spyOn(transcription, 'listen').mockResolvedValue(() => {})
+type MockNeuTtsClip = {
+  text: string
+  emit: (type: speechServiceModule.ClipEvent) => void
+  onstart?: (event: Event) => void
+  onend?: (event: Event) => void
+  onerror?: (event: Event) => void
 }
 
-function voiceWorkspace(garden = false) {
+function voiceDevice() {
+  const osSpeak = vi.fn()
+  vi.stubGlobal('speechSynthesis', { speak: osSpeak, cancel: vi.fn(), pause: vi.fn(), resume: vi.fn(),
+    getVoices: () => [{ localService: true, lang: 'en-US' }, { localService: true, lang: 'zh-CN' }] })
+  vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} })
+  const speak = vi.fn<(clip: MockNeuTtsClip) => void>()
+  const cancel = vi.fn()
+  const pause = vi.fn()
+  const resume = vi.fn()
+  const neuTts: speechServiceModule.VoiceService = {
+    onDevice: true,
+    prepare: vi.fn(),
+    list: vi.fn(async () => []),
+    add: vi.fn(async () => ({ id: 'katy', name: 'Katy' })),
+    remove: vi.fn(async () => {}),
+    stream: vi.fn(async () => {}),
+    openClip(input, emit) {
+      let started = false
+      let pausedState = false
+      const clip: MockNeuTtsClip = {
+        text: input.text,
+        emit,
+        onstart: () => emit('playing'),
+        onend: () => emit('ended'),
+        onerror: () => emit('error'),
+      }
+      speak(clip)
+      return {
+        ready: Promise.resolve(),
+        pause(value: boolean) {
+          if (!started) {
+            started = true
+            return
+          }
+          if (value && !pausedState) {
+            pausedState = true
+            pause()
+          } else if (!value && pausedState) {
+            pausedState = false
+            resume()
+          }
+        },
+        stop() { cancel() },
+        watchLevel: () => () => {},
+      }
+    },
+  }
+  vi.spyOn(speechServiceModule, 'voiceService').mockReturnValue(neuTts)
+  const listen = vi.spyOn(transcription, 'listen').mockResolvedValue(() => {})
+  return Object.assign(listen, { synth: { speak, cancel, pause, resume, osSpeak } })
+}
+
+function voiceWorkspace(garden = false, autoRead = false) {
+  if (autoRead) {
+    localStorage.setItem('vb-voice:' + localScope, JSON.stringify({ automatic: true, speaker: 'katy' }))
+  }
   const listen = voiceDevice()
   plugin.capabilities.mockResolvedValue({ checklist: 1, garden: 1, voice: 1 })
-  return { ...workspace(garden), listen, synth: window.speechSynthesis }
+  return { ...workspace(garden), listen, synth: listen.synth }
 }
 
 const press = { kind: 'dictate', op: 'start', id: 'capture-1', start: 0, end: 0 } as const
 
 test.each([1, undefined])('reopening the native chat after stopping auto-read in the full editor stays quiet (voice=%s)', async version => {
-  const { synth, sent } = voiceWorkspace()
+  const { synth, sent } = voiceWorkspace(false, true)
   plugin.capabilities.mockResolvedValue({ voice: version })
   await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
   expect(last().automatic).toBe(version === 1 ? true : undefined)
@@ -927,6 +984,7 @@ test.each([1, undefined])('reopening the native chat after stopping auto-read in
   await userEvent.type(screen.getByLabelText('输入消息'), '周末看展')
   await userEvent.click(screen.getByRole('button', { name: '发送' }))
   await waitFor(() => expect(synth.speak).toHaveBeenCalledOnce())
+  expect(synth.osSpeak).not.toHaveBeenCalled()
   await userEvent.click(screen.getByRole('button', { name: /停止朗读/ }))
   expect(synth.cancel).toHaveBeenCalledOnce()
   await userEvent.click(screen.getByRole('button', { name: '打开原生对话' }))
@@ -938,7 +996,7 @@ test.each([1, undefined])('reopening the native chat after stopping auto-read in
 
 test('a reply still streaming when the native chat reopens is automatically read once upon completion', async () => {
   f.hold()
-  const { synth, refresh } = voiceWorkspace()
+  const { synth, refresh } = voiceWorkspace(false, true)
   await waitFor(() => expect(plugin.present).toHaveBeenCalledOnce())
   await act(async () => actions()({ kind: 'full' }))
   await userEvent.type(screen.getByLabelText('输入消息'), '看展')
@@ -953,6 +1011,7 @@ test('a reply still streaming when the native chat reopens is automatically read
     refresh()
   })
   await waitFor(() => expect(synth.speak).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: '周六有花展。' })))
+  expect(synth.osSpeak).not.toHaveBeenCalled()
 })
 
 test('a permission prompt that blurs the visible window still reports dictation denial when it returns', async () => {
@@ -961,7 +1020,7 @@ test('a permission prompt that blurs the visible window still reports dictation 
   listen.mockImplementationOnce(() => new Promise((_, reject) => {
     deny = () => reject(new DOMException('blocked', 'NotAllowedError'))
   }))
-  await waitFor(() => expect(last().automatic).toBe(true))
+  await waitFor(() => expect(last().automatic).toBe(false))
   const actOn = actions()
   await act(async () => actOn(press))
   expect(last().voice?.phase).toBe('preparing')
@@ -1103,7 +1162,7 @@ test('native dictation accepts one early release on the garden and sends the fin
     })
   }))
   await waitFor(() => expect(last().home).toBeTruthy())
-  expect(last().automatic).toBe(true)
+  expect(last().automatic).toBe(false)
   const actOn = actions()
   await act(async () => {
     actOn(press)
@@ -1127,7 +1186,7 @@ test('native dictation projects the shared sample and replaces a UTF-16 selectio
   const original = post('出处')
   const { listen, sent } = voiceWorkspace()
   listen.mockImplementation(async (_lang, input) => () => input.finish('周末去看展'))
-  await waitFor(() => expect(last().automatic).toBe(true))
+  await waitFor(() => expect(last().automatic).toBe(false))
   const actOn = actions()
   await act(async () => {
     actOn({ kind: 'edit', text: '🌷下午见' })
@@ -1164,7 +1223,7 @@ test('native dictation projects the shared sample and replaces a UTF-16 selectio
 test('native dictation survives denial, cancels on blur and ignores cancelled, edited and previous account captures', async () => {
   const { listen, sent, switchAccount } = voiceWorkspace()
   listen.mockRejectedValueOnce(new DOMException('denied', 'NotAllowedError'))
-  await waitFor(() => expect(last().automatic).toBe(true))
+  await waitFor(() => expect(last().automatic).toBe(false))
   const actOn = actions()
   await act(async () => actOn(press))
   expect(last().error).toContain('麦克风权限')
@@ -1200,7 +1259,7 @@ test('native dictation survives denial, cancels on blur and ignores cancelled, e
 
 test('native navigation cancels a released capture before any late callback can send it', async () => {
   const { listen, sent } = voiceWorkspace()
-  await waitFor(() => expect(last().automatic).toBe(true))
+  await waitFor(() => expect(last().automatic).toBe(false))
   const actOn = actions()
   await act(async () => actOn(press))
   const input = listen.mock.calls[0][1]
@@ -1279,7 +1338,8 @@ test('native narration has per-reply controls, filters Markdown and reads newly 
   const old = f.chat.post(id, { id: 'agent:alice', kind: 'agent', name: 'Vivian' },
     '**周六**去[看展](https://example.test/private)![隐藏图片](https://example.test/file)。', 'history')
   const { synth, sent } = voiceWorkspace()
-  await waitFor(() => expect(last().automatic).toBe(true))
+  // Auto-read TTS defaults to OFF until the user explicitly enables it.
+  await waitFor(() => expect(last().automatic).toBe(false))
   expect(last().rows[0].narration).toBeUndefined()
   expect(last().rows[1].narration).toBe('idle')
   expect(synth.speak).not.toHaveBeenCalled()
@@ -1290,7 +1350,7 @@ test('native narration has per-reply controls, filters Markdown and reads newly 
     actOn({ ...read, op: 'start', id: 'missing' })
     actOn({ ...read, op: 'start' })
   })
-  expect(synth.speak).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: '周六去看展。' }))
+  await waitFor(() => expect(synth.speak).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: '周六去看展。' })))
   expect(last().rows).toMatchObject([{ id: old.id, narration: 'playing' }])
   await act(async () => actOn({ ...read, op: 'pause' }))
   expect(synth.pause).toHaveBeenCalledOnce()
@@ -1300,9 +1360,12 @@ test('native narration has per-reply controls, filters Markdown and reads newly 
   await act(async () => actOn({ ...read, op: 'stop' }))
   expect(synth.cancel).toHaveBeenCalledOnce()
   expect(last().rows).toMatchObject([{ id: old.id, narration: 'idle' }])
+  await act(async () => actOn({ kind: 'automatic', enabled: true }))
+  expect(last().automatic).toBe(true)
   await act(async () => actOn({ kind: 'send', text: '新问题' }))
   await waitFor(() => expect(synth.speak).toHaveBeenCalledTimes(2))
   expect(vi.mocked(synth.speak).mock.calls[1][0].text).toBe('回复 新问题')
+  expect(synth.osSpeak).not.toHaveBeenCalled()
   await act(async () => actOn({ kind: 'automatic', enabled: false }))
   expect(last().automatic).toBe(false)
   expect(synth.cancel).toHaveBeenCalledTimes(2)

@@ -19,7 +19,7 @@ import './voice-settings.css'
 
 type Preferences = { automatic: boolean; speaker: string }
 type Settings = Preferences & { save: (next: Preferences) => void; service?: VoiceService }
-const defaults: Preferences = { automatic: true, speaker: 'katy' }
+const defaults: Preferences = { automatic: false, speaker: 'katy' }
 const VoiceContext = createContext<Settings | null>(null)
 
 function load(key: string): Preferences {
@@ -28,7 +28,7 @@ function load(key: string): Preferences {
     const old = value?.voices?.zh ?? value?.voices?.en
     const fallback = ['wei', 'hao', 'oscar'].includes(old) ? 'rick' : 'katy'
     const speaker = typeof value?.speaker === 'string' ? value.speaker : fallback
-    return { automatic: value?.automatic !== false, speaker }
+    return { automatic: value?.automatic === true, speaker }
   } catch {
     return defaults
   }
@@ -175,7 +175,7 @@ function VoicePicker({ prefs, close }: { prefs: Settings; close(): void }) {
               onClick={() => void remove(removing)}>{t('确认删除', 'Confirm deletion')}</Button>
           </div>
         </div> : <Button onClick={() => { reader.current?.stop(); setError(''); setAdding(true) }}><Plus />{add}</Button>}
-      </> : <small>{t('当前使用系统朗读。启用 NeuTTS 后可使用和新增音色。', 'Using device speech. Enable NeuTTS to select or add voices.')}</small>}
+      </> : <small>{t('端侧朗读仅支持 NeuTTS（不使用系统朗读）。安装或启用本机 NeuTTS 模型后即可选择音色并朗读。', 'On-device playback uses NeuTTS only (no system TTS). Stage or enable local NeuTTS weights to select voices.')}</small>}
       {error && <p role="alert">{error}</p>}
       {phone ? <small>{t('长按空白输入框说话，松开发送。上滑取消，右滑转文字。', 'Hold the empty message field to talk. Release to send, slide up to cancel or right to edit.')}</small>
         : (platform === 'web' || platform === 'desktop') && <small><kbd>Alt + S</kbd> {t('按住说话，松开完成。轻按可开始或结束听写。', 'Hold to dictate, release to finish. Tap to start or finish.')}</small>}

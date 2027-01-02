@@ -1,3 +1,5 @@
+import { synthesizeOnDevice } from '../mobile/bridge'
+
 const PINYIN_GROUPS: Record<string, string> = {
   ai: '爱艾霭蔼',
   an: '安岸按暗案氨',
@@ -835,49 +837,71 @@ export function buildPrivacySpokenSummary(
   return `${clean.slice(0, maxLength - 1).trimEnd()}…`
 }
 
-// Track ownership so cancelling privacy speech never interrupts another speechSynthesis owner.
-let activePrivacyUtterance: SpeechSynthesisUtterance | null = null
+// Track active on-device NeuTTS audio playback so cancelling privacy speech stops cleanly without touching OS TTS.
+let activePrivacyAudio: HTMLAudioElement | null = null
+let activePrivacyAudioUrl: string | null = null
+let activePrivacyController: AbortController | null = null
 
 export function speakPrivacySummaryLocally(text: string, lang = 'zh-CN'): string {
   const summary = buildPrivacySpokenSummary(text, { maskPii: true })
   if (!summary || typeof window === 'undefined') return summary
-  const synth = window.speechSynthesis
-  if (!synth?.speak || !synth.cancel || typeof window.SpeechSynthesisUtterance !== 'function') {
-    return summary
-  }
-  try {
-    const voices = synth.getVoices().filter((voice) => voice.localService)
-    const prefix = lang.slice(0, 2).toLowerCase()
-    const matchedVoice =
-      voices.find((voice) => voice.lang.toLowerCase() === lang.toLowerCase()) ??
-      voices.find((voice) => voice.lang.split(/[-_]/)[0]?.toLowerCase() === prefix)
-    if (!matchedVoice) return summary
-    if (activePrivacyUtterance) {
-      synth.cancel()
-      activePrivacyUtterance = null
-    }
-    const utterance = new window.SpeechSynthesisUtterance(summary)
-    utterance.voice = matchedVoice
-    utterance.lang = matchedVoice.lang
-    utterance.onend = () => {
-      if (activePrivacyUtterance === utterance) activePrivacyUtterance = null
-    }
-    utterance.onerror = () => {
-      if (activePrivacyUtterance === utterance) activePrivacyUtterance = null
-    }
-    activePrivacyUtterance = utterance
-    synth.speak(utterance)
-  } catch {
-    activePrivacyUtterance = null
-  }
+  stopPrivacySpeechLocally()
+  const controller = new AbortController()
+  activePrivacyController = controller
+  const language: 'zh' | 'en' = lang.toLowerCase().startsWith('en') ? 'en' : 'zh'
+  void synthesizeOnDevice({
+    text: summary,
+    language,
+    format: 'wav',
+    signal: controller.signal,
+  })
+    .then((result) => {
+      if (controller.signal.aborted || activePrivacyController !== controller) return
+      if (!result.ok || result.engine !== 'neutts-local' || !result.audioBase64) return
+      if (typeof Audio !== 'function' || typeof URL.createObjectURL !== 'function') return
+      const binary = atob(result.audioBase64)
+      const bytes = new Uint8Array(binary.length)
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+      const blob = new Blob([bytes], { type: result.mime || 'audio/wav' })
+      const url = URL.createObjectURL(blob)
+      const audio = new Audio(url)
+      activePrivacyAudio = audio
+      activePrivacyAudioUrl = url
+      const cleanup = () => {
+        if (activePrivacyAudio === audio) activePrivacyAudio = null
+        if (activePrivacyAudioUrl === url) {
+          URL.revokeObjectURL(url)
+          activePrivacyAudioUrl = null
+        }
+      }
+      audio.onended = cleanup
+      audio.onerror = cleanup
+      void audio.play().catch(cleanup)
+    })
+    .catch(() => {
+      if (activePrivacyController === controller) activePrivacyController = null
+    })
   return summary
 }
 
 export function stopPrivacySpeechLocally(): void {
-  if (!activePrivacyUtterance || typeof window === 'undefined') return
-  activePrivacyUtterance = null
-  try {
-    window.speechSynthesis?.cancel?.()
-  } catch {
+  activePrivacyController?.abort()
+  activePrivacyController = null
+  if (activePrivacyAudio) {
+    try {
+      activePrivacyAudio.onended = null
+      activePrivacyAudio.onerror = null
+      activePrivacyAudio.pause()
+      activePrivacyAudio.removeAttribute('src')
+    } catch {
+    }
+    activePrivacyAudio = null
+  }
+  if (activePrivacyAudioUrl) {
+    try {
+      URL.revokeObjectURL(activePrivacyAudioUrl)
+    } catch {
+    }
+    activePrivacyAudioUrl = null
   }
 }

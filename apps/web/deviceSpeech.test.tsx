@@ -6,6 +6,7 @@ import { VoicePreferences, useVoicePreferences } from './VoiceSettings'
 import { ReadAloud } from './ReadAloud'
 import { createReader, SpeechService } from './localSpeech'
 import { voiceService } from './speechService'
+import * as bridge from '../mobile/bridge'
 
 const plugin = vi.hoisted(() => ({
   speak: vi.fn(async (_input: { job: string; text: string }, _callback: (data: { type: string; rms?: number }, error?: Error) => void) => 'native'),
@@ -259,5 +260,64 @@ test('插话时前句恰好结束，临时识别撤回后仍能播放修订后�
     expect(done).toHaveBeenCalledExactlyOnceWith(false)
   } finally {
     reader.stop()
+  }
+})
+
+test('desktop voiceService uses on-device NeuTTS (fiolySpeech) exclusively and never falls back to browser speechSynthesis', async () => {
+  vi.spyOn(bridge, 'platform', 'get').mockReturnValue('desktop')
+  const audio = audioDevice()
+  const osSpeak = vi.fn()
+  vi.stubGlobal('speechSynthesis', {
+    speak: osSpeak,
+    cancel: vi.fn(),
+    getVoices: () => [{ localService: true, lang: 'zh-CN' }],
+  })
+  vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} })
+  const prevFiolySpeech = window.fiolySpeech
+  const synthesizeLocal = vi.fn()
+  window.fiolySpeech = {
+    status: vi.fn(async () => ({ ready: true, engine: 'neutts-local' as const, reason: 'ready', remoteCallsAllowed: false as const })),
+    synthesizeLocal,
+  }
+  try {
+    const service = voiceService('desktop')
+    expect(service?.onDevice).toBe(true)
+
+    // 1. When NeuTTS local weights are staged -> streams 24 kHz PCM locally without OS TTS
+    synthesizeLocal.mockResolvedValueOnce({
+      ok: true,
+      engine: 'neutts-local',
+      remoteCallsAllowed: false,
+      audioBase64: btoa('a'.repeat(15360)),
+    })
+    const doneOk = vi.fn()
+    const readerOk = createReader(() => {}, doneOk, { service })
+    readerOk.update('你好桌面端。', true)
+    await waitFor(() => expect(audio.blocks()).toHaveLength(1))
+    expect(synthesizeLocal).toHaveBeenCalledWith({
+      text: '你好桌面端。',
+      speaker: 'katy',
+      language: 'zh',
+      format: 'pcm_s16le',
+    })
+    audio.send('ended', 1)
+    expect(doneOk).toHaveBeenCalledExactlyOnceWith(false)
+    expect(osSpeak).not.toHaveBeenCalled()
+
+    // 2. When NeuTTS weights are NOT staged -> fails cleanly and NEVER invokes window.speechSynthesis
+    synthesizeLocal.mockResolvedValueOnce({
+      ok: false,
+      engine: 'neutts-unavailable',
+      reason: 'model_not_staged',
+      osSpeechFallback: false,
+      remoteCallsAllowed: false,
+    })
+    const doneFail = vi.fn()
+    const readerFail = createReader(() => {}, doneFail, { service })
+    readerFail.update('测试不回退系统朗读。', true)
+    await waitFor(() => expect(doneFail).toHaveBeenCalledExactlyOnceWith(true))
+    expect(osSpeak).not.toHaveBeenCalled()
+  } finally {
+    window.fiolySpeech = prevFiolySpeech
   }
 })

@@ -331,21 +331,44 @@ test('实时通话只按 WAV 播放位置更新光圈，插话、减动和停止
   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:1')
 })
 
-function reader() {
+function neuTtsReader() {
   const voice = { name: 'Local', lang: 'zh-CN', localService: true }
-  const remote = { ...voice, localService: false }
   const synth = Object.assign(new EventTarget(), {
-    getVoices: vi.fn(() => [remote, voice]), speak: vi.fn(), cancel: vi.fn(),
+    getVoices: vi.fn(() => [voice]), speak: vi.fn(), cancel: vi.fn(),
   })
   vi.stubGlobal('speechSynthesis', synth)
   vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} })
+  const clips: Array<{
+    text: string
+    speaker?: string
+    emit: (type: 'playing' | 'waiting' | 'ended' | 'error') => void
+    pause: ReturnType<typeof vi.fn>
+    stop: ReturnType<typeof vi.fn>
+  }> = []
+  const service = {
+    onDevice: true as const,
+    prepare: vi.fn(),
+    list: vi.fn(async () => []),
+    add: vi.fn(),
+    remove: vi.fn(),
+    stream: vi.fn(),
+    openClip(input: { text: string; speaker?: string }, emit: (type: 'playing' | 'waiting' | 'ended' | 'error') => void) {
+      const entry = { text: input.text, speaker: input.speaker, emit, pause: vi.fn(), stop: vi.fn() }
+      clips.push(entry)
+      return { ready: Promise.resolve(), pause: entry.pause, stop: entry.stop, watchLevel: () => () => {} }
+    },
+  }
   const props = { client: createClient('local'), userId: 'alice', names: new Map(), group: true, toast: vi.fn(), control: vi.fn() }
-  const view = (message: Message, scope = 'alice') => <ChatMessage {...props} message={message} attachmentScope={scope} />
-  return { synth, voice, remote, view, toast: props.toast }
+  const view = (message: Message, scope = 'alice', withService = true) => (
+    withService
+      ? <SpeechService value={service}><ChatMessage {...props} message={message} attachmentScope={scope} /></SpeechService>
+      : <ChatMessage {...props} message={message} attachmentScope={scope} />
+  )
+  return { synth, clips, service, view, toast: props.toast }
 }
 
-test('朗读限完整助手回复和匹配的本机语音，动态加载后只读可见正文', async () => {
-  const { synth, voice, remote, view } = reader()
+test('朗读限完整助手回复和 NeuTTS 引擎，绝不回退系统朗读，只读可见正文', async () => {
+  const { synth, clips, view } = neuTtsReader()
   const user = userEvent.setup()
   const page = render(view({ ...reply, sender: { id: 'bob', name: 'Bob', kind: 'human' } }))
   expect(screen.queryByLabelText(/朗读/)).toBeNull()
@@ -353,33 +376,36 @@ test('朗读限完整助手回复和匹配的本机语音，动态加载后只�
     page.rerender(view({ ...reply, status }))
     expect(screen.queryByLabelText(/朗读/)).toBeNull()
   }
-  synth.getVoices.mockReturnValue([remote, { ...voice, lang: 'en-US' }])
-  page.rerender(view(reply))
+  // Without NeuTTS service, OS speechSynthesis must NEVER be invoked even when browser voices exist.
+  page.rerender(view(reply, 'alice', false))
   await user.click(button('朗读回复 · 1'))
   expect(synth.speak).not.toHaveBeenCalled()
-  synth.getVoices.mockReturnValue([remote, voice])
-  act(() => { synth.dispatchEvent(new Event('voiceschanged')) })
+  page.rerender(view(reply, 'alice', true))
   const label = '朗读回复 · 1'
   expect((await agent.act({ steps: [{ ref: label, action: 'press' }] })).ok).toBe(false)
+  expect(clips).toHaveLength(0)
+  await user.click(button(label))
+  await waitFor(() => expect(clips).toHaveLength(1))
+  expect(clips[0].text).toBe('明天看展览')
   expect(synth.speak).not.toHaveBeenCalled()
-  await user.click(button(label))
-  expect(synth.speak.mock.calls[0][0]).toMatchObject({ text: '明天看展览', lang: 'zh-CN', voice })
   await user.click(button('停止朗读 · 1'))
-  expect(synth.cancel).toHaveBeenCalledOnce()
+  expect(clips[0].stop).toHaveBeenCalledOnce()
   await user.click(button(label))
-  page.rerender(view(reply, 'bob'))
-  expect(synth.cancel).toHaveBeenCalledTimes(2)
+  await waitFor(() => expect(clips).toHaveLength(2))
+  page.rerender(view(reply, 'bob', true))
+  expect(clips[1].stop).toHaveBeenCalledOnce()
+  expect(synth.speak).not.toHaveBeenCalled()
 })
 
 test('没有系统音色也能用 NeuTTS 朗读可见正文，暂停、继续、取消和释放迟到的音频', async () => {
-  const { view, synth } = reader()
+  const { view, synth } = neuTtsReader()
   synth.getVoices.mockReturnValue([])
   const playAudio = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
   const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
   const response = () => new Response(new Uint8Array(100), { headers: { 'Content-Type': 'audio/wav' } })
   const request = vi.fn(async (_path: string, _init?: RequestInit) => response())
   const user = userEvent.setup()
-  render(<SpeechService value={voiceService('alice', request)}>{view(reply)}</SpeechService>)
+  render(<SpeechService value={voiceService('alice', request)}>{view(reply, 'alice', false)}</SpeechService>)
   await user.click(button('朗读回复 · 1'))
   await waitFor(() => expect(playAudio).toHaveBeenCalledOnce())
   expect(request.mock.calls[0][0]).toBe('/api/speech')
@@ -481,9 +507,11 @@ test('设置只列出 Katy 和 Rick，两种语言使用同一音色，按账号
   const page = render(ui('alice'))
   await user.click(button('音色与朗读'))
   const toggle = () => screen.getByRole('switch', { name: '自动朗读新回复' })
-  expect(toggle().getAttribute('aria-checked')).toBe('true')
+  // Auto-read TTS must be OFF by default.
+  expect(toggle().getAttribute('aria-checked')).toBe('false')
   toggle().focus()
   await user.keyboard(' ')
+  expect(toggle().getAttribute('aria-checked')).toBe('true')
   expect(screen.getAllByRole('radio')).toHaveLength(2)
   await user.click(screen.getByRole('radio', { name: 'Rick' }))
   expect(agent.snapshot().some(entry => entry.label === '试听 Rick')).toBe(true)
@@ -495,14 +523,14 @@ test('设置只列出 Katy 和 Rick，两种语言使用同一音色，按账号
   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:1')
   await user.keyboard('{Escape}')
   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:2')
-  expect(JSON.parse(localStorage.getItem('alice')!)).toEqual({ automatic: false, speaker: 'rick' })
+  expect(JSON.parse(localStorage.getItem('alice')!)).toEqual({ automatic: true, speaker: 'rick' })
   page.rerender(ui('bob'))
   await user.click(button('音色与朗读'))
-  expect(toggle().getAttribute('aria-checked')).toBe('true')
+  expect(toggle().getAttribute('aria-checked')).toBe('false')
   expect(screen.getByRole('radio', { name: 'Katy' }).getAttribute('aria-checked')).toBe('true')
   page.rerender(ui('alice'))
   await user.click(button('音色与朗读'))
-  expect(toggle().getAttribute('aria-checked')).toBe('false')
+  expect(toggle().getAttribute('aria-checked')).toBe('true')
   expect(screen.getByRole('radio', { name: 'Rick' }).getAttribute('aria-checked')).toBe('true')
 })
 
@@ -600,25 +628,30 @@ test('新增音色可以直接录制，停止后释放麦克风，取消时不�
 
 test('更换朗读目标、隐藏页面和退出时停止，过期回调不能打断新朗读', async () => {
   setLocale('en')
-  const { synth, view, toast } = reader()
+  const { synth, clips, view, toast } = neuTtsReader()
   const user = userEvent.setup()
   const page = render(<>{view({ ...reply, text: '下一句。'.repeat(100) })}{view({ ...reply, id: 'r2', seq: 2 })}</>)
   await user.click(button('Read aloud · 1'))
-  const first = synth.speak.mock.calls[0][0]
+  await waitFor(() => expect(clips.length).toBeGreaterThanOrEqual(1))
+  const first = clips[0]
   expect(first.text.length).toBeLessThan(200)
-  act(() => first.onend())
-  expect(synth.speak).toHaveBeenCalledTimes(2)
+  await waitFor(() => expect(clips).toHaveLength(2))
+  act(() => first.emit('ended'))
+  await waitFor(() => expect(clips).toHaveLength(3))
   await user.click(button('Read aloud · 2'))
-  expect(synth.cancel).toHaveBeenCalledOnce()
-  act(() => first.onerror())
+  expect(clips[1].stop).toHaveBeenCalledOnce()
+  act(() => first.emit('error'))
   expect(toast).not.toHaveBeenCalled()
   expect(button('Stop reading · 2')).toBeTruthy()
   act(() => { document.dispatchEvent(new Event('visibilitychange')) })
-  expect(synth.cancel).toHaveBeenCalledTimes(2)
+  expect(clips[3].stop).toHaveBeenCalledOnce()
   await user.click(button('Read aloud · 2'))
-  act(() => synth.speak.mock.calls.at(-1)![0].onerror())
-  expect(toast).toHaveBeenCalledWith(expect.stringContaining('Try again'))
+  await waitFor(() => expect(clips).toHaveLength(5))
+  act(() => clips[4].emit('error'))
+  expect(toast).toHaveBeenCalledWith(expect.stringContaining('try again'))
   await user.click(button('Read aloud · 2'))
+  await waitFor(() => expect(clips).toHaveLength(6))
   page.unmount()
-  expect(synth.cancel).toHaveBeenCalledTimes(3)
+  expect(clips[5].stop).toHaveBeenCalledOnce()
+  expect(synth.speak).not.toHaveBeenCalled()
 })
