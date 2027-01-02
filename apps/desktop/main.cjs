@@ -17,7 +17,6 @@ const web = app.isPackaged ? path.join(__dirname, 'web')
 const product = app.isPackaged ? require('./package.json').product : require(path.join(web, 'product.json'))
 const icons = product.iconSet && desktopIcons(app.isPackaged ? path.join(process.resourcesPath, 'icons')
   : path.resolve(__dirname, '../../products', product.iconSet, 'desktop'))
-const hasSpeech = existsSync(path.join(web, 'speech-runtime/browser.mjs'))
 const notices = new Map()
 const TITLEBAR_COLOR = '#01000000' // #00000000 does not render transparently on Linux
 const WINDOWS_TITLEBAR_HEIGHT = 44
@@ -81,7 +80,7 @@ async function loadAsset(request) {
   const dev = allowLoopback ? ' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*' : ''
   const headers = new Headers(response.headers)
   headers.set('Content-Security-Policy', request.url === projectFrame ? "sandbox allow-scripts; frame-ancestors 'self'" : [
-    "default-src 'self'", "script-src 'self' 'wasm-unsafe-eval'", hasSpeech ? "worker-src 'self' blob:" : "worker-src 'self'",
+    "default-src 'self'", "script-src 'self' 'wasm-unsafe-eval'", "worker-src 'self' blob:",
     "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob: https:", "media-src 'self' blob:",
     "connect-src 'self' blob: https: wss:" + dev, "object-src 'none'", 'frame-src ' + projectFrame, "base-uri 'none'", "form-action 'none'",
   ].join('; '))

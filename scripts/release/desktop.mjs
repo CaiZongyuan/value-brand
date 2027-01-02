@@ -15,7 +15,12 @@ import { releaseContext, repository, requireSigning } from './version.mjs'
 import { desktopPublicKey } from './desktop-key.mjs'
 
 const apps = join(import.meta.dirname, '../../apps')
-const required = ['main.cjs', 'preload.cjs', 'icons.cjs', 'device.cjs', 'device-preload.cjs', 'device-files.cjs', 'update.cjs', 'release-feed.cjs', 'out/device-worker.cjs']
+const required = [
+  'main.cjs', 'preload.cjs', 'icons.cjs',
+  'app-store.cjs', 'cscap-approval.cjs', 'neutts-local.cjs', 'native-builder.cjs',
+  'device.cjs', 'device-preload.cjs', 'device-files.cjs',
+  'update.cjs', 'release-feed.cjs', 'out/device-worker.cjs',
+]
 const icons = iconSetPath ? desktopIcons(join(iconSetPath, 'desktop')) : undefined
 const updaterVersion = manifest.devDependencies['electron-updater']
 const context = releaseContext()
@@ -60,6 +65,12 @@ function verifyApp(resources, dir) {
     assert.equal(require('./node_modules/electron-updater/package.json').version, process.argv[1])
     assert(require('./node_modules/electron-updater').AppUpdater)
     assert(require('./release-feed.cjs').ReleaseFeed)
+    assert(require('./app-store.cjs').installAppHostBridge)
+    assert(require('./cscap-approval.cjs').installCscapBridge)
+    assert(require('./neutts-local.cjs').installSpeechBridge)
+    assert(require('./device.cjs').installDeviceBridge)
+    assert(require('./update.cjs').installUpdates)
+    assert(require('./icons.cjs').desktopIcons)
     for (const file of Object.keys(require.cache)) assert(file.startsWith(process.cwd() + require('node:path').sep), file)
   `, updaterVersion], { cwd: dir, stdio: 'inherit' })
   const config = yaml.load(readFileSync(join(resources, 'app-update.yml'), 'utf8'))

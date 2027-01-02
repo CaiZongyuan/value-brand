@@ -206,9 +206,10 @@ jobs:
     needs: [build, native-build]
     if: github.event_name == 'push' && github.repository == 'CaiZongyuan/value-brand' && github.event.created && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 65
     permissions:
       contents: write
+      actions: read
     concurrency:
       group: fioly-native-release-${{ github.ref_name }}
       cancel-in-progress: false
@@ -238,8 +239,25 @@ jobs:
         run: |
           archive="fioly-server-${TAG}-linux-amd64.tar.gz"
           release_tag="$GITHUB_REF_NAME"
+          # For unified v* tags, Client release (release.yml) creates and finalizes the release with
+          # strict 1:1 asset digest verification. Wait until Client release publishes it (or ends)
+          # before attaching the native server archive so neither workflow races the other.
+          if [[ "$release_tag" == v* ]]; then
+            for attempt in $(seq 1 165); do
+              if info=$(gh release view "$release_tag" --json isDraft,body 2>/dev/null); then
+                if [[ $(jq -r '.isDraft' <<< "$info") != "true" ]]; then
+                  break
+                fi
+              fi
+              client_active=$(gh api "repos/$GH_REPO/actions/workflows/release.yml/runs?head_sha=$GITHUB_SHA&per_page=5" \
+                --jq '[.workflow_runs[] | select(.status != "completed")] | length' 2>/dev/null || echo "0")
+              if [[ "$client_active" == "0" && "$attempt" -gt 3 ]]; then
+                break
+              fi
+              sleep 20
+            done
+          fi
           if gh release view "$release_tag" --json isDraft,body >/dev/null 2>&1; then
-            # Wait briefly if client-release is finalizing a draft for the same v* tag.
             for _ in $(seq 1 30); do
               info=$(gh release view "$release_tag" --json isDraft,body)
               if [[ $(jq -r '.isDraft' <<< "$info") != "true" ]] || ! jq -e '.body | contains("<!-- client-release:")' <<< "$info" >/dev/null; then

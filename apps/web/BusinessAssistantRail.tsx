@@ -133,8 +133,9 @@ function computeMaxRailWidth(containerWidth?: number): number {
       ? containerWidth
       : typeof window !== 'undefined' && window.innerWidth > 0
         ? window.innerWidth
-        : Math.ceil(MAX_RAIL_WIDTH / 0.38)
-  return Math.min(MAX_RAIL_WIDTH, Math.max(MIN_RAIL_WIDTH, Math.floor(basis * 0.38)))
+        : Math.ceil(MAX_RAIL_WIDTH / 0.42)
+  const ratio = basis < 980 ? 0.85 : 0.42
+  return Math.min(MAX_RAIL_WIDTH, Math.max(MIN_RAIL_WIDTH, Math.floor(basis * ratio)))
 }
 
 function clampRailWidth(width: number, containerWidth?: number): number {

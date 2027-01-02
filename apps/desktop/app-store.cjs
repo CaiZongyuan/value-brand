@@ -1476,7 +1476,13 @@ class AppDataStore {
 
 function installAppHostBridge(trusted, electron = require('electron'), options = {}) {
   const { app, ipcMain } = electron
-  const { buildProject } = require('./native-builder.cjs')
+  let buildProjectFn
+  function getBuildProject() {
+    if (!buildProjectFn) {
+      buildProjectFn = require('./native-builder.cjs').buildProject
+    }
+    return buildProjectFn
+  }
   let store
 
   function getStore() {
@@ -1542,7 +1548,7 @@ function installAppHostBridge(trusted, electron = require('electron'), options =
   handle('app-data:files-stat', payload =>
     getStore().filesStat(payload.partitionKey, payload.installationId, payload.path),
   )
-  handle('app-builder:build', payload => buildProject(payload))
+  handle('app-builder:build', payload => getBuildProject()(payload))
 
   return { getStore, closeStore }
 }

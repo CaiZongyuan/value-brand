@@ -192,7 +192,7 @@ internal class BusinessCscapKeyStore(
         }
 
         val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, ANDROID_KEYSTORE)
-        if (hasStrongBoxFeature()) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && hasStrongBoxFeature()) {
             try {
                 generator.initialize(buildSpec(useStrongBox = true))
                 val pair = generator.generateKeyPair()

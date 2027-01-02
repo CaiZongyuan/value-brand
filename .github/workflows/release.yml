@@ -161,6 +161,8 @@ jobs:
             node "$runtime/bindings/web/tinyasr-smoke.mjs" "$lang"
           done
           echo "VALUE_BRAND_SPEECH_RUNTIME=$runtime" >> "$GITHUB_ENV"
+      - name: Stage pinned DuckDB-Wasm json extension
+        run: node scripts/stage-duckdb-ext.mjs
       - run: pnpm build
       - name: Include speech licenses and source
         if: env.VALUE_BRAND_PRODUCT == 'vivian'
