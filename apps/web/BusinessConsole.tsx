@@ -1,8 +1,13 @@
 'use client'
 
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { createAgent } from '@ui-sdk/react/agent'
 import { Button } from '@ui-sdk/react/button'
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from '@ui-sdk/react/collapsible'
 import {
   Dialog,
   DialogBackdrop,
@@ -64,6 +69,7 @@ import {
   CalendarPlus,
   Check,
   ChevronDown,
+  ChevronRight,
   Clock3,
   FileText,
   LayoutDashboard,
@@ -80,8 +86,21 @@ import {
   X,
 } from '../../packages/ui/icons'
 import type { InjectedAnalyticsQuery } from './AnalyticsStudio'
-import { BusinessApprovalSheet } from './BusinessApprovalSheet'
-import { BusinessAssistantRail } from './BusinessAssistantRail'
+import {
+  BusinessApprovalSheet,
+  formatPriceCents,
+  humanizeCommand,
+  humanizeOrigin,
+  humanizePrincipal,
+  humanizePriority,
+  humanizeRisk,
+  humanizeRole,
+  humanizeStatus,
+  humanizeTemplate,
+  humanizeTier,
+  statusTone,
+} from './BusinessApprovalSheet'
+import { BusinessAssistantRail, type BusinessAssistantRailProps } from './BusinessAssistantRail'
 import { BusinessCsvImport } from './BusinessCsvImport'
 import { BusinessScenarioDialog } from './BusinessScenarioDialog'
 import type { KnowledgeFocusTarget } from './KnowledgeCenter'
@@ -139,21 +158,20 @@ function formatDateTime(ts: number | null | undefined): string {
   }
 }
 
-function formatPrice(cents: number): string {
-  return `¥${(cents / 100).toFixed(2)}`
+type ForwardCompatibleAssistantRailProps = BusinessAssistantRailProps & {
+  containerWidth?: number
+  onOpenMainChat?: () => void
+  assistantName?: string
 }
 
-function statusTone(status: string): 'leaf' | 'sky' | 'pollen' | 'rose' | undefined {
-  if (status === 'active' || status === 'completed' || status === 'executed' || status === 'consumed') return 'leaf'
-  if (status === 'scheduled' || status === 'in_progress' || status === 'open') return 'sky'
-  if (status === 'paused' || status === 'pending') return 'pollen'
-  if (status === 'cancelled' || status === 'expired' || status === 'archived' || status === 'no_show' || status === 'failed') return 'rose'
-  return undefined
-}
+const AssistantRailWithCompat =
+  BusinessAssistantRail as ComponentType<ForwardCompatibleAssistantRailProps>
 
 export type BusinessConsoleProps = {
   view: ViewProps
   instanceId?: string
+  onOpenMainChat?: () => void
+  assistantName?: string
 }
 
 const VALID_SECTIONS: ReadonlySet<SectionId> = new Set([
@@ -170,15 +188,24 @@ const VALID_SECTIONS: ReadonlySet<SectionId> = new Set([
   'settings',
 ])
 
-export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsoleProps) {
+export function BusinessConsole({
+  view,
+  instanceId = 'default',
+  onOpenMainChat,
+  assistantName,
+}: BusinessConsoleProps) {
   useLocale()
   const client = useMemo(() => createBusinessClient(view.api), [view.api])
   const scopeKey = useMemo(() => `${instanceId}:${view.user.id}`, [instanceId, view.user.id])
 
   const [section, setSection] = useState<SectionId>('overview')
-  const [copilotOpen, setCopilotOpen] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1200 : false,
+  const [shellWidth, setShellWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? Math.max(0, window.innerWidth - 240) : 0,
   )
+  const [copilotOpen, setCopilotOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1380 : false,
+  )
+  const userToggledCopilotRef = useRef(false)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [reloadTick, setReloadTick] = useState(0)
@@ -204,6 +231,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
 
   const [activeApprovalId, setActiveApprovalId] = useState<string | null>(null)
   const [detailTarget, setDetailTarget] = useState<DetailTarget | null>(null)
+  const [selectedAudit, setSelectedAudit] = useState<BusinessAuditLogEntry | null>(null)
   const [csvOpen, setCsvOpen] = useState(false)
 
   const [memberModal, setMemberModal] = useState<{ mode: 'create' | 'edit'; member?: BusinessMember } | null>(null)
@@ -272,6 +300,26 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
 
   const refreshAll = useCallback(() => {
     setReloadTick((n) => n + 1)
+  }, [])
+
+  useEffect(() => {
+    const el = consoleRootRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const updateWidth = (raw: number) => {
+      const next = Math.round(raw)
+      if (next <= 0) return
+      setShellWidth(next)
+      if (!userToggledCopilotRef.current && next < 1120) {
+        setCopilotOpen(false)
+      }
+    }
+    updateWidth(el.getBoundingClientRect().width || el.clientWidth)
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect?.width ?? el.clientWidth
+      updateWidth(width)
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
   }, [])
 
   useEffect(() => {
@@ -402,6 +450,31 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
   const serviceNameById = useMemo(
     () => new Map(services.map((item) => [item.serviceId, item.name])),
     [services],
+  )
+  const actorNameById = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const emp of employees) {
+      map.set(emp.employeeId, emp.name)
+      if (emp.accountId) map.set(emp.accountId, emp.name)
+    }
+    for (const mem of members) {
+      map.set(mem.memberId, mem.name)
+      if (mem.accountId) map.set(mem.accountId, mem.name)
+    }
+    if (view.user.id && view.user.name) {
+      map.set(view.user.id, view.user.name)
+    }
+    return map
+  }, [employees, members, view.user.id, view.user.name])
+
+  const resolveActorName = useCallback(
+    (actorUserId: string): string => {
+      const found = actorNameById.get(actorUserId)
+      if (found) return found
+      if (actorUserId.startsWith('agent:')) return assistantName ?? view.profile.assistant ?? t('AI 助手', 'AI Assistant')
+      return t('管理员', 'Admin')
+    },
+    [actorNameById, assistantName, view.profile.assistant],
   )
 
   const pendingApprovals = useMemo(
@@ -738,7 +811,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
       const { stored } = await client.generateAndRegisterApprovalKey(label, scopeKey)
       setLocalDeviceKey(stored)
       setKeyLabel('')
-      view.toast(t('P-256 设备审批密钥已注册。', 'P-256 device approval key registered.'))
+      view.toast(t('本机安全审批密钥已注册。', 'Device approval key registered.'))
       refreshAll()
     } catch (reason) {
       setSettingsError(errorMessage(reason))
@@ -750,7 +823,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
   async function handleCreateAgentToken() {
     const label = tokenLabel.trim()
     if (!label) {
-      setSettingsError(t('请填写委托令牌备注名称。', 'Enter a label for the agent token.'))
+      setSettingsError(t('请填写访问令牌备注名称。', 'Enter a label for the access token.'))
       return
     }
     setTokenBusy(true)
@@ -759,7 +832,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
       const created = await client.createAgentToken({ label, maxRiskTier: tokenMaxRisk })
       setFreshToken(created.token)
       setTokenLabel('')
-      view.toast(t('已签发 Agent 委托令牌。', 'Agent delegated token created.'))
+      view.toast(t('已签发外部工具访问令牌。', 'Access token created.'))
       refreshAll()
     } catch (reason) {
       setSettingsError(errorMessage(reason))
@@ -772,28 +845,28 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
     () => [
       {
         id: 'name',
-        label: t('员工', 'Employee'),
+        label: t('员工', 'Staff'),
         sortable: true,
         sortValue: (row) => row.name,
         render: (row) => (
           <div className="fioly-dt-cell-stack">
-            <span className="fioly-dt-cell-primary">{stableRowLabel(row.employeeId, row.name)}</span>
+            <span className="fioly-dt-cell-primary">{row.name}</span>
             <span className="fioly-dt-cell-sub">{row.email || row.phone || t('未留联系方式', 'No contact')}</span>
           </div>
         ),
       },
       {
         id: 'role',
-        label: t('角色', 'Role'),
+        label: t('岗位', 'Role'),
         sortable: true,
-        sortValue: (row) => row.role,
-        width: '130px',
-        render: (row) => <span className="bc-pill" data-tone="sky">{row.role}</span>,
+        sortValue: (row) => humanizeRole(row.role),
+        width: '120px',
+        render: (row) => <span className="bc-pill" data-tone="sky">{humanizeRole(row.role)}</span>,
       },
       {
         id: 'binding',
-        label: t('账号绑定', 'Account'),
-        width: '130px',
+        label: t('账号状态', 'Account'),
+        width: '120px',
         render: (row) => (
           <span className="bc-pill" data-tone={row.accountId ? 'leaf' : 'pollen'}>
             {row.accountId ? t('已绑定', 'Bound') : t('未绑定', 'Unbound')}
@@ -805,8 +878,8 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
         label: t('状态', 'Status'),
         sortable: true,
         sortValue: (row) => row.status,
-        width: '110px',
-        render: (row) => <span className="bc-pill" data-tone={statusTone(row.status)}>{row.status}</span>,
+        width: '100px',
+        render: (row) => <span className="bc-pill" data-tone={statusTone(row.status)}>{humanizeStatus(row.status)}</span>,
       },
     ],
     [],
@@ -821,7 +894,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
         sortValue: (row) => row.name,
         render: (row) => (
           <div className="fioly-dt-cell-stack">
-            <span className="fioly-dt-cell-primary">{stableRowLabel(row.memberId, row.name)}</span>
+            <span className="fioly-dt-cell-primary">{row.name}</span>
             <span className="fioly-dt-cell-sub">{row.phone || row.email || t('未留联系方式', 'No contact')}</span>
           </div>
         ),
@@ -831,15 +904,15 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
         label: t('等级', 'Tier'),
         sortable: true,
         sortValue: (row) => row.tier,
-        width: '110px',
-        render: (row) => <span className="bc-pill" data-tone="sky">{row.tier}</span>,
+        width: '100px',
+        render: (row) => <span className="bc-pill" data-tone="sky">{humanizeTier(row.tier)}</span>,
       },
       {
         id: 'owner',
         label: t('负责人', 'Owner'),
         sortable: true,
         sortValue: (row) => (row.ownerEmployeeId ? employeeNameById.get(row.ownerEmployeeId) ?? row.ownerEmployeeId : ''),
-        width: '130px',
+        width: '120px',
         render: (row) => (
           <span>
             {row.ownerEmployeeId
@@ -851,7 +924,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
       {
         id: 'binding',
         label: t('账号状态', 'Account'),
-        width: '120px',
+        width: '112px',
         render: (row) => (
           <span className="bc-pill" data-tone={row.accountId ? 'leaf' : 'pollen'}>
             {row.accountId ? t('已绑账号', 'Bound') : t('未绑账号', 'Unbound')}
@@ -863,8 +936,8 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
         label: t('状态', 'Status'),
         sortable: true,
         sortValue: (row) => row.status,
-        width: '100px',
-        render: (row) => <span className="bc-pill" data-tone={statusTone(row.status)}>{row.status}</span>,
+        width: '96px',
+        render: (row) => <span className="bc-pill" data-tone={statusTone(row.status)}>{humanizeStatus(row.status)}</span>,
       },
     ],
     [employeeNameById],
@@ -880,7 +953,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
         render: (row) => (
           <div className="fioly-dt-cell-stack">
             <span className="fioly-dt-cell-primary">
-              {stableRowLabel(row.appointmentId, serviceNameById.get(row.serviceId) ?? row.serviceId)}
+              {serviceNameById.get(row.serviceId) ?? row.serviceId}
             </span>
             <span className="fioly-dt-cell-sub">
               {memberNameById.get(row.memberId) ?? row.memberId} ·{' '}
@@ -894,13 +967,13 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
         label: t('时间', 'Time'),
         sortable: true,
         sortValue: (row) => row.startAt,
-        width: '180px',
+        width: '176px',
         render: (row) => <span>{formatDateTime(row.startAt)}</span>,
       },
       {
         id: 'seats',
         label: t('席位', 'Seats'),
-        width: '90px',
+        width: '84px',
         render: (row) => <span>{row.seatsBooked}/{row.capacity}</span>,
       },
       {
@@ -908,8 +981,8 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
         label: t('状态与操作', 'Status'),
         width: '180px',
         render: (row) => (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span className="bc-pill" data-tone={statusTone(row.status)}>{row.status}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+            <span className="bc-pill" data-tone={statusTone(row.status)}>{humanizeStatus(row.status)}</span>
             {row.status === 'scheduled' && (
               <Button
                 type="button"
@@ -944,7 +1017,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
         sortValue: (row) => row.title,
         render: (row) => (
           <div className="fioly-dt-cell-stack">
-            <span className="fioly-dt-cell-primary">{stableRowLabel(row.taskId, row.title)}</span>
+            <span className="fioly-dt-cell-primary">{row.title}</span>
             <span className="fioly-dt-cell-sub">{row.description || t('无详细说明', 'No description')}</span>
           </div>
         ),
@@ -954,17 +1027,17 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
         label: t('优先级', 'Priority'),
         sortable: true,
         sortValue: (row) => row.priority,
-        width: '100px',
+        width: '92px',
         render: (row) => (
           <span className="bc-pill" data-tone={row.priority === 'urgent' ? 'rose' : row.priority === 'high' ? 'pollen' : 'sky'}>
-            {row.priority}
+            {humanizePriority(row.priority)}
           </span>
         ),
       },
       {
         id: 'assignee',
         label: t('指派人', 'Assignee'),
-        width: '120px',
+        width: '116px',
         render: (row) => (
           <span>
             {row.assigneeEmployeeId
@@ -976,10 +1049,10 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
       {
         id: 'status',
         label: t('进度', 'Status'),
-        width: '160px',
+        width: '164px',
         render: (row) => (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span className="bc-pill" data-tone={statusTone(row.status)}>{row.status}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+            <span className="bc-pill" data-tone={statusTone(row.status)}>{humanizeStatus(row.status)}</span>
             {(row.status === 'open' || row.status === 'in_progress') && (
               <Button
                 type="button"
@@ -1009,46 +1082,46 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
     () => [
       {
         id: 'command',
-        label: t('命令与摘要', 'Command & Summary'),
+        label: t('操作内容', 'Activity'),
         sortable: true,
         sortValue: (row) => row.createdAt,
         render: (row) => (
           <div className="fioly-dt-cell-stack">
             <span className="fioly-dt-cell-primary">
-              {stableRowLabel(row.auditId, `${row.commandId} · ${row.summary}`)}
+              {`${humanizeCommand(row.commandId)} · ${row.summary}`}
             </span>
             <span className="fioly-dt-cell-sub">
-              {row.targetKind}:{row.targetId} · {row.actorUserId} ({row.principalKind})
+              {`${resolveActorName(row.actorUserId)} · ${humanizePrincipal(row.principalKind)}`}
             </span>
           </div>
         ),
       },
       {
         id: 'risk',
-        label: t('风险', 'Risk'),
-        width: '90px',
+        label: t('级别', 'Level'),
+        width: '96px',
         render: (row) => (
           <span className="bc-pill" data-tone={row.riskTier === 'R3' ? 'rose' : row.riskTier === 'R2' ? 'pollen' : 'sky'}>
-            {row.riskTier}
+            {humanizeRisk(row.riskTier)}
           </span>
         ),
       },
       {
         id: 'status',
-        label: t('结果', 'Status'),
-        width: '110px',
-        render: (row) => <span className="bc-pill" data-tone={statusTone(row.status)}>{row.status}</span>,
+        label: t('结果', 'Result'),
+        width: '104px',
+        render: (row) => <span className="bc-pill" data-tone={statusTone(row.status)}>{humanizeStatus(row.status)}</span>,
       },
       {
         id: 'time',
         label: t('时间', 'Time'),
         sortable: true,
         sortValue: (row) => row.createdAt,
-        width: '170px',
+        width: '168px',
         render: (row) => <span>{formatDateTime(row.createdAt)}</span>,
       },
     ],
-    [],
+    [resolveActorName],
   )
 
   const detailAudit = useMemo(() => {
@@ -1077,19 +1150,19 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
   const sectionHeading: Record<SectionId, { title: string; subtitle: string }> = {
     overview: {
       title: t('业务控制台概览', 'Business Overview'),
-      subtitle: t('所有核心业务数据实时同步，手工管理与语音助手共享同一网关。', 'Live operational overview backed by the unified Business Command Gateway.'),
+      subtitle: t('核心业务数据实时同步，日常管理与智能助手协同协作。', 'Live operational overview synchronized with your assistant.'),
     },
     employees: {
-      title: t('员工档案', 'Employees'),
-      subtitle: t('支持未绑定登录账号建档、角色分工与变更追溯。', 'Manage coaches and staff, including unbound employee profiles.'),
+      title: t('员工档案', 'Staff'),
+      subtitle: t('支持线下员工建档、岗位分工与变更记录追溯。', 'Manage coaches and staff, including offline staff profiles.'),
     },
     members: {
       title: t('会员管理', 'Members'),
-      subtitle: t('支持未注册会员建档、批量分配负责人与 CSV 预览导入。', 'Manage members, unbound profiles, batch assignment, and CSV import.'),
+      subtitle: t('支持线下会员建档、批量分配负责人与 CSV 预览导入。', 'Manage members, offline profiles, batch assignment, and CSV import.'),
     },
     services: {
       title: t('服务与预约', 'Services & Appointments'),
-      subtitle: t('服务目录管理与原子防重叠、席位容量受控预约。', 'Service catalog and overlap-safe appointment booking.'),
+      subtitle: t('服务目录管理与自动防冲突排班预约。', 'Service catalog and overlap-safe appointment booking.'),
     },
     tasks: {
       title: t('业务任务', 'Tasks'),
@@ -1098,29 +1171,29 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
     studio: {
       title: t('定制对象、规则与模板工作台', 'Schema, Rules & Template Studio'),
       subtitle: t(
-        '零停机动态 Schema 演进（Plan / CSCAP Apply / 无损回滚）、普拉提双向成长档案、防循环规则引擎与纯净模板导出。',
-        'Zero-DDL schema evolution, PilatesProgress coach/member app, declarative automation rules, and pure template export.',
+        '零停机动态业务字段配置、普拉提双向成长档案、自动化规则与纯净模板导出。',
+        'Zero-downtime custom fields, PilatesProgress app, automation rules, and clean template export.',
       ),
     },
     analytics: {
       title: t('端侧分析与经营报告', 'Local SQL & Analytics'),
-      subtitle: t('永久锁定 DuckDB-Wasm 本机执行 Arrow IPC 授权快照，支持 CSV / 静态 HTML / 可检索中文 PDF 导出。', 'Boot-locked local DuckDB-Wasm over authorized Arrow IPC snapshots with multi-format exports.'),
+      subtitle: t('本机离线分析已授权业务快照，支持 CSV、网页与中文 PDF 经营报表导出。', 'Local analytics over authorized snapshots with CSV, HTML, and PDF exports.'),
     },
     knowledge: {
       title: t('企业知识库', 'Enterprise Knowledge Base'),
-      subtitle: t('SQLite FTS5 中英文精准引文检索、草稿隔离、原子发布与即时撤回。', 'SQLite FTS5 CJK citation search with draft isolation, atomic publish, and instant withdraw.'),
+      subtitle: t('中英文精准引文检索、草稿隔离、一键发布与即时撤回。', 'Bilingual citation search with draft isolation, atomic publish, and instant withdraw.'),
     },
     approvals: {
-      title: t('CSCAP 待审批队列', 'CSCAP Approvals'),
-      subtitle: t('高风险变更（R2 / R3）仅由真人在隔离审批卡中核对权威差异后放行。', 'High-risk mutations require human review of server-computed diffs.'),
+      title: t('待审批事项', 'Pending Approvals'),
+      subtitle: t('涉及批量或高影响变更时，需由您亲自核对变更明细后确认执行。', 'High-impact changes require your review and explicit confirmation.'),
     },
     audit: {
-      title: t('审计日志', 'Audit History'),
-      subtitle: t('全部经由网关的脱敏操作记录与主体来源追踪。', 'Sanitized audit trail across UI, CLI, MCP, and assistant runs.'),
+      title: t('操作审计记录', 'Audit History'),
+      subtitle: t('记录控制台、助手与外部工具的全部重要业务操作。', 'Complete activity trail across console, assistant, and external tools.'),
     },
     settings: {
       title: t('设置、模板与安全密钥', 'Settings, Templates & Security'),
-      subtitle: t('安装业务模板、登记 P-256 设备审批密钥与签发 Agent 委托令牌。', 'Install templates, manage P-256 approval keys, and issue delegated agent tokens.'),
+      subtitle: t('管理行业模板、本机安全审批密钥与外部工具访问令牌。', 'Manage templates, local approval keys, and external tool access tokens.'),
     },
   }
 
@@ -1136,7 +1209,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
       >
         <aside className="bc-nav-rail">
           <div className="bc-nav-brand">
-            <span className="bc-nav-kicker">Fioly Air · Business</span>
+            <span className="bc-nav-kicker">{t('业务工作台', 'Business Workspace')}</span>
             <h1>{t('业务控制台', 'Business Console')}</h1>
           </div>
           <TabsList className="bc-nav-list" aria-label={t('业务控制台导航', 'Business console navigation')}>
@@ -1156,15 +1229,15 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
             <span className="bc-nav-meta">
               {describe?.installs.length
                 ? t(
-                    `已启用模板：${describe.installs.at(-1)?.templateId}`,
-                    `Template: ${describe.installs.at(-1)?.templateId}`,
+                    `已启用：${humanizeTemplate(describe.installs.at(-1)!.templateId)}`,
+                    `Active: ${humanizeTemplate(describe.installs.at(-1)!.templateId)}`,
                   )
                 : t('尚未安装行业模板', 'No template installed')}
             </span>
             <span className="bc-nav-meta">
               {localDeviceKey
-                ? t(`P-256 密钥就绪`, 'P-256 key ready')
-                : t('门户确认模式', 'Portal approval mode')}
+                ? t('安全审批密钥已就绪', 'Approval key ready')
+                : t('网页确认模式', 'Web confirmation mode')}
             </span>
           </div>
         </aside>
@@ -1207,10 +1280,13 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                 className="bc-btn-petal"
                 aria-expanded={copilotOpen}
                 aria-label={t('切换智能副驾面板', 'Toggle Copilot rail')}
-                onClick={() => setCopilotOpen((prev) => !prev)}
+                onClick={() => {
+                  userToggledCopilotRef.current = true
+                  setCopilotOpen((prev) => !prev)
+                }}
               >
                 <Sparkles size={15} aria-hidden="true" />
-                {t('Vivian 助手', 'Assistant')}
+                {t(`${assistantName ?? view.profile.assistant ?? 'Vivian'} 助手`, `${assistantName ?? view.profile.assistant ?? 'Vivian'} Assistant`)}
               </Button>
             </div>
           </header>
@@ -1236,8 +1312,8 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                       <strong>{t('Vivian 俱乐部标准模板（5 项服务）', 'Vivian Club Template (5 Services)')}</strong>
                       <p>
                         {t(
-                          '一键预置普拉提私教、形体评估、私享造型等 5 项标准服务与默认权限策略，经 CSCAP 审批确认后生效。',
-                          'Installs 5 curated studio services and default policies via CSCAP confirmation.',
+                          '一键预置美容护肤、普拉提与瑜伽等 5 项标准服务与团队部门，经人工安全确认后生效。',
+                          'Installs 5 curated studio services and default teams after human confirmation.',
                         )}
                       </p>
                       <div>
@@ -1251,11 +1327,11 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                       </div>
                     </div>
                     <div className="bc-template-option">
-                      <strong>{t('空白企业空间（Blank）', 'Blank Workspace')}</strong>
+                      <strong>{t('空白企业空间', 'Blank Workspace')}</strong>
                       <p>
                         {t(
-                          '仅初始化核心业务定义版本，不预置默认服务，适合完全自定义行业场景。',
-                          'Initializes core business definition with zero preset services.',
+                          '仅初始化基础空间架构，不预置默认服务，适合完全自定义行业场景。',
+                          'Initializes core workspace setup with zero preset services.',
                         )}
                       </p>
                       <div>
@@ -1337,7 +1413,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
 
               {pendingApprovals.length > 0 && (
                 <div className="bc-card">
-                  <h3>{t('待处理的高风险审批', 'Pending High-Risk Approvals')}</h3>
+                  <h3>{t('待确认的重要变更', 'Pending High-Impact Approvals')}</h3>
                   <div style={{ display: 'grid', gap: '10px', marginTop: '12px' }}>
                     {pendingApprovals.map((item) => (
                       <div
@@ -1353,12 +1429,12 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                           background: 'var(--bc-cloud)',
                         }}
                       >
-                        <div>
-                          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                             <span className="bc-pill" data-tone={item.riskTier === 'R3' ? 'rose' : 'pollen'}>
-                              {item.riskTier}
+                              {humanizeRisk(item.riskTier, 'sheet')}
                             </span>
-                            <strong style={{ fontWeight: 500 }}>{item.commandId}</strong>
+                            <strong style={{ fontWeight: 500 }}>{humanizeCommand(item.commandId)}</strong>
                           </div>
                           <div style={{ fontSize: '13.5px', color: 'var(--bc-ink-2)', marginTop: '4px' }}>
                             {item.spokenSummary}
@@ -1391,9 +1467,10 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
               label={t('员工列表', 'Employee directory')}
               rows={employees}
               columns={employeeColumns}
+              searchPlaceholder={t('搜索员工姓名、岗位或联系方式…', 'Search staff name, role, or contact…')}
               getRowId={(row) => row.employeeId}
               getRowLabel={(row) => row.name}
-              getSearchText={(row) => `${row.employeeId} ${row.name} ${row.role} ${row.phone} ${row.email}`}
+              getSearchText={(row) => `${row.employeeId} ${row.name} ${row.role} ${humanizeRole(row.role)} ${humanizeStatus(row.status)} ${row.phone} ${row.email}`}
               facets={[
                 { value: 'all', label: t('全部', 'All'), predicate: () => true },
                 { value: 'active', label: t('在职', 'Active'), predicate: (r) => r.status === 'active' },
@@ -1414,9 +1491,10 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
               label={t('会员列表', 'Member directory')}
               rows={members}
               columns={memberColumns}
+              searchPlaceholder={t('搜索会员姓名、手机号或等级…', 'Search member name, phone, or tier…')}
               getRowId={(row) => row.memberId}
               getRowLabel={(row) => row.name}
-              getSearchText={(row) => `${row.memberId} ${row.name} ${row.phone} ${row.email} ${row.tier}`}
+              getSearchText={(row) => `${row.memberId} ${row.name} ${row.phone} ${row.email} ${row.tier} ${humanizeTier(row.tier)} ${humanizeStatus(row.status)}`}
               selectedIds={selectedMemberIds}
               onSelectedIdsChange={setSelectedMemberIds}
               facets={[
@@ -1441,7 +1519,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
               batchActions={(selected, clearSelection) => (
                 <>
                   <Select
-                    items={employees.map((emp) => ({ value: emp.employeeId, label: `${emp.employeeId} ${emp.name}` }))}
+                    items={employees.map((emp) => ({ value: emp.employeeId, label: `${emp.name}（${humanizeRole(emp.role)}）` }))}
                     value={batchOwnerId}
                     onValueChange={(value) => setBatchOwnerId(value)}
                     placeholder={t('选择目标负责人', 'Select owner')}
@@ -1456,10 +1534,10 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                         <SelectItem
                           key={emp.employeeId}
                           value={emp.employeeId}
-                          label={`${emp.employeeId} ${emp.name}`}
+                          label={`${emp.name}（${humanizeRole(emp.role)}）`}
                           className="bc-select-item"
                         >
-                          {emp.employeeId} {emp.name}
+                          {emp.name}（{humanizeRole(emp.role)}）
                           <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
                         </SelectItem>
                       ))}
@@ -1468,7 +1546,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                   <Button
                     type="button"
                     className="bc-btn-primary"
-                    data-agent-confirm={t('批量分配所选会员负责人（需 CSCAP 确认）', 'Batch assign selected members (requires CSCAP)')}
+                    data-agent-confirm={t('批量分配所选会员负责人（需人工安全确认）', 'Batch assign selected members (requires human confirmation)')}
                     onClick={() => void handleBatchAssign(selected, clearSelection)}
                   >
                     {t('批量分配负责人', 'Batch Assign')}
@@ -1481,9 +1559,9 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
           <TabsPanel value="services">
             <div style={{ display: 'grid', gap: '20px' }}>
               <div className="bc-card">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginBottom: '14px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '14px' }}>
                   <h3>{t('服务项目目录', 'Service Catalog')}</h3>
-                  <div style={{ display: 'flex', gap: '8px' }}>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                     <Button type="button" className="bc-btn-petal" onClick={() => setServiceModalOpen(true)}>
                       <Plus size={15} aria-hidden="true" />
                       {t('新增服务', 'New Service')}
@@ -1514,15 +1592,15 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                       <div key={svc.serviceId} className="bc-service-card">
                         <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
                           <strong>{svc.name}</strong>
-                          <span className="bc-pill" data-tone="sky">{formatPrice(svc.priceCents)}</span>
+                          <span className="bc-pill" data-tone="sky">{formatPriceCents(svc.priceCents)}</span>
                         </div>
                         <span className="fioly-dt-cell-sub">{svc.description || svc.nameEn}</span>
                         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '4px' }}>
-                          <span className="bc-pill">{svc.unitMinutes} min</span>
+                          <span className="bc-pill">{t(`${svc.unitMinutes} 分钟`, `${svc.unitMinutes} min`)}</span>
                           <span className="bc-pill">
                             {t(`容量 ${svc.defaultCapacity} 席`, `Cap ${svc.defaultCapacity}`)}
                           </span>
-                          <span className="bc-pill">{svc.origin}</span>
+                          <span className="bc-pill">{humanizeOrigin(svc.origin)}</span>
                         </div>
                       </div>
                     ))}
@@ -1535,10 +1613,11 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                 rows={appointments}
                 columns={appointmentColumns}
                 multiple={false}
+                searchPlaceholder={t('搜索预约服务、会员或教练…', 'Search service, member, or coach…')}
                 getRowId={(row) => row.appointmentId}
                 getRowLabel={(row) => serviceNameById.get(row.serviceId) ?? row.serviceId}
                 getSearchText={(row) =>
-                  `${row.appointmentId} ${serviceNameById.get(row.serviceId) ?? ''} ${memberNameById.get(row.memberId) ?? ''} ${row.status}`
+                  `${row.appointmentId} ${serviceNameById.get(row.serviceId) ?? ''} ${memberNameById.get(row.memberId) ?? ''} ${employeeNameById.get(row.coachEmployeeId) ?? ''} ${humanizeStatus(row.status)}`
                 }
                 facets={[
                   { value: 'all', label: t('全部', 'All'), predicate: () => true },
@@ -1555,9 +1634,10 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
               rows={tasks}
               columns={taskColumns}
               multiple={false}
+              searchPlaceholder={t('搜索任务标题、说明或优先级…', 'Search task title, notes, or priority…')}
               getRowId={(row) => row.taskId}
               getRowLabel={(row) => row.title}
-              getSearchText={(row) => `${row.taskId} ${row.title} ${row.description} ${row.priority}`}
+              getSearchText={(row) => `${row.taskId} ${row.title} ${row.description} ${row.priority} ${humanizePriority(row.priority)} ${humanizeStatus(row.status)}`}
               facets={[
                 { value: 'all', label: t('全部', 'All'), predicate: () => true },
                 { value: 'open', label: t('待办', 'Open'), predicate: (r) => r.status === 'open' || r.status === 'in_progress' },
@@ -1589,22 +1669,24 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
               {approvals.length === 0 ? (
                 <div className="bc-card">
                   <p className="vb-muted" role="status">
-                    {t('暂无审批单记录。触发批量修改、模板安装或取消预约时，审批单将自动出现在此处。', 'No approvals yet.')}
+                    {t('暂无审批单记录。触发批量修改、模板安装或取消预约时，待确认单将自动出现在此处。', 'No approvals yet.')}
                   </p>
                 </div>
               ) : (
                 approvals.map((item) => (
                   <div key={item.approvalId} className="bc-card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
-                    <div style={{ display: 'grid', gap: '6px' }}>
+                    <div style={{ display: 'grid', gap: '6px', minWidth: 0 }}>
                       <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                        <span className="bc-pill" data-tone={item.riskTier === 'R3' ? 'rose' : 'pollen'}>{item.riskTier}</span>
-                        <strong style={{ fontWeight: 500 }}>{item.commandId}</strong>
-                        <span className="bc-pill" data-tone={statusTone(item.status)}>{item.status}</span>
-                        <span className="bc-pill">{item.proposerPrincipal}</span>
+                        <span className="bc-pill" data-tone={item.riskTier === 'R3' ? 'rose' : 'pollen'}>
+                          {humanizeRisk(item.riskTier, 'sheet')}
+                        </span>
+                        <strong style={{ fontWeight: 500 }}>{humanizeCommand(item.commandId)}</strong>
+                        <span className="bc-pill" data-tone={statusTone(item.status)}>{humanizeStatus(item.status)}</span>
+                        <span className="bc-pill">{humanizePrincipal(item.proposerPrincipal)}</span>
                       </div>
                       <div style={{ fontSize: '14px', color: 'var(--bc-ink-2)' }}>{item.spokenSummary}</div>
                       <div className="fioly-dt-cell-sub">
-                        {item.approvalId} · {t('有效期至 ', 'Expires ')} {formatDateTime(item.expiresAt)}
+                        {t('有效期至 ', 'Expires ')} {formatDateTime(item.expiresAt)}
                       </div>
                     </div>
                     {item.status === 'pending' && (
@@ -1629,9 +1711,13 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
               rows={audit}
               columns={auditColumns}
               multiple={false}
+              searchPlaceholder={t('搜索操作记录…', 'Search audit history…')}
               getRowId={(row) => row.auditId}
-              getRowLabel={(row) => `${row.commandId} ${row.summary}`}
-              getSearchText={(row) => `${row.auditId} ${row.commandId} ${row.actorUserId} ${row.targetId} ${row.summary}`}
+              getRowLabel={(row) => `${humanizeCommand(row.commandId)} ${row.summary}`}
+              getSearchText={(row) =>
+                `${row.auditId} ${row.commandId} ${humanizeCommand(row.commandId)} ${humanizeStatus(row.status)} ${resolveActorName(row.actorUserId)} ${row.summary}`
+              }
+              onOpenRow={(row) => setSelectedAudit(row)}
             />
           </TabsPanel>
 
@@ -1646,8 +1732,8 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                 <p style={{ margin: '0 0 12px', fontSize: '13.5px', color: 'var(--bc-ink-2)' }}>
                   {describe?.installs.length
                     ? t(
-                        `已安装 ${describe.installs.map((i) => `${i.templateId}@${i.templateVersion}`).join('、')}`,
-                        `Installed: ${describe.installs.map((i) => `${i.templateId}@${i.templateVersion}`).join(', ')}`,
+                        `已启用：${describe.installs.map((i) => humanizeTemplate(i.templateId)).join('、')}`,
+                        `Installed: ${describe.installs.map((i) => humanizeTemplate(i.templateId)).join(', ')}`,
                       )
                     : t('尚未安装模板，可立即安装 Vivian 俱乐部模板或空白空间。', 'No template installed yet.')}
                 </p>
@@ -1662,16 +1748,16 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
               </div>
 
               <div className="bc-card">
-                <h3>{t('CSCAP 设备审批密钥（ECDSA P-256）', 'CSCAP Device Approval Keys (ECDSA P-256)')}</h3>
+                <h3>{t('本机安全审批密钥', 'Device Approval Keys')}</h3>
                 <p style={{ margin: '0 0 12px', fontSize: '13.5px', color: 'var(--bc-ink-2)' }}>
                   {t(
-                    '在本机生成不可导出的 WebCrypto P-256 密钥对并注册公钥，用于对高风险审批挑战报文进行密码学签名。',
-                    'Generate a browser WebCrypto P-256 keypair and register its SPKI public key for CSCAP approval signing.',
+                    '在本机浏览器生成专属安全密钥，为高影响变更提供不可伪造的本机数字签名保护。',
+                    'Generate a local device key in this browser to cryptographically sign high-impact approvals.',
                   )}
                 </p>
                 <div style={{ display: 'flex', gap: '10px', alignItems: 'flex-end', flexWrap: 'wrap', marginBottom: '12px' }}>
                   <Field className="bc-field" style={{ flex: '1 1 220px' }}>
-                    <FieldLabel>{t('设备密钥名称', 'Device key label')}</FieldLabel>
+                    <FieldLabel>{t('设备名称', 'Device label')}</FieldLabel>
                     <Input
                       value={keyLabel}
                       onValueChange={setKeyLabel}
@@ -1682,39 +1768,53 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                     type="button"
                     className="bc-btn-primary"
                     disabled={keyBusy}
-                    data-agent-confirm={t('注册本设备 P-256 审批密钥', 'Register device P-256 approval key')}
+                    data-agent-confirm={t('注册本设备安全审批密钥', 'Register device approval key')}
                     onClick={() => void handleRegisterDeviceKey()}
                   >
-                    {keyBusy ? t('正在生成并注册…', 'Registering…') : t('生成并注册 P-256 密钥', 'Generate & Register P-256 Key')}
+                    {keyBusy ? t('正在生成并注册…', 'Registering…') : t('生成并注册安全密钥', 'Generate & Register Key')}
                   </Button>
                 </div>
                 {approvalKeys.length > 0 && (
                   <ul className="bc-timeline">
                     {approvalKeys.map((key) => (
-                      <li key={key.keyId} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                        <div>
-                          <strong style={{ fontWeight: 500 }}>{key.deviceLabel}</strong>
-                          <div className="fioly-dt-cell-sub">
-                            {key.keyId} · {key.fingerprintSha256.slice(0, 16)}…
+                      <li key={key.keyId} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <div>
+                            <strong style={{ fontWeight: 500 }}>{key.deviceLabel}</strong>
+                            <div className="fioly-dt-cell-sub">
+                              {t('登记于 ', 'Registered ')}{formatDateTime(key.createdAt)}
+                            </div>
                           </div>
+                          {!key.revokedAt && (
+                            <Button
+                              type="button"
+                              className="bc-btn-danger"
+                              style={{ minHeight: '32px', padding: '0 12px', fontSize: '12.5px' }}
+                              aria-label={`${t('吊销审批密钥', 'Revoke key')} ${key.keyId}`}
+                              data-agent-confirm={t(`吊销审批密钥 ${key.deviceLabel}`, `Revoke key ${key.deviceLabel}`)}
+                              onClick={() => {
+                                void client.revokeApprovalKey(key.keyId, scopeKey).then(() => {
+                                  setLocalDeviceKey(null)
+                                  refreshAll()
+                                }).catch((reason) => setSettingsError(errorMessage(reason)))
+                              }}
+                            >
+                              {t('吊销', 'Revoke')}
+                            </Button>
+                          )}
                         </div>
-                        {!key.revokedAt && (
-                          <Button
-                            type="button"
-                            className="bc-btn-danger"
-                            style={{ minHeight: '32px', padding: '0 12px', fontSize: '12.5px' }}
-                            aria-label={`${t('吊销审批密钥', 'Revoke key')} ${key.keyId}`}
-                            data-agent-confirm={t(`吊销审批密钥 ${key.deviceLabel}`, `Revoke key ${key.deviceLabel}`)}
-                            onClick={() => {
-                              void client.revokeApprovalKey(key.keyId, scopeKey).then(() => {
-                                setLocalDeviceKey(null)
-                                refreshAll()
-                              }).catch((reason) => setSettingsError(errorMessage(reason)))
-                            }}
-                          >
-                            {t('吊销', 'Revoke')}
-                          </Button>
-                        )}
+                        <Collapsible defaultOpen={false} className="bc-tech-collapsible bc-tech-compact">
+                          <CollapsibleTrigger className="bc-tech-trigger" aria-label={`${t('查看密钥技术信息', 'View key details')} ${key.deviceLabel}`}>
+                            <span>{t('查看密钥指纹与技术信息', 'View key fingerprint & technical details')}</span>
+                            <ChevronRight size={14} className="bc-tech-chevron" aria-hidden="true" />
+                          </CollapsibleTrigger>
+                          <CollapsiblePanel className="bc-tech-panel">
+                            <div className="bc-crypto-meta">
+                              <span>{t('密钥编号', 'Key ID')}: {key.keyId}</span>
+                              <span>SHA-256: {key.fingerprintSha256.slice(0, 24)}…</span>
+                            </div>
+                          </CollapsiblePanel>
+                        </Collapsible>
                       </li>
                     ))}
                   </ul>
@@ -1722,25 +1822,25 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
               </div>
 
               <div className="bc-card">
-                <h3>{t('Agent 委托令牌（vba_*）', 'Agent Delegated Tokens (vba_*)')}</h3>
+                <h3>{t('外部工具与 MCP 访问令牌', 'External Tool & MCP Access Tokens')}</h3>
                 <p style={{ margin: '0 0 12px', fontSize: '13.5px', color: 'var(--bc-ink-2)' }}>
                   {t(
-                    '仅限管理员交互界面签发，供 CLI / MCP / 外部自动化使用；绝不可用于确认 R2/R3 审批。',
-                    'Issued only from human sessions for CLI/MCP automation; never permitted to confirm CSCAP approvals.',
+                    '仅限管理员在交互界面签发，供命令行或外部自动化工具接入；无法绕过重要变更的人工确认。',
+                    'Issued only by admins for CLI or MCP automation; can never bypass human confirmation.',
                   )}
                 </p>
                 <div style={{ display: 'flex', gap: '10px', alignItems: 'flex-end', flexWrap: 'wrap', marginBottom: '12px' }}>
                   <Field className="bc-field" style={{ flex: '1 1 200px' }}>
-                    <FieldLabel>{t('委托令牌名称', 'Agent token label')}</FieldLabel>
-                    <Input value={tokenLabel} onValueChange={setTokenLabel} placeholder={t('例如：本地 CLI', 'e.g., Local CLI')} />
+                    <FieldLabel>{t('访问令牌名称', 'Access token label')}</FieldLabel>
+                    <Input value={tokenLabel} onValueChange={setTokenLabel} placeholder={t('例如：本地 CLI 工具', 'e.g., Local CLI')} />
                   </Field>
-                  <Field className="bc-field" style={{ width: '180px' }}>
-                    <FieldLabel>{t('最高风险级别', 'Max risk tier')}</FieldLabel>
+                  <Field className="bc-field" style={{ width: '220px' }}>
+                    <FieldLabel>{t('权限上限', 'Permission level')}</FieldLabel>
                     <Select
                       items={[
-                        { value: 'R0', label: 'R0 (Read-only)' },
-                        { value: 'R1', label: 'R1 (Standard write)' },
-                        { value: 'R2_PROPOSE', label: 'R2_PROPOSE (Propose only)' },
+                        { value: 'R0', label: t('仅只读查询', 'Read-only') },
+                        { value: 'R1', label: t('常规单条读写', 'Standard write') },
+                        { value: 'R2_PROPOSE', label: t('可提议重要变更（需确认）', 'Propose high-impact changes') },
                       ]}
                       value={tokenMaxRisk}
                       onValueChange={(value) => {
@@ -1752,12 +1852,18 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                         <ChevronDown size={14} aria-hidden="true" />
                       </SelectTrigger>
                       <SelectContent className="bc-select-content">
-                        {(['R0', 'R1', 'R2_PROPOSE'] as const).map((tier) => (
-                          <SelectItem key={tier} value={tier} className="bc-select-item">
-                            {tier}
-                            <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
-                          </SelectItem>
-                        ))}
+                        <SelectItem value="R0" className="bc-select-item">
+                          {t('仅只读查询', 'Read-only')}
+                          <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
+                        </SelectItem>
+                        <SelectItem value="R1" className="bc-select-item">
+                          {t('常规单条读写', 'Standard write')}
+                          <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
+                        </SelectItem>
+                        <SelectItem value="R2_PROPOSE" className="bc-select-item">
+                          {t('可提议重要变更（需确认）', 'Propose high-impact changes')}
+                          <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
+                        </SelectItem>
                       </SelectContent>
                     </Select>
                   </Field>
@@ -1765,10 +1871,10 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                     type="button"
                     className="bc-btn-primary"
                     disabled={tokenBusy}
-                    data-agent-confirm={t('签发新的 Agent 委托令牌', 'Issue a new agent delegated token')}
+                    data-agent-confirm={t('签发新的外部工具访问令牌', 'Issue a new external tool access token')}
                     onClick={() => void handleCreateAgentToken()}
                   >
-                    {tokenBusy ? t('签发中…', 'Creating…') : t('签发委托令牌', 'Create Agent Token')}
+                    {tokenBusy ? t('签发中…', 'Creating…') : t('签发访问令牌', 'Create Access Token')}
                   </Button>
                 </div>
 
@@ -1785,26 +1891,42 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                 {agentTokens.length > 0 && (
                   <ul className="bc-timeline" style={{ marginTop: '12px' }}>
                     {agentTokens.map((tok) => (
-                      <li key={tok.tokenId} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                        <div>
-                          <strong style={{ fontWeight: 500 }}>{tok.label}</strong>{' '}
-                          <span className="bc-pill" data-tone="sky">{tok.maxRiskTier}</span>
-                          <div className="fioly-dt-cell-sub">{tok.tokenPrefix}… · {tok.tokenId}</div>
+                      <li key={tok.tokenId} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <div>
+                            <strong style={{ fontWeight: 500 }}>{tok.label}</strong>{' '}
+                            <span className="bc-pill" data-tone="sky">{humanizeRisk(tok.maxRiskTier)}</span>
+                            <div className="fioly-dt-cell-sub">
+                              {t('有效期至 ', 'Expires ')}{formatDateTime(tok.expiresAt)}
+                            </div>
+                          </div>
+                          {!tok.revokedAt && (
+                            <Button
+                              type="button"
+                              className="bc-btn-danger"
+                              style={{ minHeight: '32px', padding: '0 12px', fontSize: '12.5px' }}
+                              aria-label={`${t('吊销委托令牌', 'Revoke token')} ${tok.tokenId}`}
+                              data-agent-confirm={t(`吊销访问令牌 ${tok.label}`, `Revoke token ${tok.label}`)}
+                              onClick={() => {
+                                void client.revokeAgentToken(tok.tokenId).then(refreshAll).catch((reason) => setSettingsError(errorMessage(reason)))
+                              }}
+                            >
+                              {t('吊销', 'Revoke')}
+                            </Button>
+                          )}
                         </div>
-                        {!tok.revokedAt && (
-                          <Button
-                            type="button"
-                            className="bc-btn-danger"
-                            style={{ minHeight: '32px', padding: '0 12px', fontSize: '12.5px' }}
-                            aria-label={`${t('吊销委托令牌', 'Revoke token')} ${tok.tokenId}`}
-                            data-agent-confirm={t(`吊销委托令牌 ${tok.label}`, `Revoke token ${tok.label}`)}
-                            onClick={() => {
-                              void client.revokeAgentToken(tok.tokenId).then(refreshAll).catch((reason) => setSettingsError(errorMessage(reason)))
-                            }}
-                          >
-                            {t('吊销', 'Revoke')}
-                          </Button>
-                        )}
+                        <Collapsible defaultOpen={false} className="bc-tech-collapsible bc-tech-compact">
+                          <CollapsibleTrigger className="bc-tech-trigger" aria-label={`${t('查看令牌技术信息', 'View token details')} ${tok.label}`}>
+                            <span>{t('查看令牌前缀与编号', 'View token prefix & ID')}</span>
+                            <ChevronRight size={14} className="bc-tech-chevron" aria-hidden="true" />
+                          </CollapsibleTrigger>
+                          <CollapsiblePanel className="bc-tech-panel">
+                            <div className="bc-crypto-meta">
+                              <span>{t('前缀', 'Prefix')}: {tok.tokenPrefix}…</span>
+                              <span>{t('编号', 'ID')}: {tok.tokenId}</span>
+                            </div>
+                          </CollapsiblePanel>
+                        </Collapsible>
                       </li>
                     ))}
                   </ul>
@@ -1885,7 +2007,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
         </section>
 
         {copilotOpen && (
-          <BusinessAssistantRail
+          <AssistantRailWithCompat
             client={client}
             activeSection={section}
             selectedEntity={selectedEntityForAssistant}
@@ -1897,7 +2019,13 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
             approvals={approvals}
             activeScenario={activeScenario}
             approvalModalOpen={Boolean(activeApprovalId)}
-            onCollapse={() => setCopilotOpen(false)}
+            containerWidth={shellWidth}
+            onOpenMainChat={onOpenMainChat}
+            assistantName={assistantName ?? view.profile.assistant}
+            onCollapse={() => {
+              userToggledCopilotRef.current = true
+              setCopilotOpen(false)
+            }}
             onRefreshWorkspace={refreshAll}
             onOpenApproval={(approvalId) => setActiveApprovalId(approvalId)}
             onOpenAnalytics={(handoff) => {
@@ -1941,13 +2069,13 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                 <div>
                   <span className="bc-nav-kicker">
                     {detailTarget.kind === 'member'
-                      ? detailTarget.entity.memberId
-                      : detailTarget.entity.employeeId}
+                      ? t('会员档案', 'Member Profile')
+                      : t('员工档案', 'Staff Profile')}
                   </span>
                   <DrawerTitle>{detailTarget.entity.name}</DrawerTitle>
                   <DrawerDescription>
                     {detailTarget.entity.accountId
-                      ? t(`已绑定账号：${detailTarget.entity.accountId}`, `Bound account: ${detailTarget.entity.accountId}`)
+                      ? t('已绑定登录账号', 'Login account linked')
                       : t('未绑定登录账号（支持独立建档与后续无缝绑定）', 'Unbound profile (can bind a login account anytime)')}
                   </DrawerDescription>
                 </div>
@@ -1991,7 +2119,11 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
               <dl className="bc-detail-dl">
                 <div>
                   <dt>{t('状态', 'Status')}</dt>
-                  <dd><span className="bc-pill" data-tone={statusTone(detailTarget.entity.status)}>{detailTarget.entity.status}</span></dd>
+                  <dd>
+                    <span className="bc-pill" data-tone={statusTone(detailTarget.entity.status)}>
+                      {humanizeStatus(detailTarget.entity.status)}
+                    </span>
+                  </dd>
                 </div>
                 <div>
                   <dt>{t('手机', 'Phone')}</dt>
@@ -2005,7 +2137,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                   <>
                     <div>
                       <dt>{t('会员等级', 'Tier')}</dt>
-                      <dd>{detailTarget.entity.tier}</dd>
+                      <dd>{humanizeTier(detailTarget.entity.tier)}</dd>
                     </div>
                     <div>
                       <dt>{t('负责人', 'Owner')}</dt>
@@ -2022,14 +2154,10 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                   </>
                 ) : (
                   <div>
-                    <dt>{t('角色', 'Role')}</dt>
-                    <dd>{detailTarget.entity.role}</dd>
+                    <dt>{t('岗位角色', 'Role')}</dt>
+                    <dd>{humanizeRole(detailTarget.entity.role)}</dd>
                   </div>
                 )}
-                <div>
-                  <dt>{t('修订版本', 'Revision')}</dt>
-                  <dd>r{detailTarget.entity.revision}</dd>
-                </div>
               </dl>
 
               <div>
@@ -2038,24 +2166,111 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                 </div>
                 {detailAudit.length === 0 ? (
                   <p className="vb-muted" style={{ margin: 0, fontSize: '13px' }}>
-                    {t('暂无关联审计事件', 'No linked audit events yet.')}
+                    {t('暂无关联操作记录', 'No linked activity yet.')}
                   </p>
                 ) : (
                   <ul className="bc-timeline">
                     {detailAudit.map((entry) => (
                       <li key={entry.auditId}>
-                        <div style={{ fontWeight: 500 }}>{entry.commandId}</div>
-                        <div style={{ color: 'var(--air-ink-2)' }}>{entry.summary}</div>
+                        <div style={{ fontWeight: 500 }}>{humanizeCommand(entry.commandId)}</div>
+                        <div style={{ color: 'var(--bc-ink-2)' }}>{entry.summary}</div>
                         <div className="fioly-dt-cell-sub">{formatDateTime(entry.createdAt)}</div>
                       </li>
                     ))}
                   </ul>
                 )}
               </div>
+
+              <Collapsible defaultOpen={false} className="bc-tech-collapsible bc-tech-compact">
+                <CollapsibleTrigger className="bc-tech-trigger">
+                  <span>{t('查看技术信息', 'View technical details')}</span>
+                  <ChevronRight size={14} className="bc-tech-chevron" aria-hidden="true" />
+                </CollapsibleTrigger>
+                <CollapsiblePanel className="bc-tech-panel">
+                  <div className="bc-crypto-meta">
+                    <span>
+                      {t('档案编号', 'Record ID')}:{' '}
+                      {detailTarget.kind === 'member'
+                        ? detailTarget.entity.memberId
+                        : detailTarget.entity.employeeId}
+                    </span>
+                    <span>
+                      {t('关联账号', 'Account')}: {detailTarget.entity.accountId ?? t('未绑定', 'Unbound')}
+                    </span>
+                    <span>{t('修订版本', 'Revision')}: r{detailTarget.entity.revision}</span>
+                  </div>
+                </CollapsiblePanel>
+              </Collapsible>
             </>
           )}
         </DrawerContent>
       </Drawer>
+
+      {selectedAudit && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setSelectedAudit(null)
+          }}
+        >
+          <DialogBackdrop className="vb-overlay" />
+          <DialogContent className="bc-dialog" initialFocus="content">
+            <div className="bc-dialog-header">
+              <div>
+                <DialogTitle>{humanizeCommand(selectedAudit.commandId)}</DialogTitle>
+                <DialogDescription>{formatDateTime(selectedAudit.createdAt)}</DialogDescription>
+              </div>
+              <DialogClose className="vb-icon" aria-label={t('关闭操作详情', 'Close activity details')}>
+                <X size={18} />
+              </DialogClose>
+            </div>
+            <div style={{ display: 'grid', gap: '14px' }}>
+              <div className="bc-approval-chips">
+                <span
+                  className="bc-pill"
+                  data-tone={selectedAudit.riskTier === 'R3' ? 'rose' : selectedAudit.riskTier === 'R2' ? 'pollen' : 'sky'}
+                >
+                  {humanizeRisk(selectedAudit.riskTier)}
+                </span>
+                <span className="bc-pill" data-tone={statusTone(selectedAudit.status)}>
+                  {humanizeStatus(selectedAudit.status)}
+                </span>
+                <span className="bc-pill">{humanizePrincipal(selectedAudit.principalKind)}</span>
+              </div>
+              <div className="bc-approval-summary">{selectedAudit.summary}</div>
+              <dl className="bc-detail-dl">
+                <div>
+                  <dt>{t('操作人', 'Operator')}</dt>
+                  <dd>{resolveActorName(selectedAudit.actorUserId)}</dd>
+                </div>
+                <div>
+                  <dt>{t('记录时间', 'Timestamp')}</dt>
+                  <dd>{formatDateTime(selectedAudit.createdAt)}</dd>
+                </div>
+              </dl>
+              <Collapsible defaultOpen={false} className="bc-tech-collapsible">
+                <CollapsibleTrigger className="bc-tech-trigger">
+                  <span>{t('查看技术追踪信息', 'View technical trace')}</span>
+                  <ChevronRight size={14} className="bc-tech-chevron" aria-hidden="true" />
+                </CollapsibleTrigger>
+                <CollapsiblePanel className="bc-tech-panel">
+                  <div className="bc-crypto-meta">
+                    <span>{t('审计编号', 'Audit ID')}: {selectedAudit.auditId}</span>
+                    <span>{t('命令标识', 'Command')}: {selectedAudit.commandId}</span>
+                    <span>{t('目标对象', 'Target')}: {selectedAudit.targetKind}:{selectedAudit.targetId}</span>
+                    <span>{t('操作账号', 'Actor ID')}: {selectedAudit.actorUserId}</span>
+                    {selectedAudit.approvalId && <span>{t('审批单号', 'Approval ID')}: {selectedAudit.approvalId}</span>}
+                    {selectedAudit.receiptId && <span>{t('回执编号', 'Receipt ID')}: {selectedAudit.receiptId}</span>}
+                  </div>
+                  {selectedAudit.diff !== undefined && selectedAudit.diff !== null && (
+                    <pre className="bc-tech-pre">{JSON.stringify(selectedAudit.diff, null, 2)}</pre>
+                  )}
+                </CollapsiblePanel>
+              </Collapsible>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
 
       {memberModal && (
         <Dialog open onOpenChange={(open) => { if (!open && !mBusy) setMemberModal(null) }}>
@@ -2093,14 +2308,14 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
               <div className="bc-form-grid">
                 <Field className="bc-field">
                   <FieldLabel>{t('会员等级', 'Member tier')}</FieldLabel>
-                  <Input value={mTier} onValueChange={setMTier} placeholder="VIP / standard" />
+                  <Input value={mTier} onValueChange={setMTier} placeholder={t('例如：VIP / 金卡 / 标准', 'e.g., VIP / Gold / Standard')} />
                 </Field>
                 <Field className="bc-field">
                   <FieldLabel>{t('专属负责人', 'Assigned employee')}</FieldLabel>
                   <Select
                     items={[
                       { value: '__none', label: t('暂不分配', 'Unassigned') },
-                      ...employees.map((e) => ({ value: e.employeeId, label: `${e.employeeId} ${e.name}` })),
+                      ...employees.map((e) => ({ value: e.employeeId, label: `${e.name}（${humanizeRole(e.role)}）` })),
                     ]}
                     value={mOwnerId}
                     onValueChange={(value) => setMOwnerId(value ?? '__none')}
@@ -2116,7 +2331,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                       </SelectItem>
                       {employees.map((emp) => (
                         <SelectItem key={emp.employeeId} value={emp.employeeId} className="bc-select-item">
-                          {emp.employeeId} {emp.name}
+                          {emp.name}（{humanizeRole(emp.role)}）
                           <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
                         </SelectItem>
                       ))}
@@ -2126,7 +2341,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
               </div>
               <Field className="bc-switch-row">
                 <div>
-                  <FieldLabel>{t('暂不绑定登录账号（无账号建档）', 'Unbound member (accountId = null)')}</FieldLabel>
+                  <FieldLabel>{t('暂不绑定登录账号（线下会员直接建档）', 'Skip login account (create offline member profile)')}</FieldLabel>
                   <FieldDescription>
                     {t('会员无需注册即可建档、预约和记账，后续随时绑定账号。', 'Create profile without an auth account.')}
                   </FieldDescription>
@@ -2185,7 +2400,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                 </Field>
                 <Field className="bc-field">
                   <FieldLabel>{t('岗位角色', 'Employee role')}</FieldLabel>
-                  <Input value={eRole} onValueChange={setERole} placeholder="coach / advisor / manager" />
+                  <Input value={eRole} onValueChange={setERole} placeholder={t('例如：教练 / 顾问 / 店长', 'e.g., Coach / Consultant / Manager')} />
                 </Field>
               </div>
               <div className="bc-form-grid">
@@ -2200,7 +2415,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
               </div>
               <Field className="bc-switch-row">
                 <div>
-                  <FieldLabel>{t('暂不绑定员工账号', 'Unbound employee (accountId = null)')}</FieldLabel>
+                  <FieldLabel>{t('暂不绑定登录账号（线下员工直接建档）', 'Skip login account (create offline staff profile)')}</FieldLabel>
                 </div>
                 <Switch checked={eUnbound} onCheckedChange={setEUnbound}>
                   <SwitchThumb />
@@ -2328,7 +2543,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                 <Field className="bc-field">
                   <FieldLabel>{t('预约会员', 'Booking member')}</FieldLabel>
                   <Select
-                    items={members.map((m) => ({ value: m.memberId, label: `${m.memberId} ${m.name}` }))}
+                    items={members.map((m) => ({ value: m.memberId, label: m.name }))}
                     value={aMemberId}
                     onValueChange={setAMemberId}
                     placeholder={t('选择会员', 'Select member')}
@@ -2340,7 +2555,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                     <SelectContent className="bc-select-content">
                       {members.map((m) => (
                         <SelectItem key={m.memberId} value={m.memberId} className="bc-select-item">
-                          {m.memberId} {m.name}
+                          {m.name}
                           <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
                         </SelectItem>
                       ))}
@@ -2350,7 +2565,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                 <Field className="bc-field">
                   <FieldLabel>{t('授课教练/顾问', 'Booking coach')}</FieldLabel>
                   <Select
-                    items={employees.map((e) => ({ value: e.employeeId, label: `${e.employeeId} ${e.name}` }))}
+                    items={employees.map((e) => ({ value: e.employeeId, label: e.name }))}
                     value={aCoachId}
                     onValueChange={setACoachId}
                     placeholder={t('选择员工', 'Select coach')}
@@ -2362,7 +2577,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                     <SelectContent className="bc-select-content">
                       {employees.map((e) => (
                         <SelectItem key={e.employeeId} value={e.employeeId} className="bc-select-item">
-                          {e.employeeId} {e.name}
+                          {e.name}
                           <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
                         </SelectItem>
                       ))}
@@ -2435,10 +2650,10 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                   <FieldLabel>{t('任务优先级', 'Task priority')}</FieldLabel>
                   <Select
                     items={[
-                      { value: 'low', label: 'low' },
-                      { value: 'normal', label: 'normal' },
-                      { value: 'high', label: 'high' },
-                      { value: 'urgent', label: 'urgent' },
+                      { value: 'low', label: t('低', 'Low') },
+                      { value: 'normal', label: t('普通', 'Normal') },
+                      { value: 'high', label: t('高', 'High') },
+                      { value: 'urgent', label: t('紧急', 'Urgent') },
                     ]}
                     value={tPriority}
                     onValueChange={(value) => {
@@ -2452,7 +2667,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                     <SelectContent className="bc-select-content">
                       {(['low', 'normal', 'high', 'urgent'] as const).map((p) => (
                         <SelectItem key={p} value={p} className="bc-select-item">
-                          {p}
+                          {humanizePriority(p)}
                           <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
                         </SelectItem>
                       ))}
@@ -2464,7 +2679,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                   <Select
                     items={[
                       { value: '__none', label: t('未指派', 'Unassigned') },
-                      ...employees.map((e) => ({ value: e.employeeId, label: `${e.employeeId} ${e.name}` })),
+                      ...employees.map((e) => ({ value: e.employeeId, label: e.name })),
                     ]}
                     value={tAssigneeId}
                     onValueChange={(value) => setTAssigneeId(value ?? '__none')}
@@ -2480,7 +2695,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                       </SelectItem>
                       {employees.map((e) => (
                         <SelectItem key={e.employeeId} value={e.employeeId} className="bc-select-item">
-                          {e.employeeId} {e.name}
+                          {e.name}
                           <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
                         </SelectItem>
                       ))}
@@ -2493,7 +2708,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                 <Select
                   items={[
                     { value: '__none', label: t('不关联', 'None') },
-                    ...members.map((m) => ({ value: m.memberId, label: `${m.memberId} ${m.name}` })),
+                    ...members.map((m) => ({ value: m.memberId, label: m.name })),
                   ]}
                   value={tMemberId}
                   onValueChange={(value) => setTMemberId(value ?? '__none')}
@@ -2509,7 +2724,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
                     </SelectItem>
                     {members.map((m) => (
                       <SelectItem key={m.memberId} value={m.memberId} className="bc-select-item">
-                        {m.memberId} {m.name}
+                        {m.name}
                         <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
                       </SelectItem>
                     ))}
@@ -2578,7 +2793,7 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
           )
           view.toast(
             t(
-              '已清空演示业务数据，登录账号与 P-256 安全密钥已保留。',
+              '已清空演示业务数据，您的登录账号与安全审批密钥已保留。',
               'Business demo data reset; auth and keys preserved.',
             ),
           )
@@ -2592,10 +2807,15 @@ export function BusinessConsole({ view, instanceId = 'default' }: BusinessConsol
           approvalId={activeApprovalId}
           actorId={view.user.id}
           scopeKey={scopeKey}
+          nameLookups={{
+            employees: employeeNameById,
+            members: memberNameById,
+            services: serviceNameById,
+          }}
           onClose={() => setActiveApprovalId(null)}
           onConfirmed={() => {
             setActiveApprovalId(null)
-            view.toast(t('高风险操作已由人工确认并执行。', 'Confirmed and executed.'))
+            view.toast(t('重要变更已确认并生效。', 'Confirmed and executed.'))
             refreshAll()
           }}
           onCancelled={() => {

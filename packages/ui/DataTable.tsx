@@ -757,7 +757,7 @@ export function FiolyDataTable<T>({
           <Input
             type="search"
             aria-label={t('搜索记录', 'Search records')}
-            placeholder={searchPlaceholder ?? t('搜索姓名、编号或联系方式…', 'Search name, ID, or contact…')}
+            placeholder={searchPlaceholder ?? t('搜索当前列表…', 'Search this table…')}
             value={filter}
             onValueChange={setFilter}
           />

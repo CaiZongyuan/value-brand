@@ -16,6 +16,7 @@ import type { BusinessCommandPreviewResponse } from '../../packages/contracts/bu
 import type { BusinessClient } from '../../packages/client-runtime/business'
 import { t, useLocale } from '../../packages/ui/i18n'
 import { FileText, X } from '../../packages/ui/icons'
+import { humanizeTier } from './BusinessApprovalSheet'
 import { errorMessage } from './ui'
 
 type ParsedPreviewData = {
@@ -171,8 +172,8 @@ export function BusinessCsvImport({
             <DialogTitle>{t('批量导入会员（CSV 预览）', 'Import Members via CSV')}</DialogTitle>
             <DialogDescription>
               {t(
-                '支持上传 .csv 或直接粘贴，先经服务端去重与校验，再通过 CSCAP 审批写入。',
-                'Upload or paste CSV rows. Server validates and deduplicates before CSCAP confirmation.',
+                '支持上传 .csv 或直接粘贴，先经系统去重与校验，再经人工安全确认后写入。',
+                'Upload or paste CSV rows. Server validates and deduplicates before human confirmation.',
               )}
             </DialogDescription>
           </div>
@@ -214,8 +215,8 @@ export function BusinessCsvImport({
                 if (error) setError('')
               }}
               placeholder={t(
-                'name,phone,email,tier,notes\n林悦,13800138001,linyue@example.com,VIP,未绑定登录账号',
-                'name,phone,email,tier,notes\nLin Yue,13800138001,linyue@example.com,VIP,Unbound member',
+                'name,phone,email,tier,notes\n林悦,13800138001,linyue@example.com,VIP,线下会员直接建档',
+                'name,phone,email,tier,notes\nLin Yue,13800138001,linyue@example.com,VIP,Offline member profile',
               )}
             />
             {error && <FieldError match>{error}</FieldError>}
@@ -291,10 +292,10 @@ export function BusinessCsvImport({
                         <strong>{String(row.name ?? row.memberId ?? `#${idx + 1}`)}</strong>
                         {' · '}
                         {String(row.phone ?? '—')}
-                        {row.tier ? ` · ${String(row.tier)}` : ''}
+                        {row.tier ? ` · ${humanizeTier(String(row.tier))}` : ''}
                         {' · '}
                         <span className="bc-pill">
-                          {row.accountId ? t('已绑账号', 'Bound') : t('未绑账号', 'Unbound')}
+                          {row.accountId ? t('已绑登录账号', 'Account Linked') : t('线下会员', 'Offline Profile')}
                         </span>
                       </li>
                     ))}

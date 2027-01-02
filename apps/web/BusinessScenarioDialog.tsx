@@ -157,13 +157,13 @@ export function BusinessScenarioDialog({
           <div className="bc-dialog-header">
             <div>
               <span className="bc-nav-kicker">
-                {t('黄金场景演练库 · Vivian Club', 'Golden Scenarios · Vivian Club')}
+                {t('场景演练库 · Vivian 俱乐部', 'Scenario Library · Vivian Club')}
               </span>
               <DialogTitle>{t('选择黄金业务场景', 'Choose Golden Scenario')}</DialogTitle>
               <DialogDescription>
                 {t(
-                  '一键装载真实可交互的会员、教练排班、预约、知识库引文、分析报表与待审批业务数据；登录账号与 P-256 安全密钥始终保留。',
-                  'Load rich interactive members, staff, appointments, KB docs, analytics artifacts, and approvals while preserving auth and keys.',
+                  '一键装载真实可交互的会员、教练排班、预约、知识库引文、分析报表与待审批业务数据；您的登录账号与安全审批密钥始终保留。',
+                  'Load rich interactive members, staff, appointments, KB docs, analytics artifacts, and approvals while preserving your login account and approval keys.',
                 )}
               </DialogDescription>
             </div>
@@ -311,8 +311,8 @@ export function BusinessScenarioDialog({
             <AlertDialogTitle>{t('确认重置业务空间数据', 'Confirm Business Data Reset')}</AlertDialogTitle>
             <AlertDialogDescription>
               {t(
-                '将清空当前业务空间内的会员、员工、服务、预约、任务、知识库与分析制品；您的登录账号、审批密钥与模型配置将被完整保留。',
-                'This clears business records, KB docs, and artifacts while preserving your auth account, approval keys, and model settings.',
+                '将清空当前业务空间内的会员、员工、服务、预约、任务、知识库与分析报表；您的登录账号、安全审批密钥与助手配置将被完整保留。',
+                'This clears business records, KB docs, and analytics reports while preserving your login account, approval keys, and assistant settings.',
               )}
             </AlertDialogDescription>
             <div className="bc-approval-footer">

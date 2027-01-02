@@ -3,6 +3,8 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .fioly-dt-toolbar {
@@ -130,6 +132,8 @@
 }
 
 .fioly-dt-grid {
+  min-width: 0;
+  max-width: 100%;
   border-radius: 22px;
   overflow: hidden;
   background: var(--bc-petal-strong, var(--air-petal-strong));
@@ -141,8 +145,10 @@
 .fioly-dt-header {
   display: grid;
   align-items: center;
+  column-gap: 12px;
   min-height: 44px;
-  padding: 0 12px;
+  padding: 0 14px;
+  box-sizing: border-box;
   border-bottom: 1px solid var(--bc-hair, var(--air-hair));
   color: var(--bc-ink-3, var(--site-ink-3, var(--air-ink-2)));
   font-size: 12.5px;
@@ -150,17 +156,29 @@
   letter-spacing: .04em;
 }
 
-.fioly-dt-hcell {
+.fioly-dt-hcell,
+.fioly-dt-header [role='columnheader'] {
   display: flex;
   align-items: center;
   min-width: 0;
-  padding: 0 8px;
+  overflow: hidden;
+  padding: 0 4px;
+  box-sizing: border-box;
+}
+
+.fioly-dt-hcell > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .fioly-dt-sort-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
+  min-width: 0;
   border: 0;
   padding: 4px 6px;
   margin-inline-start: -6px;
@@ -172,15 +190,24 @@
   cursor: pointer;
 }
 
+.fioly-dt-sort-btn > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .fioly-dt-scroller {
   overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
 }
 
 .fioly-dt-row {
   display: grid;
   align-items: center;
-  padding: 0 12px;
+  column-gap: 12px;
+  padding: 0 14px;
+  box-sizing: border-box;
   border-bottom: 1px solid var(--bc-hair, var(--air-hair));
   cursor: pointer;
   transition: background-color var(--fast) var(--ease);
@@ -200,21 +227,42 @@
   outline-offset: -2px;
 }
 
-.fioly-dt-cell {
+.fioly-dt-cell,
+.fioly-dt-row [role='gridcell'] {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
-  padding: 0 8px;
+  overflow: hidden;
+  padding: 0 4px;
+  box-sizing: border-box;
   font-size: 14px;
   line-height: 20px;
   color: var(--bc-ink, var(--air-ink));
+}
+
+.fioly-dt-cell > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fioly-dt-check-col {
+  justify-content: center;
+  overflow: visible !important;
+}
+
+.fioly-dt-action-col {
+  justify-content: flex-end;
 }
 
 .fioly-dt-cell-stack {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  width: 100%;
+  overflow: hidden;
 }
 
 .fioly-dt-cell-primary {
