@@ -2,6 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@ui-sdk/react/button'
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from '@ui-sdk/react/collapsible'
 import { Field, FieldLabel } from '@ui-sdk/react/field'
 import {
   Select,
@@ -93,6 +98,8 @@ const QUICK_ANALYTICS_TEMPLATES: ReadonlyArray<{
   id: string
   zh: string
   en: string
+  descZh: string
+  descEn: string
   chartKind: ChartReportKind
   sql: string
 }> = [
@@ -100,6 +107,8 @@ const QUICK_ANALYTICS_TEMPLATES: ReadonlyArray<{
     id: 'member-tiers',
     zh: '各等级会员分布 (饼图)',
     en: 'Members by Tier (Pie)',
+    descZh: '按会员等级统计人数占比，清晰掌握高净值客群结构',
+    descEn: 'Compare member share across tiers to track core VIP segments',
     chartKind: 'pie',
     sql: 'SELECT tier, COUNT(*) AS member_count\nFROM business_members\nGROUP BY tier\nORDER BY member_count DESC',
   },
@@ -107,20 +116,26 @@ const QUICK_ANALYTICS_TEMPLATES: ReadonlyArray<{
     id: 'service-revenue',
     zh: '五大服务预约与预估营收 (柱状图)',
     en: 'Service Bookings & Est. Revenue (Bar)',
+    descZh: '对比各服务项目有效预约量与预估营收贡献',
+    descEn: 'Compare active bookings and estimated revenue by service',
     chartKind: 'bar',
     sql: "SELECT s.name AS service_name,\n       COUNT(a.appointment_id) AS bookings,\n       ROUND(SUM(s.price_cents * a.seats_booked) / 100.0, 2) AS est_revenue_cny\nFROM business_services s\nLEFT JOIN business_appointments a\n  ON a.service_id = s.service_id AND a.status != 'cancelled'\nGROUP BY s.name\nORDER BY est_revenue_cny DESC",
   },
   {
     id: 'coach-workload',
-    zh: '教练近期排班负载 (表)',
+    zh: '教练近期排班负载 (数据表)',
     en: 'Coach Schedule Load (Table)',
+    descZh: '查看各教练当前排班课节与预约席位负荷',
+    descEn: 'Review scheduled classes and booked seats per coach',
     chartKind: 'table',
     sql: "SELECT e.name AS coach_name,\n       e.role,\n       COUNT(a.appointment_id) AS scheduled_sessions,\n       COALESCE(SUM(a.seats_booked), 0) AS total_seats\nFROM business_employees e\nLEFT JOIN business_appointments a\n  ON a.coach_employee_id = e.employee_id AND a.status = 'scheduled'\nGROUP BY e.name, e.role\nORDER BY scheduled_sessions DESC",
   },
   {
     id: 'unbound-members',
-    zh: '未绑定账号会员清单 (表)',
+    zh: '未绑定账号会员清单 (数据表)',
     en: 'Unbound Members List (Table)',
+    descZh: '快速筛选尚未绑定登录账号的待跟进会员名单',
+    descEn: 'List active members without a linked login account for follow-up',
     chartKind: 'table',
     sql: 'SELECT member_id, name, tier, status, phone, notes\nFROM business_members\nWHERE account_id IS NULL\nORDER BY tier, name',
   },
@@ -185,6 +200,7 @@ export function AnalyticsStudio({
   )
 
   const [sql, setSql] = useState<string>(() => initialSql ?? buildDefaultSql(datasets[0]))
+  const [advancedSqlOpen, setAdvancedSqlOpen] = useState<boolean>(() => Boolean(initialSql))
   const [chartKind, setChartKind] = useState<ChartReportKind>(initialChartKind)
   const [running, setRunning] = useState(false)
   const [error, setError] = useState('')
@@ -389,19 +405,23 @@ export function AnalyticsStudio({
           <h2>{t('经营分析工作台', 'Analytics Studio')}</h2>
           <p>
             {t(
-              '基于启动锁定 DuckDB-Wasm 与 AST 安全门的端侧只读 SQL 分析，无需 AI 即可独立运行与导出。',
-              'Boot-locked local DuckDB-Wasm analytics with AST gating; works 100% manually without AI.',
+              '在本机私密计算会员、预约与营收数据，点击卡片即可生成图表并导出多格式报表。',
+              'Private on-device business analytics; pick any report card to generate and export charts.',
             )}
           </p>
         </div>
         <div className="as-header-badges">
-          <span className="as-pill" data-tone="leaf">
+          <span
+            className="as-pill"
+            data-tone="leaf"
+            title={t('基于本机沙箱只读分析，原始业务明细不会上传给云端模型', 'Read-only on-device engine; raw rows stay on this device')}
+          >
             <Sparkles size={13} aria-hidden="true" />
-            {t('Local DuckDB-Wasm · 0 raw rows sent to LLM', 'Local DuckDB-Wasm · 0 raw rows sent to LLM')}
+            {t('本机隐私计算 · 原始明细不出本机', 'Private On-Device Analytics · Raw rows stay local')}
           </span>
           {lastElapsedMs !== null && (
             <span className="as-pill" data-tone="sky">
-              {t(`最近查询 ${lastElapsedMs} ms`, `Last run ${lastElapsedMs} ms`)}
+              {t(`最近分析 ${lastElapsedMs} ms`, `Last run ${lastElapsedMs} ms`)}
             </span>
           )}
         </div>
@@ -409,135 +429,41 @@ export function AnalyticsStudio({
 
       <div className="as-layout">
         <div className="as-main-col">
-          <section className="as-card" aria-label={t('SQL 查询编排区', 'SQL query workspace')}>
-            <div className="as-controls-row">
-              <Field className="as-field">
-                <FieldLabel>{t('授权数据集快照', 'Authorized Dataset')}</FieldLabel>
-                <Select
-                  items={datasetItems}
-                  value={activeDataset?.datasetId ?? null}
-                  onValueChange={handleDatasetChange}
-                  placeholder={t('选择数据集', 'Select dataset')}
-                >
-                  <SelectTrigger className="as-select-trigger">
-                    <SelectValue />
-                    <ChevronDown size={15} aria-hidden="true" />
-                  </SelectTrigger>
-                  <SelectContent className="as-select-content">
-                    {datasets.map((dataset) => (
-                      <SelectItem
-                        key={dataset.datasetId}
-                        value={dataset.datasetId}
-                        className="as-select-item"
-                      >
-                        <span>{`${dataset.label} (${dataset.tableName})`}</span>
-                        <SelectItemIndicator>
-                          <Check size={14} aria-hidden="true" />
-                        </SelectItemIndicator>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
-
-              <Field className="as-field">
-                <FieldLabel>{t('视图形态', 'Chart Type')}</FieldLabel>
-                <Select
-                  items={chartKindItems}
-                  value={chartKind}
-                  onValueChange={handleChartKindChange}
-                >
-                  <SelectTrigger className="as-select-trigger">
-                    <SelectValue />
-                    <ChevronDown size={15} aria-hidden="true" />
-                  </SelectTrigger>
-                  <SelectContent className="as-select-content">
-                    {CHART_KINDS.map((item) => (
-                      <SelectItem key={item.value} value={item.value} className="as-select-item">
-                        <span>{t(item.zh, item.en)}</span>
-                        <SelectItemIndicator>
-                          <Check size={14} aria-hidden="true" />
-                        </SelectItemIndicator>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
-            </div>
-
-            {activeDataset && (
-              <div className="as-schema-strip" aria-label={t('当前表字段结构', 'Active dataset schema')}>
-                <span className="as-pill" data-tone="sky">
-                  {`${activeDataset.tableName} · ${activeDataset.rowCount} ${t('行', 'rows')} · ${activeDataset.snapshotVersion}`}
-                </span>
-                {activeDataset.columns.map((col) => (
-                  <span key={col.name} className="as-schema-chip">
-                    {col.name}: {col.type}
-                  </span>
-                ))}
+          <section className="as-card" aria-label={t('一键经营报表', 'One-click business reports')}>
+            <div className="vb-report-header">
+              <div className="vb-report-title-block">
+                <h3 className="vb-report-title">{t('一键经营报表', 'One-Click Business Reports')}</h3>
+                <p className="vb-report-subtitle">
+                  {t(
+                    '点击下方常用经营视角，立即在本机生成图表、数据表并支持 CSV / Excel / HTML / PNG / 中文 PDF 导出。',
+                    'Click any preset report below to render interactive charts and export to CSV, Excel, HTML, PNG, or CJK PDF.',
+                  )}
+                </p>
               </div>
-            )}
-
-            <div className="kc-filter-chips" role="group" aria-label={t('快捷分析模板', 'Quick analysis templates')}>
-              <span className="as-pill" data-tone="sky">{t('快捷分析模板', 'Quick Templates')}</span>
-              {QUICK_ANALYTICS_TEMPLATES.map((tpl) => {
-                const label = t(tpl.zh, tpl.en)
-                return (
-                  <Button
-                    key={tpl.id}
-                    type="button"
-                    className="kc-chip"
-                    disabled={running}
-                    aria-label={`${t('快捷分析模板：', 'Quick analysis template: ')}${label}`}
-                    onClick={() => {
-                      setSql(tpl.sql)
-                      setChartKind(tpl.chartKind)
-                      void executeSql(tpl.sql, {
-                        chartKindOverride: tpl.chartKind,
-                        titleOverride: label,
-                      })
-                    }}
-                  >
-                    {label}
-                  </Button>
-                )
-              })}
-            </div>
-
-            <Field className="as-field">
-              <FieldLabel>{t('SQL 查询语句', 'SQL Query')}</FieldLabel>
-              <Textarea
-                className="as-sql-textarea"
-                value={sql}
-                onValueChange={setSql}
-                rows={5}
-                spellCheck={false}
-                placeholder={t('输入只读 SELECT 查询…', 'Write a read-only SELECT query…')}
-              />
-            </Field>
-
-            <div className="as-editor-actions">
               <div className="as-editor-btn-group">
-                <Button
-                  type="button"
-                  className="as-btn-dew air-dew"
-                  disabled={running}
-                  onClick={() => void executeSql(sql)}
-                >
-                  {running ? t('本地计算中…', 'Running locally…') : t('运行本地查询', 'Run SQL')}
-                </Button>
-
-                {running && (
-                  <Button
-                    type="button"
-                    className="as-btn-danger"
-                    onClick={handleCancel}
+                <Field className="as-field" style={{ minWidth: '170px' }}>
+                  <FieldLabel>{t('视图形态', 'Chart Type')}</FieldLabel>
+                  <Select
+                    items={chartKindItems}
+                    value={chartKind}
+                    onValueChange={handleChartKindChange}
                   >
-                    <Square size={14} aria-hidden="true" />
-                    {t('强终止取消', 'Cancel Query')}
-                  </Button>
-                )}
-
+                    <SelectTrigger className="as-select-trigger">
+                      <SelectValue />
+                      <ChevronDown size={15} aria-hidden="true" />
+                    </SelectTrigger>
+                    <SelectContent className="as-select-content">
+                      {CHART_KINDS.map((item) => (
+                        <SelectItem key={item.value} value={item.value} className="as-select-item">
+                          <span>{t(item.zh, item.en)}</span>
+                          <SelectItemIndicator>
+                            <Check size={14} aria-hidden="true" />
+                          </SelectItemIndicator>
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
                 {activeReport && (
                   <Button
                     type="button"
@@ -549,11 +475,64 @@ export function AnalyticsStudio({
                   </Button>
                 )}
               </div>
-
-              <span className="as-pill">
-                {t('只读 AST 门控 · 默认预览上限 1,000 行', 'Read-only AST gate · 1,000-row cap')}
-              </span>
             </div>
+
+            <div
+              role="group"
+              aria-label={t('快捷分析模板', 'Quick analysis templates')}
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                gap: '12px',
+              }}
+            >
+              {QUICK_ANALYTICS_TEMPLATES.map((tpl) => {
+                const label = t(tpl.zh, tpl.en)
+                const desc = t(tpl.descZh, tpl.descEn)
+                return (
+                  <Button
+                    key={tpl.id}
+                    type="button"
+                    className="as-saved-item"
+                    disabled={running}
+                    aria-label={`${t('快捷分析模板：', 'Quick analysis template: ')}${label}`}
+                    style={{
+                      padding: '14px 16px',
+                      borderRadius: '18px',
+                      gap: '6px',
+                      alignItems: 'flex-start',
+                    }}
+                    onClick={() => {
+                      setSql(tpl.sql)
+                      setChartKind(tpl.chartKind)
+                      void executeSql(tpl.sql, {
+                        chartKindOverride: tpl.chartKind,
+                        titleOverride: label,
+                      })
+                    }}
+                  >
+                    <span className="as-saved-title">{label}</span>
+                    <span className="as-saved-meta" style={{ color: 'var(--as-ink-2)', lineHeight: 1.45 }}>
+                      {desc}
+                    </span>
+                  </Button>
+                )
+              })}
+            </div>
+
+            {running && (
+              <div className="as-status-banner" role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
+                <span>{t('正在本机计算报表数据…', 'Computing report locally…')}</span>
+                <Button
+                  type="button"
+                  className="as-btn-danger"
+                  onClick={handleCancel}
+                >
+                  <Square size={14} aria-hidden="true" />
+                  {t('强终止取消', 'Cancel Query')}
+                </Button>
+              </div>
+            )}
 
             {error && (
               <div className="as-alert" role="alert">
@@ -577,12 +556,117 @@ export function AnalyticsStudio({
             <section className="as-card">
               <p className="vb-report-empty">
                 {t(
-                  '选择数据集并点击「运行本地查询」，在设备端即时生成可交互、可导出的类型化分析报表。',
-                  'Select a dataset and run SQL locally to generate a typed interactive report.',
+                  '点击上方任意经营报表卡片，即可在本机即时生成可交互、可导出的图表与数据表。',
+                  'Pick any business report card above to generate an interactive local chart.',
                 )}
               </p>
             </section>
           )}
+
+          <section className="as-card" aria-label={t('自定义 SQL 查询（高级）', 'Custom SQL query (advanced)')}>
+            <Collapsible open={advancedSqlOpen} onOpenChange={setAdvancedSqlOpen}>
+              <CollapsibleTrigger
+                className="as-btn-ghost"
+                aria-label={t('自定义 SQL 查询（高级）', 'Custom SQL Query (Advanced)')}
+                style={{
+                  width: '100%',
+                  justifyContent: 'space-between',
+                  padding: '0 4px',
+                  minHeight: '36px',
+                  borderRadius: '12px',
+                }}
+              >
+                <span style={{ fontWeight: 500, color: 'var(--as-ink)' }}>
+                  {t('自定义 SQL 查询（高级）', 'Custom SQL Query (Advanced)')}
+                </span>
+                <ChevronDown
+                  size={16}
+                  aria-hidden="true"
+                  style={{
+                    transform: advancedSqlOpen ? 'rotate(180deg)' : undefined,
+                    transition: 'transform 140ms ease',
+                  }}
+                />
+              </CollapsibleTrigger>
+
+              <CollapsiblePanel keepMounted>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', paddingTop: '12px' }}>
+                  <div className="as-controls-row">
+                    <Field className="as-field">
+                      <FieldLabel>{t('授权数据集快照', 'Authorized Dataset')}</FieldLabel>
+                      <Select
+                        items={datasetItems}
+                        value={activeDataset?.datasetId ?? null}
+                        onValueChange={handleDatasetChange}
+                        placeholder={t('选择数据集', 'Select dataset')}
+                      >
+                        <SelectTrigger className="as-select-trigger">
+                          <SelectValue />
+                          <ChevronDown size={15} aria-hidden="true" />
+                        </SelectTrigger>
+                        <SelectContent className="as-select-content">
+                          {datasets.map((dataset) => (
+                            <SelectItem
+                              key={dataset.datasetId}
+                              value={dataset.datasetId}
+                              className="as-select-item"
+                            >
+                              <span>{`${dataset.label} (${dataset.tableName})`}</span>
+                              <SelectItemIndicator>
+                                <Check size={14} aria-hidden="true" />
+                              </SelectItemIndicator>
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                  </div>
+
+                  {activeDataset && (
+                    <div className="as-schema-strip" aria-label={t('当前表字段结构', 'Active dataset schema')}>
+                      <span className="as-pill" data-tone="sky">
+                        {`${activeDataset.label} · ${activeDataset.rowCount} ${t('行', 'rows')}`}
+                      </span>
+                      {activeDataset.columns.map((col) => (
+                        <span key={col.name} className="as-schema-chip">
+                          {col.name}: {col.type}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  <Field className="as-field">
+                    <FieldLabel>{t('SQL 查询语句', 'SQL Query')}</FieldLabel>
+                    <Textarea
+                      className="as-sql-textarea"
+                      value={sql}
+                      onValueChange={setSql}
+                      rows={5}
+                      spellCheck={false}
+                      placeholder={t('输入只读 SELECT 查询…', 'Write a read-only SELECT query…')}
+                    />
+                  </Field>
+
+                  <div className="as-editor-actions">
+                    <div className="as-editor-btn-group">
+                      <Button
+                        type="button"
+                        className="as-btn-dew air-dew"
+                        disabled={running}
+                        onClick={() => void executeSql(sql)}
+                      >
+                        {running ? t('本地计算中…', 'Running locally…') : t('运行本地查询', 'Run SQL')}
+                      </Button>
+                    </div>
+
+                    <span className="as-pill">
+                      {t('仅支持只读查询 · 默认预览上限 1,000 行', 'Read-only queries · 1,000-row cap')}
+                    </span>
+                  </div>
+                </div>
+              </CollapsiblePanel>
+            </Collapsible>
+          </section>
         </div>
 
         <aside className="as-sidebar" aria-label={t('已保存分析制品', 'Saved artifacts')}>

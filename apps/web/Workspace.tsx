@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import {
   ArrowLeft,
   Bell,
@@ -70,7 +70,13 @@ import { projectKey, useProjects } from '../../packages/light-apps/projects/libr
 import { stopProjectJobs } from '../../packages/light-apps/projects/session'
 import { sharedListId } from '../../packages/light-apps/links'
 import type { ShareTarget } from './AppShares'
+import type { BusinessConsoleProps } from './BusinessConsole'
 import { useGardenScene } from './Garden'
+
+type ExtendedBusinessConsoleProps = BusinessConsoleProps & {
+  assistantName?: string
+  onOpenMainChat?: () => void
+}
 
 const Directory = lazy(() => import('../../packages/directory/view'))
 const AppShares = lazy(async () => ({ default: (await import('./AppShares')).AppShares }))
@@ -78,7 +84,9 @@ const Collaborate = lazy(async () => ({
   default: (await import('../../packages/directory/Collaborate')).Collaborate,
 }))
 const CommunityView = lazy(() => import('../../modules/community/view'))
-const BusinessConsole = lazy(async () => ({ default: (await import('./BusinessConsole')).BusinessConsole }))
+const BusinessConsole = lazy<ComponentType<ExtendedBusinessConsoleProps>>(async () => ({
+  default: (await import('./BusinessConsole')).BusinessConsole,
+}))
 const Membership = lazy(() => import('./Membership'))
 const MembershipAdmin = lazy(async () => ({ default: (await import('./MembershipAdmin')).MembershipAdmin }))
 const ModelAccounts = lazy(async () => ({
@@ -975,7 +983,16 @@ function SessionWorkspace({ session, info, signOut, onPersonal }: WorkspaceProps
                       </div>
                     )}
                     {page === 'business' && isAdmin && (
-                      <BusinessConsole key={clientKey} view={view} instanceId={info.id} />
+                      <BusinessConsole
+                        key={clientKey}
+                        view={view}
+                        instanceId={info.id}
+                        assistantName={main?.title || info.name || t('Vivian', 'Vivian')}
+                        onOpenMainChat={() => {
+                          if (main) openRoom(main.id)
+                          else navigate('chat')
+                        }}
+                      />
                     )}
                   </Suspense>
                 )}

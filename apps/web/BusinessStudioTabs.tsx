@@ -1,7 +1,12 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Button } from '@ui-sdk/react/button'
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from '@ui-sdk/react/collapsible'
 import {
   Dialog,
   DialogBackdrop,
@@ -135,6 +140,183 @@ const RULE_ACTION_COMMANDS = [
   'member.batch_assign',
   'record.archive',
 ] as const
+
+function formatStorageLabel(storage: string, zh: boolean): string {
+  if (storage === 'dataspace_collection' || storage === 'DataspaceCollection') {
+    return zh ? '自定义业务表' : 'Custom Table'
+  }
+  if (storage === 'fixed_core' || storage === 'FixedCore') {
+    return zh ? '系统核心表' : 'Core Table'
+  }
+  return storage
+}
+
+function formatSubjectScopeLabel(scope: SubjectScope, zh: boolean): string {
+  switch (scope) {
+    case 'member':
+      return zh ? '按会员隔离' : 'Per Member'
+    case 'employee':
+      return zh ? '按员工隔离' : 'Per Employee'
+    case 'team':
+      return zh ? '按团队隔离' : 'Per Team'
+    case 'none':
+    default:
+      return zh ? '全局共享' : 'Workspace Shared'
+  }
+}
+
+function formatOriginLabel(origin: string, zh: boolean): string {
+  if (origin === 'template') return zh ? '模板预置' : 'Template'
+  if (origin === 'custom') return zh ? '自定义' : 'Custom'
+  return origin
+}
+
+function formatStatusLabel(status: string, zh: boolean): string {
+  if (status === 'active') return zh ? '启用中' : 'Active'
+  if (status === 'archived') return zh ? '已归档' : 'Archived'
+  return status
+}
+
+function formatFieldTypeLabel(type: DynamicFieldType, zh: boolean): string {
+  switch (type) {
+    case 'string':
+      return zh ? '单行文本' : 'Short Text'
+    case 'text':
+      return zh ? '多行长文本' : 'Long Text'
+    case 'boolean':
+      return zh ? '是/否开关' : 'Yes / No'
+    case 'integer':
+      return zh ? '整数' : 'Integer'
+    case 'decimal':
+      return zh ? '小数' : 'Decimal'
+    case 'date':
+      return zh ? '日期' : 'Date'
+    case 'datetime':
+      return zh ? '日期时间' : 'Date & Time'
+    case 'enum':
+      return zh ? '单选选项' : 'Single Choice'
+    case 'relation':
+      return zh ? '关联对象' : 'Relation'
+    case 'fileRef':
+      return zh ? '文件附件' : 'File Attachment'
+    default:
+      return type
+  }
+}
+
+function formatRelationOnDeleteLabel(policy: RelationOnDelete, zh: boolean): string {
+  switch (policy) {
+    case 'restrict':
+      return zh ? '存在关联时禁止删除' : 'Restrict Delete'
+    case 'nullify':
+      return zh ? '删除后清空关联' : 'Clear Reference'
+    case 'cascade_archive':
+      return zh ? '同步归档关联记录' : 'Cascade Archive'
+    default:
+      return policy
+  }
+}
+
+function formatRuleEventLabel(kind: RuleEventKind, zh: boolean): string {
+  switch (kind) {
+    case 'record.created':
+      return zh ? '新增记录时' : 'On Record Created'
+    case 'record.updated':
+      return zh ? '更新记录时' : 'On Record Updated'
+    case 'record.archived':
+      return zh ? '归档记录时' : 'On Record Archived'
+    case 'record.upserted':
+      return zh ? '新增或更新时' : 'On Record Upserted'
+    default:
+      return kind
+  }
+}
+
+function formatRuleFilterOpLabel(op: RuleFilterOp, zh: boolean): string {
+  switch (op) {
+    case 'eq':
+      return zh ? '等于' : 'Equals'
+    case 'ne':
+      return zh ? '不等于' : 'Not Equals'
+    case 'gt':
+      return zh ? '大于' : 'Greater Than'
+    case 'gte':
+      return zh ? '大于等于' : 'At Least'
+    case 'lt':
+      return zh ? '小于' : 'Less Than'
+    case 'lte':
+      return zh ? '小于等于' : 'At Most'
+    case 'in':
+      return zh ? '包含于' : 'In List'
+    case 'is_null':
+      return zh ? '为空' : 'Is Empty'
+    case 'is_due':
+      return zh ? '已到期' : 'Is Due'
+    case 'changed_to':
+      return zh ? '变更为' : 'Changed To'
+    default:
+      return op
+  }
+}
+
+function formatRuleActionLabel(cmd: string, zh: boolean): string {
+  switch (cmd) {
+    case 'task.create':
+      return zh ? '自动创建跟进任务' : 'Create Follow-up Task'
+    case 'record.create':
+      return zh ? '自动新建业务记录' : 'Create Record'
+    case 'record.update':
+      return zh ? '自动更新业务记录' : 'Update Record'
+    case 'member.update':
+      return zh ? '自动更新会员资料' : 'Update Member'
+    case 'appointment.book':
+      return zh ? '自动创建课程预约' : 'Book Appointment'
+    case 'member.batch_assign':
+      return zh ? '自动分配会员负责人' : 'Assign Member Owner'
+    case 'record.archive':
+      return zh ? '自动归档业务记录' : 'Archive Record'
+    default:
+      return cmd
+  }
+}
+
+function formatUpgradeActionLabel(action: string, zh: boolean): string {
+  switch (action) {
+    case 'fast_forward_add':
+      return zh ? '新增官方项' : 'Added from Template'
+    case 'fast_forward_update':
+      return zh ? '同步官方更新' : 'Updated from Template'
+    case 'preserved_custom':
+    case 'preserved_enterprise':
+      return zh ? '保留自定义项' : 'Preserved Custom'
+    case 'detach_to_custom':
+      return zh ? '含数据转为自定义' : 'Kept as Custom'
+    default:
+      return zh ? '需核对冲突' : 'Conflict'
+  }
+}
+
+function TechnicalDisclosure({
+  label,
+  ariaLabel,
+  children,
+}: {
+  label?: string
+  ariaLabel: string
+  children: ReactNode
+}) {
+  return (
+    <Collapsible defaultOpen={false} className="ba-dryrun-box">
+      <CollapsibleTrigger className="ba-dryrun-trigger" aria-label={ariaLabel}>
+        <span>{label ?? t('查看技术参数', 'View Technical Details')}</span>
+        <ChevronDown size={14} aria-hidden="true" />
+      </CollapsibleTrigger>
+      <CollapsiblePanel keepMounted>
+        <div className="ba-dryrun-body">{children}</div>
+      </CollapsiblePanel>
+    </Collapsible>
+  )
+}
 
 const PILATES_PROGRESS_OBJECT_PRESET: ObjectDef = {
   universalId: 'vivian.object.pilates_progress',
@@ -505,16 +687,21 @@ export function BusinessStudioTabs({
   const recordObjectOptions = useMemo(() => {
     const map = new Map<string, string>()
     for (const obj of activeObjects) {
-      map.set(obj.id, `${obj.label.zhCN || obj.id} (${obj.id})`)
+      map.set(obj.id, zh ? (obj.label.zhCN || obj.id) : (obj.label.en || obj.id))
     }
     if (!map.has('member_intake')) {
-      map.set('member_intake', t('会员建档问卷 (member_intake)', 'Member Intake (member_intake)'))
+      map.set('member_intake', t('会员建档问卷', 'Member Intake'))
     }
     if (!map.has('pilates_progress')) {
-      map.set('pilates_progress', t('普拉提成长档案 (pilates_progress)', 'Pilates Progress (pilates_progress)'))
+      map.set('pilates_progress', t('普拉提成长档案', 'Pilates Progress'))
     }
     return Array.from(map.entries()).map(([value, label]) => ({ value, label }))
-  }, [activeObjects])
+  }, [activeObjects, zh])
+
+  const objectLabelById = useMemo(
+    () => new Map(recordObjectOptions.map((item) => [item.value, item.label])),
+    [recordObjectOptions],
+  )
 
   const loadRecords = useCallback(
     async (objectId: string) => {
@@ -974,29 +1161,33 @@ export function BusinessStudioTabs({
     () => [
       {
         id: 'recordId',
-        label: t('记录编号与主体', 'Record & Subject'),
+        label: t('记录与会员主体', 'Record & Subject'),
         sortable: true,
         sortValue: (row) => row.updatedAt,
         render: (row) => {
+          const objectLabel = objectLabelById.get(row.objectId) ?? row.objectId
           const subjectLabel = row.subjectId
-            ? `${row.subjectId} (${memberNameById.get(row.subjectId) ?? t('外部主体', 'Subject')})`
-            : t('无绑定主体', 'Unscoped')
+            ? (memberNameById.get(row.subjectId) ?? row.subjectId)
+            : t('未关联会员', 'Unscoped')
           return (
             <div className="fioly-dt-cell-stack">
-              <span className="fioly-dt-cell-primary">{stableRowLabel(row.recordId, row.objectId)}</span>
-              <span className="fioly-dt-cell-sub">{subjectLabel}</span>
+              <span className="fioly-dt-cell-primary">{subjectLabel}</span>
+              <span className="fioly-dt-cell-sub">{stableRowLabel(row.recordId, objectLabel)}</span>
             </div>
           )
         },
       },
       {
         id: 'body',
-        label: t('字段摘要', 'Body Preview'),
+        label: t('字段摘要', 'Field Summary'),
         render: (row) => {
+          const fieldLabels = new Map(
+            (selectedObjectDef?.fields ?? []).map((f) => [f.id, zh ? (f.label.zhCN || f.id) : (f.label.en || f.id)]),
+          )
           const entries = Object.entries(row.body ?? {})
             .filter(([k]) => !k.startsWith('_'))
             .slice(0, 3)
-            .map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
+            .map(([k, v]) => `${fieldLabels.get(k) ?? k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
           return (
             <span className="fioly-dt-cell-sub" style={{ color: 'var(--bc-ink-2)' }}>
               {entries.length > 0 ? entries.join(' · ') : '—'}
@@ -1034,7 +1225,7 @@ export function BusinessStudioTabs({
         ),
       },
     ],
-    [memberNameById],
+    [memberNameById, objectLabelById, selectedObjectDef, zh],
   )
 
   const revisionOptions = useMemo(() => {
@@ -1117,12 +1308,10 @@ export function BusinessStudioTabs({
             <div className="bc-card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
               <div style={{ display: 'grid', gap: '4px' }}>
                 <span className="bc-nav-kicker">
-                  {definition.templateId
-                    ? `${definition.templateId}@${definition.templateVersion ?? '1.0.0'} · spaceId: ${definition.spaceId}`
-                    : `spaceId: ${definition.spaceId}`}
+                  {definition.title || t('门店自定义业务模型', 'Workspace Business Model')}
                 </span>
                 <h3 style={{ margin: 0 }}>
-                  {t(`已定义业务对象 (${definition.objects.length})`, `Defined Business Objects (${definition.objects.length})`)}
+                  {t(`已定义业务表 (${definition.objects.length})`, `Defined Business Objects (${definition.objects.length})`)}
                 </h3>
               </div>
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -1166,25 +1355,25 @@ export function BusinessStudioTabs({
               <div style={{ display: 'grid', gap: '12px' }}>
                 {definition.objects.map((obj) => {
                   const indexedCount = obj.fields.filter((f) => f.status === 'active' && f.indexed).length
+                  const objDisplayName = zh ? (obj.label.zhCN || obj.id) : (obj.label.en || obj.id)
                   return (
                     <div key={obj.universalId} className="bc-card" style={{ display: 'grid', gap: '12px' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '10px' }}>
                         <div style={{ display: 'grid', gap: '6px' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                             <strong style={{ fontSize: '16px', fontWeight: 500 }}>
-                              {obj.label.zhCN || obj.id} ({obj.id})
+                              {objDisplayName}
                             </strong>
                             <span className="bc-pill" data-tone={obj.status === 'active' ? 'leaf' : 'rose'}>
-                              {obj.status}
+                              {formatStatusLabel(obj.status, zh)}
                             </span>
-                            <span className="bc-pill" data-tone="sky">{obj.origin}</span>
-                            <span className="bc-pill">{obj.storage}</span>
-                            <span className="bc-pill">scope: {obj.subjectScope}</span>
+                            <span className="bc-pill" data-tone="sky">{formatOriginLabel(obj.origin, zh)}</span>
+                            <span className="bc-pill">{formatStorageLabel(obj.storage, zh)}</span>
+                            <span className="bc-pill">{formatSubjectScopeLabel(obj.subjectScope, zh)}</span>
                             <span className="bc-pill" data-tone={indexedCount >= MAX_INDEXED_FIELDS_PER_OBJECT ? 'pollen' : 'leaf'}>
                               {t(`索引字段 ${indexedCount}/${MAX_INDEXED_FIELDS_PER_OBJECT}`, `Indexed ${indexedCount}/${MAX_INDEXED_FIELDS_PER_OBJECT}`)}
                             </span>
                           </div>
-                          <span className="fioly-dt-cell-sub">universalId: {obj.universalId}</span>
                         </div>
 
                         {obj.status === 'active' && (
@@ -1223,18 +1412,18 @@ export function BusinessStudioTabs({
                               }}
                             >
                               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                                <strong style={{ fontWeight: 500 }}>{field.label.zhCN || field.id}</strong>
-                                <code style={{ fontSize: '12px', color: 'var(--bc-ink-2)' }}>{field.id}</code>
-                                <span className="bc-pill" data-tone="sky">{field.type}</span>
-                                {field.required && <span className="bc-pill" data-tone="pollen">{t('必填', 'required')}</span>}
-                                {field.indexed && <span className="bc-pill" data-tone="leaf">{t('已索引', 'indexed')}</span>}
-                                <span className="bc-pill">{field.origin}</span>
+                                <strong style={{ fontWeight: 500 }}>
+                                  {zh ? (field.label.zhCN || field.id) : (field.label.en || field.id)}
+                                </strong>
+                                <span className="bc-pill" data-tone="sky">{formatFieldTypeLabel(field.type, zh)}</span>
+                                {field.required && <span className="bc-pill" data-tone="pollen">{t('必填', 'Required')}</span>}
+                                {field.indexed && <span className="bc-pill" data-tone="leaf">{t('已索引', 'Indexed')}</span>}
+                                <span className="bc-pill">{formatOriginLabel(field.origin, zh)}</span>
                                 <span className="bc-pill" data-tone={field.status === 'active' ? 'leaf' : 'rose'}>
-                                  {field.status}
+                                  {formatStatusLabel(field.status, zh)}
                                 </span>
                               </div>
                               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <span className="fioly-dt-cell-sub">{field.universalId}</span>
                                 {field.status === 'active' && (
                                   <Button
                                     type="button"
@@ -1256,6 +1445,25 @@ export function BusinessStudioTabs({
                           ))}
                         </div>
                       )}
+
+                      <TechnicalDisclosure ariaLabel={`${t('查看技术参数', 'View technical details')} ${objDisplayName}`}>
+                        <div className="fioly-dt-cell-sub">
+                          {`${obj.label.zhCN || obj.id} (${obj.id})`}
+                        </div>
+                        <div className="fioly-dt-cell-sub">universalId: {obj.universalId}</div>
+                        <div className="fioly-dt-cell-sub">
+                          {`storage: ${obj.storage} · subjectScope: ${obj.subjectScope} · spaceId: ${definition.spaceId}`}
+                        </div>
+                        {obj.fields.length > 0 && (
+                          <div style={{ display: 'grid', gap: '4px' }}>
+                            {obj.fields.map((field) => (
+                              <div key={field.universalId} className="fioly-dt-cell-sub">
+                                {`${field.id} (${field.type}) · ${field.universalId}`}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </TechnicalDisclosure>
                     </div>
                   )
                 })}
@@ -1272,7 +1480,7 @@ export function BusinessStudioTabs({
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
                   <div>
-                    <span className="bc-nav-kicker">definition.plan · Dry-Run Preview</span>
+                    <span className="bc-nav-kicker">{t('变更影响预演', 'Change Preview')}</span>
                     <h3 style={{ margin: '4px 0 0' }}>{activePlan.summary}</h3>
                   </div>
                   <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -1283,42 +1491,31 @@ export function BusinessStudioTabs({
                       {activePlan.plan.rollbackable ? t('可无损回滚', 'Rollbackable') : t('不可回滚', 'Non-rollbackable')}
                     </span>
                     <span className="bc-pill">
-                      digest: {activePlan.plan.planDigest.slice(0, 14)}…
+                      {t(`影响 ${activePlan.plan.affectedCount} 项`, `${activePlan.plan.affectedCount} affected`)}
                     </span>
                   </div>
                 </div>
 
-                {activePlan.plan.typeScans.length > 0 ? (
+                {activePlan.plan.typeScans.length > 0 && (
                   <div style={{ display: 'grid', gap: '8px' }}>
-                    <div className="bc-nav-kicker">{t('字段类型转换扫描结果', 'Type Conversion Scan')}</div>
+                    <div className="bc-nav-kicker">{t('字段数据兼容性检查', 'Field Compatibility Check')}</div>
                     {activePlan.plan.typeScans.map((scan) => (
                       <div key={`${scan.objectId}.${scan.fieldId}`} className="bc-csv-row" style={{ display: 'grid', gap: '6px' }}>
                         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-                          <strong>{scan.objectId}.{scan.fieldId}</strong>
-                          <span>{scan.fromType} → {scan.toType}</span>
-                          <span className="bc-pill" data-tone="leaf">lossless: {scan.lossless}</span>
-                          <span className="bc-pill" data-tone="pollen">lossy: {scan.lossy}</span>
-                          <span className="bc-pill" data-tone="rose">parse_error: {scan.parse_error}</span>
-                          <span className="bc-pill">null: {scan.null}</span>
+                          <strong>{objectLabelById.get(scan.objectId) ?? scan.objectId} · {scan.fieldId}</strong>
+                          <span className="bc-pill" data-tone="leaf">{t(`无损兼容 ${scan.lossless} 条`, `Lossless ${scan.lossless}`)}</span>
+                          <span className="bc-pill" data-tone="pollen">{t(`有损转换 ${scan.lossy} 条`, `Lossy ${scan.lossy}`)}</span>
+                          <span className="bc-pill" data-tone="rose">{t(`解析异常 ${scan.parse_error} 条`, `Errors ${scan.parse_error}`)}</span>
+                          <span className="bc-pill">{t(`空值 ${scan.null} 条`, `Empty ${scan.null}`)}</span>
                         </div>
                         {scan.sampleFailingRecordIds.length > 0 && (
                           <div className="fioly-dt-cell-sub">
-                            {t('失败样例 ID：', 'Sample failing IDs: ')}
+                            {t('异常记录样例：', 'Sample failing records: ')}
                             {scan.sampleFailingRecordIds.join(', ')}
                           </div>
                         )}
                       </div>
                     ))}
-                  </div>
-                ) : (
-                  <div className="bc-crypto-meta">
-                    <span>lossless: 0</span>
-                    <span>lossy: 0</span>
-                    <span>parse_error: 0</span>
-                    <span>null: 0</span>
-                    <span>
-                      {t(`影响项：${activePlan.plan.affectedCount}`, `Affected: ${activePlan.plan.affectedCount}`)}
-                    </span>
                   </div>
                 )}
 
@@ -1330,6 +1527,32 @@ export function BusinessStudioTabs({
                   </div>
                 )}
 
+                <TechnicalDisclosure ariaLabel={t('查看变更预演技术参数', 'View plan technical details')}>
+                  <div className="bc-crypto-meta">
+                    <span>baseRevision: {activePlan.plan.baseRevision}</span>
+                    <span>nextRevision: {activePlan.plan.nextRevision}</span>
+                    <span>planDigest: {activePlan.plan.planDigest}</span>
+                  </div>
+                  {activePlan.plan.typeScans.length > 0 ? (
+                    activePlan.plan.typeScans.map((scan) => (
+                      <div key={`tech:${scan.objectId}.${scan.fieldId}`} className="bc-crypto-meta">
+                        <span>{`${scan.objectId}.${scan.fieldId} (${scan.fromType} -> ${scan.toType})`}</span>
+                        <span>lossless: {scan.lossless}</span>
+                        <span>lossy: {scan.lossy}</span>
+                        <span>parse_error: {scan.parse_error}</span>
+                        <span>null: {scan.null}</span>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="bc-crypto-meta">
+                      <span>lossless: 0</span>
+                      <span>lossy: 0</span>
+                      <span>parse_error: 0</span>
+                      <span>null: 0</span>
+                    </div>
+                  )}
+                </TechnicalDisclosure>
+
                 <div className="bc-approval-footer">
                   <Button type="button" className="bc-btn-ghost" onClick={() => setActivePlan(null)}>
                     {t('丢弃预演计划', 'Discard Plan')}
@@ -1338,11 +1561,12 @@ export function BusinessStudioTabs({
                     type="button"
                     className="bc-btn-primary"
                     disabled={planBusy}
-                    data-agent-confirm={t('提交业务定义变更至 CSCAP 审批', 'Submit schema changes for CSCAP approval')}
+                    aria-label={t('提交 CSCAP 审批生效', 'Submit for CSCAP Approval')}
+                    data-agent-confirm={t('提交业务定义变更至审批', 'Submit schema changes for approval')}
                     onClick={() => void handleApplyPlannedDefinition()}
                   >
                     <Sparkles size={15} aria-hidden="true" />
-                    {planBusy ? t('正在提交审批…', 'Submitting…') : t('提交 CSCAP 审批生效', 'Submit for CSCAP Approval')}
+                    {planBusy ? t('正在提交审批…', 'Submitting…') : t('提交审批生效', 'Submit for Approval')}
                   </Button>
                 </div>
               </div>
@@ -1353,7 +1577,7 @@ export function BusinessStudioTabs({
                 <div>
                   <h3 style={{ margin: 0 }}>{t('修订版本时间线与无损回滚', 'Revision Timeline & Lossless Rollback')}</h3>
                   <p style={{ margin: '4px 0 0', fontSize: '13px', color: 'var(--bc-ink-2)' }}>
-                    {t('支持先预演 definition.rollback_plan，再经 CSCAP 审批恢复定义与 _raw_history 数据。', 'Preview rollback plan then execute via CSCAP confirmation.')}
+                    {t('可先预览回滚影响，确认后安全恢复历史表结构与字段记录。', 'Preview rollback impact first, then restore prior schema and history safely.')}
                   </p>
                 </div>
                 <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
@@ -1403,10 +1627,11 @@ export function BusinessStudioTabs({
                     type="button"
                     className="bc-btn-danger"
                     disabled={rollbackBusy}
-                    data-agent-confirm={t(`发起回滚至 r${rollbackTargetRev} 的 CSCAP 审批`, `Request CSCAP rollback to r${rollbackTargetRev}`)}
+                    aria-label={t('执行回滚 (CSCAP)', 'Execute Rollback (CSCAP)')}
+                    data-agent-confirm={t(`发起回滚至 r${rollbackTargetRev} 的审批`, `Request rollback to r${rollbackTargetRev}`)}
                     onClick={() => void handleExecuteRollback()}
                   >
-                    {t('执行回滚 (CSCAP)', 'Execute Rollback (CSCAP)')}
+                    {t('执行回滚', 'Execute Rollback')}
                   </Button>
                 </div>
               ) : (
@@ -1416,14 +1641,20 @@ export function BusinessStudioTabs({
               )}
 
               {rollbackPlan && (
-                <div className="bc-csv-row" data-testid="studio-rollback-plan" style={{ display: 'grid', gap: '6px' }}>
+                <div className="bc-csv-row" data-testid="studio-rollback-plan" style={{ display: 'grid', gap: '8px' }}>
                   <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                     <strong>{t(`回滚预演：r${rollbackPlan.baseRevision} → r${rollbackPlan.targetRevision}`, `Rollback preview: r${rollbackPlan.baseRevision} -> r${rollbackPlan.targetRevision}`)}</strong>
                     <span className="bc-pill" data-tone="leaf">
                       {t(`待恢复历史记录 ${rollbackPlan.recordsToRestore} 条`, `${rollbackPlan.recordsToRestore} records to restore`)}
                     </span>
-                    <span className="bc-pill">digest: {rollbackPlan.planDigest.slice(0, 12)}…</span>
                   </div>
+                  <TechnicalDisclosure ariaLabel={t('查看回滚预演技术参数', 'View rollback technical details')}>
+                    <div className="bc-crypto-meta">
+                      <span>baseRevision: {rollbackPlan.baseRevision}</span>
+                      <span>targetRevision: {rollbackPlan.targetRevision}</span>
+                      <span>planDigest: {rollbackPlan.planDigest}</span>
+                    </div>
+                  </TechnicalDisclosure>
                 </div>
               )}
             </div>
@@ -1517,8 +1748,8 @@ export function BusinessStudioTabs({
                 <div className="bc-card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
                   <span style={{ fontSize: '13px', color: 'var(--bc-ink-2)' }}>
                     {t(
-                      '当前工作区尚未创建 pilates_progress 动态对象，下方普拉提轻应用已自动挂载本地演示存储；可一键生成变更计划启用云端 DataSpace 同步。',
-                      'pilates_progress is not yet in workspace schema; previewing with local store. Plan adding it for live DataSpace sync.',
+                      '当前门店尚未启用「普拉提成长档案」业务表，下方已自动开启体验模式；可一键生成变更计划启用云端同步。',
+                      'Pilates Progress table is not yet enabled; previewing locally. Plan adding it for live cloud sync.',
                     )}
                   </span>
                   <Button
@@ -1528,12 +1759,12 @@ export function BusinessStudioTabs({
                       setSubTab('schema')
                       void runDefinitionPlan(
                         [{ op: 'add_object', object: PILATES_PROGRESS_OBJECT_PRESET }],
-                        '一键初始化 pilates_progress 普拉提成长档案对象',
+                        '一键初始化普拉提成长档案业务表',
                       )
                     }}
                   >
                     <Workflow size={14} aria-hidden="true" />
-                    {t('一键预演添加 pilates_progress 对象', 'Plan Add pilates_progress')}
+                    {t('一键启用普拉提成长档案', 'Enable Pilates Progress')}
                   </Button>
                 </div>
               )}
@@ -1586,47 +1817,77 @@ export function BusinessStudioTabs({
                   <div
                     key={rule.ruleId}
                     className="bc-card"
-                    style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}
+                    style={{ display: 'grid', gap: '10px' }}
                   >
-                    <div style={{ display: 'grid', gap: '6px' }}>
-                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                        <strong style={{ fontSize: '15px', fontWeight: 500 }}>{rule.name}</strong>
-                        <span className="bc-pill" data-tone={rule.enabled ? 'leaf' : 'pollen'}>
-                          {rule.enabled ? t('已启用', 'Enabled') : t('已停用', 'Disabled')}
-                        </span>
-                        <span className="bc-pill" data-tone="sky">{rule.objectId} · {rule.eventKind}</span>
-                        <span className="bc-pill">→ {rule.actionCommandId}</span>
-                        <span className="bc-pill">{rule.maxPerHour}/h</span>
-                        <span className="bc-pill">r{rule.revision}</span>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+                      <div style={{ display: 'grid', gap: '6px' }}>
+                        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                          <strong style={{ fontSize: '15px', fontWeight: 500 }}>{rule.name}</strong>
+                          <span className="bc-pill" data-tone={rule.enabled ? 'leaf' : 'pollen'}>
+                            {rule.enabled ? t('已启用', 'Enabled') : t('已停用', 'Disabled')}
+                          </span>
+                          <span className="bc-pill" data-tone="sky">
+                            {`${objectLabelById.get(rule.objectId) ?? rule.objectId} · ${formatRuleEventLabel(rule.eventKind, zh)}`}
+                          </span>
+                          <span className="bc-pill">→ {formatRuleActionLabel(rule.actionCommandId, zh)}</span>
+                          <span className="bc-pill">{t(`每小时上限 ${rule.maxPerHour} 次`, `${rule.maxPerHour}/h max`)}</span>
+                        </div>
+                        {rule.pausedReason && (
+                          <div className="fioly-dt-cell-sub">
+                            {t(`已暂停原因：${rule.pausedReason}`, `Paused: ${rule.pausedReason}`)}
+                          </div>
+                        )}
                       </div>
-                      <div className="fioly-dt-cell-sub">
-                        {rule.ruleId} · watchFields: {rule.watchFields.length > 0 ? rule.watchFields.join(', ') : '*'}
-                        {rule.pausedReason ? ` · paused: ${rule.pausedReason}` : ''}
+
+                      <div style={{ display: 'flex', gap: '8px' }}>
+                        {rule.enabled ? (
+                          <Button
+                            type="button"
+                            className="bc-btn-petal"
+                            aria-label={`${t('停用规则', 'Disable rule')} ${rule.name}`}
+                            onClick={() => void handleDisableRule(rule)}
+                          >
+                            {t('停用规则', 'Disable Rule')}
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            className="bc-btn-primary"
+                            aria-label={`${t('启用规则 (CSCAP)', 'Enable rule (CSCAP)')} ${rule.name}`}
+                            data-agent-confirm={t(`启用自动化规则 ${rule.name}`, `Enable rule ${rule.name}`)}
+                            onClick={() => void handleEnableRule(rule)}
+                          >
+                            {t('启用规则', 'Enable Rule')}
+                          </Button>
+                        )}
                       </div>
                     </div>
 
-                    <div style={{ display: 'flex', gap: '8px' }}>
-                      {rule.enabled ? (
-                        <Button
-                          type="button"
-                          className="bc-btn-petal"
-                          aria-label={`${t('停用规则', 'Disable rule')} ${rule.name}`}
-                          onClick={() => void handleDisableRule(rule)}
-                        >
-                          {t('停用规则', 'Disable Rule')}
-                        </Button>
-                      ) : (
-                        <Button
-                          type="button"
-                          className="bc-btn-primary"
-                          aria-label={`${t('启用规则 (CSCAP)', 'Enable rule (CSCAP)')} ${rule.name}`}
-                          data-agent-confirm={t(`启用自动化规则 ${rule.name}（需 CSCAP 审批）`, `Enable rule ${rule.name} via CSCAP`)}
-                          onClick={() => void handleEnableRule(rule)}
-                        >
-                          {t('启用规则 (CSCAP)', 'Enable Rule (CSCAP)')}
-                        </Button>
-                      )}
-                    </div>
+                    <TechnicalDisclosure ariaLabel={`${t('查看规则技术参数', 'View rule technical details')} ${rule.name}`}>
+                      <div className="fioly-dt-cell-sub">
+                        {`${rule.ruleId} · ${rule.objectId} · ${rule.eventKind} -> ${rule.actionCommandId} · r${rule.revision}`}
+                      </div>
+                      <div className="fioly-dt-cell-sub">
+                        {`watchFields: ${rule.watchFields.length > 0 ? rule.watchFields.join(', ') : '*'}`}
+                      </div>
+                      <pre
+                        style={{
+                          margin: 0,
+                          padding: '10px',
+                          borderRadius: '12px',
+                          background: 'var(--bc-surface-solid)',
+                          fontSize: '11.5px',
+                          maxHeight: '160px',
+                          overflow: 'auto',
+                        }}
+                      >
+                        {JSON.stringify(
+                          { filterAst: rule.filterAst, actionTemplate: rule.actionTemplate },
+                          null,
+                          2,
+                        )}
+                      </pre>
+                    </TechnicalDisclosure>
                   </div>
                 ))}
               </div>
@@ -1638,56 +1899,63 @@ export function BusinessStudioTabs({
           <div style={{ display: 'grid', gap: '16px' }}>
             <div className="bc-card" style={{ display: 'grid', gap: '12px' }}>
               <div>
-                <h3 style={{ margin: 0 }}>{t('模板三方合并演进（3-Way Template Upgrade）', '3-Way Template Upgrade')}</h3>
+                <h3 style={{ margin: 0 }}>{t('行业模板安全升级', 'Template Upgrade')}</h3>
                 <p style={{ margin: '4px 0 0', fontSize: '13px', color: 'var(--bc-ink-2)' }}>
-                  {t('按 universalId 自动快进官方新增、保留企业自建字段，含数据的移除字段自动转为 custom（detach_to_custom）。', 'Fast-forwards template updates by universalId while preserving enterprise customizations and detaching populated removed fields.')}
+                  {t('自动同步官方新功能，同时完整保留您的自定义字段与已有会员数据。', 'Applies official template updates while preserving your custom fields and existing member records.')}
                 </p>
               </div>
-
-              <Field className="bc-field">
-                <FieldLabel>{t('目标新版本模板定义（incomingTemplate JSON）', 'Incoming template snapshot JSON')}</FieldLabel>
-                <Textarea rows={7} value={incomingTemplateJson} onValueChange={setIncomingTemplateJson} />
-              </Field>
 
               <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
                 <Button
                   type="button"
                   className="bc-btn-primary"
                   disabled={upgradeBusy}
+                  aria-label={t('预览模板 3-Way 升级', 'Preview 3-Way Upgrade')}
                   onClick={() => void handlePreviewTemplateUpgrade()}
                 >
-                  {upgradeBusy ? t('正在计算 3-Way 合并…', 'Computing 3-way plan…') : t('预览模板 3-Way 升级', 'Preview 3-Way Upgrade')}
+                  {upgradeBusy ? t('正在计算升级方案…', 'Computing upgrade plan…') : t('预览模板升级方案', 'Preview Template Upgrade')}
                 </Button>
                 {upgradePlan && (
                   <Button
                     type="button"
                     className="bc-btn-petal"
                     disabled={upgradeBusy}
-                    data-agent-confirm={t('应用模板三方升级至当前工作区（CSCAP）', 'Apply template 3-way upgrade via CSCAP')}
+                    aria-label={t('应用模板升级 (CSCAP)', 'Apply Upgrade (CSCAP)')}
+                    data-agent-confirm={t('应用模板升级至当前门店', 'Apply template upgrade to workspace')}
                     onClick={() => void handleApplyTemplateUpgrade()}
                   >
-                    {t('应用模板升级 (CSCAP)', 'Apply Upgrade (CSCAP)')}
+                    {t('确认应用升级', 'Apply Upgrade')}
                   </Button>
                 )}
               </div>
+
+              <TechnicalDisclosure
+                label={t('查看技术参数与升级包定义', 'View Technical Details & Incoming Template')}
+                ariaLabel={t('查看技术参数与升级包 JSON', 'Toggle incoming template JSON')}
+              >
+                <Field className="bc-field">
+                  <FieldLabel>{t('新版本模板定义（JSON）', 'Incoming template snapshot JSON')}</FieldLabel>
+                  <Textarea rows={7} value={incomingTemplateJson} onValueChange={setIncomingTemplateJson} />
+                </Field>
+              </TechnicalDisclosure>
 
               {upgradePlan && upgradeCounts && (
                 <div data-testid="studio-upgrade-plan" style={{ display: 'grid', gap: '10px' }}>
                   <div className="bc-kpi-grid">
                     <div className="bc-kpi-card">
-                      <span className="bc-kpi-label">{t('快进更新 (Fast-Forward)', 'Fast-Forward')}</span>
+                      <span className="bc-kpi-label">{t('官方同步更新', 'Template Updates')}</span>
                       <span className="bc-kpi-value">{upgradeCounts.fastForward}</span>
                     </div>
                     <div className="bc-kpi-card">
-                      <span className="bc-kpi-label">{t('保留企业自定义', 'Preserved Custom')}</span>
+                      <span className="bc-kpi-label">{t('保留自定义项', 'Preserved Custom')}</span>
                       <span className="bc-kpi-value">{upgradeCounts.preservedCustom}</span>
                     </div>
                     <div className="bc-kpi-card">
-                      <span className="bc-kpi-label">{t('转为自定义 (detach_to_custom)', 'Detached to Custom')}</span>
+                      <span className="bc-kpi-label">{t('含数据转为自定义', 'Kept as Custom')}</span>
                       <span className="bc-kpi-value">{upgradeCounts.detached}</span>
                     </div>
                     <div className="bc-kpi-card">
-                      <span className="bc-kpi-label">{t('三方冲突 (Conflicts)', 'Conflicts')}</span>
+                      <span className="bc-kpi-label">{t('待核对冲突', 'Conflicts')}</span>
                       <span className="bc-kpi-value">{upgradeCounts.conflicts}</span>
                     </div>
                   </div>
@@ -1705,13 +1973,26 @@ export function BusinessStudioTabs({
                           }
                         >
                           <span className="bc-pill" data-tone="sky" style={{ marginInlineEnd: '8px' }}>
-                            {dec.action}
+                            {formatUpgradeActionLabel(dec.action, zh)}
                           </span>
-                          <strong>{dec.objectId}{dec.fieldId ? `.${dec.fieldId}` : ''}</strong> — {dec.detail}
+                          <strong>{objectLabelById.get(dec.objectId) ?? dec.objectId}{dec.fieldId ? ` · ${dec.fieldId}` : ''}</strong> — {dec.detail}
                         </div>
                       ))}
                     </div>
                   )}
+
+                  <TechnicalDisclosure ariaLabel={t('查看模板升级技术参数', 'View upgrade plan technical details')}>
+                    <div className="bc-crypto-meta">
+                      <span>baseRevision: {upgradePlan.baseRevision}</span>
+                      <span>nextRevision: {upgradePlan.nextRevision}</span>
+                      <span>planDigest: {upgradePlan.planDigest}</span>
+                    </div>
+                    {upgradePlan.decisions.map((dec, idx) => (
+                      <div key={`tech:${dec.universalId}:${idx}`} className="fioly-dt-cell-sub">
+                        {`${dec.action} · ${dec.universalId} (${dec.objectId}${dec.fieldId ? `.${dec.fieldId}` : ''})`}
+                      </div>
+                    ))}
+                  </TechnicalDisclosure>
                 </div>
               )}
             </div>
@@ -1719,9 +2000,9 @@ export function BusinessStudioTabs({
             <div className="bc-card" style={{ display: 'grid', gap: '12px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
                 <div>
-                  <h3 style={{ margin: 0 }}>{t('纯净模板导出（Pure Template Export）', 'Pure Template Export')}</h3>
+                  <h3 style={{ margin: 0 }}>{t('导出纯净门店模板', 'Export Clean Template')}</h3>
                   <p style={{ margin: '4px 0 0', fontSize: '13px', color: 'var(--bc-ink-2)' }}>
-                    {t('自动剔除所有会员、员工、预约、个人视图与密钥信息，仅导出可复用结构与规则模板。', 'Sanitizes all members, PII, personal views, and secrets before exporting reusable schema.')}
+                    {t('自动剔除所有会员、员工、预约、个人视图与密钥信息，仅导出可复用结构与自动化规则。', 'Sanitizes all members, staff, appointments, personal views, and secrets before exporting reusable structure.')}
                   </p>
                 </div>
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -1729,9 +2010,10 @@ export function BusinessStudioTabs({
                     type="button"
                     className="bc-btn-primary"
                     disabled={exportBusy}
+                    aria-label={t('导出纯净模板 JSON', 'Export Pure Template JSON')}
                     onClick={() => void handleExportPureTemplate()}
                   >
-                    {exportBusy ? t('正在脱敏导出…', 'Exporting…') : t('导出纯净模板 JSON', 'Export Pure Template JSON')}
+                    {exportBusy ? t('正在脱敏导出…', 'Exporting…') : t('导出纯净模板', 'Export Clean Template')}
                   </Button>
                   {exportedTemplate && (
                     <Button type="button" className="bc-btn-petal" onClick={handleDownloadTemplateJson}>
@@ -1746,26 +2028,31 @@ export function BusinessStudioTabs({
                 <div data-testid="studio-export-preview" style={{ display: 'grid', gap: '8px' }}>
                   <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                     <span className="bc-pill" data-tone="leaf">
-                      {t('已校验：零会员 / 零 PII / 零密钥 (containsBusinessData: false)', 'Verified: Zero PII / Zero Business Data')}
+                      {t('已安全脱敏：不含任何会员资料、隐私信息与密钥', 'Verified: Zero PII / Zero Business Data')}
                     </span>
-                    <span className="bc-pill" data-tone="sky">{exportedTemplate.schemaFormat}</span>
                     <span className="bc-pill">
-                      {t(`${exportedTemplate.objects.length} 对象 · ${exportedTemplate.services.length} 服务 · ${exportedTemplate.rules.length} 规则`, `${exportedTemplate.objects.length} objects · ${exportedTemplate.services.length} services · ${exportedTemplate.rules.length} rules`)}
+                      {t(`${exportedTemplate.objects.length} 个业务表 · ${exportedTemplate.services.length} 项服务 · ${exportedTemplate.rules.length} 条规则`, `${exportedTemplate.objects.length} objects · ${exportedTemplate.services.length} services · ${exportedTemplate.rules.length} rules`)}
                     </span>
                   </div>
-                  <pre
-                    style={{
-                      margin: 0,
-                      padding: '12px',
-                      borderRadius: '14px',
-                      background: 'var(--bc-cloud)',
-                      fontSize: '12px',
-                      maxHeight: '240px',
-                      overflow: 'auto',
-                    }}
-                  >
-                    {JSON.stringify(exportedTemplate, null, 2)}
-                  </pre>
+                  <TechnicalDisclosure ariaLabel={t('查看导出模板技术参数与 JSON', 'View exported template JSON')}>
+                    <div className="bc-crypto-meta">
+                      <span>schemaFormat: {exportedTemplate.schemaFormat}</span>
+                      <span>containsBusinessData: {String(exportedTemplate.containsBusinessData)}</span>
+                    </div>
+                    <pre
+                      style={{
+                        margin: 0,
+                        padding: '12px',
+                        borderRadius: '14px',
+                        background: 'var(--bc-surface-solid)',
+                        fontSize: '12px',
+                        maxHeight: '240px',
+                        overflow: 'auto',
+                      }}
+                    >
+                      {JSON.stringify(exportedTemplate, null, 2)}
+                    </pre>
+                  </TechnicalDisclosure>
                 </div>
               )}
             </div>
@@ -1835,7 +2122,7 @@ export function BusinessStudioTabs({
                 <Field className="bc-field">
                   <FieldLabel>{t('字段类型', 'Field data type')}</FieldLabel>
                   <Select
-                    items={FIELD_TYPES.map((ft) => ({ value: ft, label: ft }))}
+                    items={FIELD_TYPES.map((ft) => ({ value: ft, label: formatFieldTypeLabel(ft, zh) }))}
                     value={afType}
                     onValueChange={(v) => { if (v) setAfType(v as DynamicFieldType) }}
                   >
@@ -1844,12 +2131,15 @@ export function BusinessStudioTabs({
                       <ChevronDown size={14} aria-hidden="true" />
                     </SelectTrigger>
                     <SelectContent className="bc-select-content">
-                      {FIELD_TYPES.map((ft) => (
-                        <SelectItem key={ft} value={ft} label={ft} className="bc-select-item">
-                          {ft}
-                          <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
-                        </SelectItem>
-                      ))}
+                      {FIELD_TYPES.map((ft) => {
+                        const label = formatFieldTypeLabel(ft, zh)
+                        return (
+                          <SelectItem key={ft} value={ft} label={label} className="bc-select-item">
+                            {label}
+                            <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
+                          </SelectItem>
+                        )
+                      })}
                     </SelectContent>
                   </Select>
                 </Field>
@@ -1857,8 +2147,8 @@ export function BusinessStudioTabs({
 
               {afType === 'enum' && (
                 <Field className="bc-field">
-                  <FieldLabel>{t('枚举选项（逗号分隔）', 'Enum options (comma-separated)')}</FieldLabel>
-                  <Input value={afOptions} onValueChange={setAfOptions} placeholder="low, medium, high" />
+                  <FieldLabel>{t('单选选项（逗号分隔）', 'Enum options (comma-separated)')}</FieldLabel>
+                  <Input value={afOptions} onValueChange={setAfOptions} placeholder={t('低, 中, 高', 'low, medium, high')} />
                 </Field>
               )}
 
@@ -1869,9 +2159,9 @@ export function BusinessStudioTabs({
                     <Input value={afTargetObject} onValueChange={setAfTargetObject} placeholder="business_members" />
                   </Field>
                   <Field className="bc-field">
-                    <FieldLabel>{t('删除关联策略 (onDelete)', 'Relation onDelete policy')}</FieldLabel>
+                    <FieldLabel>{t('删除关联策略', 'Relation delete policy')}</FieldLabel>
                     <Select
-                      items={RELATION_ON_DELETE.map((od) => ({ value: od, label: od }))}
+                      items={RELATION_ON_DELETE.map((od) => ({ value: od, label: formatRelationOnDeleteLabel(od, zh) }))}
                       value={afOnDelete}
                       onValueChange={(v) => { if (v) setAfOnDelete(v as RelationOnDelete) }}
                     >
@@ -1880,12 +2170,15 @@ export function BusinessStudioTabs({
                         <ChevronDown size={14} aria-hidden="true" />
                       </SelectTrigger>
                       <SelectContent className="bc-select-content">
-                        {RELATION_ON_DELETE.map((od) => (
-                          <SelectItem key={od} value={od} label={od} className="bc-select-item">
-                            {od}
-                            <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
-                          </SelectItem>
-                        ))}
+                        {RELATION_ON_DELETE.map((od) => {
+                          const label = formatRelationOnDeleteLabel(od, zh)
+                          return (
+                            <SelectItem key={od} value={od} label={label} className="bc-select-item">
+                              {label}
+                              <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
+                            </SelectItem>
+                          )
+                        })}
                       </SelectContent>
                     </Select>
                   </Field>
@@ -1894,13 +2187,13 @@ export function BusinessStudioTabs({
 
               <div className="bc-form-grid">
                 <Field className="bc-switch-row">
-                  <FieldLabel>{t('必填字段 (required)', 'Required field')}</FieldLabel>
+                  <FieldLabel>{t('必填字段', 'Required field')}</FieldLabel>
                   <Switch checked={afRequired} onCheckedChange={setAfRequired}>
                     <SwitchThumb />
                   </Switch>
                 </Field>
                 <Field className="bc-switch-row">
-                  <FieldLabel>{t('建立二级索引 (indexed)', 'Indexed field')}</FieldLabel>
+                  <FieldLabel>{t('建立快速检索索引', 'Indexed field')}</FieldLabel>
                   <Switch checked={afIndexed} onCheckedChange={setAfIndexed}>
                     <SwitchThumb />
                   </Switch>
@@ -1957,9 +2250,9 @@ export function BusinessStudioTabs({
                       <Input value={aoId} onValueChange={setAoId} required placeholder="body_check" />
                     </Field>
                     <Field className="bc-field">
-                      <FieldLabel>{t('主体隔离作用域', 'Subject isolation scope')}</FieldLabel>
+                      <FieldLabel>{t('数据隔离范围', 'Subject isolation scope')}</FieldLabel>
                       <Select
-                        items={SUBJECT_SCOPES.map((sc) => ({ value: sc, label: sc }))}
+                        items={SUBJECT_SCOPES.map((sc) => ({ value: sc, label: formatSubjectScopeLabel(sc, zh) }))}
                         value={aoScope}
                         onValueChange={(v) => { if (v) setAoScope(v as SubjectScope) }}
                       >
@@ -1968,12 +2261,15 @@ export function BusinessStudioTabs({
                           <ChevronDown size={14} aria-hidden="true" />
                         </SelectTrigger>
                         <SelectContent className="bc-select-content">
-                          {SUBJECT_SCOPES.map((sc) => (
-                            <SelectItem key={sc} value={sc} label={sc} className="bc-select-item">
-                              {sc}
-                              <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
-                            </SelectItem>
-                          ))}
+                          {SUBJECT_SCOPES.map((sc) => {
+                            const label = formatSubjectScopeLabel(sc, zh)
+                            return (
+                              <SelectItem key={sc} value={sc} label={label} className="bc-select-item">
+                                {label}
+                                <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
+                              </SelectItem>
+                            )
+                          })}
                         </SelectContent>
                       </Select>
                     </Field>
@@ -2155,9 +2451,9 @@ export function BusinessStudioTabs({
 
               <div className="bc-form-grid">
                 <Field className="bc-field">
-                  <FieldLabel>{t('触发事件类型', 'Rule trigger event')}</FieldLabel>
+                  <FieldLabel>{t('触发时机', 'Rule trigger event')}</FieldLabel>
                   <Select
-                    items={RULE_EVENT_KINDS.map((k) => ({ value: k, label: k }))}
+                    items={RULE_EVENT_KINDS.map((k) => ({ value: k, label: formatRuleEventLabel(k, zh) }))}
                     value={rEventKind}
                     onValueChange={(v) => { if (v) setREventKind(v as RuleEventKind) }}
                   >
@@ -2166,30 +2462,33 @@ export function BusinessStudioTabs({
                       <ChevronDown size={14} aria-hidden="true" />
                     </SelectTrigger>
                     <SelectContent className="bc-select-content">
-                      {RULE_EVENT_KINDS.map((k) => (
-                        <SelectItem key={k} value={k} label={k} className="bc-select-item">
-                          {k}
-                          <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
-                        </SelectItem>
-                      ))}
+                      {RULE_EVENT_KINDS.map((k) => {
+                        const label = formatRuleEventLabel(k, zh)
+                        return (
+                          <SelectItem key={k} value={k} label={label} className="bc-select-item">
+                            {label}
+                            <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
+                          </SelectItem>
+                        )
+                      })}
                     </SelectContent>
                   </Select>
                 </Field>
                 <Field className="bc-field">
-                  <FieldLabel>{t('监听变更字段 (watchFields)', 'Watched fields')}</FieldLabel>
+                  <FieldLabel>{t('监听变更字段', 'Watched fields')}</FieldLabel>
                   <Input value={rWatchFields} onValueChange={setRWatchFields} placeholder="goal, allergies" />
                 </Field>
               </div>
 
               <div className="bc-form-grid">
                 <Field className="bc-field">
-                  <FieldLabel>{t('过滤条件字段', 'Filter predicate field')}</FieldLabel>
+                  <FieldLabel>{t('条件字段', 'Filter predicate field')}</FieldLabel>
                   <Input value={rFilterField} onValueChange={setRFilterField} />
                 </Field>
                 <Field className="bc-field">
-                  <FieldLabel>{t('过滤操作符', 'Filter operator')}</FieldLabel>
+                  <FieldLabel>{t('匹配条件', 'Filter operator')}</FieldLabel>
                   <Select
-                    items={RULE_FILTER_OPS.map((op) => ({ value: op, label: op }))}
+                    items={RULE_FILTER_OPS.map((op) => ({ value: op, label: formatRuleFilterOpLabel(op, zh) }))}
                     value={rFilterOp}
                     onValueChange={(v) => { if (v) setRFilterOp(v as RuleFilterOp) }}
                   >
@@ -2198,12 +2497,15 @@ export function BusinessStudioTabs({
                       <ChevronDown size={14} aria-hidden="true" />
                     </SelectTrigger>
                     <SelectContent className="bc-select-content">
-                      {RULE_FILTER_OPS.map((op) => (
-                        <SelectItem key={op} value={op} label={op} className="bc-select-item">
-                          {op}
-                          <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
-                        </SelectItem>
-                      ))}
+                      {RULE_FILTER_OPS.map((op) => {
+                        const label = formatRuleFilterOpLabel(op, zh)
+                        return (
+                          <SelectItem key={op} value={op} label={label} className="bc-select-item">
+                            {label}
+                            <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
+                          </SelectItem>
+                        )
+                      })}
                     </SelectContent>
                   </Select>
                 </Field>
@@ -2211,19 +2513,19 @@ export function BusinessStudioTabs({
 
               <div className="bc-form-grid">
                 <Field className="bc-field">
-                  <FieldLabel>{t('过滤匹配值', 'Filter predicate value')}</FieldLabel>
+                  <FieldLabel>{t('匹配值', 'Filter predicate value')}</FieldLabel>
                   <Input value={rFilterValue} onValueChange={setRFilterValue} />
                 </Field>
                 <Field className="bc-field">
-                  <FieldLabel>{t('每小时触发上限 (maxPerHour)', 'Max executions per hour')}</FieldLabel>
+                  <FieldLabel>{t('每小时触发上限', 'Max executions per hour')}</FieldLabel>
                   <Input inputMode="numeric" value={rMaxPerHour} onValueChange={setRMaxPerHour} />
                 </Field>
               </div>
 
               <Field className="bc-field">
-                <FieldLabel>{t('执行动作命令 (白名单)', 'Allowlisted action command')}</FieldLabel>
+                <FieldLabel>{t('自动执行动作', 'Allowlisted action command')}</FieldLabel>
                 <Select
-                  items={RULE_ACTION_COMMANDS.map((cmd) => ({ value: cmd, label: cmd }))}
+                  items={RULE_ACTION_COMMANDS.map((cmd) => ({ value: cmd, label: formatRuleActionLabel(cmd, zh) }))}
                   value={rActionCmd}
                   onValueChange={(v) => { if (v) setRActionCmd(v) }}
                 >
@@ -2232,12 +2534,15 @@ export function BusinessStudioTabs({
                     <ChevronDown size={14} aria-hidden="true" />
                   </SelectTrigger>
                   <SelectContent className="bc-select-content">
-                    {RULE_ACTION_COMMANDS.map((cmd) => (
-                      <SelectItem key={cmd} value={cmd} label={cmd} className="bc-select-item">
-                        {cmd}
-                        <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
-                      </SelectItem>
-                    ))}
+                    {RULE_ACTION_COMMANDS.map((cmd) => {
+                      const label = formatRuleActionLabel(cmd, zh)
+                      return (
+                        <SelectItem key={cmd} value={cmd} label={label} className="bc-select-item">
+                          {label}
+                          <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
+                        </SelectItem>
+                      )
+                    })}
                   </SelectContent>
                 </Select>
               </Field>

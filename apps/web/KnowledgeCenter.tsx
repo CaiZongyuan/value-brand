@@ -132,9 +132,9 @@ const VISIBILITY_OPTIONS: ReadonlyArray<{
   tone?: 'leaf' | 'sky' | 'pollen'
 }> = [
   { value: 'all', zh: '全部', en: 'All' },
-  { value: 'member_published', zh: '会员可见', en: 'Member Published', tone: 'leaf' },
-  { value: 'staff_published', zh: '员工可见', en: 'Staff Published', tone: 'sky' },
-  { value: 'owner_private', zh: '店主私有', en: 'Owner Private', tone: 'pollen' },
+  { value: 'member_published', zh: '会员可见', en: 'Member Visible', tone: 'leaf' },
+  { value: 'staff_published', zh: '员工可见', en: 'Staff Visible', tone: 'sky' },
+  { value: 'owner_private', zh: '仅店主可见', en: 'Owner Only', tone: 'pollen' },
   { value: 'draft', zh: '草稿', en: 'Draft' },
 ]
 
@@ -143,9 +143,9 @@ const PUBLISH_TARGETS: ReadonlyArray<{
   zh: string
   en: string
 }> = [
-  { value: 'staff_published', zh: '员工可见 (staff_published)', en: 'Staff Published' },
-  { value: 'member_published', zh: '会员可见 (member_published)', en: 'Member Published' },
-  { value: 'owner_private', zh: '仅店主私有 (owner_private)', en: 'Owner Private' },
+  { value: 'staff_published', zh: '员工可见', en: 'Staff Visible' },
+  { value: 'member_published', zh: '会员可见', en: 'Member Visible' },
+  { value: 'owner_private', zh: '仅店主可见', en: 'Owner Only' },
 ]
 
 function visibilityMeta(visibility: KnowledgeVisibility): { label: string; tone?: 'leaf' | 'sky' | 'pollen' } {
@@ -447,8 +447,8 @@ export function KnowledgeCenter({
       relPath: doc.relPath,
       affectedAudience: visibilityMeta(target).label,
       summary: t(
-        `将 ${doc.relPath}（版本 v${doc.versionNumber}）发布为「${visibilityMeta(target).label}」，并建立 SQLite FTS5 引文索引。`,
-        `Publish ${doc.relPath} (v${doc.versionNumber}) as "${visibilityMeta(target).label}" into SQLite FTS5 index.`,
+        `将 ${doc.relPath}（版本 v${doc.versionNumber}）发布为「${visibilityMeta(target).label}」，并更新知识库全文索引。`,
+        `Publish ${doc.relPath} (v${doc.versionNumber}) as "${visibilityMeta(target).label}" into the full-text knowledge index.`,
       ),
       warnings:
         target === 'member_published'
@@ -528,8 +528,8 @@ export function KnowledgeCenter({
           <h2>{t('企业知识库', 'Knowledge Center')}</h2>
           <p>
             {t(
-              'SQLite FTS5 中英文双字切分检索 · ACL 严格隔离 · 可点击版本引文与受控发布。',
-              'SQLite FTS5 CJK-bigram search · ACL-scoped retrieval · clickable citations and controlled publishing.',
+              '中英文全文检索 · 按角色权限隔离可见范围 · 支持原文定位引文与受控发布。',
+              'Full-text Chinese/English search · role-scoped visibility · clickable source citations and controlled publishing.',
             )}
           </p>
         </div>
@@ -638,7 +638,7 @@ export function KnowledgeCenter({
             </h3>
             <span className="as-pill" data-tone="sky">
               <Sparkles size={13} aria-hidden="true" />
-              {t('FTS5 中英文双字切分', 'FTS5 CJK-Bigram')}
+              {t('知识库全文检索', 'Full-Text Search')}
             </span>
           </div>
 
@@ -695,8 +695,8 @@ export function KnowledgeCenter({
                     <span className="as-pill" data-tone={visibilityMeta(selectedDoc.visibility).tone}>
                       {visibilityMeta(selectedDoc.visibility).label}
                     </span>
-                    <span className="as-pill" data-tone="sky">
-                      {`v${selectedDoc.versionNumber} · ${selectedDoc.versionId}`}
+                    <span className="as-pill" data-tone="sky" title={selectedDoc.versionId}>
+                      {`v${selectedDoc.versionNumber}`}
                     </span>
                     <span className="as-pill" data-tone={selectedDoc.status === 'published' ? 'leaf' : 'pollen'}>
                       {selectedDoc.status === 'published'
@@ -795,7 +795,7 @@ export function KnowledgeCenter({
         >
           <AlertDialogBackdrop className="vb-overlay" />
           <AlertDialogContent className="as-dialog-content">
-            <AlertDialogTitle>{t('发布知识文档确认（CSCAP 预检）', 'Confirm Knowledge Publication')}</AlertDialogTitle>
+            <AlertDialogTitle>{t('确认发布知识文档', 'Confirm Knowledge Publication')}</AlertDialogTitle>
             <AlertDialogDescription>
               {publishPreview?.summary ??
                 t('请核对发布目标可见范围与影响受众，确认后立即生效。', 'Review visibility scope before publishing.')}

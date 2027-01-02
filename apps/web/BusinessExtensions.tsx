@@ -428,7 +428,7 @@ export function ConnectedKnowledgeCenter({
       await readJson(api, KNOWLEDGE_ENDPOINTS.documentPublish(doc.fileId), {
         ...jsonPost({ versionId: doc.versionId, visibilityScope: targetVisibility }),
       })
-      onToast(t('知识文档已原子发布并更新 FTS5 索引。', 'Knowledge document published atomically.'))
+      onToast(t('知识文档已发布并更新知识库全文索引。', 'Knowledge document published and indexed.'))
       await loadDocuments()
     },
     [api, loadDocuments, onToast],
@@ -570,7 +570,7 @@ export function ConnectedKnowledgeCenter({
       onToast(
         uploadPublishNow
           ? t(
-              `文件「${title}」（${indexedPages.length || 1} 页）已解析入库并建立 FTS5 索引。`,
+              `文件「${title}」（${indexedPages.length || 1} 页）已解析入库并更新全文索引。`,
               `Indexed and published "${title}" (${indexedPages.length || 1} pages).`,
             )
           : t(
@@ -631,7 +631,7 @@ export function ConnectedKnowledgeCenter({
       setDocBody('')
       onToast(
         docPublishNow
-          ? t('知识文档已创建并发布至 FTS5 索引。', 'Document created and published.')
+          ? t('知识文档已创建并加入知识库检索。', 'Document created and published.')
           : t('知识文档草稿已保存。', 'Knowledge draft saved.'),
       )
       await loadDocuments()
@@ -715,8 +715,8 @@ export function ConnectedKnowledgeCenter({
                 <DialogTitle>{t('新建企业知识文档', 'New Knowledge Document')}</DialogTitle>
                 <DialogDescription>
                   {t(
-                    '支持按 Markdown 标题自动切片，并可即时发布至 SQLite FTS5 检索引擎。',
-                    'Chunks Markdown sections automatically and optionally publishes to SQLite FTS5 immediately.',
+                    '支持按章节自动整理目录，并可即时发布至知识库全文检索。',
+                    'Organizes Markdown sections automatically and optionally publishes to full-text search immediately.',
                   )}
                 </DialogDescription>
               </div>
@@ -760,9 +760,9 @@ export function ConnectedKnowledgeCenter({
                   <FieldLabel>{t('文档可见范围', 'Visibility scope')}</FieldLabel>
                   <Select
                     items={[
-                      { value: 'staff_published', label: t('员工可见 (staff_published)', 'Staff Published') },
-                      { value: 'member_published', label: t('会员可见 (member_published)', 'Member Published') },
-                      { value: 'owner_private', label: t('店主私有 (owner_private)', 'Owner Private') },
+                      { value: 'staff_published', label: t('员工可见', 'Staff Visible') },
+                      { value: 'member_published', label: t('会员可见', 'Member Visible') },
+                      { value: 'owner_private', label: t('仅店主可见', 'Owner Only') },
                     ]}
                     value={docScope}
                     onValueChange={(value) => {
@@ -777,10 +777,10 @@ export function ConnectedKnowledgeCenter({
                       {(['staff_published', 'member_published', 'owner_private'] as const).map((scope) => (
                         <SelectItem key={scope} value={scope} className="bc-select-item">
                           {scope === 'staff_published'
-                            ? t('员工可见 (staff_published)', 'Staff Published')
+                            ? t('员工可见', 'Staff Visible')
                             : scope === 'member_published'
-                              ? t('会员可见 (member_published)', 'Member Published')
-                              : t('店主私有 (owner_private)', 'Owner Private')}
+                              ? t('会员可见', 'Member Visible')
+                              : t('仅店主可见', 'Owner Only')}
                           <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
                         </SelectItem>
                       ))}
@@ -791,7 +791,7 @@ export function ConnectedKnowledgeCenter({
 
               <Field className="bc-switch-row">
                 <div>
-                  <FieldLabel>{t('立即发布并建立 FTS5 检索索引', 'Publish immediately to FTS5 index')}</FieldLabel>
+                  <FieldLabel>{t('立即发布并加入知识库全文索引', 'Publish immediately to full-text index')}</FieldLabel>
                 </div>
                 <Switch checked={docPublishNow} onCheckedChange={setDocPublishNow}>
                   <SwitchThumb />
@@ -834,11 +834,11 @@ export function ConnectedKnowledgeCenter({
           <DialogContent className="bc-dialog bc-dialog-wide" initialFocus="content">
             <div className="bc-dialog-header">
               <div>
-                <DialogTitle>{t('上传文件入库（端侧本地解析）', 'Upload File to Knowledge Base')}</DialogTitle>
+                <DialogTitle>{t('上传文件入库', 'Upload File to Knowledge Base')}</DialogTitle>
                 <DialogDescription>
                   {t(
-                    '在浏览器本地完成 PDF / Office / 文本解析与音频转写，按页生成 FTS5 精确页码引文，不静默入库空扫描件或加密文档。',
-                    'Extracts PDF, Office, text, and audio locally in the browser with real page citations; blocks empty scanned or encrypted files.',
+                    '在本机完成 PDF / Word / Excel / 演示文稿解析与音频转写，自动保留页码出处并加入全文索引。',
+                    'Extracts PDF, Word, Excel, slides, and audio locally with page citations; alerts on scanned or encrypted files.',
                   )}
                 </DialogDescription>
               </div>
@@ -961,19 +961,16 @@ export function ConnectedKnowledgeCenter({
                       }
                     >
                       {uploadResult.status === 'READY'
-                        ? t('可入库 · READY', 'READY')
+                        ? t(
+                            `本地解析完成 · 共 ${uploadResult.pageCount} 页 · 约 ${uploadResult.nonWhitespaceCharCount.toLocaleString()} 字`,
+                            `Parsed locally · ${uploadResult.pageCount} pages · ~${uploadResult.nonWhitespaceCharCount.toLocaleString()} chars`,
+                          )
                         : uploadResult.status === 'SCANNED_NEEDS_OCR'
-                          ? t('扫描件需 OCR · SCANNED_NEEDS_OCR', 'SCANNED_NEEDS_OCR')
-                          : t('已加密文档 · ENCRYPTED', 'ENCRYPTED')}
+                          ? t('检测到扫描件，需先进行文字识别', 'Scanned document — OCR required')
+                          : t('文件已加密，请先解除密码后上传', 'Encrypted file — unlock first')}
                     </span>
                     <span className="as-pill" data-tone="sky">
                       {uploadResult.kind.toUpperCase()}
-                    </span>
-                    <span className="as-pill">
-                      {t(`共 ${uploadResult.pageCount} 页`, `${uploadResult.pageCount} pages`)}
-                    </span>
-                    <span className="as-pill">
-                      {t(`${uploadResult.nonWhitespaceCharCount} 有效字符`, `${uploadResult.nonWhitespaceCharCount} chars`)}
                     </span>
                   </div>
 
@@ -1041,9 +1038,9 @@ export function ConnectedKnowledgeCenter({
                   <FieldLabel>{t('入库可见范围', 'Upload visibility scope')}</FieldLabel>
                   <Select
                     items={[
-                      { value: 'staff_published', label: t('员工可见 (staff_published)', 'Staff Published') },
-                      { value: 'member_published', label: t('会员可见 (member_published)', 'Member Published') },
-                      { value: 'owner_private', label: t('店主私有 (owner_private)', 'Owner Private') },
+                      { value: 'staff_published', label: t('员工可见', 'Staff Visible') },
+                      { value: 'member_published', label: t('会员可见', 'Member Visible') },
+                      { value: 'owner_private', label: t('仅店主可见', 'Owner Only') },
                     ]}
                     value={uploadScope}
                     onValueChange={(value) => {
@@ -1058,10 +1055,10 @@ export function ConnectedKnowledgeCenter({
                       {(['staff_published', 'member_published', 'owner_private'] as const).map((scope) => (
                         <SelectItem key={scope} value={scope} className="bc-select-item">
                           {scope === 'staff_published'
-                            ? t('员工可见 (staff_published)', 'Staff Published')
+                            ? t('员工可见', 'Staff Visible')
                             : scope === 'member_published'
-                              ? t('会员可见 (member_published)', 'Member Published')
-                              : t('店主私有 (owner_private)', 'Owner Private')}
+                              ? t('会员可见', 'Member Visible')
+                              : t('仅店主可见', 'Owner Only')}
                           <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
                         </SelectItem>
                       ))}
@@ -1072,7 +1069,7 @@ export function ConnectedKnowledgeCenter({
 
               <Field className="bc-switch-row">
                 <div>
-                  <FieldLabel>{t('入库后立即发布并建立 FTS5 索引', 'Publish immediately after indexing')}</FieldLabel>
+                  <FieldLabel>{t('入库后立即发布并加入全文索引', 'Publish immediately to full-text index')}</FieldLabel>
                 </div>
                 <Switch checked={uploadPublishNow} onCheckedChange={setUploadPublishNow}>
                   <SwitchThumb />

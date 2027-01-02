@@ -18,14 +18,6 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from '@ui-sdk/react/popover'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectItemIndicator,
-  SelectTrigger,
-  SelectValue,
-} from '@ui-sdk/react/select'
 import { Separator } from '@ui-sdk/react/separator'
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs'
 import { Textarea } from '@ui-sdk/react/textarea'
@@ -39,8 +31,6 @@ import type {
   AssistantSessionSummary,
   AssistantToolTrace,
   BusinessAppointment,
-  BusinessCommandId,
-  BusinessCommandPreviewResponse,
   BusinessEmployee,
   BusinessMember,
   BusinessService,
@@ -52,12 +42,12 @@ import { getLocale, t, useLocale } from '../../packages/ui/i18n'
 import {
   ArrowRight,
   ArrowUp,
+  ArrowUpRight,
   AtSign,
   Bell,
   BookOpen,
   CalendarDays,
   Check,
-  ChevronDown,
   ChevronRight,
   Clock3,
   FileText,
@@ -85,9 +75,9 @@ import { errorMessage } from './ui'
 import './business-assistant.css'
 
 const RAIL_WIDTH_STORAGE_KEY = 'vb.business.assistantRailWidth.v1'
-const DEFAULT_RAIL_WIDTH = 396
-const MIN_RAIL_WIDTH = 320
-const MAX_RAIL_WIDTH = 680
+const DEFAULT_RAIL_WIDTH = 348
+const MIN_RAIL_WIDTH = 300
+const MAX_RAIL_WIDTH = 560
 
 export type AssistantAnalyticsHandoff = {
   sql: string
@@ -115,6 +105,9 @@ export type BusinessAssistantRailProps = {
   approvals: readonly ApprovalIntentView[]
   activeScenario?: ScenarioPackDescriptor | null
   approvalModalOpen?: boolean
+  onOpenMainChat?: () => void
+  assistantName?: string
+  containerWidth?: number
   onCollapse: () => void
   onRefreshWorkspace: () => void
   onOpenApproval: (approvalId: string) => void
@@ -134,44 +127,140 @@ type LiveTurnMessage = AssistantMessageRecord & {
   durationMs?: number
 }
 
-function clampRailWidth(width: number): number {
-  const maxByViewport =
-    typeof window !== 'undefined' && window.innerWidth > 0
-      ? Math.max(MIN_RAIL_WIDTH, Math.min(MAX_RAIL_WIDTH, Math.floor(window.innerWidth * 0.56)))
-      : MAX_RAIL_WIDTH
-  return Math.max(MIN_RAIL_WIDTH, Math.min(maxByViewport, Math.round(width)))
+function computeMaxRailWidth(containerWidth?: number): number {
+  const basis =
+    typeof containerWidth === 'number' && containerWidth > 0
+      ? containerWidth
+      : typeof window !== 'undefined' && window.innerWidth > 0
+        ? window.innerWidth
+        : Math.ceil(MAX_RAIL_WIDTH / 0.38)
+  return Math.min(MAX_RAIL_WIDTH, Math.max(MIN_RAIL_WIDTH, Math.floor(basis * 0.38)))
 }
 
-function readStoredRailWidth(): number {
+function clampRailWidth(width: number, containerWidth?: number): number {
+  const maxWidth = computeMaxRailWidth(containerWidth)
+  return Math.max(MIN_RAIL_WIDTH, Math.min(maxWidth, Math.round(width)))
+}
+
+function readStoredRailWidth(containerWidth?: number): number {
   if (typeof window === 'undefined') return DEFAULT_RAIL_WIDTH
   try {
     const raw = window.localStorage.getItem(RAIL_WIDTH_STORAGE_KEY)
     const parsed = raw === null ? Number.NaN : Number(raw)
     if (Number.isFinite(parsed) && parsed >= MIN_RAIL_WIDTH) {
-      return clampRailWidth(parsed)
+      return clampRailWidth(parsed, containerWidth)
     }
   } catch {
-    return DEFAULT_RAIL_WIDTH
+    return clampRailWidth(DEFAULT_RAIL_WIDTH, containerWidth)
   }
-  return DEFAULT_RAIL_WIDTH
+  return clampRailWidth(DEFAULT_RAIL_WIDTH, containerWidth)
 }
 
-function useRightRailWidth() {
-  const [width, setWidthState] = useState<number>(readStoredRailWidth)
+function useRightRailWidth(containerWidth?: number) {
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1440,
+  )
+  const [width, setWidthState] = useState<number>(() => readStoredRailWidth(containerWidth))
 
-  const setWidth = useCallback((next: number | ((current: number) => number)) => {
-    setWidthState((current) => {
-      const resolved = clampRailWidth(typeof next === 'function' ? next(current) : next)
-      try {
-        window.localStorage.setItem(RAIL_WIDTH_STORAGE_KEY, String(resolved))
-      } catch {
-        // Ignore storage quota or private-mode failures.
-      }
-      return resolved
-    })
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const handleResize = () => setViewportWidth(window.innerWidth)
+    window.addEventListener('resize', handleResize)
+    return () => window.removeEventListener('resize', handleResize)
   }, [])
 
-  return { width, minWidth: MIN_RAIL_WIDTH, maxWidth: MAX_RAIL_WIDTH, setWidth }
+  const effectiveBasis =
+    typeof containerWidth === 'number' && containerWidth > 0 ? containerWidth : viewportWidth
+  const maxWidth = computeMaxRailWidth(effectiveBasis)
+  const clampedWidth = Math.max(MIN_RAIL_WIDTH, Math.min(maxWidth, Math.round(width)))
+  const isOverlay =
+    typeof containerWidth === 'number' && containerWidth > 0
+      ? containerWidth < 980
+      : viewportWidth > 0 && viewportWidth < 1160
+
+  const setWidth = useCallback(
+    (next: number | ((current: number) => number)) => {
+      setWidthState((current) => {
+        const clampedCurrent = Math.max(MIN_RAIL_WIDTH, Math.min(maxWidth, Math.round(current)))
+        const resolved = clampRailWidth(
+          typeof next === 'function' ? next(clampedCurrent) : next,
+          effectiveBasis,
+        )
+        try {
+          window.localStorage.setItem(RAIL_WIDTH_STORAGE_KEY, String(resolved))
+        } catch {
+          // Ignore storage quota or private-mode failures.
+        }
+        return resolved
+      })
+    },
+    [effectiveBasis, maxWidth],
+  )
+
+  return { width: clampedWidth, minWidth: MIN_RAIL_WIDTH, maxWidth, isOverlay, setWidth }
+}
+
+const TOOL_HUMAN_LABELS: Record<string, { zh: string; en: string }> = {
+  biz_member_search: { zh: '已查阅会员档案', en: 'Reviewed member records' },
+  'member.search': { zh: '已查阅会员档案', en: 'Reviewed member records' },
+  biz_member_create: { zh: '已新建会员档案', en: 'Created member profile' },
+  'member.create': { zh: '已新建会员档案', en: 'Created member profile' },
+  biz_member_update: { zh: '已更新会员资料', en: 'Updated member profile' },
+  'member.update': { zh: '已更新会员资料', en: 'Updated member profile' },
+  biz_member_batch_assign: { zh: '已起草批量分配审批提案', en: 'Drafted batch assignment proposal' },
+  'member.batch_assign': { zh: '已起草批量分配审批提案', en: 'Drafted batch assignment proposal' },
+  biz_employee_search: { zh: '已查阅员工团队资料', en: 'Reviewed staff directory' },
+  'employee.search': { zh: '已查阅员工团队资料', en: 'Reviewed staff directory' },
+  biz_service_list: { zh: '已查阅服务项目目录', en: 'Reviewed service catalog' },
+  'service.list': { zh: '已查阅服务项目目录', en: 'Reviewed service catalog' },
+  biz_appointment_list: { zh: '已查阅预约排班日程', en: 'Checked appointment schedule' },
+  'appointment.list': { zh: '已查阅预约排班日程', en: 'Checked appointment schedule' },
+  biz_appointment_book: { zh: '已安排预约时段', en: 'Scheduled appointment' },
+  'appointment.book': { zh: '已安排预约时段', en: 'Scheduled appointment' },
+  biz_task_list: { zh: '已查阅团队待办任务', en: 'Reviewed team tasks' },
+  'task.list': { zh: '已查阅团队待办任务', en: 'Reviewed team tasks' },
+  biz_task_create: { zh: '已创建跟进任务', en: 'Created follow-up task' },
+  'task.create': { zh: '已创建跟进任务', en: 'Created follow-up task' },
+  biz_kb_search: { zh: '已检索知识库', en: 'Searched knowledge base' },
+  'knowledge.search': { zh: '已检索知识库', en: 'Searched knowledge base' },
+  kb_search: { zh: '已检索知识库', en: 'Searched knowledge base' },
+  biz_analytics_sql: { zh: '已准备经营分析图表', en: 'Prepared analytics report' },
+  'analytics.query': { zh: '已准备经营分析图表', en: 'Prepared analytics report' },
+  biz_approval_list: { zh: '已查阅待确认审批事项', en: 'Reviewed pending approvals' },
+  biz_approval_propose: { zh: '已起草审批提案', en: 'Drafted approval proposal' },
+  'approval.list': { zh: '已查阅待确认审批事项', en: 'Reviewed pending approvals' },
+  'business.describe': { zh: '已了解门店当前概况', en: 'Checked workspace summary' },
+}
+
+function humanizeToolLabel(tool: { name: string; label?: string; status?: string }, zh: boolean): string {
+  const mapped = TOOL_HUMAN_LABELS[tool.name]
+  if (mapped) {
+    if (tool.status === 'running') {
+      return zh ? mapped.zh.replace(/^已/, '') : mapped.en
+    }
+    return zh ? mapped.zh : mapped.en
+  }
+  const rawLabel = (tool.label ?? '').trim()
+  if (rawLabel && !/^[a-z0-9_.-]+$/i.test(rawLabel)) {
+    return rawLabel
+  }
+  if (/member/i.test(tool.name)) return zh ? '已查阅会员档案' : 'Reviewed member records'
+  if (/kb|knowledge/i.test(tool.name)) return zh ? '已检索知识库' : 'Searched knowledge base'
+  if (/approv/i.test(tool.name)) return zh ? '已起草审批提案' : 'Drafted approval proposal'
+  if (/analytic|sql|chart/i.test(tool.name)) return zh ? '已准备经营分析图表' : 'Prepared analytics report'
+  if (/task/i.test(tool.name)) return zh ? '已查阅团队待办' : 'Reviewed tasks'
+  if (/appoint|schedule/i.test(tool.name)) return zh ? '已查阅预约日程' : 'Reviewed schedule'
+  if (/employee|staff/i.test(tool.name)) return zh ? '已查阅员工资料' : 'Reviewed staff'
+  if (/service/i.test(tool.name)) return zh ? '已查阅服务项目' : 'Reviewed services'
+  return zh ? '已完成业务查询' : 'Completed workspace lookup'
+}
+
+function isExpiringWithinDays(expiresOn: string | null, days: number): boolean {
+  if (!expiresOn) return false
+  const ms = Date.parse(expiresOn)
+  if (!Number.isFinite(ms)) return false
+  const diff = ms - Date.now()
+  return diff >= 0 && diff <= days * 86_400_000
 }
 
 export function coalesceReadOnlyTools(tools: readonly AssistantToolTrace[]): readonly CoalescedToolEntry[] {
@@ -298,19 +387,39 @@ function ToolDetailBlock({ tool, indexLabel, zh }: { tool: AssistantToolTrace; i
     }
   }, [tool.arguments])
 
+  const humanSummary = tool.summary || humanizeToolLabel(tool, zh)
+
   return (
     <div className="ba-tool-detail">
-      {indexLabel && <div style={{ fontWeight: 500, color: 'var(--bc-ink-2)' }}>{indexLabel}</div>}
-      <div>
-        <div style={{ color: 'var(--bc-ink-3)', marginBottom: '3px' }}>{zh ? '参数' : 'Arguments'}</div>
-        <pre className="ba-tool-pre"><code>{formattedArgs}</code></pre>
-      </div>
-      {(tool.summary || tool.outputPreview) && (
-        <div>
-          <div style={{ color: 'var(--bc-ink-3)', marginBottom: '3px' }}>{zh ? '结果摘要' : 'Output Preview'}</div>
-          <pre className="ba-tool-pre"><code>{tool.outputPreview || tool.summary}</code></pre>
-        </div>
-      )}
+      {indexLabel && <div className="ba-tool-summary-line">{indexLabel}</div>}
+      <div className="ba-tool-summary-copy">{humanSummary}</div>
+      <Collapsible defaultOpen={false} className="ba-tech-disclosure">
+        <CollapsibleTrigger
+          className="ba-tech-trigger"
+          aria-label={`${zh ? '查看技术明细' : 'View technical details'} ${humanSummary}`}
+        >
+          <span>{zh ? '查看技术明细' : 'View technical details'}</span>
+          <ChevronRight size={12} className="ba-chevron" aria-hidden="true" />
+        </CollapsibleTrigger>
+        <CollapsiblePanel>
+          <div className="ba-tech-panel">
+            <div className="ba-tech-meta">
+              <span>{tool.name}</span>
+              <span>{tool.riskTier}</span>
+            </div>
+            <div>
+              <div className="ba-tech-label">{zh ? '参数' : 'Arguments'}</div>
+              <pre className="ba-tool-pre"><code>{formattedArgs}</code></pre>
+            </div>
+            {(tool.outputPreview || tool.summary) && (
+              <div>
+                <div className="ba-tech-label">{zh ? '返回预览' : 'Output Preview'}</div>
+                <pre className="ba-tool-pre"><code>{tool.outputPreview || tool.summary}</code></pre>
+              </div>
+            )}
+          </div>
+        </CollapsiblePanel>
+      </Collapsible>
     </div>
   )
 }
@@ -359,12 +468,12 @@ function WorkProcessBlock({
   const errorCount = toolCalls.filter((item) => item.status === 'error').length
   const summaryLabel = streaming
     ? runningTool
-      ? (zh ? `正在${runningTool.label}…` : `Running ${runningTool.label}…`)
+      ? (zh ? `正在${humanizeToolLabel(runningTool, zh)}…` : `Running ${humanizeToolLabel(runningTool, zh)}…`)
       : hasTools
-        ? (zh ? `正在执行 ${toolCalls.length} 项步骤…` : `Working on ${toolCalls.length} steps…`)
-        : (zh ? '正在思考业务上下文…' : 'Thinking…')
+        ? (zh ? `正在处理 ${toolCalls.length} 项步骤…` : `Working on ${toolCalls.length} steps…`)
+        : (zh ? '正在梳理门店信息…' : 'Thinking…')
     : hasTools
-      ? (zh ? `已执行 ${toolCalls.length} 项工具步骤` : `Completed ${toolCalls.length} tool step(s)`)
+      ? (zh ? `已执行 ${toolCalls.length} 项工具步骤` : `Completed ${toolCalls.length} step(s)`)
       : (zh ? '查看思考摘要' : 'View thought summary')
 
   return (
@@ -406,17 +515,21 @@ function WorkProcessBlock({
               const anyRunning = entry.tools.some((item) => item.status === 'running')
               const anyError = entry.tools.some((item) => item.status === 'error')
               const statusText = anyRunning
-                ? (zh ? '执行中' : 'Running')
+                ? (zh ? '进行中' : 'Running')
                 : anyError
-                  ? (zh ? '失败' : 'Failed')
-                  : (zh ? '完成' : 'Done')
+                  ? (zh ? '未完成' : 'Failed')
+                  : (zh ? '已完成' : 'Done')
               const firstRisk = entry.tools[0]!.riskTier
+              const groupLabel = humanizeToolLabel(
+                { name: entry.name, label: entry.label, status: anyRunning ? 'running' : 'done' },
+                zh,
+              )
 
               return (
                 <Collapsible key={entry.key} className="ba-tool-row">
                   <CollapsibleTrigger
                     className="ba-tool-trigger"
-                    aria-label={`${entry.label} ×${entry.tools.length}`}
+                    aria-label={`${groupLabel} ×${entry.tools.length}`}
                   >
                     <span className="ba-work-trigger-left">
                       {anyRunning ? (
@@ -424,13 +537,17 @@ function WorkProcessBlock({
                       ) : (
                         <Check size={13} aria-hidden="true" />
                       )}
-                      <span className="ba-work-trigger-label">{entry.label}</span>
+                      <span className="ba-work-trigger-label">{groupLabel}</span>
                       <span className="bc-pill" data-tone="sky" data-testid="ba-tool-group-count">
                         ×{entry.tools.length}
                       </span>
                     </span>
                     <span className="ba-work-trigger-right">
-                      <span className="bc-pill" data-tone={riskTone(firstRisk)}>{firstRisk}</span>
+                      {(firstRisk === 'R2' || firstRisk === 'R3') && (
+                        <span className="bc-pill" data-tone={riskTone(firstRisk)}>
+                          {zh ? '需确认' : 'Confirm'}
+                        </span>
+                      )}
                       <span className="bc-pill" data-tone={anyError ? 'rose' : anyRunning ? 'sky' : 'leaf'}>
                         {statusText}
                       </span>
@@ -442,7 +559,7 @@ function WorkProcessBlock({
                       <ToolDetailBlock
                         key={item.callId}
                         tool={item}
-                        indexLabel={`#${idx + 1} · ${item.summary || item.name}`}
+                        indexLabel={zh ? `第 ${idx + 1} 次` : `Step #${idx + 1}`}
                         zh={zh}
                       />
                     ))}
@@ -452,26 +569,31 @@ function WorkProcessBlock({
             }
 
             const { tool } = entry
+            const displayLabel = humanizeToolLabel(tool, zh)
             const statusText =
               tool.status === 'running'
-                ? (zh ? '执行中' : 'Running')
+                ? (zh ? '进行中' : 'Running')
                 : tool.status === 'error'
-                  ? (zh ? '失败' : 'Failed')
-                  : (zh ? '完成' : 'Done')
+                  ? (zh ? '未完成' : 'Failed')
+                  : (zh ? '已完成' : 'Done')
 
             return (
               <Collapsible key={entry.key} className="ba-tool-row">
-                <CollapsibleTrigger className="ba-tool-trigger" aria-label={`${tool.label} (${tool.name})`}>
+                <CollapsibleTrigger className="ba-tool-trigger" aria-label={displayLabel}>
                   <span className="ba-work-trigger-left">
                     {tool.status === 'running' ? (
                       <LoaderCircle size={13} className="ba-spin" aria-hidden="true" />
                     ) : (
                       <Check size={13} aria-hidden="true" />
                     )}
-                    <span className="ba-work-trigger-label">{tool.label}</span>
+                    <span className="ba-work-trigger-label">{displayLabel}</span>
                   </span>
                   <span className="ba-work-trigger-right">
-                    <span className="bc-pill" data-tone={riskTone(tool.riskTier)}>{tool.riskTier}</span>
+                    {(tool.riskTier === 'R2' || tool.riskTier === 'R3') && (
+                      <span className="bc-pill" data-tone={riskTone(tool.riskTier)}>
+                        {zh ? '需确认' : 'Confirm'}
+                      </span>
+                    )}
                     <span className="bc-pill" data-tone={tool.status === 'error' ? 'rose' : tool.status === 'running' ? 'sky' : 'leaf'}>
                       {statusText}
                     </span>
@@ -520,11 +642,11 @@ function ProposalReceiptList({
               <span className="ba-receipt-copy">
                 {proposal.riskTier && (
                   <span className="bc-pill" data-tone={riskTone(proposal.riskTier)}>
-                    {proposal.riskTier}
+                    {proposal.riskTier === 'R3' ? (zh ? '高风险' : 'High Risk') : (zh ? '需确认' : 'Confirm')}
                   </span>
                 )}
                 <span className="ba-receipt-title">
-                  {zh ? `待人工审批 · ${proposal.title}` : `Approval Required · ${proposal.title}`}
+                  {zh ? `待您确认 · ${proposal.title}` : `Approval Required · ${proposal.title}`}
                 </span>
               </span>
               {proposal.approvalId && (
@@ -547,7 +669,7 @@ function ProposalReceiptList({
               <span className="ba-receipt-copy">
                 <Sparkles size={13} aria-hidden="true" />
                 <span className="ba-receipt-title">
-                  {zh ? `分析查询就绪 · ${proposal.title}` : `Analytics Ready · ${proposal.title}`}
+                  {zh ? `经营报表就绪 · ${proposal.title}` : `Report Ready · ${proposal.title}`}
                 </span>
               </span>
               {proposal.sql && (
@@ -563,7 +685,7 @@ function ProposalReceiptList({
                     })
                   }
                 >
-                  {zh ? '在本地 DuckDB 绘图 →' : 'Plot in DuckDB →'}
+                  {zh ? '生成图表报表 →' : 'Open Chart →'}
                 </Button>
               )}
             </div>
@@ -620,28 +742,28 @@ function ProposalReceiptList({
 
 const DEFAULT_STARTERS = [
   {
+    id: 'revenue-chart',
+    label: '用图表统计五大服务的预约量与预估营收',
+    labelEn: 'Chart service bookings & estimated revenue',
+    prompt: '请帮我用图表统计五大服务的有效预约量与预估营收，并标出表现最好的核心项目。',
+  },
+  {
     id: 'member-health',
     label: '盘点未绑定账号的 VIP 会员并给出跟进建议',
     labelEn: 'Audit unbound VIP members & follow-up plan',
-    prompt: '请帮我盘点当前尚未绑定账号的会员，按等级优先级整理跟进清单，并建议可执行的跟进任务。',
-  },
-  {
-    id: 'revenue-chart',
-    label: '用本地 DuckDB 生成各服务预约与营收柱状图',
-    labelEn: 'Plot service bookings & revenue in local DuckDB',
-    prompt: '请生成一条可在本地 DuckDB 执行的 SQL 查询，统计各服务项目的有效预约数和预估营收，并配置柱状图视图。',
+    prompt: '请帮我盘点当前尚未绑定账号的 VIP 会员，按等级优先级整理跟进清单，并建议可执行的跟进任务。',
   },
   {
     id: 'policy-citation',
-    label: '检索退卡与会籍冻结政策并附知识库引文',
-    labelEn: 'Search refund & freeze policy with KB citations',
-    prompt: '请检索企业知识库中关于会员退卡、停卡冻结与私教转让的制度条款，并附上精确可点击的知识库引文。',
+    label: '查询敏感肌过敏处理 SOP 并附出处',
+    labelEn: 'Search sensitive-skin allergy SOP with sources',
+    prompt: '请检索企业知识库中关于敏感肌过敏处理 SOP 与退卡冻结的条款，并附上可点击查阅的原文出处。',
   },
   {
     id: 'pending-approvals',
-    label: '梳理当前待审批队列与高风险变更影响',
-    labelEn: 'Summarize pending CSCAP approvals & impact',
-    prompt: '请汇总当前所有待审批的高风险变更单，说明各自的影响范围与注意事项，方便我前往审批卡确认。',
+    label: '梳理当前待确认审批与高风险变更',
+    labelEn: 'Summarize pending approvals & high-risk changes',
+    prompt: '请汇总当前所有待确认的高风险变更单，说明各自的影响范围与注意事项，方便我前往审批卡确认。',
   },
 ] as const
 
@@ -657,6 +779,9 @@ export function BusinessAssistantRail({
   approvals,
   activeScenario = null,
   approvalModalOpen = false,
+  onOpenMainChat,
+  assistantName,
+  containerWidth,
   onCollapse,
   onRefreshWorkspace,
   onOpenApproval,
@@ -667,13 +792,15 @@ export function BusinessAssistantRail({
 }: BusinessAssistantRailProps) {
   useLocale()
   const zh = getLocale() !== 'en'
+  const displayAssistantName = assistantName?.trim() || 'Vivian'
 
-  const rail = useRightRailWidth()
+  const rail = useRightRailWidth(containerWidth)
   const [resizing, setResizing] = useState(false)
   const [railTab, setRailTab] = useState<'insights' | 'assistant'>('assistant')
 
   const [sessions, setSessions] = useState<AssistantSessionSummary[]>([])
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
+  const [activeSessionId, setActiveSessionId] = useState<string | null>('main')
+  const [detachedNewSession, setDetachedNewSession] = useState(false)
   const [sessionTitle, setSessionTitle] = useState<string>('')
   const [runtimeMode, setRuntimeMode] = useState<AssistantRuntimeMode>('fallback')
   const [runtimeModel, setRuntimeModel] = useState<string>('local')
@@ -707,12 +834,6 @@ export function BusinessAssistantRail({
     selectedDates: Record<string, string>
   } | null>(null)
 
-  const [dryRunCommand, setDryRunCommand] = useState<BusinessCommandId>('member.search')
-  const [dryRunInput, setDryRunInput] = useState('{}')
-  const [dryRunPreview, setDryRunPreview] = useState<BusinessCommandPreviewResponse | null>(null)
-  const [dryRunError, setDryRunError] = useState('')
-  const [dryRunBusy, setDryRunBusy] = useState(false)
-
   const streamAbortRef = useRef<AbortController | null>(null)
   const transcriptRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -733,6 +854,24 @@ export function BusinessAssistantRail({
   }, [refreshSessions])
 
   useEffect(() => {
+    let cancelled = false
+    void client
+      .getAssistantSession('main')
+      .then((detail) => {
+        if (cancelled || detail?.session?.sessionId !== 'main') return
+        setDetachedNewSession(false)
+        setActiveSessionId('main')
+        setSessionTitle(detail.session.title || '')
+        setRuntimeMode(detail.session.lastMode)
+        setMessages(detail.messages ?? [])
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [client])
+
+  useEffect(() => {
     return () => {
       streamAbortRef.current?.abort()
       dictationAbortRef.current?.abort()
@@ -751,12 +890,21 @@ export function BusinessAssistantRail({
       setStreamError('')
       try {
         const detail = await client.getAssistantSession(sessionId)
+        setDetachedNewSession(false)
         setActiveSessionId(detail.session.sessionId)
         setSessionTitle(detail.session.title)
         setRuntimeMode(detail.session.lastMode)
         setMessages(detail.messages ?? [])
         setHistoryOpen(false)
       } catch (reason) {
+        if (sessionId === 'main') {
+          setDetachedNewSession(false)
+          setActiveSessionId('main')
+          setSessionTitle('')
+          setMessages([])
+          setHistoryOpen(false)
+          return
+        }
         setStreamError(errorMessage(reason))
       }
     },
@@ -769,7 +917,8 @@ export function BusinessAssistantRail({
         await client.deleteAssistantSession(sessionId)
         setSessions((prev) => prev.filter((item) => item.sessionId !== sessionId))
         if (activeSessionId === sessionId) {
-          setActiveSessionId(null)
+          setDetachedNewSession(false)
+          setActiveSessionId('main')
           setSessionTitle('')
           setMessages([])
         }
@@ -784,6 +933,7 @@ export function BusinessAssistantRail({
     streamAbortRef.current?.abort()
     setStreaming(false)
     setActiveRunId(null)
+    setDetachedNewSession(true)
     setActiveSessionId(null)
     setSessionTitle('')
     setMessages([])
@@ -888,7 +1038,7 @@ export function BusinessAssistantRail({
       try {
         await client.streamAssistant(
           {
-            sessionId: activeSessionId,
+            sessionId: detachedNewSession ? null : (activeSessionId ?? 'main'),
             message: content,
             activeSection,
             selectedEntity,
@@ -896,6 +1046,7 @@ export function BusinessAssistantRail({
           },
           {
             onMeta: (meta) => {
+              setDetachedNewSession(false)
               setActiveSessionId(meta.sessionId)
               setActiveRunId(meta.runId)
               setRuntimeMode(meta.mode)
@@ -961,6 +1112,7 @@ export function BusinessAssistantRail({
               }))
             },
             onDone: (done) => {
+              setDetachedNewSession(false)
               setActiveSessionId(done.sessionId)
               setRuntimeMode(done.mode)
               setRuntimeModel(done.model)
@@ -1008,6 +1160,7 @@ export function BusinessAssistantRail({
       activeSection,
       activeSessionId,
       client,
+      detachedNewSession,
       draft,
       employees,
       members,
@@ -1163,20 +1316,6 @@ export function BusinessAssistantRail({
     textareaRef.current?.focus()
   }
 
-  async function handleRunDryPreview() {
-    setDryRunBusy(true)
-    setDryRunError('')
-    try {
-      const parsed = JSON.parse(dryRunInput || '{}') as Record<string, unknown>
-      const preview = await client.commandPreview(dryRunCommand, parsed)
-      setDryRunPreview(preview)
-    } catch (reason) {
-      setDryRunError(errorMessage(reason))
-    } finally {
-      setDryRunBusy(false)
-    }
-  }
-
   const pendingApprovals = useMemo(
     () => approvals.filter((item) => item.status === 'pending'),
     [approvals],
@@ -1189,6 +1328,10 @@ export function BusinessAssistantRail({
     () => members.filter((item) => item.ownerEmployeeId === null),
     [members],
   )
+  const expiringMembers = useMemo(
+    () => members.filter((item) => item.status === 'active' && isExpiringWithinDays(item.expiresOn, 30)),
+    [members],
+  )
   const scheduledAppointments = useMemo(
     () => appointments.filter((item) => item.status === 'scheduled'),
     [appointments],
@@ -1197,6 +1340,11 @@ export function BusinessAssistantRail({
     () => tasks.filter((item) => item.status === 'open' || item.status === 'in_progress'),
     [tasks],
   )
+  const urgentTasks = useMemo(
+    () => openTasks.filter((item) => item.priority === 'urgent' || item.priority === 'high'),
+    [openTasks],
+  )
+  const syncedWithMain = !detachedNewSession && (activeSessionId === 'main' || activeSessionId === null)
 
   const filteredHistory = useMemo(() => {
     const q = historySearch.trim().toLowerCase()
@@ -1218,7 +1366,7 @@ export function BusinessAssistantRail({
   const headerStatusLabel = streaming
     ? t('运行中', 'Running')
     : streamError
-      ? t('失败', 'Error')
+      ? t('未完成', 'Error')
       : latestAssistant
         ? t('已完成', 'Done')
         : null
@@ -1228,6 +1376,7 @@ export function BusinessAssistantRail({
       className="ba-rail"
       aria-label={t('智能副驾与命令预览', 'Agent Copilot Rail')}
       data-agent-hidden=""
+      data-overlay={rail.isOverlay ? 'true' : undefined}
       data-testid="business-assistant-rail"
       style={{ width: `${rail.width}px` }}
     >
@@ -1274,7 +1423,7 @@ export function BusinessAssistantRail({
           if (next === 'insights' || next === 'assistant') setRailTab(next)
         }}
       >
-        <div className="ba-mode-bar">
+        <div className="ba-mode-bar ba-header">
           <TabsList className="ba-mode-list" aria-label={t('助手侧栏视图切换', 'Assistant rail mode')}>
             <TabsTab value="insights" className="ba-mode-tab">
               <Sparkles size={14} aria-hidden="true" />
@@ -1282,7 +1431,7 @@ export function BusinessAssistantRail({
             </TabsTab>
             <TabsTab value="assistant" className="ba-mode-tab">
               <Petals size={14} />
-              <span>{t('Vivian 助手', 'Assistant')}</span>
+              <span>{t(`${displayAssistantName} 助手`, `${displayAssistantName} Assistant`)}</span>
               {streaming && <span className="ba-status-dot" data-running="true" aria-hidden="true" />}
             </TabsTab>
           </TabsList>
@@ -1304,9 +1453,11 @@ export function BusinessAssistantRail({
                 <div className="ba-insight-head">
                   <h4 className="ba-insight-title">
                     <UsersRound size={15} aria-hidden="true" />
-                    {t(`当前焦点 · ${selectedEntity.name}`, `Focus · ${selectedEntity.name}`)}
+                    <span>{t(`当前焦点 · ${selectedEntity.name}`, `Focus · ${selectedEntity.name}`)}</span>
                   </h4>
-                  <span className="bc-pill" data-tone="sky">{selectedEntity.id}</span>
+                  <span className="bc-pill" data-tone="sky">
+                    {selectedEntity.kind === 'member' ? t('会员', 'Member') : t('员工', 'Staff')}
+                  </span>
                 </div>
                 <p className="ba-insight-copy">
                   {selectedEntity.kind === 'member'
@@ -1338,13 +1489,13 @@ export function BusinessAssistantRail({
                   <h4 className="ba-insight-title">
                     <span className="air-pollen-dot" aria-hidden="true" />
                     <Bell size={15} aria-hidden="true" />
-                    {t(`待人工审批 (${pendingApprovals.length})`, `Pending Approvals (${pendingApprovals.length})`)}
+                    <span>{t(`待确认事项 (${pendingApprovals.length})`, `Pending Approvals (${pendingApprovals.length})`)}</span>
                   </h4>
-                  <span className="bc-pill" data-tone="pollen">CSCAP</span>
+                  <span className="bc-pill" data-tone="pollen">{t('需您确认', 'Confirm')}</span>
                 </div>
                 <p className="ba-insight-copy">
                   {pendingApprovals[0]?.spokenSummary ||
-                    t('存在待确认的高风险操作，助手仅可解说影响，审批必须由本人在隔离审批卡中确认。', 'High-risk mutations await human confirmation in the isolated approval sheet.')}
+                    t('存在待确认的高风险操作，助手会为您解说影响范围，由您在审批卡中亲自确认。', 'High-risk changes await your confirmation in the approval sheet.')}
                 </p>
                 <div className="ba-insight-actions">
                   <Button
@@ -1358,7 +1509,7 @@ export function BusinessAssistantRail({
                     type="button"
                     className="ba-analyze-btn"
                     onClick={() =>
-                      void sendPrompt('请逐条解读当前待审批队列中的高风险操作，评估影响范围并列出核对要点。')
+                      void sendPrompt('请逐条解读当前待确认审批队列中的变更事项，评估影响范围并列出核对要点。')
                     }
                   >
                     {t('让助手分析 >', 'Ask assistant >')}
@@ -1371,7 +1522,7 @@ export function BusinessAssistantRail({
               <div className="ba-insight-head">
                 <h4 className="ba-insight-title">
                   <UsersRound size={15} aria-hidden="true" />
-                  {t('会员建档与跟进健康度', 'Member Health')}
+                  <span>{t('会员建档与跟进健康度', 'Member Health')}</span>
                 </h4>
                 <span className="bc-pill" data-tone="sky">{members.length}</span>
               </div>
@@ -1382,11 +1533,16 @@ export function BusinessAssistantRail({
                 <span className="bc-pill" data-tone={unassignedMembers.length > 0 ? 'pollen' : 'leaf'}>
                   {t(`未分配负责人 ${unassignedMembers.length}`, `Unassigned ${unassignedMembers.length}`)}
                 </span>
+                {expiringMembers.length > 0 && (
+                  <span className="bc-pill" data-tone="pollen">
+                    {t(`30 天内到期 ${expiringMembers.length}`, `Expiring soon ${expiringMembers.length}`)}
+                  </span>
+                )}
               </div>
               <p className="ba-insight-copy">
                 {t(
-                  '识别未绑定登录账号及未分配专属顾问的会员，并可通过本地 DuckDB 分析等级分布。',
-                  'Identify unbound or unassigned members and run local DuckDB tier analysis.',
+                  '识别近期到期、未绑定账号或未分配顾问的会员，一键梳理跟进优先级与等级分布图表。',
+                  'Spot expiring, unbound, or unassigned members and chart membership distribution.',
                 )}
               </p>
               <div className="ba-insight-actions">
@@ -1394,7 +1550,7 @@ export function BusinessAssistantRail({
                   type="button"
                   className="ba-analyze-btn"
                   onClick={() =>
-                    void sendPrompt('请分析当前未绑定账号与未分配负责人的会员名单，给出优先分配建议并附分析 SQL。')
+                    void sendPrompt('请盘点当前近期到期、未绑定账号与未分配负责人的会员名单，给出优先跟进建议并生成等级分布图表。')
                   }
                 >
                   {t('让助手分析 >', 'Ask assistant >')}
@@ -1406,7 +1562,7 @@ export function BusinessAssistantRail({
               <div className="ba-insight-head">
                 <h4 className="ba-insight-title">
                   <CalendarDays size={15} aria-hidden="true" />
-                  {t('预约排班与团队待办', 'Schedule & Open Tasks')}
+                  <span>{t('预约排班与紧急任务', 'Schedule & Urgent Tasks')}</span>
                 </h4>
                 <span className="bc-pill">{t(`${scheduledAppointments.length} 预约`, `${scheduledAppointments.length} booked`)}</span>
               </div>
@@ -1414,8 +1570,11 @@ export function BusinessAssistantRail({
                 <span className="bc-pill" data-tone="sky">
                   {t(`${services.length} 项服务`, `${services.length} services`)}
                 </span>
+                <span className="bc-pill" data-tone={urgentTasks.length > 0 ? 'rose' : 'leaf'}>
+                  {t(`高优/紧急 ${urgentTasks.length}`, `Urgent ${urgentTasks.length}`)}
+                </span>
                 <span className="bc-pill" data-tone={openTasks.length > 0 ? 'pollen' : 'leaf'}>
-                  {t(`${openTasks.length} 项待办任务`, `${openTasks.length} open tasks`)}
+                  {t(`待办共 ${openTasks.length} 项`, `${openTasks.length} open tasks`)}
                 </span>
               </div>
               <div className="ba-insight-actions">
@@ -1423,7 +1582,7 @@ export function BusinessAssistantRail({
                   type="button"
                   className="ba-analyze-btn"
                   onClick={() =>
-                    void sendPrompt('请盘点当前预约排班与未完成任务负载，标出需要优先跟进的课程或客户。')
+                    void sendPrompt('请盘点当前预约排班与紧急待办任务负载，标出今天需要优先跟进的课程和客户。')
                   }
                 >
                   {t('让助手分析 >', 'Ask assistant >')}
@@ -1435,97 +1594,48 @@ export function BusinessAssistantRail({
               <div className="ba-insight-head">
                 <h4 className="ba-insight-title">
                   <BookOpen size={15} aria-hidden="true" />
-                  {t('知识制度与端侧报表快捷入口', 'Knowledge & Local SQL')}
+                  <span>{t('知识制度与未发布草稿', 'SOPs & Draft Docs')}</span>
                 </h4>
               </div>
               <p className="ba-insight-copy">
                 {t(
-                  '助手支持检索 FTS5 制度引文，并可直接向本地 DuckDB-Wasm 发送只读分析查询。',
-                  'Search FTS5 citations or hand off read-only SQL straight to local DuckDB-Wasm.',
+                  '快速核查门店 SOP、退卡与敏感肌处理规范，并检查尚未发布的草稿文档。',
+                  'Review store SOPs, refund policies with source links, and check unpublished draft documents.',
                 )}
               </p>
               <div className="ba-insight-actions">
                 <Button
                   type="button"
+                  className="ba-receipt-action"
+                  onClick={() => onNavigateSection('knowledge')}
+                >
+                  {t('查看知识库 →', 'Open Knowledge →')}
+                </Button>
+                <Button
+                  type="button"
                   className="ba-analyze-btn"
                   onClick={() =>
-                    void sendPrompt('请检索企业知识库里的退卡与服务标准，并准备一份服务预估营收分析查询。')
+                    void sendPrompt('请检索企业知识库里的退卡与服务标准 SOP，并提醒是否有待发布的草稿文档。')
                   }
                 >
                   {t('让助手分析 >', 'Ask assistant >')}
                 </Button>
               </div>
             </section>
-
-            <Collapsible className="ba-dryrun-box">
-              <CollapsibleTrigger className="ba-dryrun-trigger" aria-label={t('展开高级只读命令预演', 'Toggle advanced JSON command preview')}>
-                <span>{t('高级命令预演 (JSON)', 'Advanced Dry-Run (JSON)')}</span>
-                <ChevronDown size={14} aria-hidden="true" />
-              </CollapsibleTrigger>
-              <CollapsiblePanel>
-                <div className="ba-dryrun-body">
-                  <Field className="bc-field">
-                    <FieldLabel>{t('预演命令', 'Preview command')}</FieldLabel>
-                    <Select
-                      items={[
-                        { value: 'member.search', label: 'member.search' },
-                        { value: 'employee.search', label: 'employee.search' },
-                        { value: 'member.batch_assign', label: 'member.batch_assign' },
-                        { value: 'template.install', label: 'template.install' },
-                      ]}
-                      value={dryRunCommand}
-                      onValueChange={(value) => {
-                        if (value) setDryRunCommand(value as BusinessCommandId)
-                      }}
-                    >
-                      <SelectTrigger className="bc-select-trigger">
-                        <SelectValue />
-                        <ChevronDown size={14} aria-hidden="true" />
-                      </SelectTrigger>
-                      <SelectContent className="bc-select-content">
-                        {(['member.search', 'employee.search', 'member.batch_assign', 'template.install'] as const).map((cmd) => (
-                          <SelectItem key={cmd} value={cmd} className="bc-select-item">
-                            {cmd}
-                            <SelectItemIndicator><Check size={14} /></SelectItemIndicator>
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                  <Field className="bc-field">
-                    <FieldLabel>{t('预演参数（JSON）', 'Preview input JSON')}</FieldLabel>
-                    <Textarea rows={3} value={dryRunInput} onValueChange={setDryRunInput} />
-                  </Field>
-                  <Button
-                    type="button"
-                    className="bc-btn-primary"
-                    disabled={dryRunBusy}
-                    onClick={() => void handleRunDryPreview()}
-                  >
-                    {dryRunBusy ? t('正在预演…', 'Previewing…') : t('运行只读预演', 'Run Dry-Run Preview')}
-                  </Button>
-                  {dryRunError && <div className="bc-alert" role="alert">{dryRunError}</div>}
-                  {dryRunPreview && (
-                    <div className="bc-card" style={{ padding: '12px' }}>
-                      <div style={{ display: 'flex', gap: '6px', marginBottom: '6px' }}>
-                        <span className="bc-pill" data-tone="sky">{dryRunPreview.effectiveRiskTier}</span>
-                        <span className="bc-pill">{t(`影响 ${dryRunPreview.affectedCount} 项`, `${dryRunPreview.affectedCount} affected`)}</span>
-                      </div>
-                      <div style={{ fontSize: '12.5px', color: 'var(--bc-ink-2)' }}>{dryRunPreview.spokenSummary}</div>
-                    </div>
-                  )}
-                </div>
-              </CollapsiblePanel>
-            </Collapsible>
           </div>
         </TabsPanel>
 
         <TabsPanel value="assistant" className="ba-panel" keepMounted>
-          <header className="ba-session-header">
+          <header className="ba-session-header ba-session-bar">
             <div className="ba-session-meta">
               <span className="ba-session-title" data-testid="ba-session-title">
-                {sessionTitle || t('Vivian 运营助手', 'Vivian Assistant')}
+                {sessionTitle || t(`${displayAssistantName} 运营助手`, `${displayAssistantName} Assistant`)}
               </span>
+              {syncedWithMain && (
+                <span className="ba-sync-badge" data-testid="ba-main-sync-indicator">
+                  {t('与主对话同步', 'Synced with main chat')}
+                </span>
+              )}
               {headerStatusLabel && (
                 <span
                   className="bc-pill"
@@ -1535,16 +1645,21 @@ export function BusinessAssistantRail({
                   {headerStatusLabel}
                 </span>
               )}
-              <span
-                className="bc-pill"
-                data-tone={runtimeMode === 'llm' ? 'sky' : 'pollen'}
-                title={runtimeModel}
-              >
-                {runtimeMode === 'llm' ? 'LLM' : t('本地引擎', 'Local')}
-              </span>
             </div>
 
             <div className="ba-session-actions">
+              {onOpenMainChat && (
+                <Button
+                  type="button"
+                  className="ba-icon-btn"
+                  aria-label={t('在完整对话中打开', 'Open in full chat')}
+                  title={t('在完整对话中打开', 'Open in full chat')}
+                  onClick={onOpenMainChat}
+                >
+                  <ArrowUpRight size={15} aria-hidden="true" />
+                </Button>
+              )}
+
               <Button
                 type="button"
                 className="ba-icon-btn"
@@ -1599,6 +1714,17 @@ export function BusinessAssistantRail({
                     <span className="bc-pill">{sessions.length}</span>
                   </div>
 
+                  {!syncedWithMain && (
+                    <Button
+                      type="button"
+                      className="ba-starter-chip ba-prompt-btn"
+                      onClick={() => void loadSession('main')}
+                    >
+                      <span>{t('回到主对话（与主对话同步）', 'Return to synced main chat')}</span>
+                      <ArrowRight size={13} aria-hidden="true" />
+                    </Button>
+                  )}
+
                   <div className="ba-history-search">
                     <Search size={13} aria-hidden="true" />
                     <Input
@@ -1648,19 +1774,19 @@ export function BusinessAssistantRail({
             </div>
           </header>
 
-          <div ref={transcriptRef} className="ba-transcript ba-scroll" data-testid="ba-transcript">
+          <div ref={transcriptRef} className="ba-transcript ba-messages ba-scroll" data-testid="ba-transcript">
             {messages.length === 0 ? (
               <div className="ba-empty-state">
                 <div className="ba-empty-hero">
                   <div className="ba-empty-emblem">
                     <Petals size={20} />
                   </div>
-                  <div>
-                    <h4>{t('Vivian 业务运营助手', 'Vivian Operations Assistant')}</h4>
+                  <div className="ba-empty-copy">
+                    <h4>{t(`${displayAssistantName} 业务运营助手`, `${displayAssistantName} Operations Assistant`)}</h4>
                     <p>
                       {t(
-                        '实时协同分析会员、排班、知识引文与本地 DuckDB 报表；高风险变更仅发起审批单，由您亲自确认。',
-                        'Collaborates across members, schedules, KB citations, and local DuckDB; never confirms CSCAP approvals.',
+                        '实时协同分析会员、排班、知识手册与经营图表；涉及批量或高风险变更时，会先交由您亲自确认。',
+                        'Collaborates across members, schedules, SOPs, and reports; high-risk changes always await your confirmation.',
                       )}
                     </p>
                   </div>
@@ -1671,7 +1797,7 @@ export function BusinessAssistantRail({
                     <Button
                       key={item.id}
                       type="button"
-                      className="ba-starter-chip"
+                      className="ba-starter-chip ba-prompt-btn"
                       disabled={streaming}
                       onClick={() => void sendPrompt(item.prompt)}
                     >
@@ -1695,10 +1821,10 @@ export function BusinessAssistantRail({
                 const waitingForProse = isTurnStreaming && !msg.content.trim()
                 const activeRunningTool = msg.toolCalls.find((item) => item.status === 'running')
                 const waitingLabel = activeRunningTool
-                  ? (zh ? `正在${activeRunningTool.label}…` : `Running ${activeRunningTool.label}…`)
+                  ? (zh ? `正在${humanizeToolLabel(activeRunningTool, zh)}…` : `Running ${humanizeToolLabel(activeRunningTool, zh)}…`)
                   : msg.thinking
                     ? (zh ? '正在整理分析结论…' : 'Synthesizing answer…')
-                    : (zh ? '正在连接 Vivian 助手…' : 'Connecting to Vivian…')
+                    : (zh ? `正在连接 ${displayAssistantName} 助手…` : `Connecting to ${displayAssistantName}…`)
 
                 return (
                   <div key={msg.messageId} className="ba-turn" data-role="assistant">
@@ -1760,7 +1886,7 @@ export function BusinessAssistantRail({
             )}
           </div>
 
-          <div className="ba-composer-seat">
+          <div className="ba-composer-seat ba-composer">
             {pendingDisambiguation && (
               <div
                 className="bc-card"
@@ -1978,7 +2104,7 @@ export function BusinessAssistantRail({
               )}
 
               <Field>
-                <FieldLabel className="vb-chat-sr">{t('向 Vivian 助手提问', 'Ask Vivian assistant')}</FieldLabel>
+                <FieldLabel className="vb-chat-sr">{t(`向 ${displayAssistantName} 助手提问`, `Ask ${displayAssistantName} assistant`)}</FieldLabel>
                 <Textarea
                   ref={textareaRef}
                   className="ba-composer-textarea ba-scroll"
@@ -1986,8 +2112,8 @@ export function BusinessAssistantRail({
                   value={draft}
                   onValueChange={setDraft}
                   placeholder={t(
-                    '询问会员、预约、知识库或 DuckDB 分析，输入 @ 引用对象（Enter 发送）…',
-                    'Ask about members, bookings, KB or SQL, type @ to mention (Enter to send)…',
+                    '问我任何经营问题，输入 @ 可直接引用会员、员工或服务…',
+                    'Ask anything about operations, type @ to mention members, staff or services…',
                   )}
                   onKeyDown={(event) => {
                     if (event.key === 'Escape' && mentionPickerOpen) {
@@ -2045,7 +2171,7 @@ export function BusinessAssistantRail({
                     type="submit"
                     className={approvalModalOpen ? 'ba-send-btn' : 'ba-send-btn air-dew'}
                     disabled={!draft.trim()}
-                    aria-label={t('发送给 Vivian 助手', 'Send to Vivian assistant')}
+                    aria-label={t(`发送给 ${displayAssistantName} 助手`, `Send to ${displayAssistantName} assistant`)}
                   >
                     <ArrowUp size={15} aria-hidden="true" />
                     <span>{t('发送', 'Send')}</span>
